@@ -363,3 +363,20 @@ async def test_inference_step_forwards_request_priority_when_set(
         assert "priority" not in payload
     else:
         assert payload["priority"] == request_priority
+
+
+def test_observation_media_is_written_under_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    encode = Mock(return_value=([7], None, None, None))
+    monkeypatch.setattr(rollout, "_encode_observation_for_generation", encode)
+    env = Mock(step=Mock(return_value=("observation", False, {})))
+    args = SimpleNamespace(
+        apply_chat_template=True,
+        apply_chat_template_kwargs={},
+        multimodal_token_space_processing=True,
+        shared_media_dir="/fake/media",
+        run_uuid="run-1",
+    )
+
+    rollout._process_env_step(env, "response", Mock(bos_token_id=None), None, args, {})
+
+    assert encode.call_args.args[-1] == "/fake/media/run-1"

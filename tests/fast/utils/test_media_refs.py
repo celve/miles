@@ -17,14 +17,18 @@ from pathlib import Path
 
 import pytest
 from PIL import Image
+from tests.fast.fixtures.args_fixtures import parse_fsdp_test_config
 
+from miles.utils.args.runtime import OrchestratorConfig
 from miles.utils.media_refs import (
     collect_media_refs,
     has_media,
     has_message_media,
     materialize_media_ref,
     materialize_message_media,
+    release_run_media,
     rollout_media_payload,
+    run_media_dir,
 )
 
 
@@ -292,3 +296,37 @@ def test_message_media_without_a_shared_dir_are_refused():
     data_url = "data:image/png;base64," + base64.b64encode(_png_bytes("red")).decode()
     with pytest.raises(ValueError, match="--shared-media-dir"):
         materialize_message_media([{"role": "user", "content": [{"type": "image_url", "image_url": data_url}]}], None)
+
+
+def _driver_args(*argv: str) -> OrchestratorConfig:
+    return OrchestratorConfig.slice_from(parse_fsdp_test_config(*argv))
+
+
+def test_run_media_is_written_under_the_run_and_released_without_touching_shared_paths(tmp_path):
+    shared = tmp_path / "dataset.png"
+    shared.write_bytes(_png_bytes("red"))
+    args = _driver_args("--shared-media-dir", str(tmp_path / "media"))
+
+    written = materialize_media_ref(_png_bytes("blue"), run_media_dir(args))
+    kept = materialize_media_ref(str(shared), run_media_dir(args))
+    assert Path(written).is_relative_to(tmp_path / "media" / args.run_uuid)
+
+    release_run_media(args)
+    assert not Path(written).exists()
+    assert Path(kept).is_file()
+
+
+@pytest.mark.parametrize("flag", ["--save-debug-rollout-data", "--dump-details"])
+def test_a_run_that_dumps_its_rollouts_keeps_their_media(tmp_path, flag: str):
+    args = _driver_args("--shared-media-dir", str(tmp_path), flag, str(tmp_path / "dump-{rollout_id}"))
+    written = materialize_media_ref(_png_bytes("blue"), run_media_dir(args))
+
+    release_run_media(args)
+
+    assert Path(written).is_file()
+
+
+def test_runs_without_a_shared_media_dir_have_no_run_media():
+    args = _driver_args()
+    assert run_media_dir(args) is None
+    release_run_media(args)
