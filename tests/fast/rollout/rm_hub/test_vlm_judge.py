@@ -1,0 +1,232 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import socket
+import threading
+import time
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
+
+import pytest
+
+from miles.rollout.filter_hub.common_filters import apply_missing_reward_filter
+from miles.rollout.rm_hub.vlm_judge import JudgeRubric, ScoreField, VlmJudgeClient, vlm_judge_client
+from miles.utils.retry_utils import NonRetryableError
+from miles.utils.types import Sample
+
+_RUBRIC = JudgeRubric(
+    instructions="Rate adherence and motion from 1 to 10. End with one JSON object.",
+    fields={"adherence": ScoreField(1, 10, weight=0.06), "motion": ScoreField(1, 10, weight=0.04)},
+    sampling={"temperature": 0.0, "max_tokens": 256},
+)
+_GOOD = 'The panda drinks slowly.\n```json\n{"adherence": 9, "motion": 4}\n```'
+
+
+@dataclass
+class _Reply:
+    content: str | None = _GOOD
+    status: int = 200
+    delay_secs: float = 0.0
+    body: bytes | None = None  # sent in place of a chat completion
+
+
+class _FakeJudge:
+    """An SGLang stand-in that answers /v1/chat/completions from a script, repeating the last reply."""
+
+    def __init__(self, replies: list[_Reply]) -> None:
+        self.requests: list[dict] = []
+        self.in_flight = 0
+        self.max_in_flight = 0
+        self._replies = replies
+        self._lock = threading.Lock()
+        judge = self
+
+        class _Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                status, payload = judge._answer(request) if self.path == "/v1/chat/completions" else (404, b"{}")
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+            def log_message(self, *args) -> None:
+                pass
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self.port = self._server.server_address[1]
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def _answer(self, request: dict) -> tuple[int, bytes]:
+        with self._lock:
+            reply = self._replies[min(len(self.requests), len(self._replies) - 1)]
+            self.requests.append(request)
+            self.in_flight += 1
+            self.max_in_flight = max(self.max_in_flight, self.in_flight)
+        try:
+            time.sleep(reply.delay_secs)
+            if reply.body is not None:
+                return reply.status, reply.body
+            return reply.status, json.dumps({"choices": [{"message": {"content": reply.content}}]}).encode()
+        finally:
+            with self._lock:
+                self.in_flight -= 1
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+@pytest.fixture
+def judge_factory():
+    judges: list[_FakeJudge] = []
+
+    def make(*replies: _Reply) -> _FakeJudge:
+        judges.append(_FakeJudge(list(replies) or [_Reply()]))
+        return judges[-1]
+
+    yield make
+    for judge in judges:
+        judge.close()
+
+
+def _args(**routers: int) -> SimpleNamespace:
+    return SimpleNamespace(sglang_model_routers={name: ("127.0.0.1", port) for name, port in routers.items()})
+
+
+def _client(port: int, **kwargs) -> VlmJudgeClient:
+    defaults = dict(zero_on_failure=False, timeout_secs=5.0, max_retries=2, retry_initial_delay_secs=0.01)
+    return vlm_judge_client(_args(policy=1, judge=port), "judge", **(defaults | kwargs))
+
+
+def _score(client: VlmJudgeClient, *, rubric: JudgeRubric = _RUBRIC):
+    return asyncio.run(client.score_clip(video_path="/shared/clips/a b#1.mp4", text="A panda.", rubric=rubric))
+
+
+@pytest.mark.parametrize("zero_on_failure", [False, True])
+class TestUnderBothFailureSettings:
+    def test_a_good_answer_is_the_weighted_sum_of_its_scores(self, judge_factory, zero_on_failure):
+        judge = judge_factory()
+        verdict = _score(_client(judge.port, zero_on_failure=zero_on_failure))
+        assert verdict.reward == pytest.approx(0.06 * 9 + 0.04 * 4)
+        assert (verdict.scores, verdict.answer, verdict.error) == ({"adherence": 9.0, "motion": 4.0}, _GOOD, None)
+        assert len(judge.requests) == 1
+
+    @pytest.mark.parametrize(
+        ("reply", "timeout_secs", "error"),
+        [
+            pytest.param(_Reply(content="I would give it a 7."), 5.0, "no JSON object", id="malformed"),
+            pytest.param(_Reply(content='{"adherence": 9, "motion": 4'), 5.0, "no JSON object", id="cut-off"),
+            pytest.param(_Reply(content='{"adherence": 9}'), 5.0, "motion is None", id="missing-field"),
+            pytest.param(_Reply(content='{"adherence": 9, "motion": 11}'), 5.0, "outside 1 to 10", id="out-of-range"),
+            pytest.param(_Reply(content='{"adherence": 9, "motion": "4"}'), 5.0, "motion is '4'", id="a-string"),
+            pytest.param(_Reply(content='{"adherence": true, "motion": 4}'), 5.0, "adherence is True", id="a-bool"),
+            pytest.param(_Reply(content='{"adherence": NaN, "motion": 4}'), 5.0, "adherence is nan", id="a-nan"),
+            pytest.param(_Reply(content=None), 5.0, "has no text", id="no-text"),
+            pytest.param(_Reply(body=b"[]"), 5.0, "no chat message", id="not-a-completion"),
+            pytest.param(_Reply(status=500, body=b"boom"), 5.0, "HTTP 500: boom", id="5xx"),
+            pytest.param(_Reply(delay_secs=1.0), 0.1, "no answer within 0.1s", id="timeout"),
+        ],
+    )
+    def test_a_failure_on_every_attempt_gets_what_the_setting_says(
+        self, judge_factory, zero_on_failure, reply, timeout_secs, error
+    ):
+        judge = judge_factory(reply)
+        verdict = _score(_client(judge.port, zero_on_failure=zero_on_failure, timeout_secs=timeout_secs))
+        assert verdict.reward == (0.0 if zero_on_failure else None)
+        assert verdict.scores is None
+        assert error in verdict.error
+        assert len(judge.requests) == 3
+
+        group = [Sample(reward=verdict.reward), Sample(reward=1.0)]
+        assert apply_missing_reward_filter(SimpleNamespace(reward_key=None), group).keep is zero_on_failure
+
+    def test_a_judge_nobody_listens_for_is_a_failure(self, zero_on_failure):
+        with socket.socket() as unused:
+            unused.bind(("127.0.0.1", 0))
+            verdict = _score(_client(unused.getsockname()[1], zero_on_failure=zero_on_failure))
+        assert verdict.reward == (0.0 if zero_on_failure else None)
+        assert "ConnectError" in verdict.error
+
+    def test_a_later_good_answer_replaces_the_failures_before_it(self, judge_factory, zero_on_failure):
+        judge = judge_factory(_Reply(status=503, body=b""), _Reply(content="no idea"), _Reply())
+        verdict = _score(_client(judge.port, zero_on_failure=zero_on_failure))
+        assert verdict.reward == pytest.approx(0.7)
+        assert verdict.error is None
+        assert len(judge.requests) == 3
+
+    def test_a_refused_request_raises_without_a_retry(self, judge_factory, zero_on_failure):
+        """A 400 fails the same way every time, so neither setting may turn it into a reward."""
+        judge = judge_factory(_Reply(status=400, body=b"Could not decode video"))
+        with pytest.raises(NonRetryableError, match="refused the request with 400: Could not decode video"):
+            _score(_client(judge.port, zero_on_failure=zero_on_failure))
+        assert len(judge.requests) == 1
+
+    def test_an_unknown_model_name_is_an_error(self, zero_on_failure):
+        """get_model_url would send this call to the policy's router."""
+        with pytest.raises(NonRetryableError, match=r"'jugde'.*\['judge', 'policy'\]"):
+            vlm_judge_client(_args(policy=1, judge=2), "jugde", zero_on_failure=zero_on_failure, timeout_secs=5.0)
+        with pytest.raises(NonRetryableError, match="'judge'"):
+            vlm_judge_client(
+                SimpleNamespace(sglang_model_routers=None), "judge", zero_on_failure=zero_on_failure, timeout_secs=5.0
+            )
+
+
+class TestRequest:
+    def test_the_clip_goes_as_a_path_after_the_rubric(self, judge_factory):
+        judge = judge_factory()
+        _score(_client(judge.port))
+        assert judge.requests == [
+            {
+                "model": "default",
+                "temperature": 0.0,
+                "max_tokens": 256,
+                "messages": [
+                    {"role": "system", "content": _RUBRIC.instructions},
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "video_url", "video_url": {"url": "file:///shared/clips/a%20b%231.mp4"}},
+                            {"type": "text", "text": "A panda."},
+                        ],
+                    },
+                ],
+            }
+        ]
+
+    def test_concurrent_calls_stay_within_the_cap(self, judge_factory):
+        judge = judge_factory(_Reply(delay_secs=0.05))
+        client = _client(judge.port, max_concurrency=2)
+
+        async def score_six():
+            return await asyncio.gather(
+                *[client.score_clip(video_path="/c.mp4", text="t", rubric=_RUBRIC) for _ in range(6)]
+            )
+
+        assert [round(v.reward, 6) for v in asyncio.run(score_six())] == [0.7] * 6
+        assert judge.max_in_flight == 2
+
+    @pytest.mark.parametrize("name", ["messages", "n", "stream"])
+    def test_a_rubric_cannot_set_what_the_client_owns(self, name):
+        with pytest.raises(AssertionError, match=name):
+            JudgeRubric(instructions="", fields=_RUBRIC.fields, sampling={name: 1})
+
+
+class TestAnswerParsing:
+    @pytest.mark.parametrize(
+        "content",
+        [
+            '{"adherence": 9, "motion": 4}',
+            'A draft {"adherence": 1, "motion": 1} and the final {"adherence": 9, "motion": 4}',
+            'Braces {like these} do not count. {"adherence": 9, "motion": 4, "detail": {"hands": 2}} Done.',
+        ],
+    )
+    def test_the_last_whole_object_is_the_verdict(self, judge_factory, content):
+        verdict = _score(_client(judge_factory(_Reply(content=content)).port))
+        assert verdict.scores == {"adherence": 9.0, "motion": 4.0}
