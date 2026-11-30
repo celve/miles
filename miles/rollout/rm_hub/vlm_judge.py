@@ -8,7 +8,6 @@ hold and their weights. The clip is sent as a path, so it must be in a directory
 import asyncio
 import json
 import logging
-import math
 from argparse import Namespace
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -70,9 +69,10 @@ class _AttemptFailed(Exception):
 class VlmJudgeClient:
     """Scores clips with the judge behind ``base_url``.
 
-    Each attempt that times out, fails to connect, gets a 5xx or gets an answer the rubric rejects is retried. When
-    all of them fail, ``zero_on_failure`` decides the reward: 0, or ``None``, which drops the sample's group. Any
-    other refusal, such as a 400 for a clip the engine cannot read, raises ``NonRetryableError``.
+    Each attempt that times out, fails to connect, gets a 5xx, is cut off or gets an answer the rubric rejects is
+    retried. When all of them fail, ``zero_on_failure`` decides the reward: 0, or ``None``, which drops the sample's
+    group. Any other refusal, such as a 400 for a clip the engine cannot read, raises ``NonRetryableError``, which
+    stops the rollout.
     """
 
     def __init__(
@@ -147,8 +147,6 @@ def vlm_judge_client(args: Namespace, model_name: str, **kwargs) -> VlmJudgeClie
 def _payload(*, video_path: Path, text: str, rubric: JudgeRubric) -> dict:
     video = {"type": "video_url", "video_url": {"url": video_path.as_uri()}}
     return {
-        # sgl-router rejects a chat request without a model.
-        "model": "default",
         **rubric.sampling,
         # The rubric comes first, so every clip it scores shares that prefix in the engine's cache.
         "messages": [
@@ -160,11 +158,15 @@ def _payload(*, video_path: Path, text: str, rubric: JudgeRubric) -> dict:
 
 def _message_content(response: httpx.Response) -> str:
     try:
-        content = response.json()["choices"][0]["message"]["content"]
+        choice = response.json()["choices"][0]
+        content, finish_reason = choice["message"]["content"], choice["finish_reason"]
     except (ValueError, LookupError, TypeError) as e:
         raise _AttemptFailed(f"no chat message in the answer: {response.text[:2000]}") from e
     if not isinstance(content, str):
         raise _AttemptFailed(f"the chat message has no text: {response.text[:2000]}")
+    # An answer cut off by max_tokens or an abort may hold a draft of the verdict, but not the verdict.
+    if finish_reason != "stop":
+        raise _AttemptFailed(f"the answer ended with finish_reason {finish_reason!r}", answer=content)
     return content
 
 
@@ -175,9 +177,10 @@ def _parse_scores(answer: str, fields: Mapping[str, ScoreField]) -> dict[str, fl
     scores = {}
     for name, score_field in fields.items():
         value = verdict.get(name)
-        # bool is an int in Python, and json reads NaN and Infinity as floats.
-        if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        # bool is an int in Python.
+        if isinstance(value, bool) or not isinstance(value, int | float):
             raise _AttemptFailed(f"{name} is {value!r}, not a number", answer=answer)
+        # This also rejects the NaN and Infinity that json accepts.
         if not score_field.minimum <= value <= score_field.maximum:
             raise _AttemptFailed(
                 f"{name} is {value}, outside {score_field.minimum} to {score_field.maximum}", answer=answer

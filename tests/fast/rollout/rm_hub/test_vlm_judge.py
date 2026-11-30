@@ -27,6 +27,7 @@ _GOOD = 'The panda drinks slowly.\n```json\n{"adherence": 9, "motion": 4}\n```'
 @dataclass
 class _Reply:
     content: str | None = _GOOD
+    finish_reason: str = "stop"
     status: int = 200
     delay_secs: float = 0.0
     body: bytes | None = None  # sent in place of a chat completion
@@ -73,7 +74,8 @@ class _FakeJudge:
             time.sleep(reply.delay_secs)
             if reply.body is not None:
                 return reply.status, reply.body
-            return reply.status, json.dumps({"choices": [{"message": {"content": reply.content}}]}).encode()
+            choice = {"message": {"content": reply.content}, "finish_reason": reply.finish_reason}
+            return reply.status, json.dumps({"choices": [choice]}).encode()
         finally:
             with self._lock:
                 self.in_flight -= 1
@@ -127,7 +129,12 @@ class TestUnderBothFailureSettings:
             pytest.param(_Reply(content='{"adherence": 9, "motion": 11}'), 5.0, "outside 1 to 10", id="out-of-range"),
             pytest.param(_Reply(content='{"adherence": 9, "motion": "4"}'), 5.0, "motion is '4'", id="a-string"),
             pytest.param(_Reply(content='{"adherence": true, "motion": 4}'), 5.0, "adherence is True", id="a-bool"),
-            pytest.param(_Reply(content='{"adherence": NaN, "motion": 4}'), 5.0, "adherence is nan", id="a-nan"),
+            pytest.param(_Reply(content='{"adherence": NaN, "motion": 4}'), 5.0, "outside 1 to 10", id="a-nan"),
+            pytest.param(
+                _Reply(content='{"adherence": 1%s, "motion": 4}' % ("0" * 400)), 5.0, "outside 1 to 10", id="huge-int"
+            ),
+            pytest.param(_Reply(finish_reason="length"), 5.0, "finish_reason 'length'", id="draft-then-cut-off"),
+            pytest.param(_Reply(finish_reason="abort"), 5.0, "finish_reason 'abort'", id="aborted"),
             pytest.param(_Reply(content=None), 5.0, "has no text", id="no-text"),
             pytest.param(_Reply(body=b"[]"), 5.0, "no chat message", id="not-a-completion"),
             pytest.param(_Reply(status=500, body=b"boom"), 5.0, "HTTP 500: boom", id="5xx"),
@@ -184,7 +191,6 @@ class TestRequest:
         _score(_client(judge.port))
         assert judge.requests == [
             {
-                "model": "default",
                 "temperature": 0.0,
                 "max_tokens": 256,
                 "messages": [
