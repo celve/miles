@@ -26,7 +26,9 @@ class _Scorer:
         return [1.0 for _ in outputs]
 
 
-def _worker(monkeypatch, *, scorer_path: str, gpu_ids: list[int], num_gpus_per_worker: int = 1) -> RewardWorker:
+def _worker(
+    monkeypatch, *, scorer_path: str, gpu_ids: list[int], num_gpus_per_worker: int | None = None
+) -> RewardWorker:
     monkeypatch.setattr(reward_worker, "configure_logger", lambda *args, **kwargs: None)
     monkeypatch.setattr(torch.accelerator, "set_device_index", lambda index: None)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
@@ -36,7 +38,8 @@ def _worker(monkeypatch, *, scorer_path: str, gpu_ids: list[int], num_gpus_per_w
         scorer_kwargs={"size": 3},
         num_workers=1,
         uses_gpu=bool(gpu_ids),
-        num_gpus_per_worker=num_gpus_per_worker,
+        # Left out unless set, so the default config is also one the code before this field accepts.
+        **({} if num_gpus_per_worker is None else {"num_gpus_per_worker": num_gpus_per_worker}),
         batch_size=4,
         num_gpus_per_node=8,
     )
@@ -53,6 +56,7 @@ def test_a_multi_gpu_worker_hands_its_object_every_gpu_in_slot_order(monkeypatch
 
 @pytest.mark.parametrize("gpu_ids, device", [([2], "2"), ([], "cpu")])
 def test_a_one_gpu_or_cpu_worker_keeps_the_single_device_keyword(monkeypatch, gpu_ids, device):
+    """A compatibility check, which passes on the code before multi-GPU workers too."""
     _worker(monkeypatch, scorer_path=f"{__name__}._Scorer", gpu_ids=gpu_ids)
 
     assert set(_Scorer.built[-1]) == {"device", "size"}
