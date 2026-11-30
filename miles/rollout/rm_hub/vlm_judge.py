@@ -17,7 +17,8 @@ from typing import Any
 
 import httpx
 
-from miles.utils.http_utils import GeneralHttpClientProvider, wrap_ipv6
+from miles.rollout.generate_utils.model_routers import model_router_url
+from miles.utils.http_utils import GeneralHttpClientProvider
 from miles.utils.retry_utils import NonRetryableError, retry
 
 logger = logging.getLogger(__name__)
@@ -159,12 +160,7 @@ class VlmJudgeClient:
 
 def vlm_judge_client(args: Namespace, model_name: str, **kwargs) -> VlmJudgeClient:
     """Build a client for the named model's router; ``kwargs`` go to ``VlmJudgeClient``."""
-    routers = args.sglang_model_routers or {}
-    if model_name not in routers:
-        # get_model_url would fall back to the policy's router here, and the policy would judge itself.
-        raise NonRetryableError(f"no router for judge model {model_name!r}; the run's models are {sorted(routers)}")
-    host, port = routers[model_name]
-    return VlmJudgeClient(f"http://{wrap_ipv6(host)}:{port}", **kwargs)
+    return VlmJudgeClient(model_router_url(args, model_name), **kwargs)
 
 
 def _payload(*, video_path: Path, text: str, rubric: JudgeRubric) -> dict:
