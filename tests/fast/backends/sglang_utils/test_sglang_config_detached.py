@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 from tests.fast.backends.sglang_utils.test_sglang_config_engine_kind import _make_args
-from tests.fast.fixtures.args_fixtures import parse_fsdp_test_config
+from tests.fast.fixtures.args_fixtures import parse_fsdp_test_config, parse_megatron_test_config
 from tests.fast.fixtures.sglang_config_fixtures import resolve_sglang_config
 
 _POLICY = "  - name: policy\n    server_groups:\n      - {worker_type: regular, num_gpus: 1}\n"
@@ -60,11 +60,45 @@ class TestDetachedModelRules:
             _resolve(tmp_path, *models, **overrides)
         assert [name for name, text in _RULES.items() if text in str(exc_info.value)] == [rule]
 
-    def test_a_detached_model_is_refused_under_colocate_through_the_parser(self, tmp_path):
-        """Colocation gives inference only the trainer's GPUs, so every model there is offloaded for the trainer."""
+
+class TestDetachedWithTheParsersGpuLayout:
+    """The real parser sets where the judge's GPUs are: under --colocate, always on the trainer's."""
+
+    @staticmethod
+    def _parse(tmp_path, *argv: str, models: tuple[str, ...] = (_POLICY, _judge()), parse=parse_fsdp_test_config):
         path = tmp_path / "config.yaml"
-        path.write_text("sglang:\n" + _POLICY + _judge())
+        path.write_text("sglang:\n" + "".join(models))
+        return parse("--sglang-config", str(path), "--actor-num-gpus-per-node", "2", "--rollout-num-gpus", "2", *argv)
+
+    @pytest.mark.parametrize(
+        ("parse", "argv"),
+        [
+            (parse_fsdp_test_config, ("--offload-rollout",)),
+            (parse_fsdp_test_config, ("--colocate", "--no-offload-rollout")),
+            (parse_megatron_test_config, ("--colocate", "--no-offload-rollout", "--fully-async")),
+        ],
+    )
+    def test_allowed_where_its_gpus_are_not_offloaded(self, tmp_path, parse, argv):
+        judge = self._parse(tmp_path, *argv, parse=parse).sglang.models[1]
+        assert judge.detached and not judge.server_groups[0].needs_offload
+
+    @pytest.mark.parametrize(
+        ("parse", "argv"),
+        [(parse_fsdp_test_config, ()), (parse_megatron_test_config, ("--fully-async",))],
+    )
+    def test_refused_under_colocate_with_its_default_offloading(self, tmp_path, parse, argv):
         with pytest.raises(ValueError, match="Detached model 'judge' .* its GPUs must not be offloaded"):
-            parse_fsdp_test_config(
-                "--sglang-config", str(path), "--actor-num-gpus-per-node", "2", "--rollout-num-gpus", "2", "--colocate"
-            )
+            self._parse(tmp_path, "--colocate", *argv, parse=parse)
+
+    @pytest.mark.parametrize("offload", ["--offload-rollout", "--no-offload-rollout"])
+    def test_colocate_has_no_gpus_beyond_the_trainers_for_it(self, tmp_path, offload):
+        policy = _POLICY.replace("num_gpus: 1", "num_gpus: 2")
+        with pytest.raises(AssertionError, match=r"total GPUs \(3\) != rollout_num_gpus \+ eval_num_gpus \(2\)"):
+            self._parse(tmp_path, "--rollout-num-gpus", "3", "--colocate", offload, models=(policy, _judge()))
+
+    def test_colocate_refuses_the_eval_gpus_that_would_push_it_beyond_the_trainers(self, tmp_path):
+        eval_fleet = "  - name: eval\n    server_groups:\n      - {worker_type: regular, num_gpus: 1}\n"
+        argv = ("--colocate", "--eval-num-gpus", "1", "--eval-interval", "1", "--eval-hf-dir", str(tmp_path))
+        argv += ("--eval-prompt-data", "gsm8k", "/data/gsm8k.parquet")
+        with pytest.raises(AssertionError, match="Snapshot eval is not supported with --colocate"):
+            self._parse(tmp_path, *argv, models=(_POLICY, eval_fleet, _judge()))
