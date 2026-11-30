@@ -22,7 +22,7 @@ _RUBRIC = JudgeRubric(
     sampling={"temperature": 0.0, "max_tokens": 256},
 )
 _GOOD = 'The panda drinks slowly.\n```json\n{"adherence": 9, "motion": 4}\n```'
-_NO_VERDICT = "does not end with a JSON object"
+_NO_VERDICT = "JSON object"
 _SCORES = '{"adherence": 9, "motion": 4}'
 # Each holds a whole object with valid scores that is not the verdict, or cannot be told apart from one that is not.
 _BROKEN_VERDICTS = {
@@ -37,9 +37,19 @@ _BROKEN_VERDICTS = {
     "draft-in-a-fenced-broken-verdict": f'```json\n{{"draft": {_SCORES}, "final": }}\n```',
     "a-list-of-verdicts": f"[{_SCORES}, {_SCORES}]",
     "an-unclosed-list-of-verdicts": f"[{_SCORES}, {_SCORES}",
+    "in-an-unclosed-list-after-a-number": f"Final: [1, {_SCORES}",
+    "in-an-unclosed-list-after-null": f"[null, {_SCORES}",
+    "in-an-unclosed-list-after-null-and-a-draft": f"Draft: {_SCORES}\n[null, {_SCORES}",
+    "in-an-unclosed-list-after-a-list": f"[[1], {_SCORES}",
+    "in-an-unclosed-list-after-an-interval": f"[[0, 16), {_SCORES}",
+    "in-an-unclosed-list-after-a-string-with-a-bracket": f'["a]", {_SCORES}',
+    "in-an-unclosed-list-without-a-comma": f"[1 {_SCORES}",
+    "the-value-of-a-key-without-its-braces": f'"adherence": 2, "draft": {_SCORES}',
     "an-extra-closing-brace": f"{_SCORES}}}",
     "a-broken-draft-before-it": f'{{"adherence": 1, motion}} {_SCORES}',
     "braces-in-prose-before-it": f"Braces {{like these}}. {_SCORES}",
+    "a-whole-draft-before-it": f'A draft {{"adherence": 1, "motion": 1}} and the final {_SCORES}',
+    "brackets-in-prose-before-it": f"It looks sharp [mostly]. {_SCORES}",
 }
 
 
@@ -255,8 +265,8 @@ class TestAnswerParsing:
             f"  {_SCORES}\n",
             f"```\n{_SCORES}\n```\n",
             f"<|begin_of_box|>{_SCORES}<|end_of_box|>",
-            f'A draft {{"adherence": 1, "motion": 1}} and the final {_SCORES}',
             f"Frames [0, 16) are sharp. {_SCORES}",
+            f"Seconds [0.5, 2] and frames [16, 32) are sharp.\nFinal: {_SCORES}",
             '{"detail": {"hands": [2, 3]}, "note": "a } and a \\" in a string", "adherence": 9, "motion": 4}',
         ],
     )
