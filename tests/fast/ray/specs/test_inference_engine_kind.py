@@ -131,16 +131,25 @@ class TestTextPathUnchanged:
         argv = shlex.split(spec.launch_command(_launch_ctx(args, spec, local_gpu_ids=gpu_ids)))
         assert len(gpu_ids) == 4 and argv[argv.index("--base-gpu-id") + 1] == str(gpu_ids[0])
 
-    def test_a_text_group_with_a_gpu_id_step_addresses_a_strided_set(self, tmp_path):
+    @pytest.mark.parametrize("overrides", ["{gpu_id_step: 2}", "{base_gpu_id: 0}"])
+    def test_a_text_group_that_sets_its_own_base_or_stride_is_left_to_it(self, tmp_path, overrides):
+        """With pipeline stages SGLang adds an unstrided stage offset, which this check does not model."""
         yaml = (
             "sglang:\n  - name: default\n    server_groups:\n"
-            "      - {worker_type: regular, num_gpus: 2, num_gpus_per_engine: 2, overrides: {gpu_id_step: 2}}\n"
+            f"      - {{worker_type: regular, num_gpus: 2, num_gpus_per_engine: 2, overrides: {overrides}}}\n"
         )
         args = _make_case_args(tmp_path, yaml=yaml, rollout_num_gpus=2)
         (spec,) = _specs(args)
-        spec.check_placed_gpus(_launch_ctx(args, spec, local_gpu_ids=[0, 2]))
-        with pytest.raises(ValueError, match=r"SGLang would use \[0, 2\] \(base 0, gpu_id_step 2\)"):
-            spec.check_placed_gpus(_launch_ctx(args, spec, local_gpu_ids=[0, 1]))
+        for local_gpu_ids in ([0, 2], [0, 1], [1, 0]):
+            spec.check_placed_gpus(_launch_ctx(args, spec, local_gpu_ids=local_gpu_ids))
+
+    def test_a_pipelined_text_engine_is_checked_by_the_set_it_holds(self, tmp_path):
+        """At stride 1 SGLang's stages and TP ranks together take base..base+n-1, in whatever order the mask lists."""
+        args = _make_case_args(tmp_path, rollout_num_gpus=4, rollout_num_gpus_per_engine=4, sglang_pp_size=2)
+        (spec,) = _specs(args)
+        spec.check_placed_gpus(_launch_ctx(args, spec, local_gpu_ids=[0, 1, 3, 2]))
+        with pytest.raises(ValueError, match=r"SGLang would use \[1, 2, 3, 4\] from its base GPU 1"):
+            spec.check_placed_gpus(_launch_ctx(args, spec, local_gpu_ids=[1, 0, 2, 3]))
 
 
 _DIFFUSION_YAML = (

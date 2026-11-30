@@ -340,17 +340,19 @@ class InferenceEngineSpec(BaseCommandSpec):
         )
 
     def check_placed_gpus(self, ctx: LaunchCommandContext) -> None:
-        """sglang.launch_server addresses GPUs as a base and a stride, which a group's overrides may set."""
+        """sglang.launch_server takes GPUs base..base+n-1 at stride 1, whatever its TP and PP split."""
+        overrides = self.server_group_config.overrides or {}
+        # A group that sets its own base or stride addresses its GPUs itself, as before this check.
+        if {"base_gpu_id", "gpu_id_step"} & overrides.keys():
+            return
         if self.server_group_config.engine_kind == EngineKind.DIFFUSION or not ctx.local_gpu_ids:
             return
-        overrides = self.server_group_config.overrides or {}
-        base = overrides.get("base_gpu_id", ctx.local_gpu_ids[0])
-        step = overrides.get("gpu_id_step", 1)
-        addressed = [base + rank * step for rank in range(len(ctx.local_gpu_ids))]
-        if ctx.local_gpu_ids != addressed:
+        base = ctx.local_gpu_ids[0]
+        addressed = list(range(base, base + len(ctx.local_gpu_ids)))
+        if sorted(ctx.local_gpu_ids) != addressed:
             raise ValueError(
                 f"text engine {self.name} cell {ctx.cell_index} holds GPUs {ctx.local_gpu_ids} in its process, but "
-                f"SGLang would use {addressed} (base {base}, gpu_id_step {step})"
+                f"SGLang would use {addressed} from its base GPU {base}"
             )
 
     def launch_command(self, ctx: LaunchCommandContext) -> str:
