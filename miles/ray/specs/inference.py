@@ -355,6 +355,7 @@ class InferenceEngineSpec(BaseCommandSpec):
                 port=ctx.self_addrs["primary"].port,
                 master_port=dist_init.port,
             )
+        _require_consecutive(ctx.local_gpu_ids, worker=f"{self.name} cell {ctx.cell_index}")
         # TODO: only node 0's seed is used by sglang; node != 0 should get node 0's number
         random_seed = (
             args.seed + group_scaling.engine_offset + ctx.cell_index * num_workers_per_cell + ctx.worker_in_cell_index
@@ -379,6 +380,12 @@ class InferenceEngineSpec(BaseCommandSpec):
             gated_launch_port=ctx.self_addrs[GATE_PORT_NAME].port,
             random_seed=random_seed,
         )
+
+
+def _require_consecutive(local_gpu_ids: list[int], *, worker: str) -> None:
+    """sglang.launch_server takes only a base GPU and counts up from it, so the worker's GPUs must be a run."""
+    if local_gpu_ids != list(range(local_gpu_ids[0], local_gpu_ids[0] + len(local_gpu_ids))):
+        raise ValueError(f"text engine {worker} holds GPUs {local_gpu_ids}, which are not consecutive in its process")
 
 
 def _compute_inference_engine_scheduling(

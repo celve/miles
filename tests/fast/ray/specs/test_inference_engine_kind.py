@@ -105,6 +105,20 @@ class TestTextPathUnchanged:
         """Snapshot captured on main 9779b14803; it pins the full launch command, so an SGLang bump regenerates it."""
         assert _capture_text_path(tmp_path) == json.loads(_TEXT_PATH_SNAPSHOT.read_text())
 
+    @pytest.mark.parametrize("local_gpu_ids", [[1, 2], [4, 5]])
+    def test_a_text_engine_on_consecutive_local_gpus_starts_at_the_first(self, tmp_path, local_gpu_ids):
+        args = _make_case_args(tmp_path, rollout_num_gpus=2, rollout_num_gpus_per_engine=2)
+        (spec,) = _specs(args)
+        argv = shlex.split(spec.launch_command(_launch_ctx(args, spec, local_gpu_ids=local_gpu_ids)))
+        assert argv[argv.index("--base-gpu-id") + 1] == str(local_gpu_ids[0])
+
+    def test_a_text_engine_whose_local_gpus_have_a_gap_is_refused(self, tmp_path):
+        """sglang.launch_server counts up from its base GPU, so it would take GPU 1, which the engine does not hold."""
+        args = _make_case_args(tmp_path, rollout_num_gpus=2, rollout_num_gpus_per_engine=2)
+        (spec,) = _specs(args)
+        with pytest.raises(ValueError, match=r"holds GPUs \[0, 2\], which are not consecutive"):
+            spec.launch_command(_launch_ctx(args, spec, local_gpu_ids=[0, 2]))
+
 
 _DIFFUSION_YAML = (
     "sglang:\n"
@@ -169,6 +183,13 @@ class TestDiffusionEngineSpec:
         assert scheduling.num_gpu_slots_per_worker == 2
         assert argv[3:5] == ["--gpu-ids", "3,4"]
         assert json.loads(argv[6])["num_gpus"] == 2
+
+    def test_a_two_gpu_engine_keeps_a_gap_between_its_gpus(self, tmp_path):
+        yaml = _DIFFUSION_YAML.replace("num_gpus: 2, overrides", "num_gpus: 2, num_gpus_per_engine: 2, overrides")
+        args = _make_case_args(tmp_path, yaml=yaml, rollout_num_gpus=3, router="miles")
+        _, generator = _specs(args)
+        argv = shlex.split(generator.launch_command(_launch_ctx(args, generator, local_gpu_ids=[1, 3])))
+        assert argv[3:5] == ["--gpu-ids", "1,3"]
 
     def test_generator_cells_are_frozen_after_the_policy_gpus(self, diffusion_args):
         scaling = ScalingConfig(sglang_scaling=diffusion_args.sglang_scaling)
