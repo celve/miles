@@ -382,8 +382,9 @@ class SglangConfig(FrozenStrictBaseModel):
                 "num_gpus per group, and optional per-group 'overrides' dict of "
                 "ServerArgs field names that override the base --sglang-* CLI args. "
                 "Placeholder groups reserve GPU slots without creating engines. "
-                "A group with 'engine_kind: diffusion' serves a frozen sglang.multimodal_gen image generator, "
-                "which must be a later, update_weights: false model on one GPU per engine with --router miles. "
+                "A group with 'engine_kind: diffusion' serves a frozen sglang.multimodal_gen image or video "
+                "generator, which must be a later, update_weights: false model whose engines each fit on one "
+                "node, with --router miles. "
                 "A 'name: eval' model is filled in from the --eval-* args (model_path, "
                 "num_gpus_per_engine, --eval-sglang-* overrides) wherever the YAML leaves them unset. "
                 "Mutually exclusive with --prefill-num-servers."
@@ -471,7 +472,10 @@ def _validate_diffusion_models(raw: _RawSglangConfig, args: Namespace) -> None:
                     "every server group must be worker_type: regular",
                     all(g.worker_type == WorkerType.REGULAR for g in groups),
                 ),
-                ("num_gpus_per_engine must be 1", all(n == 1 for n in gpus_per_engine)),
+                (
+                    f"num_gpus_per_engine must be 1 to {args.num_gpus_per_node}, so an engine fits on one node",
+                    all(1 <= n <= args.num_gpus_per_node for n in gpus_per_engine),
+                ),
                 (f"overrides must not set what Miles sets for the engine: {owned_overrides}", not owned_overrides),
                 ("--colocate is not supported", not args.colocate),
             ]

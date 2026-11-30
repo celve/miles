@@ -50,7 +50,7 @@ _PORTS = {
 }
 
 
-def _launch_ctx(args, spec: InferenceEngineSpec) -> LaunchCommandContext:
+def _launch_ctx(args, spec: InferenceEngineSpec, *, local_gpu_ids: list[int] = (1,)) -> LaunchCommandContext:
     """Addresses for exactly the ports the spec declares, as the launcher hands them out."""
     ports = {info.name: _PORTS[info.name] for info in spec.port_infos}
     return LaunchCommandContext(
@@ -59,8 +59,8 @@ def _launch_ctx(args, spec: InferenceEngineSpec) -> LaunchCommandContext:
         cell_index=0,
         worker_in_cell_index=0,
         num_workers_per_cell=1,
-        gpu_ids=[1],
-        local_gpu_ids=[1],
+        gpu_ids=list(local_gpu_ids),
+        local_gpu_ids=list(local_gpu_ids),
         self_addrs={name: HostAndPort(host="10.0.0.5", port=port) for name, port in ports.items()},
         pool_addrs={},
     )
@@ -128,7 +128,7 @@ class TestDiffusionEngineSpec:
             "python3",
             "-m",
             "miles.backends.sglang_utils.sglang_engine",
-            "--base-gpu-id",
+            "--gpu-ids",
             "1",
             "--server-args",
         ]
@@ -156,6 +156,19 @@ class TestDiffusionEngineSpec:
         _, generator = _specs(diffusion_args)
         (primary,) = [info for info in generator.port_infos if info.name == "primary"]
         assert primary.num_consecutive == 2
+
+    def test_a_two_gpu_engine_launches_on_both_gpus_of_its_cell(self, tmp_path):
+        yaml = _DIFFUSION_YAML.replace("num_gpus: 2, overrides", "num_gpus: 4, num_gpus_per_engine: 2, overrides")
+        args = _make_case_args(tmp_path, yaml=yaml, rollout_num_gpus=5, router="miles")
+        _, generator = _specs(args)
+
+        scheduling = generator.scheduling(ScalingConfig(sglang_scaling=args.sglang_scaling))
+        argv = shlex.split(generator.launch_command(_launch_ctx(args, generator, local_gpu_ids=[3, 4])))
+
+        assert scheduling.num_cells == 2 and scheduling.num_workers_per_cell == 1
+        assert scheduling.num_gpu_slots_per_worker == 2
+        assert argv[3:5] == ["--gpu-ids", "3,4"]
+        assert json.loads(argv[6])["num_gpus"] == 2
 
     def test_generator_cells_are_frozen_after_the_policy_gpus(self, diffusion_args):
         scaling = ScalingConfig(sglang_scaling=diffusion_args.sglang_scaling)
