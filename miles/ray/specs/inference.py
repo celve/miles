@@ -349,7 +349,7 @@ class InferenceEngineSpec(BaseCommandSpec):
         if server_group_config.engine_kind == EngineKind.DIFFUSION:
             return compute_diffusion_engine_launch_cmd(
                 interpreter_prefix=interpreter_prefix,
-                base_gpu_id=ctx.local_gpu_ids[0],
+                gpu_ids=ctx.local_gpu_ids,
                 sglang_overrides=server_group_config.overrides,
                 host=ctx.self_addrs["primary"].host,
                 port=ctx.self_addrs["primary"].port,
