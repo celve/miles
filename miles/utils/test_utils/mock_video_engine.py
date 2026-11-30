@@ -28,6 +28,8 @@ class MockVideoEngine:
 
     job_seconds: float = 0.0
     fail_jobs: bool = False
+    # writes clips here instead of the request's output_path, as an engine that ignores it would
+    clip_dir_override: str | None = None
     host: str = "127.0.0.1"
     port: int = field(default_factory=lambda: find_available_port(31000))
     submissions: list[dict] = field(default_factory=list)
@@ -69,7 +71,7 @@ class MockVideoEngine:
         if body.get("negative_prompt"):
             return JSONResponse(status_code=400, content={"detail": "negative_prompt is not supported"})
         job_id = str(uuid.uuid4())
-        output_path = body.get("output_path")
+        output_path = self.clip_dir_override or body.get("output_path")
         file_path = os.path.join(output_path, f"{job_id}.mp4") if output_path else None
         with self._lock:
             self._jobs[job_id] = _Job(body=body, done_at=time.monotonic() + self.job_seconds, file_path=file_path)
