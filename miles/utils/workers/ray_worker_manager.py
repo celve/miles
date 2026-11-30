@@ -492,12 +492,9 @@ class _BaseActorManager(Generic[SpecT]):
         slots = list(range(self.gpu_slot_index, self.gpu_slot_index + scheduling.num_gpu_slots_per_worker))
         gpu_ids = [int(pg.pg_reordered_gpu_ids[slot]) for slot in slots]
         nodes = sorted({pg.pg_reordered_node_ips[slot] for slot in slots}) if pg.pg_reordered_node_ips else []
-        # The worker runs on its first slot's node and addresses its GPUs as a run from the first id.
-        if gpu_ids != list(range(gpu_ids[0], gpu_ids[0] + len(gpu_ids))) or len(nodes) > 1:
-            raise ValueError(
-                f"worker {self.name} holds placement slots {slots}: GPUs {gpu_ids} on nodes {nodes}, "
-                f"not consecutive GPUs of one node"
-            )
+        # The worker runs on its first slot's node, so a GPU on another node would name one of that node's GPUs.
+        if len(nodes) > 1:
+            raise ValueError(f"worker {self.name} holds placement slots {slots}, GPUs {gpu_ids} on nodes {nodes}")
         return gpu_ids
 
     @property
