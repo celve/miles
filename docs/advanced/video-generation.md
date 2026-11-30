@@ -17,18 +17,21 @@ that id. A job exists only in the memory of the engine that took it, so the
 Miles router (`--router miles`) handles these routes itself:
 
 - A submission goes to the engine with the fewest active requests, and an
-  accepted job counts as one of them until a poll shows it `completed` or
-  `failed`, it is deleted, or nobody has polled it for ten minutes.
+  accepted job counts as one of them until a poll of its status shows it
+  `completed` or `failed` or the engine no longer has it, or nobody has polled
+  it for ten minutes. A job deleted before it ends may still be running, so it
+  counts for ten minutes after its delete.
 - A poll, a download (`/v1/videos/{id}/content`) or a delete goes to the engine
   that took the job. An id the router does not know answers 404 without
   reaching any engine.
-- When that engine is dead, deregistered or unreachable, the router answers 503.
-  Removing an engine forgets its jobs, which then answer 404.
+- While that engine is dead or unreachable, the router answers 503. Removing an
+  engine from the router forgets its jobs, which then answer 404.
 - A submission whose engine refuses the connection goes to the next engine,
   since no job was made.
 
-`GET /video_jobs` on the router lists, per engine, its open jobs, the jobs it
-tracks and the jobs it has accepted since the router started.
+`GET /video_jobs` on the router lists, per engine, the jobs counted as its load,
+the jobs it tracks by id, the deleted ones still counted, and the jobs it has
+accepted since the router started.
 
 ## Asking for a clip
 
@@ -65,17 +68,20 @@ every node mounts, since only paths travel.
 - **Errors.** A 4xx at submission raises `VideoGenerationRefused`, a
   `NonRetryableError`, and is not retried. A 5xx, a broken connection, a
   timeout, a `failed` job, a job the router no longer knows, or more than
-  `max_poll_failures` failed polls in a row fails the attempt; after
-  `max_retries` retries, or once `deadline_secs` has passed since the call
-  began, the client raises `VideoGenerationUnavailable`, which a reward
-  function can turn into a `None` reward. An unknown model name raises
-  `NonRetryableError`, never falling back to the policy's router.
+  `max_poll_failures` failed polls in a row fails the attempt, and the client
+  deletes that attempt's job. After `max_retries` retries, or once
+  `deadline_secs` has passed since the call began, the client raises
+  `VideoGenerationUnavailable`, which a reward function can turn into a `None`
+  reward. Retry backoff stays within the deadline; deleting the last job may
+  take up to 5 s past it. An unknown model name raises `NonRetryableError`,
+  never falling back to the policy's router.
 
 ## Known limits
 
-- In SGLang builds whose delete does not cancel the job, a job deleted before
-  it finishes (a client past its deadline) keeps running on its engine, while
-  the router no longer counts it.
+- In SGLang builds whose delete does not cancel the job, such as `de700e69`, a
+  job the client deletes before it finishes keeps running on its engine. The
+  router counts it for ten minutes after the delete, which may be shorter or
+  longer than it actually runs.
 - A submission that times out may have made a job nobody polls; the router
   stops counting it after ten minutes.
 - The client does not map a model's own prompt conventions, such as H3's

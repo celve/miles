@@ -22,6 +22,8 @@ from miles.utils.retry_utils import NonRetryableError, retry
 logger = logging.getLogger(__name__)
 
 _ENDPOINT = "/v1/videos"
+# How long past its deadline a call may still spend deleting the job it gives up on.
+_CLEANUP_GRACE_SECS = 5.0
 _TERMINAL_STATUSES = frozenset({"completed", "failed"})
 # Request fields the client sets from VideoRequest's own fields, which ``VideoRequest.fields`` may not set.
 _CLIENT_FIELDS = frozenset(
@@ -107,12 +109,14 @@ class VideoGenerationClient:
     async def generate_video(self, request: VideoRequest) -> str:
         """Return the path of one clip in ``clip_dir``; every retry resubmits the same body, seed included."""
         payload = _payload(request, clip_dir=self.clip_dir)
-        deadline = asyncio.get_running_loop().time() + self._deadline_secs
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._deadline_secs
         try:
             return await retry(
                 lambda _attempt: self._attempt(payload, deadline=deadline),
                 initial_delay=self._retry_initial_delay_secs,
                 max_attempts=self._max_attempts,
+                sleep_fn=lambda delay: asyncio.sleep(max(0.0, min(delay, deadline - loop.time()))),
             )
         except (_TransientError, _DeadlinePassed) as e:
             raise VideoGenerationUnavailable(f"{self.url}: no clip after {self._max_attempts} attempts: {e}") from e
@@ -122,7 +126,7 @@ class VideoGenerationClient:
         try:
             job = await self._wait(job_id, deadline=deadline)
         finally:
-            await self._delete(job_id)
+            await self._delete(job_id, deadline=deadline)
         if job["status"] == "failed":
             raise _TransientError(f"job {job_id} failed: {job.get('error')!r}")
         return self._clip_path(job_id, job)
@@ -170,12 +174,12 @@ class VideoGenerationClient:
             raise _PollFailed(f"an answer that is not a JSON object: {response.text[:200]}")
         return job
 
-    async def _delete(self, job_id: str) -> None:
+    async def _delete(self, job_id: str, *, deadline: float) -> None:
         """The engine keeps a finished job in memory until it is deleted; the clip file stays."""
+        remaining = deadline - asyncio.get_running_loop().time()
+        timeout = min(self._request_timeout_secs, max(remaining, _CLEANUP_GRACE_SECS))
         try:
-            response = await GeneralHttpClientProvider.client().delete(
-                f"{self.url}/{job_id}", timeout=self._request_timeout_secs
-            )
+            response = await GeneralHttpClientProvider.client().delete(f"{self.url}/{job_id}", timeout=timeout)
         except httpx.HTTPError as e:
             logger.warning(f"Could not delete video job {job_id}: {e!r}")
             return
