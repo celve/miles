@@ -179,9 +179,12 @@ class VideoGenerationClient:
         remaining = deadline - asyncio.get_running_loop().time()
         timeout = min(self._request_timeout_secs, max(remaining, _CLEANUP_GRACE_SECS))
         try:
-            response = await GeneralHttpClientProvider.client().delete(f"{self.url}/{job_id}", timeout=timeout)
-        except httpx.HTTPError as e:
-            logger.warning(f"Could not delete video job {job_id}: {e!r}")
+            # Wall-clock, as httpx's own timeout restarts with every chunk a slow peer sends.
+            response = await asyncio.wait_for(
+                GeneralHttpClientProvider.client().delete(f"{self.url}/{job_id}"), timeout=timeout
+            )
+        except (TimeoutError, asyncio.TimeoutError, httpx.HTTPError) as e:
+            logger.warning(f"Could not delete video job {job_id} within {timeout:.1f}s: {e!r}")
             return
         if response.status_code not in (200, 404):
             logger.warning(f"Deleting video job {job_id} answered {response.status_code}: {response.text[:200]}")

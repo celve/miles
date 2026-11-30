@@ -8,6 +8,7 @@ import pytest
 import requests
 from tests.ci.ci_register import register_cpu_ci
 
+from miles.rollout.generate_utils import video_generation
 from miles.rollout.generate_utils.video_generation import (
     VideoGenerationClient,
     VideoGenerationRefused,
@@ -157,6 +158,19 @@ class TestGenerateVideo:
 
         assert asyncio.get_running_loop().time() - start < 3.0
         assert len(env.engines[0].submissions) == 1
+
+    async def test_a_slow_delete_stays_within_the_cleanup_grace(self, make_env, tmp_path, monkeypatch):
+        monkeypatch.setattr(video_generation, "_CLEANUP_GRACE_SECS", 0.5)
+        env = make_env(job_seconds=3600, delete_trickle_secs=4.0)
+        (engine,) = env.engines
+        client = VideoGenerationClient(engine.url, clip_dir=str(tmp_path), deadline_secs=0.3, poll_interval_secs=0.05)
+        start = asyncio.get_running_loop().time()
+
+        with pytest.raises(VideoGenerationUnavailable, match="deadline"):
+            await client.generate_video(_REQUEST)
+
+        assert asyncio.get_running_loop().time() - start < 2.0
+        assert engine.deleted_ids == engine.accepted_ids
 
     async def test_a_clip_outside_the_clip_dir_is_refused(self, make_env, tmp_path):
         env = make_env(clip_dir_override=str(tmp_path / "elsewhere"))
