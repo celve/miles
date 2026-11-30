@@ -51,6 +51,7 @@ def _make_spec(
     port_infos: list[PortInfo] | None = None,
     env_var: dict[str, str] | None = None,
     launch_command: Callable[[LaunchCommandContext], str] | None = None,
+    gpu_check: Callable[[LaunchCommandContext], None] | None = None,
     num_gpus_per_worker: float = 0,
     num_gpu_slots_per_worker: int = 0,
     pg_name: str | None = None,
@@ -73,6 +74,7 @@ def _make_spec(
             pin_to_head=pin_to_head,
         ),
         command=launch_command if launch_command is not None else (lambda ctx: "sleep 600"),
+        **({"gpu_check": gpu_check} if gpu_check is not None else {}),
     )
 
 
@@ -1226,6 +1228,31 @@ class TestGpuPlacement:
 
         with pytest.raises(ValueError, match=r"GPUs \[\d+, \d+\] on nodes \['a', 'b'\]"):
             await _launch([spec], _make_pgs(gpu_ids=gpu_ids, node_ips=node_ips))
+
+    async def test_a_worker_whose_placed_gpus_its_command_cannot_address_is_never_launched(
+        self, fake_ray_cluster: FakeRayCluster
+    ):
+        """Only this launcher knows the GPUs a worker really holds, so it asks the spec before building the command."""
+        recorder = _LaunchRecorder()
+        checked: list[list[int]] = []
+
+        def refuse(ctx: LaunchCommandContext) -> None:
+            checked.append(ctx.local_gpu_ids)
+            raise ValueError("cannot address these GPUs")
+
+        spec = _make_spec(
+            "engine",
+            num_gpus_per_worker=0.2,
+            num_gpu_slots_per_worker=2,
+            pg_name="rollout",
+            launch_command=recorder.command,
+            gpu_check=refuse,
+        )
+        with pytest.raises(ValueError, match="cannot address these GPUs"):
+            await _launch([spec], _make_pgs(num_slots=2))
+
+        assert checked == [[0, 1]] and recorder.contexts == []
+        assert fake_ray_cluster.calls_of("run") == []
 
     async def test_local_gpu_ids_are_resolved_by_the_worker_itself_before_its_command_is_built(
         self, fake_ray_cluster: FakeRayCluster

@@ -10,6 +10,7 @@ from tests.fast.ray.rollout.conftest import make_args
 
 from miles.ray.specs.inference import InferenceEngineSpec
 from miles.utils.args.configs.scaling import ScalingConfig
+from miles.utils.external_utils.command_utils.helm_backend.launcher.values.placeholders import real_or_sentinel_gpu_ids
 from miles.utils.workers.launch_gate import GATE_PORT_NAME
 from miles.utils.workers.worker_spec import HostAndPort, LaunchCommandContext
 
@@ -109,15 +110,37 @@ class TestTextPathUnchanged:
     def test_a_text_engine_on_consecutive_local_gpus_starts_at_the_first(self, tmp_path, local_gpu_ids):
         args = _make_case_args(tmp_path, rollout_num_gpus=2, rollout_num_gpus_per_engine=2)
         (spec,) = _specs(args)
-        argv = shlex.split(spec.launch_command(_launch_ctx(args, spec, local_gpu_ids=local_gpu_ids)))
+        ctx = _launch_ctx(args, spec, local_gpu_ids=local_gpu_ids)
+        spec.check_placed_gpus(ctx)
+        argv = shlex.split(spec.launch_command(ctx))
         assert argv[argv.index("--base-gpu-id") + 1] == str(local_gpu_ids[0])
 
-    def test_a_text_engine_whose_local_gpus_have_a_gap_is_refused(self, tmp_path):
+    def test_a_text_engine_placed_on_gpus_it_would_not_address_is_refused(self, tmp_path):
         """sglang.launch_server counts up from its base GPU, so it would take GPU 1, which the engine does not hold."""
         args = _make_case_args(tmp_path, rollout_num_gpus=2, rollout_num_gpus_per_engine=2)
         (spec,) = _specs(args)
-        with pytest.raises(ValueError, match=r"holds GPUs \[0, 2\], which are not consecutive"):
-            spec.launch_command(_launch_ctx(args, spec, local_gpu_ids=[0, 2]))
+        with pytest.raises(ValueError, match=r"holds GPUs \[0, 2\] in its process, but SGLang would use \[0, 1\]"):
+            spec.check_placed_gpus(_launch_ctx(args, spec, local_gpu_ids=[0, 2]))
+
+    def test_a_text_engine_rendered_with_helm_placeholders_launches(self, tmp_path):
+        """Helm renders a sub-node pod's GPUs as one repeated placeholder, which the pod replaces with its base GPU."""
+        args = _make_case_args(tmp_path, rollout_num_gpus=8, rollout_num_gpus_per_engine=4)
+        (spec,) = _specs(args)
+        scaling = ScalingConfig(sglang_scaling=args.sglang_scaling)
+        gpu_ids = real_or_sentinel_gpu_ids(spec, is_sub_node=True, scaling=scaling)
+        argv = shlex.split(spec.launch_command(_launch_ctx(args, spec, local_gpu_ids=gpu_ids)))
+        assert len(gpu_ids) == 4 and argv[argv.index("--base-gpu-id") + 1] == str(gpu_ids[0])
+
+    def test_a_text_group_with_a_gpu_id_step_addresses_a_strided_set(self, tmp_path):
+        yaml = (
+            "sglang:\n  - name: default\n    server_groups:\n"
+            "      - {worker_type: regular, num_gpus: 2, num_gpus_per_engine: 2, overrides: {gpu_id_step: 2}}\n"
+        )
+        args = _make_case_args(tmp_path, yaml=yaml, rollout_num_gpus=2)
+        (spec,) = _specs(args)
+        spec.check_placed_gpus(_launch_ctx(args, spec, local_gpu_ids=[0, 2]))
+        with pytest.raises(ValueError, match=r"SGLang would use \[0, 2\] \(base 0, gpu_id_step 2\)"):
+            spec.check_placed_gpus(_launch_ctx(args, spec, local_gpu_ids=[0, 1]))
 
 
 _DIFFUSION_YAML = (
@@ -188,8 +211,9 @@ class TestDiffusionEngineSpec:
         yaml = _DIFFUSION_YAML.replace("num_gpus: 2, overrides", "num_gpus: 2, num_gpus_per_engine: 2, overrides")
         args = _make_case_args(tmp_path, yaml=yaml, rollout_num_gpus=3, router="miles")
         _, generator = _specs(args)
-        argv = shlex.split(generator.launch_command(_launch_ctx(args, generator, local_gpu_ids=[1, 3])))
-        assert argv[3:5] == ["--gpu-ids", "1,3"]
+        ctx = _launch_ctx(args, generator, local_gpu_ids=[1, 3])
+        generator.check_placed_gpus(ctx)
+        assert shlex.split(generator.launch_command(ctx))[3:5] == ["--gpu-ids", "1,3"]
 
     def test_generator_cells_are_frozen_after_the_policy_gpus(self, diffusion_args):
         scaling = ScalingConfig(sglang_scaling=diffusion_args.sglang_scaling)
