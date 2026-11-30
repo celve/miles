@@ -76,6 +76,11 @@ class _RawModelConfig(FrozenStrictBaseModel):
                         automatically inferred in ``resolve()``: ``True`` if
                         model_path matches ``args.hf_checkpoint``, ``False``
                         otherwise.
+        detached: Set to ``True`` for a frozen model that serves requests of
+                  its own, such as a judge a reward function calls.  Its
+                  engines are never paused, continued, flushed or aborted with
+                  the policy's, and do not raise the policy's request limit.
+                  A diffusion model is always detached.
     """
 
     name: str
@@ -86,6 +91,7 @@ class _RawModelConfig(FrozenStrictBaseModel):
         validation_alias=pydantic.AliasChoices("server_groups", "engine_groups"),
     )
     update_weights: bool | None = None
+    detached: bool = False
 
     @property
     def total_num_gpus(self) -> int:
@@ -123,7 +129,9 @@ class _RawSglangConfig(FrozenStrictBaseModel):
     field names applied on top of the base ``--sglang-*`` CLI args.
 
     Set ``update_weights: false`` for frozen models (reference, reward,
-    etc.) that should not receive weight updates from training.
+    etc.) that should not receive weight updates from training, and
+    ``detached: true`` as well for one that must keep serving while the
+    policy is paused or aborted.
 
     .. note::
 
@@ -245,6 +253,7 @@ class ModelConfig(FrozenStrictBaseModel):
     model_path: str | None
     server_groups: list[ServerGroupConfig]
     update_weights: bool
+    detached: bool = False
 
     @classmethod
     def resolve(
@@ -297,6 +306,7 @@ class ModelConfig(FrozenStrictBaseModel):
             model_path=raw.model_path,
             server_groups=server_groups,
             update_weights=update_weights,
+            detached=raw.detached or any(g.engine_kind == EngineKind.DIFFUSION for g in server_groups),
         )
         return config, [scaling for _, scaling in resolved]
 
@@ -382,6 +392,8 @@ class SglangConfig(FrozenStrictBaseModel):
                 "num_gpus per group, and optional per-group 'overrides' dict of "
                 "ServerArgs field names that override the base --sglang-* CLI args. "
                 "Placeholder groups reserve GPU slots without creating engines. "
+                "A frozen model with 'detached: true', such as a judge, keeps serving while the policy is paused, "
+                "flushed or aborted, and its engines do not raise the policy's request limit. "
                 "A group with 'engine_kind: diffusion' serves a frozen sglang.multimodal_gen image or video "
                 "generator, which must be a later, update_weights: false model whose engines each fit on one "
                 "node, with --router miles. "
@@ -400,6 +412,7 @@ class SglangConfig(FrozenStrictBaseModel):
 
         assert offset_cursor.gpu == raw.total_num_gpus
         models = [config for config, _ in resolved]
+        _validate_detached_models(models)
         if args.sglang_pp_layer_partition is not None:
             _validate_pp_layer_partition(args.sglang_pp_layer_partition, models)
         return (
@@ -483,6 +496,28 @@ def _validate_diffusion_models(raw: _RawSglangConfig, args: Namespace) -> None:
         ]
         if broken:
             raise ValueError(f"Diffusion model '{model.name}' breaks these rules: " + "; ".join(broken))
+
+
+def _validate_detached_models(models: list[ModelConfig]) -> None:
+    for index, model in enumerate(models):
+        if not model.detached:
+            continue
+        broken = [
+            rule
+            for rule, holds in [
+                ("update_weights must be false", not model.update_weights),
+                ("it must not be the first model, whose router serves the policy", index > 0),
+                ("it must not be named eval, the name of the text eval fleet", model.name != "eval"),
+                # Offloading first flushes the engine, which fails while it has requests; a detached one never pauses.
+                (
+                    "its GPUs must not be offloaded for the trainer",
+                    not any(group.needs_offload for group in model.server_groups),
+                ),
+            ]
+            if not holds
+        ]
+        if broken:
+            raise ValueError(f"Detached model '{model.name}' breaks these rules: " + "; ".join(broken))
 
 
 def _extract_base_args(args: Namespace) -> dict[str, Any]:
