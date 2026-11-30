@@ -7,6 +7,7 @@ from argparse import Namespace
 
 import httpx
 import pytest
+from tests.fast.ray.rollout.test_reward_pool import _client, _Cluster, _config
 
 from miles.ray.rollout import service_pool_front
 from miles.ray.rollout.service_pool_front import ServicePoolFront
@@ -55,7 +56,7 @@ async def test_a_pool_is_found_by_name_and_called_over_http():
 
     assert url.startswith("http://127.0.0.1:") and url.endswith("/pools/tool")
     assert response.status_code == 200 and response.json() == {"result": {"upper": "ABC"}}
-    assert listing == {"pools": {"tool": url}} == {"pools": json.loads(_env())}
+    assert listing == {"pools": {"tool": url}, "external_pools": {}} and json.loads(_env()) == {"tool": url}
     assert service_pool_url("tool", args=Namespace(service_pool_urls=front.urls)) == url
 
 
@@ -92,33 +93,95 @@ async def test_an_unknown_pool_is_refused_over_http_and_by_the_lookup():
         service_pool_url("tool", args=Namespace(service_pool_urls=None))
 
 
-async def test_a_wildcard_bind_publishes_the_node_address_and_an_external_one_wins(monkeypatch):
+@pytest.mark.parametrize(
+    "bind_host, needs, published",
+    [
+        (None, None, "127.0.0.1"),
+        ("127.0.0.2", "127.0.0.2", "127.0.0.2"),
+        ("localhost", None, "127.0.0.1"),
+        ("0.0.0.0", None, "127.0.0.1"),
+        ("::", "::1", "127.0.0.1"),
+        ("::1", "::1", "[::1]"),
+    ],
+)
+async def test_every_local_url_the_front_publishes_answers(bind_host, needs, published):
+    if needs is not None and not _can_bind(needs):
+        pytest.skip(f"this host cannot bind {needs}")
+    front = await ServicePoolFront.start({"tool": _Pool(), "judge": _Pool()}, bind_host=bind_host, port=None)
+    try:
+        statuses = [(await _post(url, {"text": "a"})).status_code for url in front.urls.values()]
+    finally:
+        await front.stop()
+
+    assert all(url.startswith(f"http://{published}:") for url in front.urls.values())
+    assert statuses == [200, 200] and json.loads(_env()) == front.urls
+
+
+@pytest.mark.parametrize(
+    "node_ip, bind_host, dualstack, refusal",
+    [
+        ("::1", "0.0.0.0", True, "0.0.0.0 listens on IPv4 only.*address ::1; bind ::"),
+        ("127.0.0.1", "::", False, ":: listens on IPv6 only.*address 127.0.0.1; bind 0.0.0.0"),
+    ],
+)
+async def test_a_wildcard_that_cannot_answer_on_the_node_address_is_refused(
+    monkeypatch, node_ip, bind_host, dualstack, refusal
+):
+    monkeypatch.setenv("MILES_HOST_IP", node_ip)
+    monkeypatch.setattr(socket, "has_dualstack_ipv6", lambda: dualstack)
+
+    with pytest.raises(RuntimeError, match=refusal):
+        await ServicePoolFront.start({"tool": _Pool()}, bind_host=bind_host, port=None)
+
+
+async def test_an_external_address_is_listed_apart_and_answers_when_it_routes_to_the_front(monkeypatch):
+    if not _can_bind("127.0.0.2"):
+        pytest.skip("this host cannot bind 127.0.0.2")
+    monkeypatch.setenv("MILES_NODE_EXTERNAL_IP", "127.0.0.2")
     front = await ServicePoolFront.start({"tool": _Pool()}, bind_host="0.0.0.0", port=None)
     try:
-        assert front.urls["tool"].startswith("http://127.0.0.1:")
-        assert (await _post(front.urls["tool"], {"text": "a"})).status_code == 200
+        assert front.urls["tool"].startswith("http://127.0.0.1:") and json.loads(_env()) == front.urls
+        local = await _post(front.urls["tool"], {"text": "a"})
+        external = await _post(front.external_urls["tool"], {"text": "a"})
+        async with httpx.AsyncClient() as client:
+            listing = (await client.get(front.urls["tool"].rsplit("/", 1)[0])).json()
     finally:
         await front.stop()
 
-    monkeypatch.setenv("MILES_NODE_EXTERNAL_IP", "agents.example.org")
-    front = await ServicePoolFront.start({"tool": _Pool()}, bind_host=None, port=None)
-    await front.stop()
-
-    assert front.urls["tool"].startswith("http://agents.example.org:")
+    assert front.external_urls["tool"].startswith("http://127.0.0.2:")
+    assert local.status_code == external.status_code == 200
+    assert listing == {"pools": front.urls, "external_pools": front.external_urls}
 
 
-async def test_an_ipv6_front_publishes_a_bracketed_url_it_answers_on():
-    try:
-        socket.create_server(("::1", 0), family=socket.AF_INET6).close()
-    except OSError:
-        pytest.skip("this host has no IPv6 loopback")
-    front = await ServicePoolFront.start({"tool": _Pool()}, bind_host="::1", port=None)
-    try:
-        response = await _post(front.urls["tool"], {"text": "a"})
-    finally:
-        await front.stop()
+async def _startup_fails(self, sockets=None):
+    raise RuntimeError("startup broke")
 
-    assert front.urls["tool"].startswith("http://[::1]:") and response.status_code == 200
+
+async def _startup_hangs(self, sockets=None):
+    await asyncio.Event().wait()
+
+
+@pytest.mark.parametrize("failure", ["app", "startup", "cancelled"])
+async def test_a_start_that_fails_after_binding_leaves_nothing_listening(monkeypatch, failure):
+    port = _free_port()
+    if failure == "app":
+        monkeypatch.setattr(service_pool_front, "create_service_pool_app", _raise_app_broke)
+    else:
+        startup = _startup_hangs if failure == "cancelled" else _startup_fails
+        monkeypatch.setattr(service_pool_front._Server, "startup", startup)
+    start = asyncio.create_task(ServicePoolFront.start({"tool": _Pool()}, bind_host=None, port=port))
+    if failure == "cancelled":
+        await asyncio.sleep(0.3)
+        start.cancel()
+
+    with pytest.raises((RuntimeError, asyncio.CancelledError)) as raised:
+        await start
+
+    # While the error, and so the failed start's frame, is still alive.
+    assert raised.type is (asyncio.CancelledError if failure == "cancelled" else RuntimeError)
+    with pytest.raises(ConnectionRefusedError):
+        socket.create_connection(("127.0.0.1", port), timeout=2).close()
+    assert json.loads(_env()) == {}
 
 
 async def test_a_second_front_on_a_port_in_use_fails_and_publishes_nothing():
@@ -153,6 +216,22 @@ async def test_stopping_with_a_call_in_progress_ends_it_within_the_grace(monkeyp
     assert (await pending).status_code == 500
 
 
+async def test_a_partial_batch_still_waiting_at_shutdown_never_reaches_the_worker(monkeypatch):
+    monkeypatch.setattr(service_pool_front, "_SHUTDOWN_GRACE_SECONDS", 0.5)
+    cluster = _Cluster(num_workers=1)
+    # The batch would be sent after the grace is over.
+    client = _client(cluster, _config(num_workers=1, batch_size=8, max_wait_ms=2_000))
+    front = await ServicePoolFront.start({"tool": client}, bind_host=None, port=None)
+    pending = asyncio.create_task(_post(front.urls["tool"], {"text": "a"}))
+    await asyncio.sleep(0.3)
+
+    await asyncio.wait_for(front.stop(), timeout=5)
+    response = await pending
+    await asyncio.sleep(2.5)
+
+    assert response.status_code == 500 and cluster.calls == []
+
+
 async def _agent_calls_the_tool(**kwargs) -> dict:
     """An agent function: it has no args, so it finds the pool through the environment it inherited."""
     async with httpx.AsyncClient(timeout=10) as client:
@@ -172,3 +251,20 @@ async def test_an_agent_in_a_child_process_finds_the_pool_by_name_and_calls_it()
 
 def _env() -> str:
     return os.environ[SERVICE_POOLS_ENV_VAR]
+
+
+def _raise_app_broke(*args, **kwargs):
+    raise RuntimeError("app broke")
+
+
+def _can_bind(host: str) -> bool:
+    try:
+        socket.create_server((host, 0), family=socket.AF_INET6 if ":" in host else socket.AF_INET).close()
+    except OSError:
+        return False
+    return True
+
+
+def _free_port() -> int:
+    with socket.create_server(("127.0.0.1", 0)) as sock:
+        return sock.getsockname()[1]

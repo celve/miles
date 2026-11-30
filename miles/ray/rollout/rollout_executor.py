@@ -126,6 +126,14 @@ class RolloutExecutor(DedicatedRpcLoopWorker):
 
     @init_once
     async def init(self) -> None:
+        try:
+            await self._init()
+        except BaseException:
+            # A run disposes only an executor whose init returned, so a front started here would outlive a failed one.
+            await self._stop_service_pool_front(quietly=True)
+            raise
+
+    async def _init(self) -> None:
         args = self.args
         observers.start_process("rollout_manager")
         if args.starts_inference_engines:
@@ -207,6 +215,18 @@ class RolloutExecutor(DedicatedRpcLoopWorker):
             return
         self._disposed = True
 
+        try:
+            await self._dispose_rollout()
+        except BaseException:
+            await self._stop_service_pool_front(quietly=True)
+            raise
+        # After the rollout's own cleanup, which can still be waiting on agent processes that call the front.
+        await self._stop_service_pool_front()
+        # Last, so a failed CI check raises after the rest of this dispose; only once init reached the store.
+        if self._delete_store_refs is not None:
+            await asyncio.to_thread(self._sweep_output_store)
+
+    async def _dispose_rollout(self) -> None:
         if self.generate_rollout is not None and not self.use_legacy_rollout_v1:
             await maybe_await(self.generate_rollout.dispose())
         if (
@@ -219,11 +239,18 @@ class RolloutExecutor(DedicatedRpcLoopWorker):
             self._metric_checker.dispose()
         if isinstance(self.eval_generate_rollout, CheckpointEvalFn):
             await maybe_await(self.eval_generate_rollout.dispose())
-        if self._service_pool_front is not None:
-            await self._service_pool_front.stop()
-        # Last, so a failed CI check raises after the rest of this dispose; only once init reached the store.
-        if self._delete_store_refs is not None:
-            await asyncio.to_thread(self._sweep_output_store)
+
+    async def _stop_service_pool_front(self, *, quietly: bool = False) -> None:
+        """Stop the front once; quietly while another error is raised, which a failure here must not replace."""
+        if (front := self._service_pool_front) is None:
+            return
+        self._service_pool_front = None
+        try:
+            await front.stop()
+        except Exception:
+            if not quietly:
+                raise
+            logger.exception("Failed to stop the service pool front while handling an earlier error")
 
     def _sweep_output_store(self) -> None:
         """Remove what the run left in the output store, which nothing reads once it ends."""

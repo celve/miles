@@ -29,12 +29,14 @@ _START_POLL_INTERVAL_SECONDS = 0.05
 _SHUTDOWN_GRACE_SECONDS = 10.0
 
 
-def create_service_pool_app(pools: Mapping[str, RewardPoolClient], *, urls: Mapping[str, str]) -> FastAPI:
+def create_service_pool_app(
+    pools: Mapping[str, RewardPoolClient], *, urls: Mapping[str, str], external_urls: Mapping[str, str]
+) -> FastAPI:
     app = FastAPI()
 
     @app.get("/pools")
     async def list_pools() -> dict:
-        return {"pools": dict(urls)}
+        return {"pools": dict(urls), "external_pools": dict(external_urls)}
 
     @app.post("/pools/{name}/call")
     async def call(name: str, payload: Annotated[dict[str, Any], Body()]) -> dict:
@@ -70,60 +72,89 @@ class _Server(uvicorn.Server):
 class ServicePoolFront:
     """The front's server, run as a task on the event loop that starts it."""
 
-    def __init__(self, *, server: uvicorn.Server, task: asyncio.Task, urls: dict[str, str]) -> None:
+    def __init__(
+        self, *, server: uvicorn.Server, task: asyncio.Task, urls: dict[str, str], external_urls: dict[str, str]
+    ) -> None:
         self._server = server
         self._task = task
         self.urls = urls
+        self.external_urls = external_urls
 
     @classmethod
     async def start(
         cls, pools: Mapping[str, RewardPoolClient], *, bind_host: str | None, port: int | None
     ) -> "ServicePoolFront":
-        """Serve the pools and publish their URLs, also to the agent processes this process starts from now on."""
+        """Serve the pools and publish their URLs at an address the front listens on, also to the agent processes this
+        process starts from now on; with an external node address, also list URLs at it for callers off the cluster."""
         node_ip = os.getenv(MILES_HOST_IP_ENV) or get_current_node_ip()
-        sock = _bind(bind_host or node_ip, port or 0)
-        base = f"http://{wrap_ipv6(_published_host(bind_host=bind_host, node_ip=node_ip))}:{sock.getsockname()[1]}"
-        urls = {name: f"{base}/pools/{name}" for name in pools}
-        config = uvicorn.Config(
-            create_service_pool_app(pools, urls=urls),
-            log_level="warning",
-            lifespan="off",
-            timeout_graceful_shutdown=_SHUTDOWN_GRACE_SECONDS,
+        sock, host = _listen(bind_host=bind_host, node_ip=node_ip, port=port or 0)
+        bound_port = sock.getsockname()[1]
+        urls = _pool_urls(pools, host=host, port=bound_port)
+        external_urls = (
+            _pool_urls(pools, host=external, port=bound_port) if (external := get_node_external_ip()) else {}
         )
-        server = _Server(config)
-        task = asyncio.create_task(server.serve(sockets=[sock]))
-        while not server.started:
-            if task.done():
-                task.result()
-                raise RuntimeError("the service pool front stopped before it started")
-            await asyncio.sleep(_START_POLL_INTERVAL_SECONDS)
+        task = None
+        try:
+            config = uvicorn.Config(
+                create_service_pool_app(pools, urls=urls, external_urls=external_urls),
+                log_level="warning",
+                lifespan="off",
+                timeout_graceful_shutdown=_SHUTDOWN_GRACE_SECONDS,
+            )
+            server = _Server(config)
+            task = asyncio.create_task(server.serve(sockets=[sock]))
+            while not server.started:
+                if task.done():
+                    task.result()
+                    raise RuntimeError("the service pool front stopped before it started")
+                await asyncio.sleep(_START_POLL_INTERVAL_SECONDS)
+        except BaseException:
+            await _abandon(task=task, sock=sock)
+            raise
         os.environ[SERVICE_POOLS_ENV_VAR] = json.dumps(urls)
-        logger.info(f"Service pools served at {urls}, bound to {sock.getsockname()[:2]}")
-        return cls(server=server, task=task, urls=urls)
+        logger.info(f"Service pools served at {urls}, bound to {sock.getsockname()[:2]}; external: {external_urls}")
+        return cls(server=server, task=task, urls=urls, external_urls=external_urls)
 
     async def stop(self) -> None:
         self._server.should_exit = True
         await self._task
 
 
-def _bind(host: str, port: int) -> socket.socket:
-    host = host.strip("[]")
+def _listen(*, bind_host: str | None, node_ip: str, port: int) -> tuple[socket.socket, str]:
+    """The front's socket, and the host local callers reach it on: the bound one, or the node's for a wildcard."""
+    host = (bind_host or node_ip).strip("[]")
+    ipv6 = ":" in host
+    wildcard = False
+    with contextlib.suppress(ValueError):
+        wildcard = ipaddress.ip_address(host).is_unspecified
+    dualstack = wildcard and ipv6 and socket.has_dualstack_ipv6()
+    if wildcard and not dualstack and (":" in node_ip) != ipv6:
+        raise RuntimeError(
+            f"--service-pool-ip {host} listens on IPv{6 if ipv6 else 4} only, so the front could not answer on this "
+            f"node's address {node_ip}; bind {'::' if ':' in node_ip else '0.0.0.0'} or the node address instead"
+        )
     try:
-        return socket.create_server((host, port), family=socket.AF_INET6 if ":" in host else socket.AF_INET)
+        sock = socket.create_server(
+            (host, port), family=socket.AF_INET6 if ipv6 else socket.AF_INET, dualstack_ipv6=dualstack
+        )
     except OSError as e:
         raise RuntimeError(
             f"the service pool front cannot listen on {host}:{port} ({e}); with --service-pool-port, a front of an "
             "earlier rollout executor on this node may still hold it"
         ) from e
+    # A hostname is published as the address it resolved to, which is the one the front listens on.
+    return sock, node_ip if wildcard else sock.getsockname()[0]
 
 
-def _published_host(*, bind_host: str | None, node_ip: str) -> str:
-    """The host callers reach the front on: the node's external address, else the bound one unless it is a wildcard."""
-    if external := get_node_external_ip():
-        return external
-    if bind_host is None:
-        return node_ip
-    with contextlib.suppress(ValueError):
-        if ipaddress.ip_address(bind_host.strip("[]")).is_unspecified:
-            return node_ip
-    return bind_host
+async def _abandon(*, task: asyncio.Task | None, sock: socket.socket) -> None:
+    """Close a front whose start failed, so nothing is left listening; it answered nothing, so nothing is drained."""
+    try:
+        if task is not None:
+            task.cancel()
+            await asyncio.wait([task])
+    finally:
+        sock.close()
+
+
+def _pool_urls(pools: Mapping[str, RewardPoolClient], *, host: str, port: int) -> dict[str, str]:
+    return {name: f"http://{wrap_ipv6(host)}:{port}/pools/{name}" for name in pools}

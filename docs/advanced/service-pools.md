@@ -64,14 +64,14 @@ event loop and through the same clients reward functions use:
 
 | Route | Body | Answer |
 |---|---|---|
-| `GET /pools` | | `{"pools": {name: url}}` |
+| `GET /pools` | | `{"pools": {name: url}, "external_pools": {name: url}}` |
 | `POST /pools/<name>/call` | a payload, a JSON object | `{"result": ...}` |
 
 An unknown pool answers 404; a pool whose object has no `call_batch` answers
 501 and is not retried; a worker still unreachable after the pool's restarts
 answers 503; any other error from the object answers 500 with its text. When
 the rollout executor shuts down, calls still running get 10 seconds, then are
-cancelled and answer 500.
+cancelled, with the effect on their batches described above, and answer 500.
 
 A pool's URL is found by name, as a frozen model's router is with
 `model_router_url`:
@@ -96,9 +96,20 @@ example from the agent function that hands it work, or reads it from
 The front binds `--service-pool-ip` on `--service-pool-port`, as the session
 servers' `--session-server-ip` and `--session-server-port` do for agents
 outside the cluster and for network rules. By default it binds the executor's
-node address on a port the OS picks. The URLs it publishes use the node's
-`MILES_NODE_EXTERNAL_IP` when set, else the bound address, else, for a wildcard
-such as `0.0.0.0`, the node address.
+node address on a port the OS picks. The URLs in `pools`, `args` and
+`MILES_SERVICE_POOLS` are always at an address the front listens on: the bound
+one (for a hostname, the address it resolved to), or the node address for a
+wildcard. `::` also listens on IPv4 where the system allows it; a wildcard that
+cannot answer on the node address, such as `0.0.0.0` on an IPv6 node, is
+refused at start. A loopback bind such as `127.0.0.1` answers only on its own
+host.
+
+When the node sets `MILES_NODE_EXTERNAL_IP`, `GET /pools` also lists
+`external_pools`, the same pools at that address, for callers off the cluster.
+Miles does not check that address: the deployment must route it to the bound
+address and port, for example by binding a wildcard when it is another
+interface of the node. A loopback bind is not reachable from another host
+without such forwarding.
 
 ## Limits
 
