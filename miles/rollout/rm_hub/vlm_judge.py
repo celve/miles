@@ -8,6 +8,7 @@ hold and their weights. The clip is sent as a path, so it must be in a directory
 import asyncio
 import json
 import logging
+import re
 from argparse import Namespace
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -22,6 +23,12 @@ from miles.utils.retry_utils import NonRetryableError, retry
 logger = logging.getLogger(__name__)
 
 _ENDPOINT = "/v1/chat/completions"
+# An object, or a list of them; any other [ is prose, such as "frames [0, 16)".
+_OPENING = re.compile(r"\{|\[\s*\{")
+# A whole JSON string, so brackets inside it do not count, or a bracket, or a quote that is never closed.
+_STRING_OR_BRACKET = re.compile(r'"(?:[^"\\]|\\.)*"|[{}\[\]"]', re.DOTALL)
+# What may follow the verdict: the end of a code fence, or a special token such as GLM's <|end_of_box|>.
+_CLOSING_MARKS = re.compile(r"(?:\s|```|<\|\w+\|>)*")
 
 
 @dataclass(frozen=True)
@@ -36,6 +43,8 @@ class ScoreField:
 @dataclass(frozen=True)
 class JudgeRubric:
     """``instructions`` must ask for an answer that ends in one JSON object holding every key of ``fields``.
+
+    Only a closing code fence or special token may follow that object; any other ending is a malformed answer.
 
     ``sampling`` is added to each chat request, such as ``max_tokens``, ``temperature`` or ``chat_template_kwargs``.
     """
@@ -171,9 +180,9 @@ def _message_content(response: httpx.Response) -> str:
 
 
 def _parse_scores(answer: str, fields: Mapping[str, ScoreField]) -> dict[str, float]:
-    verdict = _last_json_object(answer)
+    verdict = _final_json_object(answer)
     if verdict is None:
-        raise _AttemptFailed("the answer has no JSON object", answer=answer)
+        raise _AttemptFailed("the answer does not end with a JSON object", answer=answer)
     scores = {}
     for name, score_field in fields.items():
         value = verdict.get(name)
@@ -189,13 +198,36 @@ def _parse_scores(answer: str, fields: Mapping[str, ScoreField]) -> dict[str, fl
     return scores
 
 
-def _last_json_object(text: str) -> dict | None:
-    """The last JSON object in ``text``, which may follow the judge's reasoning or sit in a code fence."""
-    decoder, found, start = json.JSONDecoder(), None, text.find("{")
-    while start != -1:
-        try:
-            found, end = decoder.raw_decode(text, start)
-        except ValueError:
-            end = start + 1
-        start = text.find("{", end)
-    return found
+def _final_json_object(text: str) -> dict | None:
+    """The JSON object that ends ``text``, or None.
+
+    Brackets are matched before anything is parsed, so a draft before or inside a broken verdict is never taken for it.
+    """
+    value, end = "", 0
+    while opening := _OPENING.search(text, end):
+        start, end = opening.start(), _matching_close(text, opening.start())
+        if end is None:
+            return None
+        value = text[start:end]
+    if not _CLOSING_MARKS.fullmatch(text, end):
+        return None
+    try:
+        verdict = json.loads(value)
+    except ValueError:
+        return None
+    return verdict if isinstance(verdict, dict) else None
+
+
+def _matching_close(text: str, start: int) -> int | None:
+    """The index after the bracket that closes the one at ``start``, or None."""
+    depth = 0
+    for token in _STRING_OR_BRACKET.finditer(text, start):
+        if token[0] == '"':
+            return None
+        if token[0] in ("{", "["):
+            depth += 1
+        elif token[0] in ("}", "]"):
+            depth -= 1
+            if depth == 0:
+                return token.end()
+    return None
