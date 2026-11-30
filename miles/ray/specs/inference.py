@@ -339,6 +339,20 @@ class InferenceEngineSpec(BaseCommandSpec):
             health_check_timeout_seconds=self.partial_static_meta.values["health_check_timeout_seconds"],
         )
 
+    def check_placed_gpus(self, ctx: LaunchCommandContext) -> None:
+        """sglang.launch_server addresses GPUs as a base and a stride, which a group's overrides may set."""
+        if self.server_group_config.engine_kind == EngineKind.DIFFUSION or not ctx.local_gpu_ids:
+            return
+        overrides = self.server_group_config.overrides or {}
+        base = overrides.get("base_gpu_id", ctx.local_gpu_ids[0])
+        step = overrides.get("gpu_id_step", 1)
+        addressed = [base + rank * step for rank in range(len(ctx.local_gpu_ids))]
+        if ctx.local_gpu_ids != addressed:
+            raise ValueError(
+                f"text engine {self.name} cell {ctx.cell_index} holds GPUs {ctx.local_gpu_ids} in its process, but "
+                f"SGLang would use {addressed} (base {base}, gpu_id_step {step})"
+            )
+
     def launch_command(self, ctx: LaunchCommandContext) -> str:
         args = ctx.args
         server_group_config = self.server_group_config
@@ -355,7 +369,6 @@ class InferenceEngineSpec(BaseCommandSpec):
                 port=ctx.self_addrs["primary"].port,
                 master_port=dist_init.port,
             )
-        _require_consecutive(ctx.local_gpu_ids, worker=f"{self.name} cell {ctx.cell_index}")
         # TODO: only node 0's seed is used by sglang; node != 0 should get node 0's number
         random_seed = (
             args.seed + group_scaling.engine_offset + ctx.cell_index * num_workers_per_cell + ctx.worker_in_cell_index
@@ -380,12 +393,6 @@ class InferenceEngineSpec(BaseCommandSpec):
             gated_launch_port=ctx.self_addrs[GATE_PORT_NAME].port,
             random_seed=random_seed,
         )
-
-
-def _require_consecutive(local_gpu_ids: list[int], *, worker: str) -> None:
-    """sglang.launch_server takes only a base GPU and counts up from it, so the worker's GPUs must be a run."""
-    if local_gpu_ids != list(range(local_gpu_ids[0], local_gpu_ids[0] + len(local_gpu_ids))):
-        raise ValueError(f"text engine {worker} holds GPUs {local_gpu_ids}, which are not consecutive in its process")
 
 
 def _compute_inference_engine_scheduling(
