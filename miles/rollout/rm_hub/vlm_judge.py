@@ -27,7 +27,11 @@ _ENDPOINT = "/v1/chat/completions"
 _INTERVAL = re.compile(r"\[\s*\d+(?:\.\d+)?\s*,\s*\d+(?:\.\d+)?\s*[\])]")
 # Text before an object that may put it inside a larger value: a list's [, or the key it belongs to.
 _INSIDE_A_VALUE = re.compile(r'\[|"\s*:\s*\Z')
-# What may follow the verdict: the end of a code fence, or a special token such as GLM's <|end_of_box|>.
+# The start of a block that must hold only the verdict, such as ```json or GLM's <|begin_of_box|>.
+_BLOCK_START = re.compile(r"```(?:json)?|<\|\w+\|>", re.IGNORECASE)
+# The end of one. Any other special token, such as an end-of-text token, can also follow a verdict in prose.
+_BLOCK_END = re.compile(r"```|<\|end_of_box\|>")
+# What may follow the verdict: the end of its block, or special tokens.
 _CLOSING_MARKS = re.compile(r"(?:\s|```|<\|\w+\|>)*")
 
 
@@ -45,7 +49,8 @@ class JudgeRubric:
     """``instructions`` must ask for prose and then one JSON object holding every key of ``fields``.
 
     The answer is malformed if a brace, a quoted key or any ``[`` but a numeric interval's, such as ``[0, 16)``,
-    comes before that object, or anything but a closing code fence or special token comes after it.
+    comes before that object, or anything but a closing code fence or special token comes after it. A code fence or
+    special token before the object starts a block, which must hold only that object.
 
     ``sampling`` is added to each chat request, such as ``max_tokens``, ``temperature`` or ``chat_template_kwargs``.
     """
@@ -202,13 +207,20 @@ def _parse_scores(answer: str, fields: Mapping[str, ScoreField]) -> dict[str, fl
 def _final_json_object(text: str) -> dict | None:
     """The JSON object that starts at the first brace in ``text`` and ends it, or None.
 
-    JSON holds an object only inside a { or a [, so with neither open before it, it is not part of a broken value.
+    JSON holds an object only inside a { or a [, so in prose, with neither open before it, it is not part of a broken
+    value. In a block, which is all JSON, any other text makes the whole block broken.
     """
     start = text.find("{")
-    if start < 0 or _INSIDE_A_VALUE.search(_INTERVAL.sub("", text[:start])):
+    if start < 0:
         return None
     try:
         verdict, end = json.JSONDecoder().raw_decode(text, start)
     except ValueError:
         return None
-    return verdict if _CLOSING_MARKS.fullmatch(text, end) else None
+    before, after = text[:start], text[end:]
+    in_block = _BLOCK_START.search(before) or _BLOCK_END.search(after)
+    if in_block and _BLOCK_START.split(before, maxsplit=1)[-1].strip():
+        return None
+    if _INSIDE_A_VALUE.search(_INTERVAL.sub("", before)) or not _CLOSING_MARKS.fullmatch(after):
+        return None
+    return verdict
