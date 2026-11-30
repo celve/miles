@@ -147,6 +147,17 @@ class TestGenerateVideo:
         (engine,) = env.engines
         assert len(engine.accepted_ids) == 1 and engine.deleted_ids == engine.accepted_ids
 
+    async def test_retry_backoff_stays_within_the_deadline(self, make_env, tmp_path):
+        env = make_env(fail_jobs=True)
+        client = env.client(tmp_path, deadline_secs=1.0, max_retries=3, retry_initial_delay_secs=30.0)
+        start = asyncio.get_running_loop().time()
+
+        with pytest.raises(VideoGenerationUnavailable, match="deadline"):
+            await client.generate_video(_REQUEST)
+
+        assert asyncio.get_running_loop().time() - start < 3.0
+        assert len(env.engines[0].submissions) == 1
+
     async def test_a_clip_outside_the_clip_dir_is_refused(self, make_env, tmp_path):
         env = make_env(clip_dir_override=str(tmp_path / "elsewhere"))
         os.makedirs(tmp_path / "elsewhere")
