@@ -24,7 +24,7 @@ _RUBRIC = JudgeRubric(
 _GOOD = 'The panda drinks slowly.\n```json\n{"adherence": 9, "motion": 4}\n```'
 _NO_VERDICT = "does not end with a JSON object"
 _SCORES = '{"adherence": 9, "motion": 4}'
-# Each holds a whole object with valid scores that is not the verdict.
+# Each holds a whole object with valid scores that is not the verdict, or cannot be told apart from one that is not.
 _BROKEN_VERDICTS = {
     "draft-before-a-broken-verdict": f'Draft: {_SCORES}\nFinal: {{"adherence": 2, "motion": }}',
     "draft-before-a-cut-off-verdict": f'Draft: {_SCORES}\nFinal: {{"adherence": 2,',
@@ -33,10 +33,13 @@ _BROKEN_VERDICTS = {
     "draft-in-a-verdict-broken-before-it": f'{{"final": , "draft": {_SCORES}}}',
     "draft-in-an-unclosed-verdict": f'{{"draft": {_SCORES}',
     "draft-in-an-unclosed-verdict-with-a-brace-in-a-string": f'{{"note": "}}", "draft": {_SCORES}',
+    "draft-in-a-broken-verdict-with-a-stray-quote": f'{{"note": bad", "text": "}}", "draft": {_SCORES}',
     "draft-in-a-fenced-broken-verdict": f'```json\n{{"draft": {_SCORES}, "final": }}\n```',
     "a-list-of-verdicts": f"[{_SCORES}, {_SCORES}]",
     "an-unclosed-list-of-verdicts": f"[{_SCORES}, {_SCORES}",
     "an-extra-closing-brace": f"{_SCORES}}}",
+    "a-broken-draft-before-it": f'{{"adherence": 1, motion}} {_SCORES}',
+    "braces-in-prose-before-it": f"Braces {{like these}}. {_SCORES}",
 }
 
 
@@ -253,8 +256,7 @@ class TestAnswerParsing:
             f"```\n{_SCORES}\n```\n",
             f"<|begin_of_box|>{_SCORES}<|end_of_box|>",
             f'A draft {{"adherence": 1, "motion": 1}} and the final {_SCORES}',
-            f'A broken draft {{"adherence": 1, motion}} and the final {_SCORES}',
-            f"Braces {{like these}} and frames [0, 16) do not count. {_SCORES}",
+            f"Frames [0, 16) are sharp. {_SCORES}",
             '{"detail": {"hands": [2, 3]}, "note": "a } and a \\" in a string", "adherence": 9, "motion": 4}',
         ],
     )
