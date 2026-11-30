@@ -64,6 +64,8 @@ _BROKEN_VERDICTS = {
     "after-an-unquoted-key-on-the-line-before": f"draft:\n{_SCORES}",
     "after-an-interval-and-a-comma": f"[1, 2), {_SCORES}",
     "after-a-key-with-a-sentence-without-its-braces": f'"adherence": 2, "note": "Bad." {_SCORES}',
+    "nan-in-another-field": '{"adherence": 9, "motion": 4, "confidence": NaN}',
+    "minus-infinity-in-a-nested-field": '{"adherence": 9, "motion": 4, "detail": {"confidence": [-Infinity]}}',
     "an-extra-closing-brace": f"{_SCORES}}}",
     "a-broken-draft-before-it": f'{{"adherence": 1, motion}} {_SCORES}',
     "braces-in-prose-before-it": f"Braces {{like these}}. {_SCORES}",
@@ -192,7 +194,10 @@ class TestUnderBothFailureSettings:
             pytest.param(_Reply(content='{"adherence": 9, "motion": 11}'), 5.0, "outside 1 to 10", id="out-of-range"),
             pytest.param(_Reply(content='{"adherence": 9, "motion": "4"}'), 5.0, "motion is '4'", id="a-string"),
             pytest.param(_Reply(content='{"adherence": true, "motion": 4}'), 5.0, "adherence is True", id="a-bool"),
-            pytest.param(_Reply(content='{"adherence": NaN, "motion": 4}'), 5.0, "outside 1 to 10", id="a-nan"),
+            pytest.param(_Reply(content='{"adherence": NaN, "motion": 4}'), 5.0, "3 attempts failed", id="a-nan"),
+            pytest.param(
+                _Reply(content='{"adherence": 1e999, "motion": 4}'), 5.0, "outside 1 to 10", id="an-infinite-number"
+            ),
             pytest.param(
                 _Reply(content='{"adherence": 1%s, "motion": 4}' % ("0" * 400)), 5.0, "outside 1 to 10", id="huge-int"
             ),
