@@ -33,6 +33,8 @@ worker call, with concurrent calls sharing a batch when `max_wait_ms` is above
 that batch gets the error, including other agents' calls. An object that
 should not fail its neighbours for one bad payload answers that payload with
 an error of its own, as `HPSv3Scorer` does, or the pool sets `batch_size: 1`.
+A call cancelled while it waits for a batch is left out of it; one cancelled
+after its batch was sent may still run on the worker.
 
 A worker that dies is restarted, and its batch is sent again, so **a call can
 run more than once**. A tool with side effects must be safe to repeat.

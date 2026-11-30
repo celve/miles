@@ -34,8 +34,11 @@ class _Handle:
         if self.cell_index in self.cluster.dead:
             raise WorkerUnreachableError("actor died")
         self.cluster.calls.append((self.cell_index, list(prompts)))
+        await self.cluster.gate.wait()
         if prompts == ["short", "short"]:
             return [1.0]
+        if "malformed" in prompts:
+            return ["not a number" if prompt == "malformed" else len(prompt) for prompt in prompts]
         return [None if prompt == "unscorable" else len(prompt) for prompt in prompts]
 
     async def call_batch(self, payloads):
@@ -64,6 +67,9 @@ class _Cluster:
         self.torn_down: set[int] = set()
         self.calls: list[tuple[int, list[str]]] = []
         self.operations: list[tuple[str, str]] = []
+        # Score batches wait on it once recorded, so a test can act while one is with a worker.
+        self.gate = asyncio.Event()
+        self.gate.set()
 
     def get_worker_infos(self, *, cell_ids: list[str]) -> list[list[str]]:
         """A cell the manager's liveness scan tore down lists no worker, as RayWorkerManager.get_worker_infos does."""
@@ -227,6 +233,59 @@ async def test_a_scorer_that_returns_the_wrong_number_of_scores_fails_the_call()
 
     with pytest.raises(ValueError, match="returned 1 scores for 2 outputs"):
         await client.score([None] * 2, ["short", "short"])
+
+
+async def test_a_score_that_is_not_a_number_fails_every_call_sharing_its_batch():
+    cluster = _Cluster(num_workers=1)
+    client = _client(cluster, _config(num_workers=1, batch_size=2, max_wait_ms=60_000))
+
+    results = await asyncio.gather(
+        client.score([None], ["malformed"]), client.score([None], ["bb"]), return_exceptions=True
+    )
+
+    assert all(isinstance(result, ValueError) for result in results)
+    assert cluster.calls == [(0, ["malformed", "bb"])]
+
+
+async def test_a_caller_cancelled_while_its_batch_waits_is_left_out_of_it():
+    cluster = _Cluster(num_workers=1)
+    client = _client(cluster, _config(num_workers=1, batch_size=8, max_wait_ms=20))
+    first = asyncio.create_task(client.score([None] * 2, ["a", "bb"]))
+    cancelled = asyncio.create_task(client.score([None], ["zzz"]))
+    await asyncio.sleep(0)
+    cancelled.cancel()
+
+    third = await asyncio.wait_for(client.score([None], ["cccc"]), 5)
+
+    assert await first == [1.0, 2.0] and third == [4.0]
+    assert cluster.calls == [(0, ["a", "bb", "cccc"])]
+
+
+async def test_a_caller_cancelled_after_its_batch_was_sent_leaves_the_others_answers_alone():
+    cluster = _Cluster(num_workers=1)
+    cluster.gate.clear()
+    client = _client(cluster, _config(num_workers=1, batch_size=2, max_wait_ms=60_000))
+    cancelled = asyncio.create_task(client.score([None], ["a"]))
+    other = asyncio.create_task(client.score([None], ["bb"]))
+    while not cluster.calls:
+        await asyncio.sleep(0)
+    cancelled.cancel()
+    cluster.gate.set()
+
+    assert await asyncio.wait_for(other, 5) == [2.0]
+    assert cancelled.cancelled() and cluster.calls == [(0, ["a", "bb"])]
+
+
+async def test_a_batch_whose_only_caller_was_cancelled_is_not_sent():
+    cluster = _Cluster(num_workers=1)
+    client = _client(cluster, _config(num_workers=1, batch_size=8, max_wait_ms=20))
+    cancelled = asyncio.create_task(client.call({"text": "a"}))
+    await asyncio.sleep(0)
+    cancelled.cancel()
+
+    await asyncio.sleep(0.1)
+
+    assert cluster.calls == []
 
 
 async def test_typed_calls_share_a_batch_apart_from_concurrent_scores_and_keep_their_own_answers():

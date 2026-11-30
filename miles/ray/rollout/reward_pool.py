@@ -60,8 +60,7 @@ class RewardPoolClient:
         share batches: a batch is sent once full, or `max_wait_ms` after its first output arrived.
         """
         assert len(outputs) == len(prompts), f"{len(outputs)} outputs for {len(prompts)} prompts"
-        scores = await self._run_batched("score_batch", list(zip(outputs, prompts, strict=True)))
-        return [None if score is None else float(score) for score in scores]
+        return await self._run_batched("score_batch", list(zip(outputs, prompts, strict=True)))
 
     async def call(self, payload: dict) -> Any:
         """One typed call to the pool object's `call_batch`, batched with concurrent calls as `score` is.
@@ -95,7 +94,11 @@ class RewardPoolClient:
     def _flush(self, method: str) -> None:
         if (timer := self._flush_timers.pop(method, None)) is not None:
             timer.cancel()
-        batch, self._pending[method] = self._pending[method], []
+        # A caller cancelled while its items waited, as the HTTP front's callers are at shutdown, needs no answer.
+        batch = [(item, future) for item, future in self._pending[method] if not future.cancelled()]
+        self._pending[method] = []
+        if not batch:
+            return
         task = asyncio.get_running_loop().create_task(self._send(method, batch))
         self._sends.add(task)
         task.add_done_callback(self._sends.discard)
@@ -119,6 +122,9 @@ class RewardPoolClient:
         if len(results) != len(items):
             answers, inputs = _BATCH_NOUNS[method]
             raise ValueError(f"reward pool {self.name} returned {len(results)} {answers} for {len(items)} {inputs}")
+        if method == "score_batch":
+            # Per batch, so a score that is not a number fails every call sharing the batch.
+            return [None if score is None else float(score) for score in results]
         return list(results)
 
     def _take_next_worker(self) -> int:
