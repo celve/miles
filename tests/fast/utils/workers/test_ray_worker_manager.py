@@ -1164,28 +1164,67 @@ class TestGpuPlacement:
         assert recorder.context_of(cell_index=0, worker_in_cell_index=0).gpu_ids == [4, 5]
         assert recorder.context_of(cell_index=0, worker_in_cell_index=1).gpu_ids == [6, 7]
 
+    async def test_a_text_engine_counts_up_onto_the_gpus_it_was_placed_on_when_visible_gpus_have_gaps(
+        self, fake_ray_cluster: FakeRayCluster, monkeypatch
+    ):
+        """Ray names the GPUs of a node started under CUDA_VISIBLE_DEVICES=0,2,4,6 by those ids."""
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,2,4,6")
+        fake_ray_cluster.resolves_local_gpu_ids = True
+        recorder = _LaunchRecorder()
+        spec = _make_spec(
+            "engine",
+            num_gpus_per_worker=0.2,
+            num_gpu_slots_per_worker=2,
+            pg_name="rollout",
+            launch_command=recorder.command,
+        )
+        await _launch([spec], _make_pgs(gpu_ids=[0, 2, 4, 6], node_ips=["a"] * 4))
+
+        local = recorder.context_of(cell_index=0, worker_in_cell_index=0).local_gpu_ids
+        sglang_gpus = [[0, 2, 4, 6][gpu] for gpu in range(local[0], local[0] + 2)]
+        assert sglang_gpus == [0, 2]
+
+    async def test_a_worker_gets_exactly_the_gpus_its_slots_hold_gaps_included(
+        self, fake_ray_cluster: FakeRayCluster, monkeypatch
+    ):
+        """A diffusion engine pins the GPUs it is given, so a gap in its slots must reach it as a gap."""
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+        fake_ray_cluster.resolves_local_gpu_ids = True
+        recorder = _LaunchRecorder()
+        spec = _make_spec(
+            "engine",
+            num_cells=2,
+            num_gpus_per_worker=0.2,
+            num_gpu_slots_per_worker=2,
+            pg_name="rollout",
+            launch_command=recorder.command,
+        )
+        await _launch([spec], _make_pgs(gpu_ids=[0, 2, 3, 5], node_ips=["a"] * 4))
+
+        assert [recorder.context_of(cell_index=c, worker_in_cell_index=0).local_gpu_ids for c in range(2)] == [
+            [0, 2],
+            [3, 5],
+        ]
+        assert [call.kwargs["gpu_ids"] for call in fake_ray_cluster.calls_of("run")] == [[0, 2], [3, 5]]
+
     @pytest.mark.parametrize(
-        ("gpu_ids", "node_ips"),
+        ("gpu_ids", "node_ips", "first_slot"),
         [
-            pytest.param([*range(8), *range(8)], ["a"] * 8 + ["b"] * 8, id="last_gpu_of_one_node_first_of_the_next"),
-            pytest.param([*range(4), *range(4, 8)], ["a"] * 4 + ["b"] * 4, id="consecutive_ids_on_two_nodes"),
-            pytest.param([0, 2, 3, 5, 6, 7, 8, 9], ["a"] * 8, id="a_gap_on_one_node"),
+            pytest.param(
+                [*range(8), *range(8)], ["a"] * 8 + ["b"] * 8, 7, id="last_gpu_of_one_node_first_of_the_next"
+            ),
+            pytest.param([*range(4), *range(4, 8)], ["a"] * 4 + ["b"] * 4, 3, id="consecutive_ids_on_two_nodes"),
         ],
     )
-    async def test_a_worker_whose_slots_are_not_consecutive_gpus_of_one_node_is_refused(
-        self, fake_ray_cluster: FakeRayCluster, gpu_ids, node_ips
+    async def test_a_worker_whose_slots_span_two_nodes_is_refused(
+        self, fake_ray_cluster: FakeRayCluster, gpu_ids, node_ips, first_slot
     ):
-        """A worker addresses its GPUs as a run from its first slot's id, on that slot's node."""
-        first_slot = next(
-            slot
-            for slot in range(len(gpu_ids) - 1)
-            if (gpu_ids[slot + 1], node_ips[slot + 1]) != (gpu_ids[slot] + 1, node_ips[slot])
-        )
+        """A worker runs on its first slot's node, where the other node's GPU ids name GPUs it does not hold."""
         spec = _make_spec(
             "engine", num_gpus_per_worker=0.2, num_gpu_slots_per_worker=2, pg_name="rollout", pg_slot_offset=first_slot
         )
 
-        with pytest.raises(ValueError, match="not consecutive GPUs of one node"):
+        with pytest.raises(ValueError, match=r"GPUs \[\d+, \d+\] on nodes \['a', 'b'\]"):
             await _launch([spec], _make_pgs(gpu_ids=gpu_ids, node_ips=node_ips))
 
     async def test_local_gpu_ids_are_resolved_by_the_worker_itself_before_its_command_is_built(
