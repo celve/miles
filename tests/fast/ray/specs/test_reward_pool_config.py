@@ -113,3 +113,34 @@ def test_the_v1_rollout_cannot_take_pools(tmp_path, monkeypatch):
 
     with pytest.raises(ValueError, match="the v2 rollout"):
         _parse(tmp_path, [_HPSV3])
+
+
+def test_multi_gpu_pools_take_their_slots_in_turn_after_a_cpu_pool_takes_none(tmp_path):
+    pools = [
+        _HPSV3 | dict(name="depth", num_workers=2, num_gpus_per_worker=2),
+        _HPSV3 | dict(name="ocr", uses_gpu=False),
+        _HPSV3 | dict(name="pick"),
+    ]
+    args = _parse(tmp_path, pools, *_GPUS)
+
+    scheduling = {spec.pool.name: spec.scheduling(ScalingConfig.slice_from(args)) for spec in _reward_specs(args)}
+
+    assert (scheduling["depth"].pg_slot_offset, scheduling["depth"].num_gpu_slots_per_worker) == (2, 2)
+    assert scheduling["depth"].num_cells == 2
+    assert scheduling["ocr"].num_gpu_slots_per_worker == 0 and scheduling["ocr"].pg_name is None
+    assert (scheduling["pick"].pg_slot_offset, scheduling["pick"].num_gpu_slots_per_worker) == (6, 1)
+    assert args.reward_scaling.num_gpus == 5
+    assert _get_placement_group_layout(args)[0] == _get_placement_group_layout(parse_fsdp_test_config(*_GPUS))[0] + 5
+
+
+@pytest.mark.parametrize(
+    "pool, match",
+    [
+        (_HPSV3 | dict(uses_gpu=False, num_gpus_per_worker=2), "CPU pool hpsv3 sets num_gpus_per_worker"),
+        (_HPSV3 | dict(num_gpus_per_worker=5), "more than a node's 4"),
+        (_HPSV3 | dict(num_gpus_per_worker=0), "greater than 0"),
+    ],
+)
+def test_a_worker_gets_gpus_only_on_a_gpu_pool_and_within_one_node(tmp_path, pool, match):
+    with pytest.raises(ValueError, match=match):
+        _parse(tmp_path, [pool], *_GPUS)

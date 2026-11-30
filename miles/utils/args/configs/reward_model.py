@@ -40,10 +40,11 @@ class RewardModelRolloutOnlyConfig(BaseConfig):
         str | None,
         Arg(
             help=(
-                "YAML list of reward pools to start: each entry sets a pool's `name`, `scorer_path`, `scorer_kwargs`, "
-                "`num_workers`, `uses_gpu`, `batch_size` and `max_wait_ms`. A GPU pool's workers each take one GPU "
-                "after the rollout and eval GPUs, and a reward function reaches the pool as its `<name>_pool` keyword "
-                "argument, `await pool.score(outputs, prompts)`."
+                "YAML list of service pools to start: each entry sets a pool's `name`, `scorer_path`, `scorer_kwargs`, "
+                "`num_workers`, `uses_gpu`, `num_gpus_per_worker`, `batch_size` and `max_wait_ms`. A GPU pool's "
+                "workers each take `num_gpus_per_worker` GPUs after the rollout and eval GPUs. A reward function "
+                "reaches the pool as its `<name>_pool` keyword argument: `await pool.score(outputs, prompts)` or "
+                "`await pool.call(payload)`."
             )
         ),
     ] = None

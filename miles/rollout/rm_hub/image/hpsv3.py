@@ -111,6 +111,19 @@ class HPSv3Scorer:
                 scores[index] = value
         return scores
 
+    def call_batch(self, payloads: list[dict]) -> list[dict]:
+        """``{"image_path", "prompt"}`` -> ``{"score"}``, for callers over HTTP, which pass an image as a path every node
+        mounts. A payload whose image or prompt cannot be read gets ``{"score": None, "error"}`` and fails no other
+        call in the batch."""
+        loaded = [_load_payload(payload) for payload in payloads]
+        valid = [index for index, item in enumerate(loaded) if not isinstance(item, str)]
+        results = [{"score": None, "error": item} if isinstance(item, str) else {} for item in loaded]
+        if valid:
+            values = self.score_images([loaded[i][0] for i in valid], [loaded[i][1] for i in valid])
+            for index, value in zip(valid, values, strict=True):
+                results[index] = {"score": value}
+        return results
+
     @torch.no_grad()
     def score_images(self, images: list[Image.Image], prompts: list[str]) -> list[float]:
         images = [_fetch_image(image) for image in images]
@@ -168,6 +181,17 @@ def _decode(image: bytes) -> Image.Image | None:
         logger.warning(f"HPSv3 got bytes that are not an image: {e!r}")
         return None
     return decoded
+
+
+def _load_payload(payload: dict) -> tuple[Image.Image, str] | str:
+    """The payload's image and prompt, or why they cannot be read."""
+    try:
+        path, prompt = payload["image_path"], payload["prompt"]
+        image = Image.open(path)
+        image.load()
+    except (KeyError, TypeError, AttributeError, UnidentifiedImageError, OSError, ValueError) as e:
+        return repr(e)
+    return (image, prompt) if isinstance(prompt, str) else f"prompt is a {type(prompt).__name__}, not a string"
 
 
 def _fetch_image(image: Image.Image) -> Image.Image:

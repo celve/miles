@@ -11,10 +11,11 @@ from miles.utils.workers.types import ClusterBackend, DeployComponent, WorkerCom
 
 
 class RewardPoolConfig(FrozenStrictBaseModel):
-    """A pool of reward workers: `num_workers` cells of one worker each, every worker running one `scorer_path`.
+    """A service pool: `num_workers` cells of one worker each, every worker running one `scorer_path` object.
 
-    A reward function reaches the pool as its `<name>_pool` keyword argument; a GPU pool's workers each take one
-    bundle of the run's placement group, after the rollout and eval GPUs.
+    The object scores with `score_batch`, serves typed calls with `call_batch`, or both. A reward function reaches
+    the pool as its `<name>_pool` keyword argument. A GPU pool's workers each take `num_gpus_per_worker` bundles of the
+    run's placement group, after the rollout and eval GPUs.
     """
 
     name: str
@@ -22,6 +23,7 @@ class RewardPoolConfig(FrozenStrictBaseModel):
     scorer_kwargs: dict[str, object] = {}
     num_workers: int = pydantic.Field(gt=0)
     uses_gpu: bool
+    num_gpus_per_worker: int = pydantic.Field(default=1, gt=0)
     batch_size: int = pydantic.Field(gt=0)
     # How long a call waits for concurrent calls to fill its batch; 0 sends each call as it comes.
     max_wait_ms: float = pydantic.Field(default=0.0, ge=0)
@@ -32,6 +34,19 @@ class RewardPoolConfig(FrozenStrictBaseModel):
     def _name_is_a_keyword(cls, name: str) -> str:
         assert name.isidentifier(), f"reward pool name {name!r} must be a Python identifier: it names `{name}_pool`"
         return name
+
+    @pydantic.model_validator(mode="after")
+    def _gpus_fit_one_node(self) -> "RewardPoolConfig":
+        assert self.uses_gpu or self.num_gpus_per_worker == 1, f"CPU pool {self.name} sets num_gpus_per_worker"
+        assert self.num_gpus_per_worker <= self.num_gpus_per_node, (
+            f"pool {self.name}'s workers take {self.num_gpus_per_worker} GPUs each, "
+            f"more than a node's {self.num_gpus_per_node}"
+        )
+        return self
+
+    @property
+    def num_gpus(self) -> int:
+        return self.num_workers * self.num_gpus_per_worker if self.uses_gpu else 0
 
 
 class RewardPoolScalingConfig(FrozenStrictBaseModel):
@@ -51,9 +66,8 @@ class RewardScalingConfig(FrozenStrictBaseModel):
         """Each GPU pool's slots follow the ones before it in the rollout view, as server groups' do."""
         resolved = {}
         for pool in pools:
-            num_gpus = pool.num_workers if pool.uses_gpu else 0
-            resolved[pool.name] = RewardPoolScalingConfig(num_gpus=num_gpus, gpu_offset=gpu_offset)
-            gpu_offset += num_gpus
+            resolved[pool.name] = RewardPoolScalingConfig(num_gpus=pool.num_gpus, gpu_offset=gpu_offset)
+            gpu_offset += pool.num_gpus
         return cls(pools=resolved)
 
 

@@ -38,6 +38,19 @@ class _Handle:
             return [1.0]
         return [None if prompt == "unscorable" else len(prompt) for prompt in prompts]
 
+    async def call_batch(self, payloads):
+        await asyncio.sleep(0)
+        if self.generation != self.cluster.generation[self.cell_index]:
+            raise WorkerUnreachableError("stale actor")
+        if self.cell_index in self.cluster.dead:
+            raise WorkerUnreachableError("actor died")
+        self.cluster.calls.append((self.cell_index, list(payloads)))
+        if any(payload.get("bad") for payload in payloads):
+            raise ValueError("the tool cannot read this payload")
+        if any(payload.get("short") for payload in payloads):
+            return []
+        return [{"length": len(payload["text"])} for payload in payloads]
+
     async def wait_ready(self, *, timeout):
         pass
 
@@ -214,3 +227,61 @@ async def test_a_scorer_that_returns_the_wrong_number_of_scores_fails_the_call()
 
     with pytest.raises(ValueError, match="returned 1 scores for 2 outputs"):
         await client.score([None] * 2, ["short", "short"])
+
+
+async def test_typed_calls_share_a_batch_apart_from_concurrent_scores_and_keep_their_own_answers():
+    cluster = _Cluster(num_workers=1)
+    client = _client(cluster, _config(num_workers=1, batch_size=2, max_wait_ms=60_000))
+
+    results = await asyncio.gather(
+        client.call({"text": "a"}),
+        client.score([None], ["xyz"]),
+        client.call({"text": "bb"}),
+        client.score([None], ["q"]),
+    )
+
+    assert results == [{"length": 1}, [3.0], {"length": 2}, [1.0]]
+    assert sorted(cluster.calls, key=str) == sorted([(0, [{"text": "a"}, {"text": "bb"}]), (0, ["xyz", "q"])], key=str)
+
+
+async def test_a_typed_call_whose_worker_died_is_restarted_and_sent_again():
+    cluster = _Cluster(num_workers=1)
+    client = _client(cluster, _config(num_workers=1, max_wait_ms=20))
+    await client.call({"text": "warm"})
+    cluster.dead.add(0)
+
+    results = await asyncio.gather(client.call({"text": "a"}), client.score([None], ["bb"]))
+
+    assert results == [{"length": 1}, [2.0]]
+    assert [op for op, _ in cluster.operations] == ["suspend", "resume"]
+
+
+async def test_a_batch_that_raises_fails_every_typed_call_in_it_but_no_other_batch():
+    """The object answers a batch as a whole, so one bad payload fails the calls batched with it."""
+    cluster = _Cluster(num_workers=1)
+    client = _client(cluster, _config(num_workers=1, batch_size=2, max_wait_ms=60_000))
+
+    results = await asyncio.gather(
+        client.call({"text": "a", "bad": True}),
+        client.call({"text": "bb"}),
+        client.call({"text": "ccc"}),
+        client.call({"text": "dddd"}),
+        return_exceptions=True,
+    )
+
+    assert [type(result) for result in results[:2]] == [ValueError, ValueError]
+    assert results[2:] == [{"length": 3}, {"length": 4}]
+
+
+async def test_an_object_that_answers_the_wrong_number_of_typed_calls_fails_them():
+    client = _client(_Cluster(num_workers=1), _config(num_workers=1))
+
+    with pytest.raises(ValueError, match="returned 0 results for 1 payloads"):
+        await client.call({"text": "a", "short": True})
+
+
+async def test_a_typed_call_takes_a_json_object():
+    client = _client(_Cluster(num_workers=1), _config(num_workers=1))
+
+    with pytest.raises(TypeError, match="takes a JSON object, not list"):
+        await client.call(["a"])

@@ -11,7 +11,7 @@ from miles.utils.workers.worker_spec import BaseServeSpec, SchedulingSpec, Worke
 
 REWARD_POOL_ID_PREFIX = "reward"
 REWARD_WORKER_CLASS = "miles.ray.rollout.reward_worker.RewardWorker"
-# A GPU reward worker owns its bundle, as a dedicated engine does; the share is Ray's admission count, not memory.
+# A GPU reward worker owns its bundles, as a dedicated engine does; the share is Ray's admission count, not memory.
 _NUM_GPUS_PER_REWARD_WORKER = 0.2
 _NUM_CPUS_PER_GPU_REWARD_WORKER = 0.2
 _NUM_CPUS_PER_CPU_REWARD_WORKER = 1
@@ -41,7 +41,7 @@ class RewardPoolSpec(BaseServeSpec):
             num_workers_per_cell=1,
             num_gpus_per_worker=_NUM_GPUS_PER_REWARD_WORKER,
             num_cpus_per_worker=_NUM_CPUS_PER_GPU_REWARD_WORKER,
-            num_gpu_slots_per_worker=1,
+            num_gpu_slots_per_worker=self.pool.num_gpus_per_worker,
             num_gpus_per_node=self.pool.num_gpus_per_node,
             pg_name="rollout",
             pg_slot_offset=scaling.reward_scaling.pools[self.pool.name].gpu_offset,
