@@ -76,12 +76,16 @@ def _make_spec(
     )
 
 
-def _make_pgs(*, num_slots: int = 8, first_gpu_id: int = 0) -> dict[str, PlacementGroupInfo]:
+def _make_pgs(
+    *, num_slots: int = 8, first_gpu_id: int = 0, gpu_ids: list[int] | None = None, node_ips: list[str] | None = None
+) -> dict[str, PlacementGroupInfo]:
+    gpu_ids = gpu_ids if gpu_ids is not None else [first_gpu_id + slot for slot in range(num_slots)]
     return {
         "rollout": PlacementGroupInfo(
             pg="fake-pg",
-            pg_reordered_bundle_indices=[(slot * 3 + 1) % num_slots for slot in range(num_slots)],
-            pg_reordered_gpu_ids=[first_gpu_id + slot for slot in range(num_slots)],
+            pg_reordered_bundle_indices=[(slot * 3 + 1) % len(gpu_ids) for slot in range(len(gpu_ids))],
+            pg_reordered_gpu_ids=gpu_ids,
+            pg_reordered_node_ips=node_ips,
         )
     }
 
@@ -1159,6 +1163,30 @@ class TestGpuPlacement:
 
         assert recorder.context_of(cell_index=0, worker_in_cell_index=0).gpu_ids == [4, 5]
         assert recorder.context_of(cell_index=0, worker_in_cell_index=1).gpu_ids == [6, 7]
+
+    @pytest.mark.parametrize(
+        ("gpu_ids", "node_ips"),
+        [
+            pytest.param([*range(8), *range(8)], ["a"] * 8 + ["b"] * 8, id="last_gpu_of_one_node_first_of_the_next"),
+            pytest.param([*range(4), *range(4, 8)], ["a"] * 4 + ["b"] * 4, id="consecutive_ids_on_two_nodes"),
+            pytest.param([0, 2, 3, 5, 6, 7, 8, 9], ["a"] * 8, id="a_gap_on_one_node"),
+        ],
+    )
+    async def test_a_worker_whose_slots_are_not_consecutive_gpus_of_one_node_is_refused(
+        self, fake_ray_cluster: FakeRayCluster, gpu_ids, node_ips
+    ):
+        """A worker addresses its GPUs as a run from its first slot's id, on that slot's node."""
+        first_slot = next(
+            slot
+            for slot in range(len(gpu_ids) - 1)
+            if (gpu_ids[slot + 1], node_ips[slot + 1]) != (gpu_ids[slot] + 1, node_ips[slot])
+        )
+        spec = _make_spec(
+            "engine", num_gpus_per_worker=0.2, num_gpu_slots_per_worker=2, pg_name="rollout", pg_slot_offset=first_slot
+        )
+
+        with pytest.raises(ValueError, match="not consecutive GPUs of one node"):
+            await _launch([spec], _make_pgs(gpu_ids=gpu_ids, node_ips=node_ips))
 
     async def test_local_gpu_ids_are_resolved_by_the_worker_itself_before_its_command_is_built(
         self, fake_ray_cluster: FakeRayCluster

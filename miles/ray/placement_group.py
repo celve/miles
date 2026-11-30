@@ -89,12 +89,14 @@ class PlacementGroupInfo(NamedTuple):
     pg: PlacementGroup
     pg_reordered_bundle_indices: list[int]
     pg_reordered_gpu_ids: list[int]
+    # the node of each reordered slot; None where the builder did not record it
+    pg_reordered_node_ips: list[str] | None = None
 
 
 def _create_placement_group(num_gpus) -> PlacementGroupInfo:
     """Create a placement group with the specified number of GPUs."""
     if num_gpus == 0:
-        return None, [], []
+        return PlacementGroupInfo(None, [], [], [])
 
     bundles = [{"GPU": 1, "CPU": 1} for _ in range(num_gpus)]
     pg = placement_group(bundles, strategy="PACK")
@@ -121,6 +123,7 @@ def _create_placement_group(num_gpus) -> PlacementGroupInfo:
     pg_reordered_bundle_indices = [info[0] for info in sorted_bundle_infos]
     # Map from logical index -> physical GPU ID
     pg_reordered_gpu_ids = [gpu_ids[info[0]][1] for info in sorted_bundle_infos]
+    pg_reordered_node_ips = [gpu_ids[info[0]][0] for info in sorted_bundle_infos]
 
     for i in range(num_bundles):
         actual_bundle_index = pg_reordered_bundle_indices[i]
@@ -129,7 +132,7 @@ def _create_placement_group(num_gpus) -> PlacementGroupInfo:
             f"node: {gpu_ids[actual_bundle_index][0]}, gpu: {gpu_ids[actual_bundle_index][1]}"
         )
 
-    return PlacementGroupInfo(pg, pg_reordered_bundle_indices, pg_reordered_gpu_ids)
+    return PlacementGroupInfo(pg, pg_reordered_bundle_indices, pg_reordered_gpu_ids, pg_reordered_node_ips)
 
 
 def _get_placement_group_layout(args) -> tuple[int, int]:
@@ -164,13 +167,16 @@ def create_placement_groups(args) -> dict[str, PlacementGroupInfo]:
     num_gpus, rollout_offset = _get_placement_group_layout(args)
 
     logger.info(f"Creating placement group with {num_gpus} GPUs...")
-    pg, actor_pg_reordered_bundle_indices, actor_pg_reordered_gpu_ids = _create_placement_group(num_gpus)
-
-    rollout_pg_reordered_bundle_indices = actor_pg_reordered_bundle_indices[rollout_offset:]
-    rollout_pg_reordered_gpu_ids = actor_pg_reordered_gpu_ids[rollout_offset:]
+    actor = _create_placement_group(num_gpus)
+    node_ips = actor.pg_reordered_node_ips
     ans = {
-        "actor": PlacementGroupInfo(pg, actor_pg_reordered_bundle_indices, actor_pg_reordered_gpu_ids),
-        "rollout": PlacementGroupInfo(pg, rollout_pg_reordered_bundle_indices, rollout_pg_reordered_gpu_ids),
+        "actor": actor,
+        "rollout": PlacementGroupInfo(
+            actor.pg,
+            actor.pg_reordered_bundle_indices[rollout_offset:],
+            actor.pg_reordered_gpu_ids[rollout_offset:],
+            node_ips[rollout_offset:] if node_ips is not None else None,
+        ),
     }
     if args.use_critic:
         ans["critic"] = ans["actor"]
