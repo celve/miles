@@ -426,7 +426,8 @@ def test_markers_in_turn_are_declared(family_tito, fixture):
 
 
 def test_registered_families_declare_a_closer():
-    without_closer = {TITOTokenizerType.DEFAULT}
+    # qwen3_vl renders with the checkpoint's own template and has no verified closer, so a cut turn is a 409.
+    without_closer = {TITOTokenizerType.DEFAULT, TITOTokenizerType.QWEN3_VL}
     # Families whose turn is a run of messages have a closer and a test file of their own
     # (test_inkling_truncation.py, test_muse_spark_truncation.py).
     own_closer = {TITOTokenizerType.INKLING, TITOTokenizerType.MUSE_SPARK}

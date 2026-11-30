@@ -190,6 +190,7 @@ def _sample(**overrides):
     fields = dict(
         index=7,
         group_index=2,
+        lineage=None,
         metadata={},
         status=SimpleNamespace(value="completed"),
         all_weight_version_spans=[SimpleNamespace(version="3"), SimpleNamespace(version="4")],
