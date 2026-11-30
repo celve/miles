@@ -677,13 +677,16 @@ def test_run_raises_on_a_missing_task_instead_of_scoring_zero(tasks_dir, fake_ha
     assert fake_harbor.created == []
 
 
+_INLINE = SimpleNamespace(custom_agent_function_mode="inline")
+
+
 @pytest.mark.parametrize("env_type", ["e2b", "agentenv"])
 def test_preflight_passes_a_working_setup_without_running_a_trial(
     tasks_dir, fake_harbor, fake_aenv, fake_e2b, monkeypatch, env_type
 ):
     fake_aenv("aenv 0.2.5")
     monkeypatch.setenv("HARBOR_ENV_TYPE", env_type)
-    run_async(haf.preflight(None))
+    run_async(haf.preflight(_INLINE))
     assert fake_harbor.created == []
     assert len(fake_e2b.looked_up) == 1
 
@@ -696,13 +699,13 @@ def test_preflight_fails_when_the_e2b_api_refuses_the_request(tasks_dir, fake_ae
     monkeypatch.setenv("E2B_API_URL", "https://wrong.example")
     fake_e2b.error = _AuthenticationException("401: Unauthorized, please check your credentials.")
     with pytest.raises(RuntimeError, match="https://wrong.example.*401: Unauthorized"):
-        run_async(haf.preflight(None))
+        run_async(haf.preflight(_INLINE))
 
 
 def test_preflight_sends_no_e2b_request_for_other_backends(tasks_dir, fake_e2b, monkeypatch):
     """Other backends have no E2B key, so asking the E2B API would fail a working setup."""
     monkeypatch.setenv("HARBOR_ENV_TYPE", "docker")
-    run_async(haf.preflight(None))
+    run_async(haf.preflight(_INLINE))
     assert fake_e2b.looked_up == []
 
 
@@ -725,7 +728,16 @@ def test_preflight_fails_a_setup_every_trial_would_fail_on(tasks_dir, monkeypatc
         else:
             monkeypatch.setenv(var, value)
     with pytest.raises(Exception, match=error):
-        run_async(haf.preflight(None))
+        run_async(haf.preflight(_INLINE))
+
+
+def test_preflight_in_worker_mode_leaves_the_trial_host_checks_to_the_worker(tasks_dir, fake_e2b, monkeypatch):
+    """The launcher's worker mode forwards no provider key, and the task dirs may exist only on the worker."""
+    monkeypatch.delenv("E2B_API_KEY", raising=False)
+    monkeypatch.setenv("E2B_API_KEY_FILE", "/nonexistent/api_key")
+    monkeypatch.setenv("HARBOR_TASKS_DIR", "/nonexistent/tasks")
+    run_async(haf.preflight(SimpleNamespace(custom_agent_function_mode="worker")))
+    assert fake_e2b.looked_up == []
 
 
 def test_preflight_fails_a_tasks_dir_with_no_task_in_it(tasks_dir, tmp_path, monkeypatch):
@@ -734,16 +746,16 @@ def test_preflight_fails_a_tasks_dir_with_no_task_in_it(tasks_dir, tmp_path, mon
     (clone / ".git").mkdir(parents=True)
     monkeypatch.setenv("HARBOR_TASKS_DIR", str(clone))
     with pytest.raises(FileNotFoundError, match="no Harbor task dir"):
-        run_async(haf.preflight(None))
+        run_async(haf.preflight(_INLINE))
 
 
 def test_preflight_fails_agentenv_without_aenv(tasks_dir, fake_aenv, monkeypatch):
     monkeypatch.setenv("HARBOR_ENV_TYPE", "agentenv")
     with pytest.raises(RuntimeError, match="aenv is not on PATH"):
-        run_async(haf.preflight(None))
+        run_async(haf.preflight(_INLINE))
 
 
 def test_preflight_fails_when_harbor_cannot_be_imported(tasks_dir, monkeypatch):
     monkeypatch.setitem(sys.modules, "harbor.trial.trial", None)
     with pytest.raises(ImportError):
-        run_async(haf.preflight(None))
+        run_async(haf.preflight(_INLINE))

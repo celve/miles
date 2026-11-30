@@ -891,12 +891,15 @@ def _agent_started(result, steps: list) -> bool:
 async def preflight(args) -> None:
     """Fail the run before its first rollout if no trial could start on this host."""
     # `aenv --version` and the E2B request block the event loop
-    await asyncio.to_thread(_check_trial_setup)
+    await asyncio.to_thread(_check_trial_setup, worker_mode=args.custom_agent_function_mode == "worker")
 
 
-def _check_trial_setup() -> None:
+def _check_trial_setup(*, worker_mode: bool) -> None:
     import harbor.trial.trial  # noqa: F401  # every trial imports it
 
+    if worker_mode:
+        # The agent worker runs the trials and owns the provider key, aenv and task dirs; the launcher forwards no key.
+        return
     env_type = _harbor_env_type()
     preflight_aenv(env_type)
     _trial_timeout_s()
