@@ -72,6 +72,8 @@ class TestEntryPoint:
             (None, [2, 3], "2,3"),
             ("0,1,2,3,4,5,6,7", [6, 7], "6,7"),
             ("GPU-a,GPU-b,GPU-c", [1, 2], "GPU-b,GPU-c"),
+            ("0,1,2,3,4,5,6,7", [1, 3], "1,3"),
+            ("0,2,4,6", [0, 1], "0,2"),
         ],
     )
     def test_the_engine_sees_only_its_own_gpus(self, monkeypatch, visible, gpu_ids, expected):
