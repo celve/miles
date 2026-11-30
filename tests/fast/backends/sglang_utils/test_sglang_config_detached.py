@@ -15,12 +15,18 @@ _RULES = {
 
 
 def _judge(
-    *, name: str = "judge", update_weights: str = "false", detached: str | None = "true", kind: str = "text"
+    *,
+    name: str = "judge",
+    update_weights: str = "false",
+    detached: str | None = "true",
+    kind: str = "text",
+    gpus: int = 1,
 ) -> str:
     return (
         f"  - name: {name}\n    model_path: /models/judge\n    update_weights: {update_weights}\n"
         + (f"    detached: {detached}\n" if detached is not None else "")
-        + f"    server_groups:\n      - {{worker_type: regular, num_gpus: 1, engine_kind: {kind}}}\n"
+        + f"    server_groups:\n      - {{worker_type: regular, num_gpus: {gpus}, num_gpus_per_engine: {gpus}, "
+        + f"engine_kind: {kind}}}\n"
     )
 
 
@@ -36,9 +42,12 @@ class TestWhichModelsAreDetached:
         assert [m.detached for m in _resolve(tmp_path, _POLICY, _judge(detached=None)).models] == [False, False]
         assert [m.detached for m in _resolve(tmp_path, _POLICY, _judge()).models] == [False, True]
 
-    def test_a_diffusion_model_is_detached_without_saying_so(self, tmp_path):
-        cfg = _resolve(tmp_path, _POLICY, _judge(detached=None, kind="diffusion"))
+    @pytest.mark.parametrize("gpus", [1, 2])
+    def test_a_diffusion_model_is_detached_without_saying_so(self, tmp_path, gpus):
+        models = (_POLICY, _judge(detached=None, kind="diffusion", gpus=gpus))
+        cfg = _resolve(tmp_path, *models, rollout_num_gpus=1 + gpus)
         assert [m.detached for m in cfg.models] == [False, True]
+        assert cfg.models[1].server_groups[0].num_gpus_per_engine == gpus
 
 
 class TestDetachedModelRules:
