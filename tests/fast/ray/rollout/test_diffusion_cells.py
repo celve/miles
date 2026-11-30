@@ -78,7 +78,7 @@ class _Provider:
         return None
 
 
-def _cell_info(*, cell_id: str, model_id: str, gpu_offset: int) -> CellInfo:
+def _cell_info(*, cell_id: str, model_id: str, gpu_offset: int, gpus: int = 1) -> CellInfo:
     return CellInfo(
         cell_id=cell_id,
         pool_id=f"pool-{model_id}",
@@ -88,7 +88,7 @@ def _cell_info(*, cell_id: str, model_id: str, gpu_offset: int) -> CellInfo:
         meta=dict(
             model_id=model_id,
             worker_type="regular",
-            num_gpus_per_engine=1,
+            num_gpus_per_engine=gpus,
             gpu_offset=gpu_offset,
             sglang_api_key=None,
             needs_offload=False,
@@ -98,10 +98,13 @@ def _cell_info(*, cell_id: str, model_id: str, gpu_offset: int) -> CellInfo:
     )
 
 
-async def _make_servers(tmp_path, cells: list[CellInfo]):
+async def _make_servers(tmp_path, cells: list[CellInfo], *, gpus: int):
+    """``gpus`` is how many GPUs each generator and judge engine has."""
     path = tmp_path / "sglang.yaml"
-    path.write_text(_YAML)
-    args = make_args(sglang_config=str(path), rollout_num_gpus=6, router="miles", hf_checkpoint="/models/policy")
+    path.write_text(_YAML.replace("num_gpus: 2}", f"num_gpus: {2 * gpus}, num_gpus_per_engine: {gpus}}}"))
+    args = make_args(
+        sglang_config=str(path), rollout_num_gpus=2 + 4 * gpus, router="miles", hf_checkpoint="/models/policy"
+    )
     lock = ContextLock("InferenceController")
     provider = _Provider()
     router_addrs = {name: HostAndPort(host="127.0.0.1", port=1) for name in ("policy", "ref", "generator", "judge")}
@@ -129,16 +132,18 @@ async def _dispose(servers, lock, provider) -> None:
         engine.close()
 
 
-@pytest.fixture
-async def one_cell_per_model(tmp_path):
+@pytest.fixture(params=[1, 2])
+async def one_cell_per_model(tmp_path, request):
+    gpus = request.param
     servers, lock, provider = await _make_servers(
         tmp_path,
         [
-            _cell_info(cell_id="gen-0", model_id="generator", gpu_offset=2),
-            _cell_info(cell_id="judge-0", model_id="judge", gpu_offset=4),
+            _cell_info(cell_id="gen-0", model_id="generator", gpu_offset=2, gpus=gpus),
+            _cell_info(cell_id="judge-0", model_id="judge", gpu_offset=2 + 2 * gpus, gpus=gpus),
             _cell_info(cell_id="policy-0", model_id="policy", gpu_offset=0),
             _cell_info(cell_id="ref-0", model_id="ref", gpu_offset=1),
         ],
+        gpus=gpus,
     )
     yield servers, lock, provider
     await _dispose(servers, lock, provider)
@@ -166,18 +171,20 @@ class TestGenerationControl:
 
 
 class TestPolicyEngineCount:
-    async def test_detached_engines_are_left_out_of_the_policy_count(self, tmp_path):
+    @pytest.mark.parametrize("gpus", [1, 2])
+    async def test_detached_engines_are_left_out_of_the_policy_count(self, tmp_path, gpus):
         """With them counted, one policy engine beside two generators and two judges is sent 5x its request cap."""
         servers, lock, provider = await _make_servers(
             tmp_path,
             [
                 _cell_info(cell_id="policy-0", model_id="policy", gpu_offset=0),
                 _cell_info(cell_id="ref-0", model_id="ref", gpu_offset=1),
-                _cell_info(cell_id="gen-0", model_id="generator", gpu_offset=2),
-                _cell_info(cell_id="gen-1", model_id="generator", gpu_offset=3),
-                _cell_info(cell_id="judge-0", model_id="judge", gpu_offset=4),
-                _cell_info(cell_id="judge-1", model_id="judge", gpu_offset=5),
+                _cell_info(cell_id="gen-0", model_id="generator", gpu_offset=2, gpus=gpus),
+                _cell_info(cell_id="gen-1", model_id="generator", gpu_offset=2 + gpus, gpus=gpus),
+                _cell_info(cell_id="judge-0", model_id="judge", gpu_offset=2 + 2 * gpus, gpus=gpus),
+                _cell_info(cell_id="judge-1", model_id="judge", gpu_offset=2 + 3 * gpus, gpus=gpus),
             ],
+            gpus=gpus,
         )
         controller = InferenceController.__new__(InferenceController)
         controller.servers = servers
