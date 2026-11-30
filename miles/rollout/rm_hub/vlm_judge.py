@@ -25,8 +25,6 @@ logger = logging.getLogger(__name__)
 _ENDPOINT = "/v1/chat/completions"
 # An object, or a list of them; any other [ is prose, such as "frames [0, 16)".
 _OPENING = re.compile(r"\{|\[\s*\{")
-# A whole JSON string, so brackets inside it do not count, or a bracket, or a quote that is never closed.
-_STRING_OR_BRACKET = re.compile(r'"(?:[^"\\]|\\.)*"|[{}\[\]"]', re.DOTALL)
 # What may follow the verdict: the end of a code fence, or a special token such as GLM's <|end_of_box|>.
 _CLOSING_MARKS = re.compile(r"(?:\s|```|<\|\w+\|>)*")
 
@@ -44,7 +42,8 @@ class ScoreField:
 class JudgeRubric:
     """``instructions`` must ask for an answer that ends in one JSON object holding every key of ``fields``.
 
-    Only a closing code fence or special token may follow that object; any other ending is a malformed answer.
+    Only a closing code fence or special token may follow that object, and any other brace before it must be part of
+    a whole JSON object too, such as a draft. Anything else is a malformed answer.
 
     ``sampling`` is added to each chat request, such as ``max_tokens``, ``temperature`` or ``chat_template_kwargs``.
     """
@@ -201,33 +200,12 @@ def _parse_scores(answer: str, fields: Mapping[str, ScoreField]) -> dict[str, fl
 def _final_json_object(text: str) -> dict | None:
     """The JSON object that ends ``text``, or None.
 
-    Brackets are matched before anything is parsed, so a draft before or inside a broken verdict is never taken for it.
+    Parsing stops at the first value that is not whole, so nothing inside a broken verdict is taken for the verdict.
     """
-    value, end = "", 0
+    decoder, value, end = json.JSONDecoder(), None, 0
     while opening := _OPENING.search(text, end):
-        start, end = opening.start(), _matching_close(text, opening.start())
-        if end is None:
+        try:
+            value, end = decoder.raw_decode(text, opening.start())
+        except ValueError:
             return None
-        value = text[start:end]
-    if not _CLOSING_MARKS.fullmatch(text, end):
-        return None
-    try:
-        verdict = json.loads(value)
-    except ValueError:
-        return None
-    return verdict if isinstance(verdict, dict) else None
-
-
-def _matching_close(text: str, start: int) -> int | None:
-    """The index after the bracket that closes the one at ``start``, or None."""
-    depth = 0
-    for token in _STRING_OR_BRACKET.finditer(text, start):
-        if token[0] == '"':
-            return None
-        if token[0] in ("{", "["):
-            depth += 1
-        elif token[0] in ("}", "]"):
-            depth -= 1
-            if depth == 0:
-                return token.end()
-    return None
+    return value if isinstance(value, dict) and _CLOSING_MARKS.fullmatch(text, end) else None
