@@ -203,7 +203,7 @@ def _parse_scores(answer: str, fields: Mapping[str, ScoreField]) -> dict[str, fl
         # bool is an int in Python.
         if isinstance(value, bool) or not isinstance(value, int | float):
             raise _AttemptFailed(f"{name} is {value!r}, not a number", answer=answer)
-        # This also rejects the NaN and Infinity that json accepts.
+        # This also rejects the infinity that json reads from a number such as 1e999.
         if not score_field.minimum <= value <= score_field.maximum:
             raise _AttemptFailed(
                 f"{name} is {value}, outside {score_field.minimum} to {score_field.maximum}", answer=answer
@@ -212,13 +212,18 @@ def _parse_scores(answer: str, fields: Mapping[str, ScoreField]) -> dict[str, fl
     return scores
 
 
+def _reject_constant(name: str) -> None:
+    """Refuse the NaN, Infinity and -Infinity that Python's json accepts, although they are not JSON."""
+    raise ValueError(f"{name} is not JSON")
+
+
 def _final_json_object(text: str) -> dict | None:
     """The JSON object that starts at the first brace in ``text``, if ``text`` has one of ``_FORMATS``, or None."""
     start = text.find("{")
     if start < 0:
         return None
     try:
-        verdict, end = json.JSONDecoder().raw_decode(text, start)
+        verdict, end = json.JSONDecoder(parse_constant=_reject_constant).raw_decode(text, start)
     except ValueError:
         return None
     before, after = text[:start], text[end:]
