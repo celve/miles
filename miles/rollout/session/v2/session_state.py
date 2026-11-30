@@ -34,7 +34,11 @@ from miles.rollout.session.linear_trajectory import (
     assert_pretokenized_prefix,
     close_truncated_checkpoint,
 )
-from miles.rollout.session.request_args import PreparedChatRequest, prepare_chat_request
+from miles.rollout.session.request_args import (
+    PreparedChatRequest,
+    chat_template_errors_as_validation_errors,
+    prepare_chat_request,
+)
 from miles.rollout.session.store_refs import SessionStoreRefs
 from miles.rollout.session.types import SessionRecord
 from miles.rollout.session.v2.tree_trajectory import AttachPoint, SessionTree, TrajectoryNode
@@ -60,6 +64,7 @@ class SessionStateV2:
     evaluation: bool = False
     sampling_defaults: dict[str, Any] = field(default_factory=dict)
     sampling_support_replay: bool = False
+    last_model_call_failed: bool = False
     extra_key: str | None = None
 
     def snapshot(self) -> "SessionStateV2":
@@ -80,6 +85,7 @@ def attach_point_for_request(
 ) -> AttachPoint:
     """Where *request_messages* attaches: the deepest node whose path is a
     prefix of the request, ``node=None`` for a new root. Pure."""
+    state.tree.check_node_cap()
     attach = state.tree.find_attach_point(request_messages, message_matcher=message_matcher)
 
     if attach.node is not state.latest():
@@ -115,13 +121,14 @@ def prepare_token_ids_and_request_args(
         sampling_defaults=state.sampling_defaults,
         sampling_support_replay=state.sampling_support_replay,
     )
-    prepared.body["input_ids"] = _render_token_ids(
-        parent,
-        request_messages,
-        template_args=prepared.template_args,
-        tito_tokenizer=tito_tokenizer,
-        allow_truncated_continuation=config.allow_truncated_continuation,
-    )
+    with chat_template_errors_as_validation_errors():
+        prepared.body["input_ids"] = _render_token_ids(
+            parent,
+            request_messages,
+            template_args=prepared.template_args,
+            tito_tokenizer=tito_tokenizer,
+            allow_truncated_continuation=config.allow_truncated_continuation,
+        )
     return prepared, parent
 
 
@@ -163,7 +170,7 @@ def _render_token_ids(
     if parent.truncated:
         pretokenized_token_ids = close_truncated_checkpoint(
             parent.token_ids,
-            completion_start=parent.completion_span[0],
+            completion_start=_tito_completion_start(parent),
             tito_tokenizer=tito_tokenizer,
             allowed=allow_truncated_continuation,
         )
@@ -173,6 +180,11 @@ def _render_token_ids(
         pretokenized_token_ids=pretokenized_token_ids,
         template_args=template_args,
     )
+
+
+def _tito_completion_start(node: TrajectoryNode) -> int:
+    """Where *node*'s completion starts in ``token_ids``, which keep TITO's form; ``completion_span`` is the engine's."""
+    return len(node.token_ids) - (node.completion_span[1] - node.completion_span[0])
 
 
 def _validate_suffix_roles(
@@ -203,10 +215,12 @@ def commit_generation(
     response_id: str,
     finish_reason: str,
     turn_args: dict[str, Any] | None = None,
+    engine_prompt_len: int | None = None,
 ) -> TrajectoryNode:
     """Validate and append one generation under *parent* (the request's attach
     node). Prefix validation is byte-identical to the pre-tree checkpoint check.
-    ``turn_args`` is the full resolved request for this generation."""
+    ``turn_args`` is the full resolved request for this generation; ``engine_prompt_len``
+    is the length of the prompt the engine ran, ``len(prompt_token_ids)`` unless media expanded it."""
     all_token_ids = prompt_token_ids + completion_token_ids
     assert_pretokenized_prefix(
         parent.token_ids if parent is not None else [],
@@ -218,11 +232,14 @@ def commit_generation(
 
     parent_messages = parent.path_messages() if parent is not None else []
     delta = list(request_messages[len(parent_messages) :]) + [assistant_message]
+    # The span is in the engine's form, as the samples are (token_space): a prompt with media is longer
+    # there than in token_ids, which the tree keeps in TITO's form for its prefix checks.
+    completion_start = len(prompt_token_ids) if engine_prompt_len is None else engine_prompt_len
     node = state.tree.create_node(
         parent,
         delta_messages=delta,
         token_ids=all_token_ids,
-        completion_span=(len(prompt_token_ids), len(all_token_ids)),
+        completion_span=(completion_start, completion_start + len(completion_token_ids)),
         committed_at=record.timestamp,
         response_id=response_id,
         record=record,
@@ -275,7 +292,7 @@ class SessionRegistryV2(SessionRegistry):
                 template_args=extract_template_args(leaf.turn_args),
             )
             token_ids = self._comparable_token_ids(
-                leaf.token_ids, truncated=leaf.truncated, completion_start=leaf.completion_span[0]
+                leaf.token_ids, truncated=leaf.truncated, completion_start=_tito_completion_start(leaf)
             )
             mismatches = self.comparator.compare_sequences(expected_ids, token_ids)
             return [m.to_dict() for m in mismatches]

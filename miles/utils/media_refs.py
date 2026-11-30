@@ -14,7 +14,8 @@ import base64
 import hashlib
 import io
 import os
-from collections.abc import Iterable
+import shutil
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -44,8 +45,38 @@ _PER_PART_OPTIONS = frozenset(
 )
 
 
+def run_media_dir(args) -> str | None:
+    if args.shared_media_dir is None:
+        return None
+    return os.path.join(args.shared_media_dir, args.run_uuid)
+
+
+def release_run_media(args) -> None:
+    if (media_dir := run_media_dir(args)) is not None:
+        shutil.rmtree(media_dir, ignore_errors=True)
+
+
 def has_media(multimodal_inputs: dict[str, list[str]] | None) -> bool:
     return bool(multimodal_inputs) and any(multimodal_inputs.values())
+
+
+def _media_source(part: Any) -> tuple[str, str | None, Any] | None:
+    """A media part's modality, the field holding its source, and the source; None for any other part.
+
+    Raises:
+        ValueError: The part carries per-part options; a reference carries only its source.
+    """
+    part_type = part.get("type") if isinstance(part, dict) else None
+    if part_type not in _PART_TYPES:
+        return None
+    key, fields = _PART_TYPES[part_type]
+    if options := _PER_PART_OPTIONS.intersection(part):
+        raise ValueError(
+            f"Media part options {sorted(options)} are not supported: a media reference carries only its "
+            "source, so set them for every media in the processor configuration (--sglang-mm-process-config)."
+        )
+    field = next((field for field in fields if part.get(field) is not None), None)
+    return key, field, (part[field] if field is not None else None)
 
 
 def collect_media_refs(messages: Iterable[dict[str, Any]], media_dir: str | None) -> dict[str, list[str]] | None:
@@ -60,24 +91,54 @@ def collect_media_refs(messages: Iterable[dict[str, Any]], media_dir: str | None
     """
     multimodal_inputs: dict[str, list[str]] = {}
     for message in messages:
-        content = message.get("content")
-        if not isinstance(content, list):
-            continue
-        for part in content:
-            part_type = part.get("type") if isinstance(part, dict) else None
-            if part_type not in _PART_TYPES:
-                continue
-            key, fields = _PART_TYPES[part_type]
-            if options := _PER_PART_OPTIONS.intersection(part):
-                raise ValueError(
-                    f"Media part options {sorted(options)} are not supported: a media reference carries only its "
-                    "source, so set them for every media in the processor configuration (--sglang-mm-process-config)."
-                )
-            source = next((part[field] for field in fields if part.get(field) is not None), None)
+        for key, _, source in _media_parts(message):
             if isinstance(source, dict) and "url" in source:
                 source = source["url"]
             multimodal_inputs.setdefault(key, []).append(materialize_media_ref(source, media_dir))
     return multimodal_inputs or None
+
+
+def has_message_media(messages: Iterable[dict[str, Any]]) -> bool:
+    """Whether any message holds an image, audio or video part."""
+    return any(
+        isinstance(part, dict) and part.get("type") in _PART_TYPES
+        for message in messages
+        if isinstance(message.get("content"), list)
+        for part in message["content"]
+    )
+
+
+def materialize_message_media(messages: list[dict[str, Any]], media_dir: str | None) -> list[dict[str, Any]]:
+    """``messages`` with every media source replaced by its shared-path reference.
+
+    The same content always gets the same path, so a conversation that resends its media on every
+    turn resends the same references. Messages without media are returned as they are; the input
+    is not modified.
+    """
+    out = []
+    for message in messages:
+        if not has_message_media([message]):
+            out.append(message)
+            continue
+        parts = []
+        for part in message["content"]:
+            if (media := _media_source(part)) is None:
+                parts.append(part)
+                continue
+            _, field, source = media
+            if isinstance(source, dict) and "url" in source:
+                part = {**part, field: {**source, "url": materialize_media_ref(source["url"], media_dir)}}
+            else:
+                part = {**part, field: materialize_media_ref(source, media_dir)}
+            parts.append(part)
+        out.append({**message, "content": parts})
+    return out
+
+
+def _media_parts(message: dict[str, Any]) -> Iterator[tuple[str, str | None, Any]]:
+    content = message.get("content")
+    if isinstance(content, list):
+        yield from filter(None, map(_media_source, content))
 
 
 def materialize_media_ref(source: Any, media_dir: str | None) -> str:

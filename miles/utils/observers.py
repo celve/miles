@@ -73,7 +73,7 @@ class ProcessStart(TypedDict):
 class TrajectoryEvent(TypedDict):
     ts: float
     kind: str  # attempt_start, gen_start, gen_end, tool_start, tool_end, attempt_end
-    sample_index: int  # run-global sample index; -1 when the sample has none
+    sample_index: int  # run-global index of the lineage source sample, else of the sample; -1 when it has none
     group_index: int  # -1 when the sample has none
     turn: int  # 1-based for gen/tool spans, -1 for attempt boundaries
     weight_version: str  # weight version of the newest span, "" when unknown
@@ -432,7 +432,11 @@ class _TrajectoryReporter:
         return TrajectoryEvent(
             ts=time.time() if ts is None else ts,
             kind=kind,
-            sample_index=sample.index if sample.index is not None else -1,
+            sample_index=(
+                sample.lineage.source_sample_index
+                if sample.lineage is not None
+                else sample.index if sample.index is not None else -1
+            ),
             group_index=sample.group_index if sample.group_index is not None else -1,
             turn=turn,
             weight_version=str(versions[-1]) if versions else "",

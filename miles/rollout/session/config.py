@@ -2,6 +2,7 @@ import logging
 from typing import Any
 
 from miles.router.backend import make_router_backend
+from miles.utils.media_refs import run_media_dir
 from miles.utils.output_store.config import output_store_backend_config
 from miles.utils.pydantic_utils import FrozenStrictBaseModel
 
@@ -47,6 +48,10 @@ class SessionServerConfig(FrozenStrictBaseModel):
     output_store_backend_config: dict[str, Any] | None
     # Sent with each output store request; see pp_layer_splits.
     replay_layer_splits: list[int]
+    # Media on the session path: SGLang expands the placeholders, sources are written to run_media_dir.
+    multimodal_token_space_processing: bool
+    run_media_dir: str | None
+    image_process_config: dict[str, Any]
 
 
 def compute_session_server_config(
@@ -88,6 +93,13 @@ def compute_session_server_config(
         ),  # config-access-exempt: legacy session inputs omit rollout_temperature
         output_store_backend_config=(output_store_backend_config(args) if args.use_output_store else None),
         replay_layer_splits=args.replay_layer_splits,
+        multimodal_token_space_processing=args.multimodal_token_space_processing,
+        run_media_dir=run_media_dir(args),
+        image_process_config=(
+            (args.sglang.actor_value("mm_process_config") or {}).get("image") or {}
+            if args.multimodal_token_space_processing
+            else {}
+        ),
     )
 
 

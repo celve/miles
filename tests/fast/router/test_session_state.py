@@ -1085,3 +1085,46 @@ def test_mismatch_does_not_resolve_defaults_for_an_empty_committed_record(regist
     node = _commit(session, [SYS_MSG, USER_MSG], ASSISTANT_MSG_1, [1], [2])
     assert registry.compute_mismatch(node) == []
     assert registry.tito_tokenizer.apply_chat_template.call_args.kwargs["template_args"] == {}
+
+
+class _ClosingTITOTokenizer(_MockTITOTokenizer):
+    def close_truncated_turn(self, token_ids: list[int], completion_start: int) -> list[int]:
+        self.completion_starts.append(completion_start)
+        return [99]
+
+
+@pytest.mark.parametrize("engine_prompt_len", [None, 40], ids=["text", "media"])
+def test_a_cut_turn_is_closed_from_its_completion_in_token_ids(engine_prompt_len):
+    """``completion_span`` is in the engine's form, longer for a media prompt; the closer reads TITO's ``token_ids``."""
+    tito = _make_mock_tito_for(_ClosingTITOTokenizer, FixedTemplate(truncation_closer=MagicMock()))
+    tito.completion_starts = []
+    registry = SessionRegistryV2(tokenizer=None, tito_tokenizer=tito)
+    registry.comparator = MagicMock(compare_sequences=MagicMock(return_value=[]))
+    session = registry.get_session(registry.create_session())
+    record = SessionRecord(
+        timestamp=0.0, method="POST", path="/v1/chat/completions", status_code=200, request={}, response={}
+    )
+    leaf = commit_generation(
+        session,
+        parent=None,
+        request_messages=[USER_MSG],
+        assistant_message=ASSISTANT_MSG_1,
+        prompt_token_ids=[1, 2, 3],
+        completion_token_ids=[4, 5],
+        max_trim_tokens=0,
+        record=record,
+        response_id="cut",
+        finish_reason="length",
+        engine_prompt_len=engine_prompt_len,
+    )
+
+    registry.compute_mismatch(leaf)
+    prepared, _parent = prepare_token_ids_and_request_args(
+        session,
+        {"messages": [USER_MSG, ASSISTANT_MSG_1, TOOL_MSG_1]},
+        config=make_session_server_config(allow_truncated_continuation=True),
+        tito_tokenizer=tito,
+    )
+
+    assert tito.completion_starts == [3, 3]
+    assert prepared.body["input_ids"] == [1, 2, 3, 4, 5, 99]

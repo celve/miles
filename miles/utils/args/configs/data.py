@@ -135,11 +135,19 @@ class DataConfig(BaseConfig):
         int,
         Arg(help="Media I/O threads (decoding) of each trainer rank's SGLang processor; 0 lets SGLang choose."),
     ] = 0
+    trainer_mm_build_whole_round: A[
+        bool,
+        Arg(
+            help="Start every sample's token-space rebuild when the rollout arrives and keep its tensors for the whole step. By default each micro-batch is built while the one before it runs and freed once assembled."
+        ),
+    ] = False
     shared_media_dir: A[
         str | None,
         Arg(
-            help="Token space only: directory shared with every SGLang engine and every trainer rank; media that "
-            "is not a file path yet is written here."
+            help=(
+                "Token space only: directory shared with every SGLang engine and every trainer rank; media that "
+                "is not a file path yet is written under <dir>/<run_uuid>, which is removed when the run ends."
+            )
         ),
     ] = None
     metadata_key: A[str, Arg(help="JSON dataset key")] = "metadata"
@@ -209,6 +217,18 @@ class DataConfig(BaseConfig):
                 "Train the trailing rollouts that don't fill a whole global_batch_size step as one "
                 "smaller final step instead of dropping them (rollout-side schedule + dynamic batch "
                 "size only). Loss normalization and the LR scheduler use the true per-step count."
+            )
+        ),
+    ] = False
+    pad_steps_for_dp_alignment: A[
+        bool,
+        Arg(
+            help=(
+                "Give each optimizer step the rollout-side schedule cannot split into a multiple of the DP size "
+                "the zero-loss two-token samples it needs, on its first rollout. When every sample in a step "
+                "exceeds half of --max-tokens-per-gpu, each micro-batch holds one sample and the schedule "
+                "otherwise refuses the step. Needs --use-dynamic-batch-size; incompatible with "
+                "--calculate-per-token-loss and --use-output-store."
             )
         ),
     ] = False

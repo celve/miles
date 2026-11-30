@@ -13,15 +13,17 @@ expanded tokens:
 - its mRoPE positions, [num_tokens, 3], text-only samples included. They are not multimodal inputs but the
   model's ``position_ids``, so they travel apart; ``get_batch`` packs them like the tokens.
 
-The rebuild runs on a background thread from the moment the rollout data arrives. Until a sample's rebuild
-finishes, its entries are ``Future`` objects; ``get_batch`` resolves the entries of the micro-batch it assembles
-and waits only for those.
+The rebuild runs on a background thread. By default ``get_batch`` starts each micro-batch's builds when it
+assembles the micro-batch before, and the step keeps no built tensors once a micro-batch is assembled; with
+``--trainer-mm-build-whole-round`` every build starts when the rollout data arrives and is kept for the step.
+Until a sample's rebuild finishes, its entries are ``Future`` objects; ``get_batch`` resolves the entries of the
+micro-batch it assembles and waits only for those.
 """
 
 import asyncio
 import functools
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, NamedTuple
@@ -41,10 +43,10 @@ class _SampleBuild(NamedTuple):
 class TokenSpaceTrainInputs(NamedTuple):
     # Each sample's build future, or its finished processor tensors with the tower row placement; None for a
     # text-only sample.
-    multimodal_train_inputs: list[Future | dict[str, torch.Tensor] | None]
+    multimodal_train_inputs: list[Callable[[], Future] | Future | dict[str, torch.Tensor] | None]
     # The same build futures, read for each sample's [num_tokens, 3] positions; None for a model that computes
     # its own.
-    mrope_position_ids: list[Future | torch.Tensor] | None
+    mrope_position_ids: list[Callable[[], Future] | Future | torch.Tensor] | None
 
 
 def resolved_multimodal_train_inputs(
@@ -120,6 +122,8 @@ def compute_multimodal_train_inputs(
     mm_processor_worker_num: int,
     with_sglang_placement: bool,
     device: torch.device,
+    dtype: torch.dtype | None = None,
+    start: bool = True,
 ) -> TokenSpaceTrainInputs:
     """Start rebuilding each sample's processor tensors and mRoPE positions on the trainer from its media references.
 
@@ -130,22 +134,28 @@ def compute_multimodal_train_inputs(
         mm_processor_worker_num: Samples built at once (--trainer-mm-processor-worker-num).
         with_sglang_placement: Also return the tower row placement and the mRoPE positions SGLang computes.
         device: This rank's device; the tensors land here, and it stands in for the engine's GPU.
+        dtype: The training dtype the floating tensors are cast to, or None to keep the processor's.
+        start: Queue every build now; otherwise each entry is a ``functools.partial`` that queues it when called.
 
     Returns:
         Each sample's build future, which resolves to its processor tensors and, with SGLang's placement, its
         positions once the background rebuild reaches the sample.
     """
     builds = [
-        _submit_sample_build(
+        functools.partial(
+            _submit_sample_build,
             trainer_processor,
             sample_multimodal_inputs,
             sample_tokens,
             mm_processor_worker_num=mm_processor_worker_num,
             with_sglang_placement=with_sglang_placement,
             device=device,
+            dtype=dtype,
         )
         for sample_multimodal_inputs, sample_tokens in zip(multimodal_inputs, tokens, strict=True)
     ]
+    if start:
+        builds = [build() for build in builds]
     return TokenSpaceTrainInputs(builds, list(builds) if with_sglang_placement else None)
 
 
@@ -163,6 +173,7 @@ def _submit_sample_build(
     mm_processor_worker_num: int,
     with_sglang_placement: bool,
     device: torch.device,
+    dtype: torch.dtype | None,
 ) -> Future:
     """Queue one sample's rebuild; the executor's future carries its ``_SampleBuild``, or the error that stopped it."""
 
@@ -174,6 +185,7 @@ def _submit_sample_build(
                 tokens,
                 with_sglang_placement=with_sglang_placement,
                 device=device,
+                dtype=dtype,
             )
         else:
             sample_train_inputs = None
@@ -283,6 +295,7 @@ def _sample_train_inputs(
     *,
     with_sglang_placement: bool,
     device: torch.device,
+    dtype: torch.dtype | None,
 ):
     from sglang.srt.multimodal.modality import Modality
 
@@ -303,7 +316,7 @@ def _sample_train_inputs(
     modalities, spans = train_inputs.pop("mm_modalities"), train_inputs.pop("mm_spans")
     mrope_positions = train_inputs.pop("mrope_positions", None)
     train_inputs.pop("mrope_position_delta", None)
-    train_inputs = {key: value.to(device) for key, value in train_inputs.items()}
+    train_inputs = {key: _to_train_tensor(value, device=device, dtype=dtype) for key, value in train_inputs.items()}
     if not with_sglang_placement:
         return train_inputs, None
     # The token index of every tower output row, from where SGLang placed each media (half-open spans).
@@ -326,3 +339,9 @@ def _sample_train_inputs(
 def _text_mrope_positions(trainer_processor: TrainerProcessor, tokens: torch.Tensor) -> torch.Tensor | None:
     mrope_positions, _ = trainer_processor.core.strategy.compute_mrope_positions({"input_ids": tokens.tolist()})
     return mrope_positions
+
+
+def _to_train_tensor(value: torch.Tensor, *, device: torch.device, dtype: torch.dtype | None) -> torch.Tensor:
+    if dtype is not None and value.is_floating_point():
+        return value.to(device=device, dtype=dtype)
+    return value.to(device)

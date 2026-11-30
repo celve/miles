@@ -50,7 +50,7 @@ def log_eval_rollout_data(rollout_id, args, data, extra_metrics: dict[str, Any] 
             log_dict |= dict_add_prefix(
                 compute_pass_rate(
                     flat_rewards=rewards,
-                    group_size=args.n_samples_per_eval_prompt,
+                    group_size=_eval_samples_per_prompt(args, key),
                 ),
                 f"eval/{key}-",
             )
@@ -62,6 +62,13 @@ def log_eval_rollout_data(rollout_id, args, data, extra_metrics: dict[str, Any] 
     tracking.log(args, log_dict, step_key="eval/step")
 
     return log_dict
+
+
+def _eval_samples_per_prompt(args, key: str) -> int:
+    return next(
+        (cfg.n_samples_per_eval_prompt for cfg in args.eval_datasets or [] if cfg.name == key),
+        args.n_samples_per_eval_prompt,
+    )
 
 
 def log_eval_skip(rollout_id, args, reason: str):
@@ -115,6 +122,7 @@ def _compute_metrics_from_samples(args, samples):
     log_dict |= dict_add_prefix(compute_statistics(response_lengths), "response_len/")
     log_dict |= _compute_zero_std_metrics(args, samples)
     log_dict |= _compute_spec_metrics(args, samples)
+    log_dict |= _compute_session_tree_metrics(samples)
     log_dict |= _compute_prefix_cache_metrics(args, samples)
     log_dict |= _compute_reward_cat_metrics(args, samples)
     log_dict["repetition_frac"] = np.mean([int(has_repetition(s.response)) for s in samples]).item()
@@ -163,10 +171,9 @@ def _compute_metrics_from_samples(args, samples):
 
 
 def _get_rollout_key(sample: Sample, position: int) -> tuple[str, int | None, int]:
-    if sample.rollout_id is not None:
-        return ("rollout", sample.group_index, sample.rollout_id)
-    if sample.index is not None:
-        return ("sample", sample.group_index, sample.index)
+    if sample.episode_id is not None:
+        kind, value = sample.episode_id
+        return (kind, sample.group_index, value)
     return ("position", sample.group_index, position)
 
 
@@ -317,6 +324,8 @@ def _compute_zero_std_metrics(args, all_samples: list[Sample]):
 
     def _is_zero_std(samples: list[Sample]):
         rewards = [sample.get_reward_value(args) for sample in samples]
+        if any(reward is None for reward in rewards):
+            return False
         return len(rewards) == 0 or all(rewards[0] == r for r in rewards)
 
     all_sample_groups = group_by(all_samples, lambda s: s.group_index)
@@ -360,6 +369,31 @@ def _compute_spec_metrics(args, all_samples: list[Sample]):
         "spec_accept_rate": num_correct_drafts / num_proposed_drafts if num_proposed_drafts > 0 else 0.0,
         "spec_accept_length": completion_tokens / spec_verify_ct if spec_verify_ct > 0 else 0.0,
     }
+
+
+def _compute_session_tree_metrics(all_samples: list[Sample]) -> dict[str, float]:
+    trees = {
+        carrier["session_id"]: carrier["metrics"]["tree"]
+        for sample in all_samples
+        if (carrier := sample.metadata.get(SESSION_ROLLOUT_METRICS_KEY)) is not None
+    }
+    if not trees:
+        return {}
+    log_dict = {
+        "session/roots_per_episode": np.mean([tree["roots"] for tree in trees.values()]).item(),
+        "session/leaves_per_episode": np.mean([tree["leaves"] for tree in trees.values()]).item(),
+    }
+    multi_turn = [tree for tree in trees.values() if tree["turns"] > 1]
+    if multi_turn:
+        split = sum(1 for tree in multi_turn if tree["roots"] == tree["turns"])
+        log_dict["session/one_turn_per_root_ratio"] = split / len(multi_turn)
+        if split * 2 > len(multi_turn):
+            logger.warning(
+                f"{split}/{len(multi_turn)} multi-turn sessions opened a new root on every turn, so each sample "
+                "holds one turn: the agent does not replay history as --session-message-matcher accepts it. "
+                "See 'Choose replay matching' in docs/user-guide/agentic-rollout.md."
+            )
+    return log_dict
 
 
 def _compute_prefix_cache_metrics(args, all_samples: list[Sample]):

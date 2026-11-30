@@ -10,6 +10,7 @@ from miles.ray.rollout.metrics import (
     _compute_metrics_from_samples,
     _compute_passrate_from_samples,
     _compute_perf_metrics_from_samples,
+    _compute_session_tree_metrics,
     _compute_spec_metrics,
     _compute_training_sample_metrics,
     _compute_zero_std_metrics,
@@ -17,6 +18,7 @@ from miles.ray.rollout.metrics import (
     log_rollout_data,
 )
 from miles.rollout.session.v2.metrics import SESSION_ROLLOUT_METRICS_KEY
+from miles.utils.eval_config import EvalDatasetConfig
 from miles.utils.types import Sample, WeightVersionSpan, WeightVersionsPerCall
 
 
@@ -334,6 +336,49 @@ class TestComputeSpecMetrics:
             "spec_accept_rate": pytest.approx(3 / 5),
             "spec_accept_length": pytest.approx(5 / 2),
         }
+
+
+def _session_member(session_id, *, roots, leaves, turns):
+    sample = Sample()
+    sample.metadata[SESSION_ROLLOUT_METRICS_KEY] = {
+        "session_id": session_id,
+        "metrics": {"tree": {"roots": roots, "leaves": leaves, "turns": turns}},
+    }
+    return sample
+
+
+def test_no_session_carrier_emits_no_session_keys():
+    out = _compute_metrics_from_samples(make_args(advantage_estimator="ppo"), [make_sample(index=0)])
+
+    assert not any(key.startswith("session/") for key in out)
+
+
+def test_session_tree_counts_each_session_once_and_ignores_single_turn_sessions_in_the_ratio(caplog):
+    samples = [
+        _session_member("split", roots=3, leaves=3, turns=3),
+        _session_member("split", roots=3, leaves=3, turns=3),
+        _session_member("clean", roots=1, leaves=1, turns=3),
+        _session_member("one-call", roots=1, leaves=1, turns=1),
+    ]
+
+    out = _compute_session_tree_metrics(samples)
+
+    assert out == {
+        "session/roots_per_episode": pytest.approx(5 / 3),
+        "session/leaves_per_episode": pytest.approx(5 / 3),
+        "session/one_turn_per_root_ratio": 0.5,
+    }
+    assert "opened a new root on every turn" not in caplog.text
+
+
+def test_session_tree_warns_once_when_most_multi_turn_sessions_split(caplog):
+    samples = [_session_member(f"sid-{i}", roots=3, leaves=3, turns=3) for i in range(2)]
+    samples.append(_session_member("clean", roots=1, leaves=1, turns=3))
+
+    out = _compute_session_tree_metrics(samples)
+
+    assert out["session/one_turn_per_root_ratio"] == pytest.approx(2 / 3)
+    assert caplog.text.count("2/3 multi-turn sessions opened a new root on every turn") == 1
 
 
 class TestTitoMismatchMetrics:
@@ -782,6 +827,30 @@ class TestEvalMetrics:
         assert payload["eval/gsm8k"] == 0.5
         assert not any(key.startswith("alpha/") for key in payload)
 
+    def test_a_dataset_whose_every_attempt_aborted_scores_zero(self, monkeypatch):
+        samples = [
+            make_sample(index=i, reward=None, status=Sample.Status.ABORTED, response_length=0) for i in range(2)
+        ]
+
+        payload = _log_eval(monkeypatch, {"osworld": _eval_dataset(samples)})
+
+        assert payload["eval/osworld"] == 0.0
+        assert payload["eval/osworld-none_reward_ratio"] == 1.0
+
+    def test_pass_at_k_groups_attempts_by_the_dataset_s_own_sample_count(self, monkeypatch):
+        samples = [make_sample(index=i, reward=1.0 if i in (0, 4) else 0.0) for i in range(8)]
+
+        payload = _log_eval(
+            monkeypatch,
+            {"osworld": _eval_dataset(samples)},
+            log_passrate=True,
+            n_samples_per_eval_prompt=3,
+            eval_datasets=[EvalDatasetConfig(name="osworld", path="osworld.jsonl", n_samples_per_eval_prompt=4)],
+        )
+
+        assert payload["eval/osworld-pass@1"] == 0.25
+        assert payload["eval/osworld-pass@4"] == 1.0
+
 
 class TestObservedGpuThroughput:
     @pytest.mark.parametrize("gpu_count", [0, 4])
@@ -861,3 +930,21 @@ class TestDatasetMetrics:
         out = _compute_metrics_from_samples(args, [make_sample(index=0, metadata={"dataset_name": row_dataset_name})])
 
         assert not any(key.startswith("dataset/") for key in out)
+
+
+def _eval_dataset(samples: list[Sample]) -> dict:
+    return {
+        "rewards": [s.reward for s in samples],
+        "truncated": [s.status == Sample.Status.TRUNCATED for s in samples],
+        "samples": samples,
+    }
+
+
+def _log_eval(monkeypatch, data: dict, **overrides) -> dict:
+    payloads: list[dict] = []
+    monkeypatch.setattr(
+        "miles.ray.rollout.metrics.tracking.log", lambda _args, payload, step_key: payloads.append(payload)
+    )
+    log_eval_rollout_data(0, make_args(**{"log_passrate": False, **overrides}), data)
+    [payload] = payloads
+    return payload

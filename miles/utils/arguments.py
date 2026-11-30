@@ -26,6 +26,7 @@ from miles.backends.torchtitan_utils.args_namespace import TorchtitanArgsNamespa
 from miles.backends.training_utils.data.token_space_media_process import RolloutEngineProcessorArgs
 from miles.ray.specs.train import external_trainer_controller_addrs
 from miles.rollout.checkpoint_eval import is_checkpoint_eval_fn
+from miles.rollout.fully_async_rollout import FullyAsyncRolloutFn
 from miles.rollout.reward_shaping import validate_length_penalty_args
 from miles.router.backend import RouterKind
 from miles.utils.args.configs.data import DataConfig
@@ -88,7 +89,7 @@ def resolve_rollout_function_paths(args: argparse.Namespace) -> None:
         standard_path = "miles.rollout.inference_rollout.inference_rollout_common.InferenceRolloutFn"
     rollout_path = args.rollout_function_path or standard_path
     if args.fully_async:
-        rollout_path = FULLY_ASYNC_ROLLOUT_PATH
+        rollout_path = args.rollout_function_path or FULLY_ASYNC_ROLLOUT_PATH
     # Resolved after the override: shared-engine eval must reach the producer it pauses.
     eval_path = args.eval_function_path or rollout_path
     args.rollout_function_path = rollout_path
@@ -101,6 +102,14 @@ def driver_owns_generation_pause(args) -> bool:
 
 def supports_partial_target_weight_update(args) -> bool:
     return not args.colocate and args.update_weight_transfer_mode == "p2p"
+
+
+def _assert_fully_async_rollout_subclass(path: str) -> None:
+    rollout_cls = load_function(path)
+    assert isinstance(rollout_cls, type) and issubclass(rollout_cls, FullyAsyncRolloutFn), (
+        f"--fully-async and --rollout-function-path {path} both select a rollout function; pass only one, "
+        "or name a FullyAsyncRolloutFn subclass"
+    )
 
 
 def _resolve_rollout_functions(args) -> None:
@@ -121,9 +130,8 @@ def _resolve_rollout_functions(args) -> None:
         ), "--fully-async needs the class-based rollout API; unset MILES_USE_LEGACY_ROLLOUT_V1"
         # Runs after validate_multi_lora_args, which selects a rollout function of its own.
         assert not args.multi_lora, "--fully-async and multi-LoRA select different rollout functions"
-        assert (
-            args.rollout_function_path is None
-        ), "--fully-async and --rollout-function-path both select a rollout function; pass only one"
+        if args.rollout_function_path is not None:
+            _assert_fully_async_rollout_subclass(args.rollout_function_path)
         if args.colocate:
             assert args.train_backend != "fsdp", (
                 "--fully-async --colocate needs the megatron IPC weight updater; the FSDP updater still "
@@ -1159,7 +1167,7 @@ def _check_multimodal_token_space_processing_args(args, *, sglang: SglangConfig)
             "space; set --sglang-enable-token-space-processor (a frozen reward or reference engine group that "
             "serves its own requests may override it off)."
         )
-    if args.rollout_external_engine_addrs:
+    if args.rollout_external:
         raise ValueError(
             "--multimodal-token-space-processing builds the trainer's processor from the server args Miles "
             "launches its engines with, which external engines do not share."
@@ -1170,6 +1178,11 @@ def _check_multimodal_token_space_processing_args(args, *, sglang: SglangConfig)
         )
     if args.trainer_mm_io_worker_num < 0:
         raise ValueError(f"--trainer-mm-io-worker-num must be at least 0, got {args.trainer_mm_io_worker_num}")
+    if args.use_session_server and args.router != RouterKind.MILES:
+        raise ValueError(
+            "--multimodal-token-space-processing with --use-session-server needs --use-miles-router: the SGLang "
+            "router's chat route drops mm_token_expansion_start_len, which every turn after the first needs."
+        )
     for name in ("rl_on_policy_target", "true_on_policy_contract", "decrypted_config_file"):
         if sglang.actor_value(name) is not None:
             raise ValueError(
@@ -1182,7 +1195,13 @@ def _check_multimodal_token_space_processing_args(args, *, sglang: SglangConfig)
             "the vision tower with the device's default attention kernel, so the engine must too."
         )
     # Actor engine groups that disagree on a processor setting fail here, not after the first rollout.
-    RolloutEngineProcessorArgs.from_sglang_config(sglang, hf_checkpoint=args.hf_checkpoint)
+    try:
+        RolloutEngineProcessorArgs.from_sglang_config(sglang, hf_checkpoint=args.hf_checkpoint)
+    except AssertionError as error:
+        raise ValueError(
+            "--multimodal-token-space-processing builds one trainer processor for every rollout engine, so the "
+            f"engine groups must launch with the same processor settings: {error}"
+        ) from error
 
 
 def miles_validate_args(args):
@@ -1536,6 +1555,20 @@ def miles_validate_args(args):
 
     if args.balance_by_flops:
         assert args.use_dynamic_batch_size, "--balance-by-flops requires --use-dynamic-batch-size"
+
+    if args.pad_steps_for_dp_alignment:
+        if not args.use_dynamic_batch_size:
+            raise ValueError("--pad-steps-for-dp-alignment pads the dynamic schedule; set --use-dynamic-batch-size")
+        if args.calculate_per_token_loss:
+            raise ValueError(
+                "--pad-steps-for-dp-alignment is incompatible with --calculate-per-token-loss: the per-token "
+                "normalizer counts a fully masked row as one token, so pad rows would shrink every real gradient"
+            )
+        if args.use_output_store:
+            raise ValueError(
+                "--pad-steps-for-dp-alignment is incompatible with --use-output-store: a pad row has no output "
+                "store plan to read its replay columns from"
+            )
 
     if args.eps_clip_high is None:
         args.eps_clip_high = args.eps_clip

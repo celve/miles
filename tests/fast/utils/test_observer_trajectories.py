@@ -7,7 +7,7 @@ import pytest
 from miles.utils import observers as observers_module
 from miles.utils.misc import SingletonMeta
 from miles.utils.observers import Observer, Observers
-from miles.utils.types import Sample, WeightVersionSpan, WeightVersionsPerCall
+from miles.utils.types import Sample, SampleLineage, WeightVersionSpan, WeightVersionsPerCall
 
 
 class _EventRecorder(Observer):
@@ -124,3 +124,21 @@ def test_a_turn_with_an_unknown_start_reports_only_its_end(recorder, reporter):
     ]
     assert (events[1]["ts"], events[2]["ts"]) == (110.0, 110.6)
     assert events[1]["detail"] == "agent gap"
+
+
+def test_output_samples_report_their_source_samples_index(recorder, reporter):
+    """An output whose index differs from its source sample's lands on the source's lane."""
+    source = _sample(index=88)
+    output = _sample(index=5)
+    output.lineage = SampleLineage(source_sample_index=88, output_index=0, output_count=1)
+    output.metadata["lifecycle"] = dict(t0=10.0, t1=11.0, turn=1)
+
+    reporter.attempt_start(source)
+    reporter.attempt_end([output])
+
+    assert [(event["kind"], event["sample_index"]) for event in recorder.events] == [
+        ("attempt_start", 88),
+        ("gen_start", 88),
+        ("gen_end", 88),
+        ("attempt_end", 88),
+    ]

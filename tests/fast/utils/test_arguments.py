@@ -27,6 +27,8 @@ from miles.backends.sglang_utils.sglang_api_client import WorkerType
 from miles.backends.sglang_utils.sglang_config import ModelConfig, ServerGroupConfig, SglangConfig
 from miles.backends.torchtitan_utils.arguments import build_torchtitan_parser
 from miles.backends.training_utils.data.token_space_media_process import RolloutEngineProcessorArgs
+from miles.rollout.fully_async_rollout import FullyAsyncRolloutFn
+from miles.rollout.inference_rollout.inference_rollout_common import InferenceRolloutFn
 from miles.router.backend import RouterKind
 from miles.utils.args.configs.router import RouterConfig
 from miles.utils.args.trainer_utils import compute_trainer_ckpt_load_config
@@ -902,10 +904,25 @@ def test_the_flag_and_a_matching_path_agree():
 
 def test_the_flag_still_rejects_a_different_rollout_function():
     """Two different selections remain a misconfiguration."""
-    args = _fully_async_candidate_args(fully_async=True, rollout_function_path="pkg.CustomRolloutFn")
+    args = _fully_async_candidate_args(fully_async=True, rollout_function_path="test:OtherRolloutFn")
 
-    with pytest.raises(AssertionError, match="pass only one"):
+    with function_registry.temporary("test:OtherRolloutFn", InferenceRolloutFn):
+        with pytest.raises(AssertionError, match="pass only one"):
+            _resolve_rollout_functions(args)
+
+
+def test_the_flag_takes_a_fully_async_subclass():
+    class RecordingFullyAsyncRolloutFn(FullyAsyncRolloutFn):
+        pass
+
+    args = _fully_async_candidate_args(fully_async=True, rollout_function_path="test:RecordingFullyAsyncRolloutFn")
+
+    with function_registry.temporary("test:RecordingFullyAsyncRolloutFn", RecordingFullyAsyncRolloutFn):
         _resolve_rollout_functions(args)
+
+    assert args.fully_async is True
+    assert args.rollout_function_path == "test:RecordingFullyAsyncRolloutFn"
+    assert args.eval_function_path == "test:RecordingFullyAsyncRolloutFn"
 
 
 def test_an_ordinary_rollout_function_path_stays_untouched():
@@ -2026,6 +2043,31 @@ class TestIndepDpBatchSchedule:
         assert args.use_dynamic_batch_size
 
 
+class TestPadStepsForDpAlignmentValidation:
+    def test_it_starts_with_the_dynamic_schedule(self):
+        args = _parse_megatron_args(["--pad-steps-for-dp-alignment"] + DYNAMIC_BATCH_ARGS)
+        miles_validate_args(args)
+        assert args.pad_steps_for_dp_alignment
+
+    def test_it_needs_the_dynamic_schedule(self):
+        with pytest.raises(ValueError, match="--use-dynamic-batch-size"):
+            miles_validate_args(_parse_megatron_args(["--pad-steps-for-dp-alignment"]))
+
+    def test_the_output_store_is_refused(self):
+        args = _parse_megatron_args(["--pad-steps-for-dp-alignment"] + DYNAMIC_BATCH_ARGS)
+        args.use_output_store = True
+        with pytest.raises(ValueError, match="--use-output-store"):
+            miles_validate_args(args)
+
+    def test_per_token_loss_is_refused(self):
+        with pytest.raises(ValueError, match="--calculate-per-token-loss"):
+            miles_validate_args(
+                _parse_megatron_args(
+                    ["--pad-steps-for-dp-alignment", "--calculate-per-token-loss"] + DYNAMIC_BATCH_ARGS
+                )
+            )
+
+
 def test_rollout_fault_tolerance_rejects_a_dedicated_eval_fleet():
     """The eval fleet pins engine addresses once, so a healed eval cell would be skipped silently."""
     parser = get_megatron_arg_parser()
@@ -2408,6 +2450,7 @@ class TestSessionMessageMatcherArgument:
         [
             "strict",
             "loose_tool_call",
+            "loose_tool_call_ignore_reasoning",
             "role_content_only",
             "not_installed.matchers.same_message",
         ],
@@ -4547,6 +4590,7 @@ class TestMultimodalTokenSpaceProcessingArgs:
         "rl_on_policy_target": None,
         "true_on_policy_contract": None,
         "decrypted_config_file": None,
+        "model_path": "/ckpt",
         "tokenizer_path": None,
         "tokenizer_mode": "auto",
         "tokenizer_backend": "huggingface",
@@ -4559,6 +4603,24 @@ class TestMultimodalTokenSpaceProcessingArgs:
         "token_space_preprocess_cache_dir": None,
         "mm_attention_backend": None,
     }
+
+    @staticmethod
+    def _args(**overrides):
+        return SimpleNamespace(
+            **{
+                "multimodal_token_space_processing": True,
+                "rollout_external_engine_addrs": None,
+                "custom_inference_engine_provider_path": None,
+                "rollout_external": False,
+                "trainer_mm_processor_worker_num": 1,
+                "trainer_mm_io_worker_num": 0,
+                "hf_checkpoint": "/ckpt",
+                "train_backend": "megatron",
+                "use_session_server": False,
+                "router": RouterKind.SGLANG,
+                **overrides,
+            }
+        )
 
     @pytest.mark.parametrize(
         ("engine_overrides", "external_engines", "match"),
@@ -4574,7 +4636,10 @@ class TestMultimodalTokenSpaceProcessingArgs:
     def test_settings_the_trainer_cannot_follow_are_rejected(self, engine_overrides, external_engines, match):
         args = SimpleNamespace(
             multimodal_token_space_processing=True,
+            use_session_server=None,
             rollout_external_engine_addrs=external_engines,
+            custom_inference_engine_provider_path=None,
+            rollout_external=external_engines is not None,
             trainer_mm_processor_worker_num=1,
             trainer_mm_io_worker_num=0,
             hf_checkpoint="/ckpt",
@@ -4590,7 +4655,10 @@ class TestMultimodalTokenSpaceProcessingArgs:
         """torchtitan has no consumer of multimodal_train_inputs, so it would train on placeholder tokens alone."""
         args = SimpleNamespace(
             multimodal_token_space_processing=True,
+            use_session_server=None,
             rollout_external_engine_addrs=None,
+            custom_inference_engine_provider_path=None,
+            rollout_external=False,
             hf_checkpoint="/ckpt",
             train_backend=train_backend,
         )
@@ -4601,7 +4669,10 @@ class TestMultimodalTokenSpaceProcessingArgs:
     def test_supported_settings_pass(self):
         args = SimpleNamespace(
             multimodal_token_space_processing=True,
+            use_session_server=None,
             rollout_external_engine_addrs=None,
+            custom_inference_engine_provider_path=None,
+            rollout_external=False,
             trainer_mm_processor_worker_num=1,
             trainer_mm_io_worker_num=0,
             hf_checkpoint="/ckpt",
@@ -4615,7 +4686,10 @@ class TestMultimodalTokenSpaceProcessingArgs:
         processor the trainer builds for the actor engines' samples."""
         args = SimpleNamespace(
             multimodal_token_space_processing=True,
+            use_session_server=None,
             rollout_external_engine_addrs=None,
+            custom_inference_engine_provider_path=None,
+            rollout_external=False,
             trainer_mm_processor_worker_num=1,
             trainer_mm_io_worker_num=0,
             hf_checkpoint="/ckpt",
@@ -4658,7 +4732,10 @@ class TestMultimodalTokenSpaceProcessingArgs:
         """The trainer builds one processor, so two engine groups with different settings cannot both be mirrored."""
         args = SimpleNamespace(
             multimodal_token_space_processing=True,
+            use_session_server=None,
             rollout_external_engine_addrs=None,
+            custom_inference_engine_provider_path=None,
+            rollout_external=False,
             trainer_mm_processor_worker_num=1,
             trainer_mm_io_worker_num=0,
             hf_checkpoint="/ckpt",
@@ -4676,7 +4753,55 @@ class TestMultimodalTokenSpaceProcessingArgs:
         ]
         actor = ModelConfig(name="actor", model_path=None, server_groups=groups, update_weights=True)
 
-        with pytest.raises(AssertionError, match="Field 'image_processor_backend' differs"):
+        with pytest.raises(ValueError, match="same processor settings: Field 'image_processor_backend' differs"):
             _check_multimodal_token_space_processing_args(
                 args, sglang=SglangConfig(models=[actor], base_args=self._SUPPORTED)
             )
+
+    _TOKEN_SPACE_ARGV = ("--colocate", "--multimodal-token-space-processing", "--sglang-enable-token-space-processor")
+
+    def test_a_colocated_token_space_run_parses(self):
+        parse_megatron_test_config(*self._TOKEN_SPACE_ARGV)
+
+    def test_a_user_given_engine_provider_is_still_refused(self):
+        with pytest.raises(ValueError, match="external engines"):
+            parse_megatron_test_config(
+                *self._TOKEN_SPACE_ARGV,
+                "--custom-inference-engine-provider-path",
+                "miles.ray.rollout.external_engine_provider.static_inference_engine_provider",
+            )
+
+    @pytest.mark.parametrize("use_session_server", [True, "v2"])
+    def test_the_session_server_without_the_miles_router_is_rejected(self, use_session_server):
+        args = self._args(use_session_server=use_session_server)
+
+        with pytest.raises(ValueError, match="needs --use-miles-router"):
+            _check_multimodal_token_space_processing_args(args, sglang=make_sglang_config(**self._SUPPORTED))
+
+    def test_the_session_server_with_the_miles_router_passes(self):
+        args = self._args(use_session_server="v2", router=RouterKind.MILES)
+        _check_multimodal_token_space_processing_args(args, sglang=make_sglang_config(**self._SUPPORTED))
+
+    def test_a_session_server_run_with_the_miles_router_parses(self):
+        args = parse_megatron_test_config(*self._TOKEN_SPACE_ARGV, "--use-session-server", "v2", "--use-miles-router")
+        assert args.router == RouterKind.MILES
+
+    def test_a_session_server_run_without_the_miles_router_is_refused_at_parse(self):
+        with pytest.raises(ValueError, match="needs --use-miles-router"):
+            parse_megatron_test_config(*self._TOKEN_SPACE_ARGV, "--use-session-server", "v2")
+
+    def test_a_custom_inference_engine_provider_is_rejected(self):
+        args = SimpleNamespace(
+            multimodal_token_space_processing=True,
+            use_session_server=None,
+            rollout_external_engine_addrs=None,
+            custom_inference_engine_provider_path="my.provider.fn",
+            rollout_external=True,
+            trainer_mm_processor_worker_num=1,
+            trainer_mm_io_worker_num=0,
+            hf_checkpoint="/ckpt",
+            train_backend="megatron",
+        )
+
+        with pytest.raises(ValueError, match="external engines"):
+            _check_multimodal_token_space_processing_args(args, sglang=make_sglang_config(**self._SUPPORTED))
