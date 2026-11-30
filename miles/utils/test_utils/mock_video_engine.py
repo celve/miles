@@ -87,6 +87,9 @@ class MockVideoEngine:
         if job_id not in self._jobs:
             self.unknown_requests.append(f"GET {job_id}/content")
             return JSONResponse(status_code=404, content={"detail": "Video not found"})
+        if time.monotonic() < self._jobs[job_id].done_at:
+            # SGLang answers 404 for a job's content until the job ends.
+            return JSONResponse(status_code=404, content={"detail": "Generation is still in-progress"})
         return Response(content=CLIP_BYTES, media_type="video/mp4")
 
     async def _delete(self, job_id: str):
