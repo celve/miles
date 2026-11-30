@@ -33,6 +33,23 @@ Miles router (`--router miles`) handles these routes itself:
 the jobs it tracks by id, the deleted ones still counted, and the jobs it has
 accepted since the router started.
 
+## Engines on several GPUs
+
+A diffusion group's `num_gpus_per_engine` may be anything up to one node's
+GPUs; Miles gives the engine all of them and sets its `num_gpus`. How the
+engine splits its work over them is SGLang's choice unless the group's
+`overrides` set it. MiniMax-H3, for example, runs one engine on two GPUs with
+Ulysses sequence parallelism:
+
+```yaml
+  - name: h3
+    model_path: MiniMaxAI/MiniMax-H3
+    update_weights: false
+    server_groups:
+      - {worker_type: regular, engine_kind: diffusion, num_gpus: 4, num_gpus_per_engine: 2,
+         overrides: {model_variant: ref2va, ulysses_degree: 2}}
+```
+
 ## Asking for a clip
 
 ```python
