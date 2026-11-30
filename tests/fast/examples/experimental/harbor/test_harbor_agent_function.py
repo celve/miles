@@ -18,6 +18,9 @@ import harbor_agent_function as haf
 import pytest
 
 from miles.rollout.agentic.agent_function import InfraAbort
+from miles.utils.args.custom_function import CustomFunctionConfig
+from miles.utils.args.custom_view import ImmutableNamespace, compute_custom_function_config
+from miles.utils.misc import call_agent_preflight_hook
 
 
 class _EnvironmentType(str, enum.Enum):
@@ -677,7 +680,24 @@ def test_run_raises_on_a_missing_task_instead_of_scoring_zero(tasks_dir, fake_ha
     assert fake_harbor.created == []
 
 
-_INLINE = SimpleNamespace(custom_agent_function_mode="inline")
+def _preflight_args(mode: str) -> ImmutableNamespace:
+    """The run's args as startup resolves them: the agent mode sits in the generate hook's config."""
+    generate = CustomFunctionConfig.model_validate(
+        {
+            "path": "miles.rollout.generate_hub.agentic_tool_call.generate",
+            "config": {"custom_agent_function_mode": mode, "custom_agent_function_worker": None},
+        }
+    )
+    return ImmutableNamespace(
+        custom_agent_function_path=CustomFunctionConfig(path="harbor_agent_function.run"),
+        custom_generate_function_path=generate,
+        rollout_dataset_agent_functions=[],
+    )
+
+
+_INLINE = compute_custom_function_config(
+    _preflight_args("inline"), CustomFunctionConfig(path="harbor_agent_function.run")
+)
 
 
 @pytest.mark.parametrize("env_type", ["e2b", "agentenv"])
@@ -731,13 +751,18 @@ def test_preflight_fails_a_setup_every_trial_would_fail_on(tasks_dir, monkeypatc
         run_async(haf.preflight(_INLINE))
 
 
-def test_preflight_in_worker_mode_leaves_the_trial_host_checks_to_the_worker(tasks_dir, fake_e2b, monkeypatch):
+@pytest.mark.parametrize("mode", ["inline", "subproc", "worker"])
+def test_startup_leaves_the_trial_host_checks_to_the_agent_worker(tasks_dir, fake_e2b, monkeypatch, mode):
     """The launcher's worker mode forwards no provider key, and the task dirs may exist only on the worker."""
     monkeypatch.delenv("E2B_API_KEY", raising=False)
     monkeypatch.setenv("E2B_API_KEY_FILE", "/nonexistent/api_key")
-    monkeypatch.setenv("HARBOR_TASKS_DIR", "/nonexistent/tasks")
-    run_async(haf.preflight(SimpleNamespace(custom_agent_function_mode="worker")))
-    assert fake_e2b.looked_up == []
+    if mode == "worker":
+        monkeypatch.setenv("HARBOR_TASKS_DIR", "/nonexistent/tasks")
+        run_async(call_agent_preflight_hook(_preflight_args(mode)))
+        assert fake_e2b.looked_up == []
+    else:
+        with pytest.raises(RuntimeError, match="no API key"):
+            run_async(call_agent_preflight_hook(_preflight_args(mode)))
 
 
 def test_preflight_fails_a_tasks_dir_with_no_task_in_it(tasks_dir, tmp_path, monkeypatch):
