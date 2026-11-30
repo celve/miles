@@ -14,8 +14,9 @@ class RewardPoolConfig(FrozenStrictBaseModel):
     """A service pool: `num_workers` cells of one worker each, every worker running one `scorer_path` object.
 
     The object scores with `score_batch`, serves typed calls with `call_batch`, or both. A reward function reaches
-    the pool as its `<name>_pool` keyword argument. A GPU pool's workers each take `num_gpus_per_worker` bundles of the
-    run's placement group, after the rollout and eval GPUs.
+    the pool as its `<name>_pool` keyword argument, and anything else over HTTP by name (`service_pool_url`). A GPU
+    pool's workers each take `num_gpus_per_worker` bundles of the run's placement group, after the rollout and eval
+    GPUs.
     """
 
     name: str

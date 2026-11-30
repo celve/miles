@@ -1,6 +1,6 @@
 ---
 title: Service Pools
-description: Host scorers and tools on the run's non-trainer GPUs, with typed calls and workers of several GPUs.
+description: Host scorers and tools on the run's non-trainer GPUs, and call them from reward functions in process or from agent functions over HTTP by name.
 ---
 A service pool is a set of Ray workers that each load one Python object, a
 scorer or a tool, on GPUs of the run's placement group after the rollout and
@@ -9,7 +9,7 @@ eval GPUs, or on the CPU. Frozen SGLang models, such as a
 routers; a pool is for everything else. Pools are declared with
 `--reward-pool-config`, as in
 [prompt enhancement](/advanced/prompt-enhancement#reward-pools), and this page
-covers what a pool serves besides scores, workers of several GPUs, and its
+covers what a pool serves besides scores, how agent functions reach it, and its
 limits.
 
 ## What a pool's object serves
@@ -21,7 +21,7 @@ object implements one or both of:
   function reaches in process as `await <name>_pool.score(outputs, prompts)`.
 - `call_batch(payloads) -> list`, a typed call: each payload is a JSON object
   and each answer is JSON. A reward function reaches it as
-  `await <name>_pool.call(payload)`.
+  `await <name>_pool.call(payload)`, and anything else over HTTP.
 
 Media go in a payload as paths in a directory every node mounts, never as file
 contents. `HPSv3Scorer` serves both: `call_batch` takes
@@ -57,8 +57,58 @@ The object then gets `devices=[...]`, all its GPUs in order, beside `device=`,
 the first. A worker with one GPU gets only `device=`. A worker whose GPUs would
 span two nodes is refused when it launches.
 
+## Calling a pool over HTTP
+
+When a run has pools, the rollout executor serves them over HTTP, on its own
+event loop and through the same clients reward functions use:
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /pools` | | `{"pools": {name: url}}` |
+| `POST /pools/<name>/call` | a payload, a JSON object | `{"result": ...}` |
+
+An unknown pool answers 404; a pool whose object has no `call_batch` answers
+501 and is not retried; a worker still unreachable after the pool's restarts
+answers 503; any other error from the object answers 500 with its text. When
+the rollout executor shuts down, calls still running get 10 seconds, then are
+cancelled and answer 500.
+
+A pool's URL is found by name, as a frozen model's router is with
+`model_router_url`:
+
+```python
+from miles.rollout.generate_utils.service_pools import service_pool_url
+
+url = service_pool_url("depth")  # in an agent function, also in a child process
+url = service_pool_url("depth", args=args)  # where the run's args are at hand
+response = await client.post(f"{url}/call", json={"image_path": path})
+```
+
+With `args`, it reads `args.service_pool_urls`; without, it reads
+`MILES_SERVICE_POOLS`, a JSON object of name to URL that the rollout executor
+sets in its environment before it builds the rollout functions, so every agent
+process it starts inherits it. An unknown name raises `NonRetryableError`.
+
+A process on another host gets that mapping from whoever starts it, for
+example from the agent function that hands it work, or reads it from
+`GET /pools` at the front's address.
+
+The front binds `--service-pool-ip` on `--service-pool-port`, as the session
+servers' `--session-server-ip` and `--session-server-port` do for agents
+outside the cluster and for network rules. By default it binds the executor's
+node address on a port the OS picks. The URLs it publishes use the node's
+`MILES_NODE_EXTERNAL_IP` when set, else the bound address, else, for a wildcard
+such as `0.0.0.0`, the node address.
+
 ## Limits
 
+- **No authentication.** Anyone who can reach the front's port can call every
+  pool. Binding `0.0.0.0` lets more machines reach it.
+- **No cap on concurrent HTTP calls** beyond each pool's batching; a flood of
+  calls queues on the workers and slows the reward calls that share them.
 - A call can run more than once, as above.
+- A child process cannot yet find a frozen SGLang model's router by name:
+  `model_router_url` needs the run's `args`, which an agent function does not
+  get, so the code that starts the agent hands it the router's URL.
 - Tools that run as their own server process, such as VACE, and pools under
   `--colocate` are not supported.

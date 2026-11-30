@@ -20,6 +20,7 @@ from miles.ray.rollout.reward_pool import RewardPoolClient
 from miles.ray.rollout.rollout_data_conversion import postprocess_rollout_data
 from miles.ray.rollout.rollout_sample_reporter import report_rollout_samples
 from miles.ray.rollout.router_manager import resolve_router_addrs, wait_session_server_ready
+from miles.ray.rollout.service_pool_front import ServicePoolFront
 from miles.ray.rollout.train_data_conversion import (
     ROLLOUT_DATA_VALUE_SPEC,
     convert_samples_to_train_data,
@@ -81,6 +82,9 @@ _EXECUTOR_DIRNAME = "executor"
 class RolloutExecutor(DedicatedRpcLoopWorker):
     """The class to run rollout and convert rollout data to training data."""
 
+    # Set by init when the run has service pools, and stopped by dispose.
+    _service_pool_front: ServicePoolFront | None = None
+
     def __init__(
         self,
         *,
@@ -137,6 +141,12 @@ class RolloutExecutor(DedicatedRpcLoopWorker):
             self._delete_store_refs = store.delete_many
 
         init_http_client(args)
+        if self._reward_pools:
+            # Before the rollout functions are built, so they and the agent processes they start see the URLs.
+            self._service_pool_front = await ServicePoolFront.start(
+                self._reward_pools, bind_host=args.service_pool_ip, port=args.service_pool_port
+            )
+            args.service_pool_urls = self._service_pool_front.urls
 
         data_source_cls = load_function(self.args.data_source_path)
         fn_args = compute_custom_function_config(args, self.args.data_source_path)
@@ -209,6 +219,8 @@ class RolloutExecutor(DedicatedRpcLoopWorker):
             self._metric_checker.dispose()
         if isinstance(self.eval_generate_rollout, CheckpointEvalFn):
             await maybe_await(self.eval_generate_rollout.dispose())
+        if self._service_pool_front is not None:
+            await self._service_pool_front.stop()
         # Last, so a failed CI check raises after the rest of this dispose; only once init reached the store.
         if self._delete_store_refs is not None:
             await asyncio.to_thread(self._sweep_output_store)

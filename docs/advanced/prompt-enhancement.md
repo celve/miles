@@ -103,8 +103,8 @@ restarts a worker it finds dead and resends its batch. With `max_wait_ms` above
 Pools need a run in one Ray deployment with GPUs of its own (no `--colocate`)
 and class-based rollout and eval functions, which pass the pools on.
 
-A pool can also serve typed calls and use several GPUs per worker: see
-[service pools](/advanced/service-pools).
+A pool can also serve typed calls, use several GPUs per worker, and be called
+over HTTP by agent functions: see [service pools](/advanced/service-pools).
 
 `miles.rollout.rm_hub.image.hpsv3.HPSv3Scorer` is HPSv3 (a Qwen2-VL-7B image
 preference model). In bf16 it gives bit-identical scores to MizzenAI's

@@ -1,4 +1,5 @@
 import argparse
+from typing import ClassVar
 
 from miles.backends.sglang_utils.sglang_config import SglangConfig
 from miles.utils.args.configs.reward_pool import RewardPoolConfig
@@ -18,4 +19,8 @@ class SglangFieldsConfig(SglangClientConfig):
 
 
 class RewardPoolFieldsConfig(BaseConfig):
+    _mutable_fields: ClassVar[frozenset[str]] = frozenset({"service_pool_urls"})
+
     reward_pools: list[RewardPoolConfig] = []
+    # Each pool's URL on the rollout executor's HTTP front, keyed by pool name; set once the front is up.
+    service_pool_urls: dict[str, str] | None = None

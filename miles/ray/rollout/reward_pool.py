@@ -1,5 +1,5 @@
 """The rollout's handle on one service pool: batches go round robin to its workers, and a worker found dead is
-restarted and sent the same batch again.
+restarted and sent the same batch again. Reward functions use it in process, and the HTTP front for everyone else.
 
 Nothing else restarts a reward cell: the worker manager's liveness scan only tears a dead cell down.
 """

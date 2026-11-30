@@ -43,10 +43,23 @@ class RewardModelRolloutOnlyConfig(BaseConfig):
                 "YAML list of service pools to start: each entry sets a pool's `name`, `scorer_path`, `scorer_kwargs`, "
                 "`num_workers`, `uses_gpu`, `num_gpus_per_worker`, `batch_size` and `max_wait_ms`. A GPU pool's "
                 "workers each take `num_gpus_per_worker` GPUs after the rollout and eval GPUs. A reward function "
-                "reaches the pool as its `<name>_pool` keyword argument: `await pool.score(outputs, prompts)` or "
-                "`await pool.call(payload)`."
+                "reaches the pool as its `<name>_pool` keyword argument (`await pool.score(outputs, prompts)` or "
+                "`await pool.call(payload)`), and agent functions over HTTP at `service_pool_url(name)`."
             )
         ),
+    ] = None
+    service_pool_ip: A[
+        str | None,
+        Arg(
+            help=(
+                "Address the service pools' HTTP front binds to, e.g. 0.0.0.0 to accept traffic through a port "
+                "forward. Defaults to the rollout executor's node address, which is also the address it publishes."
+            )
+        ),
+    ] = None
+    service_pool_port: A[
+        int | None,
+        Arg(help="Port of the service pools' HTTP front. Defaults to a port the OS picks."),
     ] = None
     rm_url: A[
         str | None,
