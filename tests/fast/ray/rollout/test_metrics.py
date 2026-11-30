@@ -381,6 +381,37 @@ def test_session_tree_warns_once_when_most_multi_turn_sessions_split(caplog):
     assert caplog.text.count("2/3 multi-turn sessions opened a new root on every turn") == 1
 
 
+class TestTruncationEmptiedBranchMetrics:
+    @staticmethod
+    def _member(session_id, count):
+        sample = make_sample(index=0)
+        sample.metadata[SESSION_ROLLOUT_METRICS_KEY] = {
+            "session_id": session_id,
+            "metrics": {"tree": {"roots": 1, "leaves": 1, "turns": 1}, "num_truncation_emptied_branches": count},
+        }
+        return sample
+
+    def test_counts_each_session_once_and_warns(self, caplog):
+        samples = [self._member("sid-1", 2), self._member("sid-1", 2), self._member("sid-2", 1)]
+        samples += [self._member("sid-3", 0), make_sample(index=1)]
+
+        out = _compute_metrics_from_samples(make_args(advantage_estimator="ppo"), samples)
+
+        assert out["num_truncation_emptied_branches"] == 3
+        assert caplog.text.count("truncation emptied 3 session branches in 2/3 sessions") == 1
+
+    def test_reports_zero_without_a_warning(self, caplog):
+        out = _compute_metrics_from_samples(make_args(advantage_estimator="ppo"), [self._member("sid-1", 0)])
+
+        assert out["num_truncation_emptied_branches"] == 0
+        assert "truncation emptied" not in caplog.text
+
+    def test_is_absent_without_v2_sessions(self):
+        out = _compute_metrics_from_samples(make_args(advantage_estimator="ppo"), [make_sample(index=0)])
+
+        assert "num_truncation_emptied_branches" not in out
+
+
 class TestTitoMismatchMetrics:
     def test_no_tito_metadata_emits_no_tito_keys(self):
         args = make_args(advantage_estimator="ppo", ci_test=False, log_passrate=False)
