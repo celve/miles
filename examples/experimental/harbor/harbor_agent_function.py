@@ -890,10 +890,22 @@ def _agent_started(result, steps: list) -> bool:
 
 async def preflight(args) -> None:
     """Fail the run before its first rollout if no trial could start on this host."""
-    # --custom-agent-function-mode is the generate hook's flag, so it arrives in that hook's resolved config
-    worker_mode = args.custom_generate_function_path.config.custom_agent_function_mode == "worker"
     # `aenv --version` and the E2B request block the event loop
-    await asyncio.to_thread(_check_trial_setup, worker_mode=worker_mode)
+    await asyncio.to_thread(_check_trial_setup, worker_mode=_only_worker_mode(args))
+
+
+def _only_worker_mode(args) -> bool:
+    """Whether every generate hook of the run sends its agent calls to an agent worker, so no trial runs here."""
+    # --custom-agent-function-mode lands in the config of each generate hook declaring it, run-wide or per dataset
+    hooks = (args.custom_generate_function_path, *args.rollout_dataset_functions.values())
+    modes = {
+        hook.config.custom_agent_function_mode
+        for hook in hooks
+        if hook is not None
+        and hook.config is not None
+        and "custom_agent_function_mode" in type(hook.config).model_fields
+    }
+    return modes == {"worker"}
 
 
 def _check_trial_setup(*, worker_mode: bool) -> None:

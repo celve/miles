@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import harbor_agent_function as haf
 import pytest
+from tests.fast.utils.test_rollout_data_config import _inline, _parse, _with_dataset
 
 from miles.rollout.agentic.agent_function import InfraAbort
 from miles.utils.args.custom_function import CustomFunctionConfig
@@ -692,6 +693,7 @@ def _preflight_args(mode: str) -> ImmutableNamespace:
         custom_agent_function_path=CustomFunctionConfig(path="harbor_agent_function.run"),
         custom_generate_function_path=generate,
         rollout_dataset_agent_functions=[],
+        rollout_dataset_functions={},
     )
 
 
@@ -763,6 +765,24 @@ def test_startup_leaves_the_trial_host_checks_to_the_agent_worker(tasks_dir, fak
     else:
         with pytest.raises(RuntimeError, match="no API key"):
             run_async(call_agent_preflight_hook(_preflight_args(mode)))
+
+
+@pytest.mark.parametrize("mode", ["subproc", "worker"])
+def test_startup_reads_the_agent_mode_of_a_dataset_generate_hook(tasks_dir, fake_e2b, monkeypatch, mode):
+    """A --rollout-data-yaml-config dataset may name the agentic generate hook itself, with none run-wide."""
+    document = _with_dataset(
+        custom_generate_function_path="miles.rollout.generate_hub.agentic_tool_call.generate",
+        custom_agent_function_path="harbor_agent_function.run",
+    )
+    worker = ["--custom-agent-function-worker", "http://agent-worker.invalid:8000"] if mode == "worker" else []
+    args = _parse("--rollout-data-yaml-config", _inline(document), "--custom-agent-function-mode", mode, *worker)
+    monkeypatch.delenv("E2B_API_KEY", raising=False)
+    monkeypatch.setenv("E2B_API_KEY_FILE", "/nonexistent/api_key")
+    if mode == "worker":
+        run_async(call_agent_preflight_hook(args))
+    else:
+        with pytest.raises(RuntimeError, match="no API key"):
+            run_async(call_agent_preflight_hook(args))
 
 
 def test_preflight_fails_a_tasks_dir_with_no_task_in_it(tasks_dir, tmp_path, monkeypatch):
