@@ -22,6 +22,22 @@ _RUBRIC = JudgeRubric(
     sampling={"temperature": 0.0, "max_tokens": 256},
 )
 _GOOD = 'The panda drinks slowly.\n```json\n{"adherence": 9, "motion": 4}\n```'
+_NO_VERDICT = "does not end with a JSON object"
+_SCORES = '{"adherence": 9, "motion": 4}'
+# Each holds a whole object with valid scores that is not the verdict.
+_BROKEN_VERDICTS = {
+    "draft-before-a-broken-verdict": f'Draft: {_SCORES}\nFinal: {{"adherence": 2, "motion": }}',
+    "draft-before-a-cut-off-verdict": f'Draft: {_SCORES}\nFinal: {{"adherence": 2,',
+    "draft-before-a-verdict-in-prose": f"Draft: {_SCORES}\nFinal: adherence 2, motion 2.",
+    "draft-in-a-broken-verdict": f'{{"draft": {_SCORES}, "final": }}',
+    "draft-in-a-verdict-broken-before-it": f'{{"final": , "draft": {_SCORES}}}',
+    "draft-in-an-unclosed-verdict": f'{{"draft": {_SCORES}',
+    "draft-in-an-unclosed-verdict-with-a-brace-in-a-string": f'{{"note": "}}", "draft": {_SCORES}',
+    "draft-in-a-fenced-broken-verdict": f'```json\n{{"draft": {_SCORES}, "final": }}\n```',
+    "a-list-of-verdicts": f"[{_SCORES}, {_SCORES}]",
+    "an-unclosed-list-of-verdicts": f"[{_SCORES}, {_SCORES}",
+    "an-extra-closing-brace": f"{_SCORES}}}",
+}
 
 
 @dataclass
@@ -123,8 +139,12 @@ class TestUnderBothFailureSettings:
     @pytest.mark.parametrize(
         ("reply", "timeout_secs", "error"),
         [
-            pytest.param(_Reply(content="I would give it a 7."), 5.0, "no JSON object", id="malformed"),
-            pytest.param(_Reply(content='{"adherence": 9, "motion": 4'), 5.0, "no JSON object", id="cut-off"),
+            pytest.param(_Reply(content="I would give it a 7."), 5.0, _NO_VERDICT, id="malformed"),
+            pytest.param(_Reply(content='{"adherence": 9, "motion": 4'), 5.0, _NO_VERDICT, id="cut-off"),
+            *(
+                pytest.param(_Reply(content=content), 5.0, _NO_VERDICT, id=name)
+                for name, content in _BROKEN_VERDICTS.items()
+            ),
             pytest.param(_Reply(content='{"adherence": 9}'), 5.0, "motion is None", id="missing-field"),
             pytest.param(_Reply(content='{"adherence": 9, "motion": 11}'), 5.0, "outside 1 to 10", id="out-of-range"),
             pytest.param(_Reply(content='{"adherence": 9, "motion": "4"}'), 5.0, "motion is '4'", id="a-string"),
@@ -228,11 +248,16 @@ class TestAnswerParsing:
     @pytest.mark.parametrize(
         "content",
         [
-            '{"adherence": 9, "motion": 4}',
-            'A draft {"adherence": 1, "motion": 1} and the final {"adherence": 9, "motion": 4}',
-            'Braces {like these} do not count. {"adherence": 9, "motion": 4, "detail": {"hands": 2}} Done.',
+            _SCORES,
+            f"  {_SCORES}\n",
+            f"```\n{_SCORES}\n```\n",
+            f"<|begin_of_box|>{_SCORES}<|end_of_box|>",
+            f'A draft {{"adherence": 1, "motion": 1}} and the final {_SCORES}',
+            f'A broken draft {{"adherence": 1, motion}} and the final {_SCORES}',
+            f"Braces {{like these}} and frames [0, 16) do not count. {_SCORES}",
+            '{"detail": {"hands": [2, 3]}, "note": "a } and a \\" in a string", "adherence": 9, "motion": 4}',
         ],
     )
-    def test_the_last_whole_object_is_the_verdict(self, judge_factory, content):
+    def test_the_object_that_ends_the_answer_is_the_verdict(self, judge_factory, content):
         verdict = _score(_client(judge_factory(_Reply(content=content)).port))
         assert verdict.scores == {"adherence": 9.0, "motion": 4.0}
