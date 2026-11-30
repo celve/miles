@@ -1,5 +1,6 @@
 """A stand-in for one ``sglang.multimodal_gen`` engine's asynchronous ``/v1/videos`` job API."""
 
+import asyncio
 import os
 import threading
 import time
@@ -7,7 +8,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from miles.utils.http_utils import find_available_port
 from miles.utils.test_utils.uvicorn_thread_server import UvicornThreadServer
@@ -28,6 +29,8 @@ class MockVideoEngine:
 
     job_seconds: float = 0.0
     fail_jobs: bool = False
+    # a delete answers in small chunks for this long, as a slow peer would
+    delete_trickle_secs: float = 0.0
     # writes clips here instead of the request's output_path, as an engine that ignores it would
     clip_dir_override: str | None = None
     host: str = "127.0.0.1"
@@ -101,7 +104,17 @@ class MockVideoEngine:
             self.unknown_requests.append(f"DELETE {job_id}")
             return JSONResponse(status_code=404, content={"detail": "Video not found"})
         self.deleted_ids.append(job_id)
+        if self.delete_trickle_secs:
+            return StreamingResponse(self._trickle(job_id), media_type="application/json")
         return {"id": job_id, "object": "video", "status": "deleted"}
+
+    async def _trickle(self, job_id: str):
+        end = time.monotonic() + self.delete_trickle_secs
+        yield f'{{"id": "{job_id}", "object": "video", "status": "deleted"'.encode()
+        while time.monotonic() < end:
+            await asyncio.sleep(0.2)
+            yield b" "
+        yield b"}"
 
     def _view(self, job_id: str) -> dict:
         job = self._jobs[job_id]
