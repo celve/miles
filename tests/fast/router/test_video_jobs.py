@@ -126,15 +126,41 @@ class TestJobAffinity:
 
         assert env.owner(third) is env.owner(first)
 
-    def test_a_deleted_job_is_forgotten(self, make_env):
-        env = make_env(num_engines=1, job_seconds=3600)
+    def test_an_early_download_keeps_the_job_counted(self, make_env):
+        env = make_env(num_engines=2, job_seconds=3600)
         job_id = env.submit()
+
+        assert requests.get(f"{env.url}/v1/videos/{job_id}/content", timeout=5).status_code == 404
+        second = env.submit()
+
+        assert env.stats()[env.owner(job_id).url]["open_jobs"] == 1
+        assert env.owner(second) is not env.owner(job_id)
+
+    def test_a_finished_deleted_job_stops_counting_and_is_forgotten(self, make_env):
+        env = make_env(num_engines=1)
+        job_id = env.submit()
+        assert env.poll(job_id).json()["status"] == "completed"
 
         assert requests.delete(f"{env.url}/v1/videos/{job_id}", timeout=5).status_code == 200
 
         assert env.poll(job_id).status_code == 404
         assert env.stats()[env.engines[0].url]["open_jobs"] == 0
         assert env.engines[0].unknown_requests == []
+
+    def test_a_job_deleted_unfinished_counts_until_the_idle_limit(self, make_env, monkeypatch):
+        env = make_env(num_engines=2, job_seconds=3600)
+        job_id = env.submit()
+        owner = env.owner(job_id)
+
+        assert requests.delete(f"{env.url}/v1/videos/{job_id}", timeout=5).status_code == 200
+        second = env.submit()
+
+        assert env.poll(job_id).status_code == 404
+        assert env.owner(second) is not owner
+        assert env.stats()[owner.url] == {"open_jobs": 1, "tracked_jobs": 0, "abandoned_jobs": 1, "accepted_jobs": 1}
+        monkeypatch.setattr(video_jobs, "IDLE_JOB_SECONDS", 0.0)
+        assert env.stats()[owner.url]["open_jobs"] == 0
+        assert env.router.worker_request_counts[owner.url] == 0
 
     def test_an_unknown_job_never_reaches_an_engine(self, make_env):
         env = make_env(num_engines=2)
@@ -149,7 +175,12 @@ class TestJobAffinity:
         response = requests.post(f"{env.url}/v1/videos", json={"prompt": "a", "negative_prompt": "b"}, timeout=5)
 
         assert response.status_code == 400
-        assert env.stats()[env.engines[0].url] == {"open_jobs": 0, "tracked_jobs": 0, "accepted_jobs": 0}
+        assert env.stats()[env.engines[0].url] == {
+            "open_jobs": 0,
+            "tracked_jobs": 0,
+            "abandoned_jobs": 0,
+            "accepted_jobs": 0,
+        }
         assert env.router.worker_request_counts[env.engines[0].url] == 0
 
 
@@ -181,6 +212,7 @@ class TestUnavailableEngine:
         assert requests.delete(f"{env.url}/v1/videos/{job_id}", timeout=5).status_code == 503
 
         assert env.poll(job_id).status_code == 404
+        assert env.stats()[env.engines[0].url]["abandoned_jobs"] == 1
 
     def test_removing_an_engine_drops_its_jobs(self, make_env):
         env = make_env(num_engines=2, job_seconds=3600)
