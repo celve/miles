@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 from tests.fast.backends.sglang_utils.test_sglang_config_engine_kind import _make_args
+from tests.fast.fixtures.args_fixtures import parse_fsdp_test_config
 from tests.fast.fixtures.sglang_config_fixtures import resolve_sglang_config
 
 _POLICY = "  - name: policy\n    server_groups:\n      - {worker_type: regular, num_gpus: 1}\n"
@@ -59,7 +60,11 @@ class TestDetachedModelRules:
             _resolve(tmp_path, *models, **overrides)
         assert [name for name, text in _RULES.items() if text in str(exc_info.value)] == [rule]
 
-    def test_a_judge_beyond_the_trainer_s_gpus_may_be_detached_under_colocate(self, tmp_path):
-        cfg = _resolve(tmp_path, _POLICY, _judge(), colocate=True, offload_rollout=True, actor_num_gpus_per_node=1)
-        assert [g.needs_offload for m in cfg.models for g in m.server_groups] == [True, False]
-        assert cfg.models[1].detached
+    def test_a_detached_model_is_refused_under_colocate_through_the_parser(self, tmp_path):
+        """Colocation gives inference only the trainer's GPUs, so every model there is offloaded for the trainer."""
+        path = tmp_path / "config.yaml"
+        path.write_text("sglang:\n" + _POLICY + _judge())
+        with pytest.raises(ValueError, match="Detached model 'judge' .* its GPUs must not be offloaded"):
+            parse_fsdp_test_config(
+                "--sglang-config", str(path), "--actor-num-gpus-per-node", "2", "--rollout-num-gpus", "2", "--colocate"
+            )
