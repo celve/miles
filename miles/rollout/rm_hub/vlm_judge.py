@@ -23,16 +23,19 @@ from miles.utils.retry_utils import NonRetryableError, retry
 logger = logging.getLogger(__name__)
 
 _ENDPOINT = "/v1/chat/completions"
-# A numeric interval such as "frames [0, 16)". Any other [ may open a list that the next object is in.
-_INTERVAL = re.compile(r"\[\s*\d+(?:\.\d+)?\s*,\s*\d+(?:\.\d+)?\s*[\])]")
-# Text before an object that may put it inside a larger value: a list's [, or the key it belongs to.
-_INSIDE_A_VALUE = re.compile(r'\[|"\s*:\s*\Z')
-# The start of a block that must hold only the verdict, such as ```json or GLM's <|begin_of_box|>.
-_BLOCK_START = re.compile(r"```(?:json)?|<\|\w+\|>", re.IGNORECASE)
-# The end of one. Any other special token, such as an end-of-text token, can also follow a verdict in prose.
-_BLOCK_END = re.compile(r"```|<\|end_of_box\|>")
-# What may follow the verdict: the end of its block, or special tokens.
-_CLOSING_MARKS = re.compile(r"(?:\s|```|<\|\w+\|>)*")
+# Prose can hold nothing that may start an object, list, code block or tag, except an interval such as [0, 16).
+_PROSE = r"""(?:[^{\[`~<"]|"(?!\s*:)|\[\s*\d+(?:\.\d+)?\s*,\s*\d+(?:\.\d+)?\s*[\])])*"""
+# Each format an answer may have: all the text before its verdict, and all the text after it.
+_FORMATS = tuple(
+    (re.compile(before, re.IGNORECASE), re.compile(after))
+    for before, after in (
+        # Bare prose must end a sentence, so the verdict can't follow "1," or "draft:", on its line or the one before.
+        (rf"""(?:{_PROSE}[.!?]["”]?\s)?\s*""", r"\s*"),
+        (rf"{_PROSE}```(?:json)?\s*", r"\s*```\s*"),
+        # GLM's box.
+        (rf"{_PROSE}<\|begin_of_box\|>\s*", r"\s*<\|end_of_box\|>\s*"),
+    )
+)
 
 
 @dataclass(frozen=True)
@@ -48,9 +51,14 @@ class ScoreField:
 class JudgeRubric:
     """``instructions`` must ask for prose and then one JSON object holding every key of ``fields``.
 
-    The answer is malformed if a brace, a quoted key or any ``[`` but a numeric interval's, such as ``[0, 16)``,
-    comes before that object, or anything but a closing code fence or special token comes after it. A code fence or
-    special token before the object starts a block, which must hold only that object.
+    Any answer not in one of these formats, with nothing after it, is malformed:
+
+    - the object alone, or after prose whose last sentence ends in ``.``, ``!`` or ``?`` and any closing quote
+    - the object in a closed backtick code fence, labelled ``json`` or not at all, with any prose before the fence
+    - the object in GLM's closed ``<|begin_of_box|>``, with any prose before the box
+
+    The prose can't hold ``{``, a backtick, ``~``, ``<``, a quoted key or any ``[`` but a numeric interval's, such as
+    ``[0, 16)``.
 
     ``sampling`` is added to each chat request, such as ``max_tokens``, ``temperature`` or ``chat_template_kwargs``.
     """
@@ -188,7 +196,7 @@ def _message_content(response: httpx.Response) -> str:
 def _parse_scores(answer: str, fields: Mapping[str, ScoreField]) -> dict[str, float]:
     verdict = _final_json_object(answer)
     if verdict is None:
-        raise _AttemptFailed("the answer is not prose and then one JSON object", answer=answer)
+        raise _AttemptFailed("the answer is not one JSON object in an allowed format", answer=answer)
     scores = {}
     for name, score_field in fields.items():
         value = verdict.get(name)
@@ -205,11 +213,7 @@ def _parse_scores(answer: str, fields: Mapping[str, ScoreField]) -> dict[str, fl
 
 
 def _final_json_object(text: str) -> dict | None:
-    """The JSON object that starts at the first brace in ``text`` and ends it, or None.
-
-    JSON holds an object only inside a { or a [, so in prose, with neither open before it, it is not part of a broken
-    value. In a block, which is all JSON, any other text makes the whole block broken.
-    """
+    """The JSON object that starts at the first brace in ``text``, if ``text`` has one of ``_FORMATS``, or None."""
     start = text.find("{")
     if start < 0:
         return None
@@ -218,9 +222,6 @@ def _final_json_object(text: str) -> dict | None:
     except ValueError:
         return None
     before, after = text[:start], text[end:]
-    in_block = _BLOCK_START.search(before) or _BLOCK_END.search(after)
-    if in_block and _BLOCK_START.split(before, maxsplit=1)[-1].strip():
-        return None
-    if _INSIDE_A_VALUE.search(_INTERVAL.sub("", before)) or not _CLOSING_MARKS.fullmatch(after):
+    if not any(opening.fullmatch(before) and closing.fullmatch(after) for opening, closing in _FORMATS):
         return None
     return verdict
