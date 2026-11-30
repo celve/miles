@@ -177,30 +177,57 @@ async def test_a_start_that_fails_after_binding_leaves_nothing_listening(monkeyp
     assert json.loads(_env()) == {}
 
 
-@pytest.mark.parametrize("serving", [False, True])
-async def test_a_cancelled_start_closes_its_listener_and_every_connection_it_holds(monkeypatch, caplog, serving):
+@pytest.mark.parametrize("stage", ["created", "starting", "serving"])
+async def test_a_cancelled_start_closes_its_listener_and_every_connection_it_holds(monkeypatch, caplog, stage):
     monkeypatch.setattr(service_pool_front, "_START_POLL_INTERVAL_SECONDS", 30)  # start returns only when cancelled
     port = _free_port()
+    held = []
     start = asyncio.create_task(ServicePoolFront.start({"tool": _Pool()}, bind_host=None, port=port))
+    create_task = asyncio.create_task
+
+    # Holds a connection and cancels start the moment start creates uvicorn's task.
+    def create_then_cancel(coro, **kwargs):
+        if asyncio.current_task() is start:
+            held.append(socket.create_connection(("127.0.0.1", port)))
+            start.cancel()
+        return create_task(coro, **kwargs)
+
+    if stage == "created":
+        monkeypatch.setattr(asyncio, "create_task", create_then_cancel)
+    began = asyncio.get_running_loop().time()
     await asyncio.sleep(0)
-    # Bound, while uvicorn has not run yet; a blocking connect lands in the backlog without yielding to it.
-    held = socket.create_connection(("127.0.0.1", port))
-    held.setblocking(False)
-    if serving:
-        assert (await _request(held)).startswith(b"HTTP/1.1 200")
-    start.cancel()
+    if stage != "created":
+        # Bound, while uvicorn has not run yet; a blocking connect lands in the backlog without yielding to it.
+        held.append(socket.create_connection(("127.0.0.1", port)))
+    held[0].setblocking(False)
+    if stage == "serving":
+        assert (await _request(held[0])).startswith(b"HTTP/1.1 200")
+    if stage != "created":
+        start.cancel()
 
     with pytest.raises(asyncio.CancelledError):
         await start
-    after = await _request(held)
+    took = asyncio.get_running_loop().time() - began
+    after = await _request(held[0])
     await asyncio.sleep(0.3)
 
-    assert after == b""
+    assert {
+        "held connection answers": after[:12],
+        "start ended within 2 s": took < 2,
+        "accept readers": len(_accept_readers()),
+        "asyncio messages": [r.getMessage() for r in caplog.records if r.name == "asyncio"],
+        "other tasks": [task for task in asyncio.all_tasks() if task is not asyncio.current_task()],
+    } == {
+        "held connection answers": b"",
+        "start ended within 2 s": True,
+        "accept readers": 0,
+        "asyncio messages": [],
+        "other tasks": [],
+    }
     with pytest.raises(ConnectionRefusedError):
         socket.create_connection(("127.0.0.1", port), timeout=2).close()
-    assert _accept_readers() == [] and [r.getMessage() for r in caplog.records if r.name == "asyncio"] == []
     assert json.loads(_env()) == {}
-    held.close()
+    held[0].close()
 
 
 async def test_a_second_front_on_a_port_in_use_fails_and_publishes_nothing():

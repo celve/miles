@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import socket
+import time
 from collections.abc import Awaitable, Iterator, Mapping
 from typing import Annotated, Any
 
@@ -63,6 +64,16 @@ async def _answer(pool_call: Awaitable) -> Any:
 
 
 class _Server(uvicorn.Server):
+    def __init__(self, config: uvicorn.Config) -> None:
+        super().__init__(config)
+        self.startup_ended = asyncio.get_running_loop().create_future()
+
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        try:
+            await super().startup(sockets=sockets)
+        finally:
+            self.startup_ended.set_result(None)
+
     @contextlib.contextmanager
     def capture_signals(self) -> Iterator[None]:
         # The process's own signal handlers stay; the executor's dispose stops the front.
@@ -110,11 +121,12 @@ class ServicePoolFront:
             logger.info(
                 f"Service pools served at {urls}, bound to {sock.getsockname()[:2]}; external: {external_urls}"
             )
+            front = cls(server=server, task=task, urls=urls, external_urls=external_urls)
             os.environ[SERVICE_POOLS_ENV_VAR] = json.dumps(urls)
         except BaseException:
             await _abandon(server=server, task=task, sock=sock)
             raise
-        return cls(server=server, task=task, urls=urls, external_urls=external_urls)
+        return front
 
     async def stop(self) -> None:
         self._server.should_exit = True
@@ -148,13 +160,18 @@ def _listen(*, bind_host: str | None, node_ip: str, port: int) -> tuple[socket.s
     return sock, node_ip if wildcard else sock.getsockname()[0]
 
 
-async def _abandon(*, server: uvicorn.Server | None, task: asyncio.Task | None, sock: socket.socket) -> None:
+async def _abandon(*, server: _Server | None, task: asyncio.Task | None, sock: socket.socket) -> None:
     """Stop a front whose start failed or was cancelled after binding, leaving nothing listening or connected."""
     try:
         if task is not None and not task.done():
-            # uvicorn shuts down, closing the listener and every connection, whenever it got as far as serving.
+            # uvicorn before 0.41 skips its shutdown if should_exit is set during startup, so set it once startup ended;
+            # uvicorn then shuts down, closing the listener and every connection.
+            deadline = time.monotonic() + _SHUTDOWN_GRACE_SECONDS + 1
+            await asyncio.wait(
+                [task, server.startup_ended], timeout=deadline - time.monotonic(), return_when=asyncio.FIRST_COMPLETED
+            )
             server.should_exit = True
-            if not (await asyncio.wait([task], timeout=_SHUTDOWN_GRACE_SECONDS + 1))[0]:
+            if not (await asyncio.wait([task], timeout=max(0.0, deadline - time.monotonic())))[0]:
                 task.cancel()
                 await asyncio.wait([task])
     finally:
