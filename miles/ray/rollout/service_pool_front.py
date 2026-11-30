@@ -88,13 +88,12 @@ class ServicePoolFront:
         process starts from now on; with an external node address, also list URLs at it for callers off the cluster."""
         node_ip = os.getenv(MILES_HOST_IP_ENV) or get_current_node_ip()
         sock, host = _listen(bind_host=bind_host, node_ip=node_ip, port=port or 0)
-        bound_port = sock.getsockname()[1]
-        urls = _pool_urls(pools, host=host, port=bound_port)
-        external_urls = (
-            _pool_urls(pools, host=external, port=bound_port) if (external := get_node_external_ip()) else {}
-        )
-        task = None
+        server = task = None
         try:
+            bound_port = sock.getsockname()[1]
+            urls = _pool_urls(pools, host=host, port=bound_port)
+            external = get_node_external_ip()
+            external_urls = _pool_urls(pools, host=external, port=bound_port) if external else {}
             config = uvicorn.Config(
                 create_service_pool_app(pools, urls=urls, external_urls=external_urls),
                 log_level="warning",
@@ -108,11 +107,13 @@ class ServicePoolFront:
                     task.result()
                     raise RuntimeError("the service pool front stopped before it started")
                 await asyncio.sleep(_START_POLL_INTERVAL_SECONDS)
+            logger.info(
+                f"Service pools served at {urls}, bound to {sock.getsockname()[:2]}; external: {external_urls}"
+            )
+            os.environ[SERVICE_POOLS_ENV_VAR] = json.dumps(urls)
         except BaseException:
-            await _abandon(task=task, sock=sock)
+            await _abandon(server=server, task=task, sock=sock)
             raise
-        os.environ[SERVICE_POOLS_ENV_VAR] = json.dumps(urls)
-        logger.info(f"Service pools served at {urls}, bound to {sock.getsockname()[:2]}; external: {external_urls}")
         return cls(server=server, task=task, urls=urls, external_urls=external_urls)
 
     async def stop(self) -> None:
@@ -123,6 +124,7 @@ class ServicePoolFront:
 def _listen(*, bind_host: str | None, node_ip: str, port: int) -> tuple[socket.socket, str]:
     """The front's socket, and the host local callers reach it on: the bound one, or the node's for a wildcard."""
     host = (bind_host or node_ip).strip("[]")
+    # A hostname binds its IPv4 address; IPv6 needs an address.
     ipv6 = ":" in host
     wildcard = False
     with contextlib.suppress(ValueError):
@@ -146,12 +148,15 @@ def _listen(*, bind_host: str | None, node_ip: str, port: int) -> tuple[socket.s
     return sock, node_ip if wildcard else sock.getsockname()[0]
 
 
-async def _abandon(*, task: asyncio.Task | None, sock: socket.socket) -> None:
-    """Close a front whose start failed, so nothing is left listening; it answered nothing, so nothing is drained."""
+async def _abandon(*, server: uvicorn.Server | None, task: asyncio.Task | None, sock: socket.socket) -> None:
+    """Stop a front whose start failed or was cancelled after binding, leaving nothing listening or connected."""
     try:
-        if task is not None:
-            task.cancel()
-            await asyncio.wait([task])
+        if task is not None and not task.done():
+            # uvicorn shuts down, closing the listener and every connection, whenever it got as far as serving.
+            server.should_exit = True
+            if not (await asyncio.wait([task], timeout=_SHUTDOWN_GRACE_SECONDS + 1))[0]:
+                task.cancel()
+                await asyncio.wait([task])
     finally:
         sock.close()
 

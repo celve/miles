@@ -53,7 +53,8 @@ class RewardModelRolloutOnlyConfig(BaseConfig):
         Arg(
             help=(
                 "Address the service pools' HTTP front binds to, e.g. 0.0.0.0 to accept traffic through a port "
-                "forward. Defaults to the rollout executor's node address, which is also the address it publishes."
+                "forward. Defaults to the rollout executor's node address, which is also the address it publishes. "
+                "A hostname binds its IPv4 address; for IPv6, give an address."
             )
         ),
     ] = None

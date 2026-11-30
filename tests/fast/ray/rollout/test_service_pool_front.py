@@ -157,31 +157,50 @@ async def _startup_fails(self, sockets=None):
     raise RuntimeError("startup broke")
 
 
-async def _startup_hangs(self, sockets=None):
-    await asyncio.Event().wait()
-
-
-@pytest.mark.parametrize("failure", ["app", "startup", "cancelled"])
+@pytest.mark.parametrize("failure", ["external", "app", "startup"])
 async def test_a_start_that_fails_after_binding_leaves_nothing_listening(monkeypatch, failure):
     port = _free_port()
-    if failure == "app":
+    if failure == "external":
+        monkeypatch.setattr(service_pool_front, "get_node_external_ip", _raise_app_broke)
+    elif failure == "app":
         monkeypatch.setattr(service_pool_front, "create_service_pool_app", _raise_app_broke)
     else:
-        startup = _startup_hangs if failure == "cancelled" else _startup_fails
-        monkeypatch.setattr(service_pool_front._Server, "startup", startup)
-    start = asyncio.create_task(ServicePoolFront.start({"tool": _Pool()}, bind_host=None, port=port))
-    if failure == "cancelled":
-        await asyncio.sleep(0.3)
-        start.cancel()
+        monkeypatch.setattr(service_pool_front._Server, "startup", _startup_fails)
 
-    with pytest.raises((RuntimeError, asyncio.CancelledError)) as raised:
-        await start
+    with pytest.raises(RuntimeError, match="broke") as raised:
+        await ServicePoolFront.start({"tool": _Pool()}, bind_host=None, port=port)
 
     # While the error, and so the failed start's frame, is still alive.
-    assert raised.type is (asyncio.CancelledError if failure == "cancelled" else RuntimeError)
+    assert raised.value is not None
     with pytest.raises(ConnectionRefusedError):
         socket.create_connection(("127.0.0.1", port), timeout=2).close()
     assert json.loads(_env()) == {}
+
+
+@pytest.mark.parametrize("serving", [False, True])
+async def test_a_cancelled_start_closes_its_listener_and_every_connection_it_holds(monkeypatch, caplog, serving):
+    monkeypatch.setattr(service_pool_front, "_START_POLL_INTERVAL_SECONDS", 30)  # start returns only when cancelled
+    port = _free_port()
+    start = asyncio.create_task(ServicePoolFront.start({"tool": _Pool()}, bind_host=None, port=port))
+    await asyncio.sleep(0)
+    # Bound, while uvicorn has not run yet; a blocking connect lands in the backlog without yielding to it.
+    held = socket.create_connection(("127.0.0.1", port))
+    held.setblocking(False)
+    if serving:
+        assert (await _request(held)).startswith(b"HTTP/1.1 200")
+    start.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await start
+    after = await _request(held)
+    await asyncio.sleep(0.3)
+
+    assert after == b""
+    with pytest.raises(ConnectionRefusedError):
+        socket.create_connection(("127.0.0.1", port), timeout=2).close()
+    assert _accept_readers() == [] and [r.getMessage() for r in caplog.records if r.name == "asyncio"] == []
+    assert json.loads(_env()) == {}
+    held.close()
 
 
 async def test_a_second_front_on_a_port_in_use_fails_and_publishes_nothing():
@@ -255,6 +274,27 @@ def _env() -> str:
 
 def _raise_app_broke(*args, **kwargs):
     raise RuntimeError("app broke")
+
+
+async def _request(sock: socket.socket) -> bytes:
+    """One request on a held keep-alive connection: the start of its answer, or b"" once the server closed it."""
+    loop = asyncio.get_running_loop()
+    body = b'{"text": "a"}'
+    head = b"POST /pools/tool/call HTTP/1.1\r\nHost: t\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n"
+    try:
+        await loop.sock_sendall(sock, head % len(body) + body)
+        return await asyncio.wait_for(loop.sock_recv(sock, 65536), 5)
+    except (ConnectionResetError, BrokenPipeError):
+        return b""
+
+
+def _accept_readers() -> list:
+    """Listening sockets the running loop still accepts on."""
+    selector = getattr(asyncio.get_running_loop(), "_selector", None)
+    keys = [] if selector is None else selector.get_map().values()
+    return [
+        key for key in keys if getattr(getattr(key.data[0], "_callback", None), "__name__", "") == "_accept_connection"
+    ]
 
 
 def _can_bind(host: str) -> bool:

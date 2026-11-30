@@ -98,8 +98,8 @@ servers' `--session-server-ip` and `--session-server-port` do for agents
 outside the cluster and for network rules. By default it binds the executor's
 node address on a port the OS picks. The URLs in `pools`, `args` and
 `MILES_SERVICE_POOLS` are always at an address the front listens on: the bound
-one (for a hostname, the address it resolved to), or the node address for a
-wildcard. `::` also listens on IPv4 where the system allows it; a wildcard that
+one (for a hostname, the IPv4 address it resolved to: a hostname binds IPv4
+only, so IPv6 needs an address), or the node address for a wildcard. `::` also listens on IPv4 where the system allows it; a wildcard that
 cannot answer on the node address, such as `0.0.0.0` on an IPv6 node, is
 refused at start. A loopback bind such as `127.0.0.1` answers only on its own
 host.
