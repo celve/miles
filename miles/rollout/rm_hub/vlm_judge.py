@@ -23,8 +23,10 @@ from miles.utils.retry_utils import NonRetryableError, retry
 logger = logging.getLogger(__name__)
 
 _ENDPOINT = "/v1/chat/completions"
-# An object, or a list of them; any other [ is prose, such as "frames [0, 16)".
-_OPENING = re.compile(r"\{|\[\s*\{")
+# A numeric interval such as "frames [0, 16)". Any other [ may open a list that the next object is in.
+_INTERVAL = re.compile(r"\[\s*\d+(?:\.\d+)?\s*,\s*\d+(?:\.\d+)?\s*[\])]")
+# Text before an object that may put it inside a larger value: a list's [, or the key it belongs to.
+_INSIDE_A_VALUE = re.compile(r'\[|"\s*:\s*\Z')
 # What may follow the verdict: the end of a code fence, or a special token such as GLM's <|end_of_box|>.
 _CLOSING_MARKS = re.compile(r"(?:\s|```|<\|\w+\|>)*")
 
@@ -40,10 +42,10 @@ class ScoreField:
 
 @dataclass(frozen=True)
 class JudgeRubric:
-    """``instructions`` must ask for an answer that ends in one JSON object holding every key of ``fields``.
+    """``instructions`` must ask for prose and then one JSON object holding every key of ``fields``.
 
-    Only a closing code fence or special token may follow that object, and any other brace before it must be part of
-    a whole JSON object too, such as a draft. Anything else is a malformed answer.
+    The answer is malformed if a brace, a quoted key or any ``[`` but a numeric interval's, such as ``[0, 16)``,
+    comes before that object, or anything but a closing code fence or special token comes after it.
 
     ``sampling`` is added to each chat request, such as ``max_tokens``, ``temperature`` or ``chat_template_kwargs``.
     """
@@ -181,7 +183,7 @@ def _message_content(response: httpx.Response) -> str:
 def _parse_scores(answer: str, fields: Mapping[str, ScoreField]) -> dict[str, float]:
     verdict = _final_json_object(answer)
     if verdict is None:
-        raise _AttemptFailed("the answer does not end with a JSON object", answer=answer)
+        raise _AttemptFailed("the answer is not prose and then one JSON object", answer=answer)
     scores = {}
     for name, score_field in fields.items():
         value = verdict.get(name)
@@ -198,14 +200,15 @@ def _parse_scores(answer: str, fields: Mapping[str, ScoreField]) -> dict[str, fl
 
 
 def _final_json_object(text: str) -> dict | None:
-    """The JSON object that ends ``text``, or None.
+    """The JSON object that starts at the first brace in ``text`` and ends it, or None.
 
-    Parsing stops at the first value that is not whole, so nothing inside a broken verdict is taken for the verdict.
+    JSON holds an object only inside a { or a [, so with neither open before it, it is not part of a broken value.
     """
-    decoder, value, end = json.JSONDecoder(), None, 0
-    while opening := _OPENING.search(text, end):
-        try:
-            value, end = decoder.raw_decode(text, opening.start())
-        except ValueError:
-            return None
-    return value if isinstance(value, dict) and _CLOSING_MARKS.fullmatch(text, end) else None
+    start = text.find("{")
+    if start < 0 or _INSIDE_A_VALUE.search(_INTERVAL.sub("", text[:start])):
+        return None
+    try:
+        verdict, end = json.JSONDecoder().raw_decode(text, start)
+    except ValueError:
+        return None
+    return verdict if _CLOSING_MARKS.fullmatch(text, end) else None
