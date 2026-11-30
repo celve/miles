@@ -357,7 +357,8 @@ def _compute_spec_metrics(args, all_samples: list[Sample]):
     spec_infos = []
     for sample in all_samples:
         carrier = sample.metadata.get(SESSION_ROLLOUT_METRICS_KEY)
-        if carrier is None:
+        # A checkpoint saved without speculative decoding restores carriers that lack spec_info.
+        if carrier is None or "spec_info" not in carrier["metrics"]:
             spec_infos.append(sample.spec_info)
         else:
             carriers[carrier["session_id"]] = carrier
@@ -376,7 +377,7 @@ def _compute_session_tree_metrics(all_samples: list[Sample]) -> dict[str, float]
     trees = {
         carrier["session_id"]: carrier["metrics"]["tree"]
         for sample in all_samples
-        if (carrier := sample.metadata.get(SESSION_ROLLOUT_METRICS_KEY)) is not None
+        if (carrier := sample.metadata.get(SESSION_ROLLOUT_METRICS_KEY)) is not None and "tree" in carrier["metrics"]
     }
     if not trees:
         return {}
@@ -401,11 +402,13 @@ def _compute_truncation_emptied_branch_metrics(all_samples: list[Sample]) -> dic
     """Count the session branches that gave no sample because truncation emptied them.
 
     Every sample of a session carries that session's count, so each session is counted once.
+    Samples saved before the count existed have carriers without it and are left out.
     """
     counts = {
         carrier["session_id"]: carrier["metrics"]["num_truncation_emptied_branches"]
         for sample in all_samples
         if (carrier := sample.metadata.get(SESSION_ROLLOUT_METRICS_KEY)) is not None
+        and "num_truncation_emptied_branches" in carrier["metrics"]
     }
     if not counts:
         return {}

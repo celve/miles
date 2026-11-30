@@ -406,6 +406,37 @@ class TestTruncationEmptiedBranchMetrics:
         assert out["num_truncation_emptied_branches"] == 0
         assert "truncation emptied" not in caplog.text
 
+    @pytest.mark.parametrize("count", [0, 2])
+    def test_restored_samples_without_the_count_keep_their_spec_metrics(self, count):
+        saved = make_sample(index=1)
+        spec_info = Sample.SpecInfo(
+            spec_num_correct_drafts=2, spec_num_proposed_drafts=4, spec_verify_ct=2, completion_tokens=6
+        )
+        saved.metadata[SESSION_ROLLOUT_METRICS_KEY] = {
+            "session_id": "saved",
+            "metrics": {"spec_info": spec_info.to_dict()},
+        }
+        restored = Sample.from_dict(saved.to_dict())
+        fresh = self._member("sid-1", count)
+        fresh.metadata[SESSION_ROLLOUT_METRICS_KEY]["metrics"]["spec_info"] = Sample.SpecInfo().to_dict()
+        args = make_args(advantage_estimator="ppo", sglang_speculative_algorithm="EAGLE")
+
+        mixed = _compute_metrics_from_samples(args, [restored, fresh])
+        only_restored = _compute_metrics_from_samples(args, [restored])
+
+        assert mixed["num_truncation_emptied_branches"] == count
+        assert "num_truncation_emptied_branches" not in only_restored
+        assert mixed["spec_accept_rate"] == only_restored["spec_accept_rate"] == pytest.approx(2 / 4)
+
+    def test_restored_samples_without_spec_info_do_not_break_spec_metrics(self):
+        restored = Sample.from_dict(self._member("saved", 1).to_dict())
+        args = make_args(advantage_estimator="ppo", sglang_speculative_algorithm="EAGLE")
+
+        out = _compute_metrics_from_samples(args, [restored])
+
+        assert out["num_truncation_emptied_branches"] == 1
+        assert out["spec_accept_rate"] == 0.0
+
     def test_is_absent_without_v2_sessions(self):
         out = _compute_metrics_from_samples(make_args(advantage_estimator="ppo"), [make_sample(index=0)])
 
