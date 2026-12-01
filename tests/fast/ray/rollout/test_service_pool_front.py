@@ -11,7 +11,6 @@ from tests.fast.ray.rollout.test_reward_pool import _client, _Cluster, _config
 
 from miles.ray.rollout import service_pool_front
 from miles.ray.rollout.service_pool_front import ServicePoolFront
-from miles.rollout.agentic.agent_function import call_agent_function
 from miles.rollout.generate_utils.service_pools import SERVICE_POOLS_ENV_VAR, service_pool_url
 from miles.utils.retry_utils import NonRetryableError
 from miles.utils.workers.worker_handle import WorkerUnreachableError
@@ -285,23 +284,6 @@ async def test_a_partial_batch_still_waiting_at_shutdown_never_reaches_the_worke
 async def _held(client) -> None:
     while not client._pending["call_batch"]:
         await asyncio.sleep(0.01)
-
-
-async def _agent_calls_the_tool(**kwargs) -> dict:
-    """An agent function: it has no args, so it finds the pool through the environment it inherited."""
-    async with httpx.AsyncClient(timeout=10) as client:
-        response = await client.post(f"{service_pool_url('tool')}/call", json={"text": kwargs["prompt"]})
-    return response.json()
-
-
-async def test_an_agent_in_a_child_process_finds_the_pool_by_name_and_calls_it():
-    front = await ServicePoolFront.start({"tool": _Pool()}, bind_host=None, port=None)
-    try:
-        result = await call_agent_function(_agent_calls_the_tool, mode="subproc", prompt="child")
-    finally:
-        await front.stop()
-
-    assert result == {"result": {"upper": "CHILD"}}
 
 
 def _env() -> str:

@@ -24,9 +24,12 @@ from tests.fast.utils.workers.real_ray.conftest import (
 )
 
 from miles.ray.rollout.rollout_executor import RolloutExecutor
+from miles.ray.rollout.service_pool_front import ServicePoolFront
 from miles.ray.specs.reward import RewardPoolSpec, reward_pool_id, reward_worker_name
 from miles.ray.specs.rollout import RolloutExecutorSpec, create_rollout_executor_handle
+from miles.rollout.agentic.agent_function import call_agent_function
 from miles.rollout.base_types import BaseRolloutFn, RolloutFnEvalOutput
+from miles.rollout.generate_utils.service_pools import SERVICE_POOLS_ENV_VAR, service_pool_url
 from miles.utils.args.configs.reward_pool import RewardPoolConfig
 from miles.utils.hot_restart import wait_until_worker_not_initialized
 from miles.utils.workers.backend_capability.ray import RayBackendCapability
@@ -320,3 +323,28 @@ async def test_an_init_that_fails_after_the_front_started_stops_it_without_a_dis
 
     assert records["urls"] and not _listening(records["urls"]["tool"])
     assert records["front_loop"] is None and records["method"]["pid"] > 0
+
+
+class _UpperPool:
+    async def call(self, payload: dict) -> dict:
+        return {"upper": payload["text"].upper()}
+
+
+async def _agent_calls_the_tool(**kwargs) -> dict:
+    """An agent function: it has no args, so it finds the pool through the environment it inherited."""
+    async with httpx.AsyncClient(timeout=10) as client:
+        response = await client.post(f"{service_pool_url('tool')}/call", json={"text": kwargs["prompt"]})
+    return response.json()
+
+
+async def test_an_agent_in_a_child_process_finds_the_pool_by_name_and_calls_it(monkeypatch):
+    monkeypatch.setenv("MILES_HOST_IP", "127.0.0.1")
+    monkeypatch.delenv("MILES_NODE_EXTERNAL_IP", raising=False)
+    monkeypatch.setenv(SERVICE_POOLS_ENV_VAR, "{}")
+    front = await ServicePoolFront.start({"tool": _UpperPool()}, bind_host=None, port=None)
+    try:
+        result = await call_agent_function(_agent_calls_the_tool, mode="subproc", prompt="child")
+    finally:
+        await front.stop()
+
+    assert result == {"result": {"upper": "CHILD"}}
