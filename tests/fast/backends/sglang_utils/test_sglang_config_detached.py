@@ -106,8 +106,8 @@ class TestDetachedWithTheParsersGpuLayout:
             self._parse(tmp_path, "--rollout-num-gpus", "3", "--colocate", offload, models=(policy, _judge()))
 
     def test_colocate_refuses_the_eval_gpus_that_would_push_it_beyond_the_trainers(self, tmp_path):
-        eval_fleet = "  - name: eval\n    server_groups:\n      - {worker_type: regular, num_gpus: 1}\n"
+        eval_model = "  - name: eval\n    server_groups:\n      - {worker_type: regular, num_gpus: 1}\n"
         argv = ("--colocate", "--eval-num-gpus", "1", "--eval-interval", "1", "--eval-hf-dir", str(tmp_path))
         argv += ("--eval-prompt-data", "gsm8k", "/data/gsm8k.parquet")
         with pytest.raises(AssertionError, match="Snapshot eval is not supported with --colocate"):
-            self._parse(tmp_path, *argv, models=(_POLICY, eval_fleet, _judge()))
+            self._parse(tmp_path, *argv, models=(_POLICY, eval_model, _judge()))
