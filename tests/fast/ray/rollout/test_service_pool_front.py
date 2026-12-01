@@ -269,13 +269,22 @@ async def test_a_partial_batch_still_waiting_at_shutdown_never_reaches_the_worke
     client = _client(cluster, _config(num_workers=1, batch_size=8, max_wait_ms=2_000))
     front = await ServicePoolFront.start({"tool": client}, bind_host=None, port=None)
     pending = asyncio.create_task(_post(front.urls["tool"], {"text": "a"}))
-    await asyncio.sleep(0.3)
+    await asyncio.wait_for(_held(client), timeout=5)
 
     await asyncio.wait_for(front.stop(), timeout=5)
     response = await pending
-    await asyncio.sleep(2.5)
+    timer = client._flush_timers["call_batch"]
+    assert not timer.cancelled() and asyncio.get_running_loop().time() < timer.when()
+    # What the timer does once it fires.
+    client._flush("call_batch")
+    await asyncio.gather(*list(client._sends))
 
     assert response.status_code == 500 and cluster.calls == []
+
+
+async def _held(client) -> None:
+    while not client._pending["call_batch"]:
+        await asyncio.sleep(0.01)
 
 
 async def _agent_calls_the_tool(**kwargs) -> dict:
