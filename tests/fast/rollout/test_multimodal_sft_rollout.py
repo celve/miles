@@ -1,0 +1,283 @@
+"""SFT on an episode the session server recorded: its messages, rendered by MultimodalSftRollout, are the session's sample.
+
+The session runs as in test_token_space_videos.py: the stub engine expands images and real MP4 clips with SGLang's
+token-space processor on CPU under REEL's caps, and the counted check expands each new one itself. The engine answers
+every turn as the template writes the reply, as a policy writing in its template's form does.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from argparse import Namespace
+
+import pytest
+from tests.ci.ci_register import register_cpu_ci
+from tests.fast.fixtures.sglang_config_fixtures import with_parser_defaults_and_sglang_config
+from tests.fast.rollout.session.test_token_space_images import _chat, _samples
+from tests.fast.rollout.session.test_token_space_videos import (
+    CAPS,
+    ToolCallingEngine,
+    _clip,
+    _core,
+    _decode_unpinned_without_cuda,
+    _picture,
+    _tool_call,
+    clips,
+    image,
+    model,
+)
+
+from miles.backends.training_utils.data.token_space_media_process import RolloutEngineProcessorArgs
+from miles.rollout.base_types import RolloutFnConstructorInput, RolloutFnEvalInput, RolloutFnTrainInput
+from miles.rollout.data_source import RolloutDataSource
+from miles.rollout.inference_rollout.compatibility import load_rollout_function
+from miles.rollout.multimodal_sft_rollout import COMPLETION_TOKEN_IDS, sft_row_from_session
+from miles.utils.async_utils import maybe_await
+from miles.utils.chat_template_utils import apply_chat_template, resolve_fixed_chat_template
+
+register_cpu_ci(est_time=80, suite="stage-b-cpu", labels=["rollout"])
+
+__all__ = ["_decode_unpinned_without_cuda", "clips", "image", "model"]
+
+ROLLOUT = "miles.rollout.multimodal_sft_rollout.MultimodalSftRollout"
+END = "<|im_end|>"
+
+
+class CanonicalEngine(ToolCallingEngine):
+    """Replies with a thought and a ``generate`` call, emitting the reply's tokens as the template writes them."""
+
+    def __init__(self, core, tokenizer, **kwargs):
+        super().__init__(core, tokenizer, **kwargs)
+        self.tokenizer = tokenizer
+
+    async def do_proxy(self, request, path, *, body, headers):
+        payload = json.loads(body)
+        turn = len(self.bodies) + 1
+        reply = {
+            "role": "assistant",
+            "content": "ok",
+            "reasoning_content": f"Step {turn}.",
+            "tool_calls": _tool_call(turn),
+        }
+        render = dict(
+            tokenizer=self.tokenizer, tools=payload.get("tools"), **(payload.get("chat_template_kwargs") or {})
+        )
+        prompt = apply_chat_template(payload["messages"], add_generation_prompt=True, **render)
+        text = apply_chat_template([*payload["messages"], reply], add_generation_prompt=False, **render)[len(prompt) :]
+        self.output_ids = self.tokenizer.encode(text[: text.rindex(END) + len(END)], add_special_tokens=False)
+        result = await super().do_proxy(request, path, body=body, headers=headers)
+        response = json.loads(result["response_body"])
+        response["choices"][0]["message"] = reply
+        result["response_body"] = json.dumps(response)
+        return result
+
+
+def _reply(response) -> dict:
+    assert response.status_code == 200, response.body
+    return json.loads(response.body)["choices"][0]["message"]
+
+
+def _play(core, registry, image: str, clips) -> str:
+    """An agent loop: an image in the user turn, tool replies with a clip, with a clip and the image, and the image
+    alone, then a user turn with a clip; each reply is the engine's own message, sent back as it came."""
+    session_id = registry.create_session()
+    messages = [{"role": "user", "content": [{"type": "text", "text": "make a clip"}, _picture(image)]}]
+    tool_replies = [[_clip(clips.long)], [{"type": "text", "text": "two"}, _clip(clips.short), _picture(image)]]
+    for content in [*tool_replies, [_picture(image)], "done"]:
+        reply = _reply(asyncio.run(_chat(core, session_id, messages)))
+        messages += [reply, {"role": "tool", "tool_call_id": reply["tool_calls"][0]["id"], "content": content}]
+    messages.append({"role": "user", "content": [{"type": "text", "text": "and this one"}, _clip(clips.long)]})
+    _reply(asyncio.run(_chat(core, session_id, messages)))
+    return session_id
+
+
+def _recorded_row(core, session_id: str) -> dict:
+    return sft_row_from_session(json.loads(asyncio.run(core.get_session(session_id)).body)["records"])
+
+
+def _without_recorded_tokens(row: dict) -> dict:
+    return {**row, "messages": [{k: v for k, v in m.items() if k != COMPLETION_TOKEN_IDS} for m in row["messages"]]}
+
+
+def _launch_args(model, prompt_data: str, *, token_space: bool = True) -> Namespace:
+    """A train-only SFT launch on ``prompt_data``, with the engines' processor settings and caps of the session's run."""
+    template, kwargs = resolve_fixed_chat_template(model.tito_model)
+    values = with_parser_defaults_and_sglang_config(
+        {
+            "hf_checkpoint": model.args.model_path,
+            "tito_model": model.tito_model,
+            "chat_template_path": template,
+            "apply_chat_template_kwargs": kwargs,
+            "multimodal_token_space_processing": token_space,
+            "sglang_enable_token_space_processor": token_space,
+            "sglang_image_processor_backend": model.args.image_processor_backend,
+            "sglang_mm_process_config": CAPS,
+            "starts_inference_engines": False,
+            "prompt_data": prompt_data,
+            "input_key": "messages",
+            "tool_key": "tools",
+            "rollout_batch_size": 1,
+            "n_samples_per_prompt": 1,
+            "rollout_shuffle": False,
+        }
+    )
+    return Namespace(**values)
+
+
+def _sft_samples(args: Namespace, rows: list[dict], tmp_path, *, rollout_id: int = 0):
+    path = tmp_path / "episodes.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    args.prompt_data, args.rollout_batch_size = str(path), len(rows)
+    rollout = load_rollout_function(RolloutFnConstructorInput(args=args, data_source=RolloutDataSource(args)), ROLLOUT)
+    output = asyncio.run(maybe_await(rollout(RolloutFnTrainInput(rollout_id=rollout_id))))
+    return [sample for group in output.samples for sample in group]
+
+
+def _full_mask(sample) -> list[int]:
+    return [0] * (len(sample.tokens) - sample.response_length) + list(sample.loss_mask)
+
+
+def _turn_spans(mask: list[int]) -> list[tuple[int, int]]:
+    spans, start = [], None
+    for i, trained in enumerate([*mask, 0]):
+        if trained and start is None:
+            start = i
+        elif not trained and start is not None:
+            spans.append((start, i))
+            start = None
+    return spans
+
+
+@pytest.fixture
+def recorded(model, clips, image, tmp_path):
+    engine = CanonicalEngine(model.trainer_processor.core, model.tokenizer)
+    core, registry = _core(model, engine, tmp_path / "media", version="v2")
+    session_id = _play(core, registry, image, clips)
+    (served,) = _samples(core, session_id, "v2")
+    return _recorded_row(core, session_id), served
+
+
+def test_the_launch_reads_the_session_runs_processor_settings(model, tmp_path):
+    args = _launch_args(model, str(tmp_path / "unused.jsonl"))
+
+    assert RolloutEngineProcessorArgs.from_sglang_config(args.sglang, hf_checkpoint=args.hf_checkpoint) == model.args
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_a_recorded_episode_with_images_and_clips_trains_on_the_sessions_own_sample(
+    version, model, clips, image, tmp_path
+):
+    engine = CanonicalEngine(model.trainer_processor.core, model.tokenizer)
+    core, registry = _core(model, engine, tmp_path / "media", version=version)
+    session_id = _play(core, registry, image, clips)
+    (served,) = _samples(core, session_id, version)
+
+    row = _recorded_row(core, session_id)
+    # Without the recorded tokens each reply is rendered by the template, which here is what the policy wrote.
+    recorded, rendered = _sft_samples(_launch_args(model, ""), [row, _without_recorded_tokens(row)], tmp_path)
+
+    for sample in (recorded, rendered):
+        assert sample.tokens == served.tokens
+        assert sample.loss_mask == served.loss_mask and sample.response_length == served.response_length
+        assert sample.multimodal_inputs == served.multimodal_inputs
+    assert len(served.multimodal_inputs["videos"]) == 3 and len(served.multimodal_inputs["images"]) == 3
+    spans = _turn_spans(_full_mask(recorded))
+    trained = [model.tokenizer.decode(recorded.tokens[start:end]) for start, end in spans]
+    assert len(trained) == 5 and all(f"Step {n}." in text and text.endswith(END) for n, text in enumerate(trained, 1))
+
+
+class OffTemplateEngine(CanonicalEngine):
+    """Writes its second reply with a newline before the end token, which the template's render of it drops."""
+
+    async def do_proxy(self, request, path, *, body, headers):
+        result = await super().do_proxy(request, path, body=body, headers=headers)
+        if len(self.bodies) == 2:
+            self.output_ids = (
+                self.output_ids[:-1] + self.tokenizer.encode("\n", add_special_tokens=False) + self.output_ids[-1:]
+            )
+            response = json.loads(result["response_body"])
+            response["choices"][0]["meta_info"]["output_token_logprobs"] = [[-0.1, t] for t in self.output_ids]
+            response["choices"][0]["meta_info"]["completion_tokens"] = len(self.output_ids)
+            result["response_body"] = json.dumps(response)
+        return result
+
+
+def test_a_reply_written_off_the_template_trains_on_the_tokens_the_policy_sampled(model, clips, image, tmp_path):
+    engine = OffTemplateEngine(model.trainer_processor.core, model.tokenizer)
+    core, registry = _core(model, engine, tmp_path / "media", version="v2")
+    session_id = _play(core, registry, image, clips)
+    (served,) = _samples(core, session_id, "v2")
+    row = _recorded_row(core, session_id)
+
+    recorded, rendered = _sft_samples(_launch_args(model, ""), [row, _without_recorded_tokens(row)], tmp_path)
+
+    assert recorded.tokens == served.tokens and recorded.loss_mask == served.loss_mask
+    assert len(rendered.tokens) == len(served.tokens) - 1
+
+
+@pytest.mark.parametrize("off", [0, 2], ids=["first", "middle"])
+def test_a_turn_switched_off_is_the_only_one_left_untrained(off, recorded, model, tmp_path):
+    row, served = recorded
+    assistant_turns = [i for i, message in enumerate(row["messages"]) if message["role"] == "assistant"]
+    row["messages"][assistant_turns[off]]["step_loss_mask"] = 0
+
+    (sample,) = _sft_samples(_launch_args(model, ""), [row], tmp_path)
+
+    expected = _full_mask(served)
+    start, end = _turn_spans(expected)[off]
+    expected[start:end] = [0] * (end - start)
+    assert sample.tokens == served.tokens and _full_mask(sample) == expected
+
+
+def test_messages_after_the_last_reply_are_left_out_with_their_media(recorded, model, image, tmp_path):
+    row, served = recorded
+    row["messages"].append({"role": "tool", "tool_call_id": "call-5", "content": [_picture(image)]})
+
+    (sample,) = _sft_samples(_launch_args(model, ""), [row], tmp_path)
+
+    assert sample.tokens == served.tokens and sample.multimodal_inputs == served.multimodal_inputs
+
+
+def test_an_episode_with_media_needs_token_space_processing(recorded, model, tmp_path):
+    row, _ = recorded
+
+    with pytest.raises(ValueError, match="--multimodal-token-space-processing"):
+        _sft_samples(_launch_args(model, "", token_space=False), [row], tmp_path)
+
+
+def test_an_image_inside_a_trained_reply_is_refused(recorded, model, image, tmp_path):
+    row, _ = recorded
+    last = row["messages"][-1]
+    last["content"] = [{"type": "text", "text": "here"}, _picture(image)]
+
+    with pytest.raises(ValueError, match="trained assistant turn"):
+        _sft_samples(_launch_args(model, ""), [row], tmp_path)
+
+
+def test_a_text_episode_trains_without_token_space(model, tmp_path):
+    engine = CanonicalEngine(model.trainer_processor.core, model.tokenizer)
+    core, registry = _core(model, engine, tmp_path / "media", version="v2")
+    session_id = registry.create_session()
+    messages = [{"role": "user", "content": "make a clip"}]
+    for content in ["one", "two"]:
+        reply = _reply(asyncio.run(_chat(core, session_id, messages)))
+        messages += [reply, {"role": "tool", "tool_call_id": reply["tool_calls"][0]["id"], "content": content}]
+    _reply(asyncio.run(_chat(core, session_id, messages)))
+    (served,) = _samples(core, session_id, "v2")
+
+    (sample,) = _sft_samples(_launch_args(model, "", token_space=False), [_recorded_row(core, session_id)], tmp_path)
+
+    assert sample.tokens == served.tokens and sample.loss_mask == served.loss_mask
+    assert sample.multimodal_inputs is None
+
+
+def test_an_sft_rollout_has_no_evaluation(recorded, model, tmp_path):
+    row, _ = recorded
+    path = tmp_path / "episodes.jsonl"
+    path.write_text(json.dumps(row) + "\n")
+    args = _launch_args(model, str(path))
+    rollout = load_rollout_function(RolloutFnConstructorInput(args=args, data_source=RolloutDataSource(args)), ROLLOUT)
+
+    with pytest.raises(AssertionError, match="no evaluation"):
+        asyncio.run(maybe_await(rollout(RolloutFnEvalInput(rollout_id=0))))
