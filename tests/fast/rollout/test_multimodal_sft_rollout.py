@@ -35,6 +35,7 @@ from miles.rollout.inference_rollout.compatibility import load_rollout_function
 from miles.rollout.multimodal_sft_rollout import COMPLETION_TOKEN_IDS, sft_row_from_session
 from miles.utils.async_utils import maybe_await
 from miles.utils.chat_template_utils import apply_chat_template, resolve_fixed_chat_template
+from miles.utils.chat_template_utils.message_matcher_hub import resolve_session_message_matcher
 from miles.utils.types import Sample
 
 register_cpu_ci(est_time=80, suite="stage-b-cpu", labels=["rollout"])
@@ -239,6 +240,8 @@ def test_the_row_keeps_a_message_the_client_wrote_untrained_and_the_sessions_own
 ):
     engine = CanonicalEngine(model.trainer_processor.core, model.tokenizer)
     core, registry = _core(model, engine, tmp_path / "media", version="v2")
+    # The client replays each reply without its reasoning, which only this matcher takes as the same message.
+    registry.message_matcher = resolve_session_message_matcher("loose_tool_call_ignore_reasoning")
     session_id = registry.create_session()
     messages = [
         {"role": "user", "content": "make a clip"},
