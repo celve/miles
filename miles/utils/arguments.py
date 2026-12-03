@@ -1214,7 +1214,7 @@ def _check_image_device_is_the_same_in_every_request(sglang: SglangConfig) -> No
         not sglang.actor_value("disable_fast_image_processor")
         and sglang.actor_value("image_processor_backend") != "pil"
     )
-    device_type = current_platform.device_type
+    device_type = _fast_image_processor_device_type()
     if video_device is None or not fast_image_processor or str(video_device).split(":")[0] == device_type:
         return
     raise ValueError(
@@ -1224,6 +1224,12 @@ def _check_image_device_is_the_same_in_every_request(sglang: SglangConfig) -> No
         "whole sample with its clips (one 8-bit level apart). Set --sglang-image-processor-backend pil, which resizes "
         f"images on the CPU in every request, or video_preprocessing_device {device_type!r}."
     )
+
+
+def _fast_image_processor_device_type() -> str:
+    # As SGLang's fast_image_processor_device: a CPU engine resizes on the CPU, and its on-policy settings, which would
+    # too, are refused above.
+    return "cpu" if os.environ.get("SGLANG_USE_CPU_ENGINE", "0") == "1" else current_platform.device_type
 
 
 def miles_validate_args(args):
