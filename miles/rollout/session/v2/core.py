@@ -142,7 +142,7 @@ class SessionCoreV2(SessionCore):
             return _samples_response(encode_samples([], metadata, empty_reason="no_records", fields=fields))
 
         try:
-            material = build_leaf_material(
+            material, num_truncation_emptied = build_leaf_material(
                 self.config,
                 session,
                 self.registry,
@@ -183,7 +183,10 @@ class SessionCoreV2(SessionCore):
         # Hooks may inspect or mutate session metadata, so publish the
         # authoritative server-owned value only at the wire boundary.
         metadata[SESSION_ROLLOUT_METRICS_KEY] = build_session_rollout_metrics(
-            session_id, session.tree, with_spec_info=self.config.sglang_speculative_algorithm is not None
+            session_id,
+            session.tree,
+            num_truncation_emptied_branches=num_truncation_emptied,
+            with_spec_info=self.config.sglang_speculative_algorithm is not None,
         )
         response = _samples_response(encode_samples(samples, metadata, fields=fields))
         session.store_refs.hand_over(samples)
