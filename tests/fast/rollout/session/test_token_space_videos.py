@@ -297,6 +297,17 @@ def test_an_engine_sampling_a_clip_under_other_caps_fails_the_counted_check(mode
 UNCOUNTED_IMAGE = {**CAPS, "image": {**CAPS["image"], "do_rescale": False}}
 
 
+def _as_on_a_cuda_host(monkeypatch):
+    # SGLang names the engine's GPU by index there; this host's platform gives the fast processor no device at all.
+    from sglang.srt.multimodal import serving_preprocessing
+
+    def cuda_device(processor, *, base_gpu_id, rl_on_policy_target, true_on_policy_enabled):
+        return f"cuda:{base_gpu_id}"
+
+    monkeypatch.setattr(serving_preprocessing, "fast_image_processor_device", cuda_device)
+
+
+@pytest.mark.parametrize("backend", ["pil", "torchvision"])
 @pytest.mark.parametrize(
     ("engine_caps", "refused"),
     [
@@ -307,11 +318,13 @@ UNCOUNTED_IMAGE = {**CAPS, "image": {**CAPS["image"], "do_rescale": False}}
     ids=["same", "clip-frames", "image-pixels"],
 )
 def test_an_image_setting_the_hf_count_does_not_read_keeps_the_counted_check(
-    model, engine_caps, refused, clips, image, tmp_path
+    model, backend, engine_caps, refused, clips, image, tmp_path, monkeypatch
 ):
     """Images then go through SGLang's processor, and clips are checked whatever the image settings."""
+    _as_on_a_cuda_host(monkeypatch)
+    run_args = replace(_with_caps(model.args, UNCOUNTED_IMAGE), image_processor_backend=backend)
     other = build_trainer_processor(
-        _with_caps(model.args, {**UNCOUNTED_IMAGE, **engine_caps}),
+        replace(_with_caps(model.args, {**UNCOUNTED_IMAGE, **engine_caps}), image_processor_backend=backend),
         mm_processor_worker_num=1,
         mm_io_worker_num=1,
         device=torch.device("cpu"),
@@ -324,7 +337,7 @@ def test_an_image_setting_the_hf_count_does_not_read_keeps_the_counted_check(
         tmp_path,
         model=model.checkpoint,
         tito_model=model.tito_model,
-        rollout_engine_processor_args=_with_caps(model.args, UNCOUNTED_IMAGE),
+        rollout_engine_processor_args=run_args,
     )
     core.image_token_counter = build_image_token_counter(core.config, model.tokenizer)
     session_id = registry.create_session()
