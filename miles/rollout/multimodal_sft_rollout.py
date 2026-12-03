@@ -8,7 +8,8 @@ clip is expanded as the session server's counted check expects the engines to ex
 
 An assistant message may carry two SFT keys, which the template never sees: ``completion_token_ids``, the tokens the
 policy sampled for it (else it is trained as the template writes it), and ``step_loss_mask`` 0, which leaves it
-untrained. Every other token is untrained.
+untrained. Untrained and without its tokens, it is prompt, as the session server renders an assistant message the
+client wrote. Every other token is untrained.
 """
 
 import logging
@@ -67,7 +68,7 @@ def sft_row_from_session(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]
 def render_episode(
     tito: TITOTokenizer, messages: Sequence[dict[str, Any]], *, template_args: dict[str, Any]
 ) -> tuple[list[int], list[int]]:
-    """The tokens of ``messages`` through their last assistant turn, one placeholder per media, and their loss mask.
+    """The tokens of ``messages`` through their last turn, one placeholder per media, and their loss mask.
 
     The first prompt is the template's render; each later one extends the tokens before it with ``merge_tokens``, as
     the session server extends a checkpoint.
@@ -77,7 +78,7 @@ def render_episode(
     mask: list[int] = []
     committed = 0
     for turn, message in enumerate(messages):
-        if message["role"] != "assistant":
+        if not _is_turn(message):
             continue
         if committed == 0:
             prompt = tito.apply_chat_template(
@@ -134,12 +135,17 @@ async def expand_media(
     return expanded_tokens, expanded_mask
 
 
-def _through_last_assistant(messages: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    last = max((i for i, message in enumerate(messages) if message["role"] == "assistant"), default=None)
-    if last is None:
-        raise ValueError("an SFT episode needs an assistant turn")
+def _is_turn(message: Mapping[str, Any]) -> bool:
+    """An assistant message the policy wrote: trained, or carrying the tokens it sampled."""
+    return message["role"] == "assistant" and (message.get(STEP_LOSS_MASK, 1) == 1 or COMPLETION_TOKEN_IDS in message)
+
+
+def _through_last_turn(messages: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     if any(message["role"] == "assistant" and collect_media_refs([message], None) for message in messages):
         raise ValueError("an assistant message carries media, which a policy never writes")
+    last = max((i for i, message in enumerate(messages) if _is_turn(message)), default=None)
+    if last is None:
+        raise ValueError("an SFT episode needs an assistant turn that is trained or carries its sampled tokens")
     return list(messages[: last + 1])
 
 
@@ -184,7 +190,7 @@ class MultimodalSftRollout(BaseRolloutFn):
         return RolloutFnTrainOutput(samples=groups)
 
     async def _fill(self, sample: Sample) -> None:
-        messages = _through_last_assistant(sample.prompt)
+        messages = _through_last_turn(sample.prompt)
         # Resolved as the session server resolves a new trajectory's first request.
         request = self.tito.resolve_request_args({"tools": (sample.metadata or {}).get("tools")}, turn_args=None)
         tokens, mask = render_episode(self.tito, messages, template_args=extract_template_args(request))
