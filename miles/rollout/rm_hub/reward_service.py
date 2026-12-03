@@ -1,0 +1,155 @@
+"""One interface to a run's scorers, named in ``--reward-service-config``: small models such as HPSv3 in reward pools,
+and frozen VLM judges this run serves. A reward function gets it as its ``reward_service`` keyword argument.
+
+Every scorer has the same failure rule: an attempt that times out, gets a server error or a malformed result is
+retried, and an item every attempt failed on, or one the scorer cannot score, gets 0.0 or None as the scorer's
+``zero_on_failure`` says. None drops the sample's group.
+"""
+
+import asyncio
+import logging
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from miles.rollout.rm_hub.vlm_judge import JudgeAttemptFailed, JudgeRubric, vlm_judge_client
+from miles.utils.args.configs.reward_service import RewardScorerConfig
+from miles.utils.function_registry import load_function
+from miles.utils.retry_utils import retry
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ImageMedia:
+    """An encoded image, such as a PNG."""
+
+    data: bytes
+
+
+@dataclass(frozen=True)
+class ClipMedia:
+    """A video clip at a path every judge engine's node mounts."""
+
+    path: str | Path
+
+
+Media = ImageMedia | ClipMedia
+
+
+class _AttemptFailed(Exception):
+    pass
+
+
+class _PoolScorer:
+    """A reward pool: one attempt scores the whole list in the pool's batches; it takes images, as bytes."""
+
+    batches = True
+    media = (ImageMedia,)
+
+    def __init__(self, pool, *, timeout_secs: float) -> None:
+        self._pool = pool
+        self._timeout_secs = timeout_secs
+
+    async def attempt(self, media: list[ImageMedia], texts: list[str]) -> list[float | None]:
+        try:
+            return await asyncio.wait_for(self._pool.score([m.data for m in media], texts), self._timeout_secs)
+        except (TimeoutError, asyncio.TimeoutError) as e:
+            raise _AttemptFailed(f"no answer within {self._timeout_secs}s") from e
+        except Exception as e:
+            # A worker's error, a dead worker after the pool's own restarts, or a result of the wrong length.
+            raise _AttemptFailed(repr(e)) from e
+
+
+class _JudgeScorer:
+    """A frozen VLM judge: one attempt is one chat request for one item, with the rubric for its medium."""
+
+    batches = False
+
+    def __init__(self, *, args, model: str, rubrics: Mapping[type, JudgeRubric], timeout_secs: float, max_concurrency):
+        self.media = tuple(rubrics)
+        self._args, self._model, self._rubrics = args, model, rubrics
+        self._client_kwargs = dict(timeout_secs=timeout_secs, max_concurrency=max_concurrency)
+        self._client = None
+
+    async def attempt(self, media: list[Media], texts: list[str]) -> list[float | None]:
+        (item,), (text,) = media, texts
+        if self._client is None:
+            # The routers are known once the rollout runs, not when its functions are built.
+            self._client = vlm_judge_client(self._args, self._model, **self._client_kwargs)
+        rubric = self._rubrics[type(item)]
+        try:
+            if isinstance(item, ImageMedia):
+                verdict = await self._client.score_image(image=item.data, text=text, rubric=rubric)
+            else:
+                verdict = await self._client.score_clip(video_path=item.path, text=text, rubric=rubric)
+        except JudgeAttemptFailed as e:
+            raise _AttemptFailed(str(e)) from e
+        return [verdict.reward]
+
+
+class RewardService:
+    def __init__(self, scorers: Mapping[str, tuple[object, RewardScorerConfig]]) -> None:
+        self._scorers = dict(scorers)
+
+    @classmethod
+    def from_args(cls, args, *, pools: Mapping[str, object]) -> "RewardService":
+        scorers = {}
+        for config in args.reward_service:
+            if config.pool is not None:
+                scorer = _PoolScorer(pools[config.pool], timeout_secs=config.timeout_secs)
+            else:
+                media = {"image": ImageMedia, "clip": ClipMedia}
+                rubrics = {media[medium]: load_function(path) for medium, path in config.rubric_paths.items()}
+                scorer = _JudgeScorer(
+                    args=args,
+                    model=config.model,
+                    rubrics=rubrics,
+                    timeout_secs=config.timeout_secs,
+                    max_concurrency=config.max_concurrency,
+                )
+            scorers[config.name] = (scorer, config)
+        return cls(scorers)
+
+    async def score(self, name: str, media: Sequence[Media], texts: Sequence[str]) -> list[float | None]:
+        """One reward per item, in order: 0.0 or None for an item that failed, as the scorer's zero_on_failure says."""
+        assert len(media) == len(texts), f"{len(media)} media for {len(texts)} texts"
+        if name not in self._scorers:
+            raise KeyError(
+                f"no scorer {name!r} in --reward-service-config; the run's scorers are {sorted(self._scorers)}"
+            )
+        scorer, config = self._scorers[name]
+        if wrong := sorted({type(m).__name__ for m in media if not isinstance(m, scorer.media)}):
+            taken = [kind.__name__ for kind in scorer.media]
+            raise ValueError(f"scorer {name!r} takes {taken}, not {wrong}")
+        groups = [list(range(len(media)))] if scorer.batches else [[i] for i in range(len(media))]
+        results = await asyncio.gather(
+            *(self._score_group(name, [media[i] for i in g], [texts[i] for i in g]) for g in groups if g)
+        )
+        return [reward for group in results for reward in group]
+
+    async def _score_group(self, name: str, media: list[Media], texts: list[str]) -> list[float | None]:
+        scorer, config = self._scorers[name]
+        failed = 0.0 if config.zero_on_failure else None
+        try:
+            rewards = await retry(
+                lambda _attempt: self._attempt(scorer, media, texts),
+                initial_delay=config.retry_initial_delay_secs,
+                max_attempts=config.max_retries + 1,
+            )
+        except _AttemptFailed as e:
+            logger.warning(f"scorer {name!r}: {config.max_retries + 1} attempts failed, last: {e}")
+            return [failed] * len(media)
+        if unscored := rewards.count(None):
+            logger.warning(f"scorer {name!r} could not score {unscored} of {len(media)} items")
+        return [failed if reward is None else reward for reward in rewards]
+
+    @staticmethod
+    async def _attempt(scorer, media: list[Media], texts: list[str]) -> list[float | None]:
+        rewards = await scorer.attempt(media, texts)
+        if len(rewards) != len(media) or not all(
+            r is None or (isinstance(r, float) and math.isfinite(r)) for r in rewards
+        ):
+            raise _AttemptFailed(f"malformed result for {len(media)} items: {rewards!r:.2000}")
+        return rewards

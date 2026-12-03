@@ -47,6 +47,18 @@ class RewardModelRolloutOnlyConfig(BaseConfig):
             )
         ),
     ] = None
+    reward_service_config: A[
+        str | None,
+        Arg(
+            help=(
+                "YAML list of scorers a reward function reaches as its `reward_service` keyword argument, "
+                "`await reward_service.score(name, media, texts)`: each sets a `name`, one `pool` from "
+                "--reward-pool-config or one detached text `model` from --sglang-config with `image_rubric_path` "
+                "and/or `clip_rubric_path`, and `zero_on_failure`, `timeout_secs`, `max_retries`, "
+                "`retry_initial_delay_secs` and, for a judge, `max_concurrency`."
+            )
+        ),
+    ] = None
     rm_url: A[
         str | None,
         Arg(help="URL for the reward model service for --rm-type remote_rm, e.g. http://localhost:8000"),
