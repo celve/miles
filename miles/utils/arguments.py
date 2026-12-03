@@ -1205,12 +1205,14 @@ def _check_multimodal_token_space_processing_args(args, *, sglang: SglangConfig)
             "--multimodal-token-space-processing builds one trainer processor for every rollout engine, so the "
             f"engine groups must launch with the same processor settings: {error}"
         ) from error
-    _check_image_device_is_the_same_in_every_request(sglang)
+    if args.use_session_server:
+        _check_image_device_is_the_same_in_every_request(sglang)
 
 
 def _check_image_device_is_the_same_in_every_request(sglang: SglangConfig) -> None:
     """SGLang resizes a request's images on the video preprocessing device when the request holds a clip, and on the
-    fast image processor's device otherwise; the trainer rebuilds a whole sample, clips included, in one request."""
+    fast image processor's device otherwise; the trainer rebuilds a whole sample, clips included, in one request.
+    Only the session server sends a sample's media over several requests, so only it can split them."""
     video_device = (sglang.actor_value("mm_process_config") or {}).get("video_preprocessing_device")
     fast_image_processor = (
         not sglang.actor_value("disable_fast_image_processor")
