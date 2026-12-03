@@ -91,7 +91,20 @@ def _media_source(part: Any) -> tuple[str, str | None, Any] | None:
             "source, so set them for every media in the processor configuration (--sglang-mm-process-config)."
         )
     field = next((field for field in fields if part.get(field) is not None), None)
-    return key, field, (part[field] if field is not None else None)
+    source = part[field] if field is not None else None
+    if key == "videos" and (options := _video_url_options(source)):
+        raise ValueError(
+            f"Video options {sorted(options)} are not supported: a media reference carries only its source, so "
+            "set them for every video in the processor configuration (--sglang-mm-process-config)."
+        )
+    return key, field, source
+
+
+def _video_url_options(source: Any) -> set[str]:
+    # SGLang's chat route turns a video_url's other fields (fps, max_frames, ...) into that clip's sampling options.
+    if not isinstance(source, dict):
+        return set()
+    return {name for name, value in source.items() if name != "url" and value is not None}
 
 
 def collect_media_refs(messages: Iterable[dict[str, Any]], media_dir: str | None) -> dict[str, list[str]] | None:
