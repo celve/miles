@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from PIL import Image
 from tests.ci.ci_register import register_cpu_ci
 from tests.fast.fixtures.args_fixtures import sglang_router_args
-from tests.fast.fixtures.sglang_config_fixtures import make_sglang_config
+from tests.fast.fixtures.sglang_config_fixtures import make_parsed_sglang_config
 from tests.fast.router.test_sessions import _create_session, _post_chat
 
 from miles.backends.megatron_utils.megatron_config import MegatronConfig
@@ -176,7 +176,7 @@ def server_args(shared_media_dir: Path, **extra) -> dict[str, Any]:
         "use_output_store": False,
         "rollout_top_logprobs_num": 0,
         "rollout_sampling_logprobs_mode": "selected",
-        "sglang": make_sglang_config(speculative_algorithm=None, mm_process_config=None),
+        "sglang": make_parsed_sglang_config(speculative_algorithm=None, mm_process_config=None),
         "num_layers": None,
         "raw_megatron": MegatronConfig(trainers=[], base_args={}),
         "save_debug_trajectory_data": None,
@@ -344,7 +344,7 @@ class TestEngineExpansionCheck:
         shot.write_bytes(SHOT2)
         engine = TokenSpaceChatBackend(vlm, image_kwargs=image)
         assert engine._count(str(shot), 0) != TokenSpaceChatBackend(vlm)._count(str(shot), 0)
-        sglang = make_sglang_config(speculative_algorithm=None, mm_process_config={"image": image})
+        sglang = make_parsed_sglang_config(speculative_algorithm=None, mm_process_config={"image": image})
         with session_server(vlm, tmp_path, engine_image_kwargs=image, sglang=sglang) as env:
             session_id = _create_session(env.url)
             first = [user_turn(SHOT1, "one")]
@@ -361,7 +361,7 @@ class TestEngineExpansionCheck:
         shot.write_bytes(square)
         engine = TokenSpaceChatBackend(vlm, image_kwargs=image)
         assert engine._count(str(shot), 0) != TokenSpaceChatBackend(vlm)._count(str(shot), 0)
-        sglang = make_sglang_config(speculative_algorithm=None, mm_process_config={"image": image})
+        sglang = make_parsed_sglang_config(speculative_algorithm=None, mm_process_config={"image": image})
         with session_server(vlm, tmp_path, engine_image_kwargs=image, sglang=sglang) as env:
             session_id = _create_session(env.url)
             response = chat(env, session_id, [user_turn(square, "one")])

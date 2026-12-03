@@ -1,3 +1,4 @@
+import functools
 from argparse import Namespace
 from typing import Any
 
@@ -32,6 +33,17 @@ def make_sglang_config(**base_args: Any) -> SglangConfig:
     )
     model = ModelConfig(name="default", model_path=None, server_groups=[group], update_weights=True)
     return SglangConfig(models=[model], base_args=base_args)
+
+
+def make_parsed_sglang_config(**base_args: Any) -> SglangConfig:
+    """make_sglang_config over the parser's defaults, so code reading any engine setting (token space reads the
+    processor's) sees what a launch parses."""
+    return make_sglang_config(**{**_parsed_base_args(), **base_args})
+
+
+@functools.cache
+def _parsed_base_args() -> dict[str, Any]:
+    return with_parser_defaults_and_sglang_config({"hf_checkpoint": "/ckpt"})["sglang"].base_args
 
 
 def with_parser_defaults_and_sglang_config(values: dict[str, Any]) -> dict[str, Any]:
