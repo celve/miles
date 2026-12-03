@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import logging
 import socket
 import threading
 import time
@@ -12,7 +14,9 @@ from types import SimpleNamespace
 import pytest
 
 from miles.rollout.filter_hub.common_filters import apply_missing_reward_filter
+from miles.rollout.rm_hub.reward_service import ClipMedia, RewardService
 from miles.rollout.rm_hub.vlm_judge import JudgeRubric, ScoreField, VlmJudgeClient, vlm_judge_client
+from miles.utils.args.configs.reward_service import RewardScorerConfig
 from miles.utils.retry_utils import NonRetryableError
 from miles.utils.types import Sample
 
@@ -164,22 +168,38 @@ def _args(**routers: int) -> SimpleNamespace:
 
 
 def _client(port: int, **kwargs) -> VlmJudgeClient:
-    defaults = dict(zero_on_failure=False, timeout_secs=5.0, max_retries=2, retry_initial_delay_secs=0.01)
-    return vlm_judge_client(_args(policy=1, judge=port), "judge", **(defaults | kwargs))
+    return vlm_judge_client(_args(policy=1, judge=port), "judge", **(dict(timeout_secs=5.0) | kwargs))
 
 
 def _score(client: VlmJudgeClient, *, rubric: JudgeRubric = _RUBRIC):
     return asyncio.run(client.score_clip(video_path="/shared/clips/a b#1.mp4", text="A panda.", rubric=rubric))
 
 
+def _service_score(port: int, *, zero_on_failure: bool, timeout_secs: float = 5.0) -> float | None:
+    """The clip's reward through the reward service, which owns the retries and the failure setting."""
+    scorer = RewardScorerConfig(
+        name="judge",
+        model="judge",
+        clip_rubric_path=f"{__name__}._RUBRIC",
+        zero_on_failure=zero_on_failure,
+        timeout_secs=timeout_secs,
+        max_retries=2,
+        retry_initial_delay_secs=0.01,
+    )
+    args = SimpleNamespace(**vars(_args(policy=1, judge=port)), reward_service=[scorer])
+    service = RewardService.from_args(args, pools={})
+    (reward,) = asyncio.run(service.score("judge", [ClipMedia(path="/shared/clips/a b#1.mp4")], ["A panda."]))
+    return reward
+
+
 @pytest.mark.parametrize("zero_on_failure", [False, True])
 class TestUnderBothFailureSettings:
     def test_a_good_answer_is_the_weighted_sum_of_its_scores(self, judge_factory, zero_on_failure):
         judge = judge_factory()
-        verdict = _score(_client(judge.port, zero_on_failure=zero_on_failure))
-        assert verdict.reward == pytest.approx(0.06 * 9 + 0.04 * 4)
-        assert (verdict.scores, verdict.answer, verdict.error) == ({"adherence": 9.0, "motion": 4.0}, _GOOD, None)
-        assert len(judge.requests) == 1
+        assert _service_score(judge.port, zero_on_failure=zero_on_failure) == pytest.approx(0.06 * 9 + 0.04 * 4)
+        verdict = _score(_client(judge.port))
+        assert (verdict.scores, verdict.answer) == ({"adherence": 9.0, "motion": 4.0}, _GOOD)
+        assert len(judge.requests) == 2
 
     @pytest.mark.parametrize(
         ("reply", "timeout_secs", "error"),
@@ -210,47 +230,43 @@ class TestUnderBothFailureSettings:
         ],
     )
     def test_a_failure_on_every_attempt_gets_what_the_setting_says(
-        self, judge_factory, zero_on_failure, reply, timeout_secs, error
+        self, judge_factory, caplog, zero_on_failure, reply, timeout_secs, error
     ):
         judge = judge_factory(reply)
-        verdict = _score(_client(judge.port, zero_on_failure=zero_on_failure, timeout_secs=timeout_secs))
-        assert verdict.reward == (0.0 if zero_on_failure else None)
-        assert verdict.scores is None
-        assert error in verdict.error
+        with caplog.at_level(logging.WARNING, logger="miles.rollout.rm_hub.reward_service"):
+            reward = _service_score(judge.port, zero_on_failure=zero_on_failure, timeout_secs=timeout_secs)
+        assert reward == (0.0 if zero_on_failure else None)
+        assert error in caplog.text
         assert len(judge.requests) == 3
 
-        group = [Sample(reward=verdict.reward), Sample(reward=1.0)]
+        group = [Sample(reward=reward), Sample(reward=1.0)]
         assert apply_missing_reward_filter(SimpleNamespace(reward_key=None), group).keep is zero_on_failure
 
-    def test_a_judge_nobody_listens_for_is_a_failure(self, zero_on_failure):
-        with socket.socket() as unused:
+    def test_a_judge_nobody_listens_for_is_a_failure(self, caplog, zero_on_failure):
+        with socket.socket() as unused, caplog.at_level(logging.WARNING, logger="miles.rollout.rm_hub.reward_service"):
             unused.bind(("127.0.0.1", 0))
-            verdict = _score(_client(unused.getsockname()[1], zero_on_failure=zero_on_failure))
-        assert verdict.reward == (0.0 if zero_on_failure else None)
-        assert "ConnectError" in verdict.error
+            reward = _service_score(unused.getsockname()[1], zero_on_failure=zero_on_failure)
+        assert reward == (0.0 if zero_on_failure else None)
+        assert "ConnectError" in caplog.text
 
     def test_a_later_good_answer_replaces_the_failures_before_it(self, judge_factory, zero_on_failure):
         judge = judge_factory(_Reply(status=503, body=b""), _Reply(content="no idea"), _Reply())
-        verdict = _score(_client(judge.port, zero_on_failure=zero_on_failure))
-        assert verdict.reward == pytest.approx(0.7)
-        assert verdict.error is None
+        assert _service_score(judge.port, zero_on_failure=zero_on_failure) == pytest.approx(0.7)
         assert len(judge.requests) == 3
 
     def test_a_refused_request_raises_without_a_retry(self, judge_factory, zero_on_failure):
         """A 400 fails the same way every time, so neither setting may turn it into a reward."""
         judge = judge_factory(_Reply(status=400, body=b"Could not decode video"))
         with pytest.raises(NonRetryableError, match="refused the request with 400: Could not decode video"):
-            _score(_client(judge.port, zero_on_failure=zero_on_failure))
+            _service_score(judge.port, zero_on_failure=zero_on_failure)
         assert len(judge.requests) == 1
 
     def test_an_unknown_model_name_is_an_error(self, zero_on_failure):
         """get_model_url would send this call to the policy's router."""
         with pytest.raises(NonRetryableError, match=r"'jugde'.*\['judge', 'policy'\]"):
-            vlm_judge_client(_args(policy=1, judge=2), "jugde", zero_on_failure=zero_on_failure, timeout_secs=5.0)
+            vlm_judge_client(_args(policy=1, judge=2), "jugde", timeout_secs=5.0)
         with pytest.raises(NonRetryableError, match="'judge'"):
-            vlm_judge_client(
-                SimpleNamespace(sglang_model_routers=None), "judge", zero_on_failure=zero_on_failure, timeout_secs=5.0
-            )
+            vlm_judge_client(SimpleNamespace(sglang_model_routers=None), "judge", timeout_secs=5.0)
 
 
 class TestRequest:
@@ -273,6 +289,20 @@ class TestRequest:
                 ],
             }
         ]
+
+    def test_an_image_goes_inline_as_a_data_url_after_the_rubric(self, judge_factory):
+        judge = judge_factory()
+        png = b"\x89PNG\r\n\x1a\nfake"
+        verdict = asyncio.run(_client(judge.port).score_image(image=png, text="A panda.", rubric=_RUBRIC))
+        assert verdict.reward == pytest.approx(0.7)
+        (request,) = judge.requests
+        image, text = request["messages"][1]["content"]
+        assert request["messages"][0] == {"role": "system", "content": _RUBRIC.instructions}
+        assert image == {
+            "type": "image_url",
+            "image_url": {"url": "data:image/png;base64," + base64.b64encode(png).decode()},
+        }
+        assert text == {"type": "text", "text": "A panda."}
 
     def test_concurrent_calls_stay_within_the_cap(self, judge_factory):
         judge = judge_factory(_Reply(delay_secs=0.05))
