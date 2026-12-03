@@ -23,10 +23,20 @@ TITO renders one placeholder per item. Each turn sends the stored turns as the
 expanded IDs SGLang returned for them, sets `mm_token_expansion_start_len` to their length, and SGLang expands the
 placeholders after it. The collected sample carries the expanded tokens and the media paths
 (`multimodal_inputs`); the trainer rebuilds the processor inputs from them. Without the flag, a request with
-media is refused with a 400. With `--tito-model qwen3_vl`, the server counts each new image's tokens and refuses a
-turn whose expanded prompt differs from its own expansion. The retry picker compares the prompts' media as well as
-their tokens. Needs an SGLang whose chat endpoint keeps the message media of an `input_ids`
+media is refused with a 400. With `--tito-model qwen3_vl` or `qwen35`, the server counts each new image's and clip's
+tokens and refuses a turn whose expanded prompt differs from its own expansion. The retry picker compares the prompts'
+media as well as their tokens. Needs an SGLang whose chat endpoint keeps the message media of an `input_ids`
 request at `mm_token_expansion_start_len` 0.
+
+**Runs that mix images and clips.** SGLang resizes a request's images on `--sglang-mm-process-config`'s
+`video_preprocessing_device` when the request holds a clip, and on the fast image processor's device otherwise, while
+the trainer rebuilds each sample, clips included, in one request. An image shown before an episode's first clip would
+reach the trainer with pixels one 8-bit level off the engine's, so Miles refuses that combination: launch with
+`--sglang-image-processor-backend pil`, which resizes images on the CPU in every request, or with
+`video_preprocessing_device` on the engines' own device. Set `min_pixels` under `max_pixels` for images and for video:
+the processor upscales anything smaller than its minimum (65,536 pixels for Qwen3-VL's and Qwen3.5's images, 131,072
+for their video frames) and rounds each side up, so a cap at that minimum is not a ceiling (a 320×192 image becomes
+352×224, 78,848 pixels, under a 65,536-pixel cap).
 
 </Warning>
 
