@@ -411,7 +411,7 @@ class SglangConfig(FrozenStrictBaseModel):
 
         assert offset_cursor.gpu == raw.total_num_gpus
         models = [config for config, _ in resolved]
-        _validate_detached_models(models)
+        _validate_detached_models(models, args)
         if args.sglang_pp_layer_partition is not None:
             _validate_pp_layer_partition(args.sglang_pp_layer_partition, models)
         return (
@@ -497,7 +497,7 @@ def _validate_diffusion_models(raw: _RawSglangConfig, args: Namespace) -> None:
             raise ValueError(f"Diffusion model '{model.name}' breaks these rules: " + "; ".join(broken))
 
 
-def _validate_detached_models(models: list[ModelConfig]) -> None:
+def _validate_detached_models(models: list[ModelConfig], args: Namespace) -> None:
     for index, model in enumerate(models):
         if not model.detached:
             continue
@@ -507,6 +507,15 @@ def _validate_detached_models(models: list[ModelConfig]) -> None:
                 ("update_weights must be false", not model.update_weights),
                 ("it must not be the first model, whose router serves the policy", index > 0),
                 ("it must not be named eval, the name of the text eval fleet", model.name != "eval"),
+                # Only update_weights models get their weights back after an offload; only LoRA backs them up.
+                (
+                    "its weights must not be offloaded for the trainer: offload only its KV cache "
+                    "(--offload-rollout-level kv_cache) or nothing (--no-offload-rollout)",
+                    not (
+                        any(group.needs_offload for group in model.server_groups)
+                        and "weight" in args.offload_rollout_level
+                    ),
+                ),
             ]
             if not holds
         ]

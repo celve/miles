@@ -10,6 +10,7 @@ _RULES = {
     "update_weights": "update_weights must be false",
     "first": "must not be the first model",
     "eval_name": "must not be named eval",
+    "weight_offload": "weights must not be offloaded for the trainer",
 }
 
 
@@ -56,6 +57,16 @@ class TestDetachedModelRules:
             ("update_weights", (_POLICY, _judge(update_weights="true")), {}),
             ("first", (_judge(), _POLICY), {}),
             ("eval_name", (_POLICY, _judge(name="eval")), {}),
+            (
+                "weight_offload",
+                (_POLICY, _judge()),
+                {
+                    "colocate": True,
+                    "offload_rollout": True,
+                    "actor_num_gpus_per_node": 2,
+                    "offload_rollout_level": ["weight"],
+                },
+            ),
         ],
     )
     def test_each_rule_alone_is_named(self, tmp_path, rule, models, overrides):
@@ -79,11 +90,20 @@ class TestDetachedWithTheParsersGpuLayout:
             (parse_fsdp_test_config, ("--offload-rollout",), False),
             (parse_fsdp_test_config, ("--colocate", "--no-offload-rollout"), False),
             (parse_megatron_test_config, ("--colocate", "--no-offload-rollout", "--fully-async"), False),
-            (parse_fsdp_test_config, ("--colocate",), True),
-            (parse_megatron_test_config, ("--colocate", "--fully-async"), True),
+            (parse_fsdp_test_config, ("--colocate", "--offload-rollout-level", "kv_cache"), True),
+            (parse_megatron_test_config, ("--colocate", "--fully-async", "--offload-rollout-level", "kv_cache"), True),
         ],
     )
-    def test_allowed_whether_or_not_its_gpus_are_offloaded(self, tmp_path, parse, argv, offloaded):
-        """It is paused and flushed with the policy, so it can be offloaded for the trainer like any text model."""
+    def test_allowed_unless_its_weights_are_offloaded(self, tmp_path, parse, argv, offloaded):
+        """A KV cache comes back empty after an offload, which a judge never minds."""
         judge = self._parse(tmp_path, *argv, parse=parse).sglang.models[1]
         assert judge.detached and judge.server_groups[0].needs_offload == offloaded
+
+    @pytest.mark.parametrize(
+        ("parse", "argv"),
+        [(parse_fsdp_test_config, ()), (parse_megatron_test_config, ("--fully-async",))],
+    )
+    def test_refused_where_colocate_offloads_its_weights_by_default(self, tmp_path, parse, argv):
+        """Only update_weights models get their weights back after an offload, so a frozen judge would lose its own."""
+        with pytest.raises(ValueError, match="Detached model 'judge' .* its weights must not be offloaded"):
+            self._parse(tmp_path, "--colocate", *argv, parse=parse)
