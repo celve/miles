@@ -293,6 +293,55 @@ def test_an_engine_sampling_a_clip_under_other_caps_fails_the_counted_check(mode
     assert sample.tokens == engine.prompts[0] + engine.output_ids, "the clip turn was not committed"
 
 
+# do_rescale changes pixels, not tokens, and is outside the settings the HF count reads.
+UNCOUNTED_IMAGE = {**CAPS, "image": {**CAPS["image"], "do_rescale": False}}
+
+
+@pytest.mark.parametrize(
+    ("engine_caps", "refused"),
+    [
+        ({}, False),
+        ({"video": {**CAPS["video"], "max_frames": 8}}, True),
+        ({"image": {**UNCOUNTED_IMAGE["image"], "max_pixels": 32768}}, True),
+    ],
+    ids=["same", "clip-frames", "image-pixels"],
+)
+def test_an_image_setting_the_hf_count_does_not_read_keeps_the_counted_check(
+    model, engine_caps, refused, clips, image, tmp_path
+):
+    """Images then go through SGLang's processor, and clips are checked whatever the image settings."""
+    other = build_trainer_processor(
+        _with_caps(model.args, {**UNCOUNTED_IMAGE, **engine_caps}),
+        mm_processor_worker_num=1,
+        mm_io_worker_num=1,
+        device=torch.device("cpu"),
+    )
+    engine = ToolCallingEngine(other.core, model.tokenizer)
+    core, registry = _make_core(
+        "v2",
+        model.tokenizer,
+        engine,
+        tmp_path,
+        model=model.checkpoint,
+        tito_model=model.tito_model,
+        rollout_engine_processor_args=_with_caps(model.args, UNCOUNTED_IMAGE),
+    )
+    core.image_token_counter = build_image_token_counter(core.config, model.tokenizer)
+    session_id = registry.create_session()
+    first = [{"role": "user", "content": [{"type": "text", "text": "make a clip"}]}]
+    assert asyncio.run(_chat(core, session_id, first)).status_code == 200
+    second = first + [
+        {"role": "assistant", "content": "ok", "tool_calls": _tool_call(1)},
+        {"role": "tool", "tool_call_id": "call-1", "content": [_picture(image), _clip(clips.long)]},
+    ]
+    if refused:
+        with pytest.raises(UpstreamResponseError, match="expanded prompt differs"):
+            asyncio.run(_chat(core, session_id, second))
+    else:
+        assert asyncio.run(_chat(core, session_id, second)).status_code == 200
+        assert not core.image_token_counter.counts_images
+
+
 def test_a_trainer_sampling_a_clip_under_other_caps_refuses_the_sample(model, clips, image, tmp_path):
     engine = ToolCallingEngine(model.trainer_processor.core, model.tokenizer)
     core, registry = _core(model, engine, tmp_path)
