@@ -35,6 +35,7 @@ class MockVideoEngine:
     clip_dir_override: str | None = None
     # answers every submission with this status, as an engine refusing the request would
     refuse_status: int | None = None
+    clip_bytes: bytes = CLIP_BYTES
     host: str = "127.0.0.1"
     port: int = field(default_factory=lambda: find_available_port(31000))
     submissions: list[dict] = field(default_factory=list)
@@ -99,7 +100,7 @@ class MockVideoEngine:
         if time.monotonic() < self._jobs[job_id].done_at:
             # SGLang answers 404 for a job's content until the job ends.
             return JSONResponse(status_code=404, content={"detail": "Generation is still in-progress"})
-        return Response(content=CLIP_BYTES, media_type="video/mp4")
+        return Response(content=self.clip_bytes, media_type="video/mp4")
 
     async def _delete(self, job_id: str):
         with self._lock:
@@ -130,5 +131,5 @@ class MockVideoEngine:
             return {"id": job_id, "object": "video", "status": "failed", "file_path": None, "error": error}
         if job.file_path is not None and not os.path.exists(job.file_path):
             with open(job.file_path, "wb") as f:
-                f.write(CLIP_BYTES)
+                f.write(self.clip_bytes)
         return {"id": job_id, "object": "video", "status": "completed", "file_path": job.file_path}

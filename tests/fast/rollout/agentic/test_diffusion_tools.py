@@ -3,9 +3,14 @@ import json
 import os
 from types import SimpleNamespace
 
+import imageio_ffmpeg
+import numpy as np
 import pytest
 from PIL import Image
 from pydantic import TypeAdapter
+from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.request_validation import (
+    minimax_h3_validate_canonical_request,
+)
 from sglang.srt.entrypoints.openai.protocol import Tool
 from tests.ci.ci_register import register_cpu_ci
 from tests.fast.rollout.generate_utils import test_video_generation
@@ -25,7 +30,18 @@ register_cpu_ci(est_time=30, suite="stage-b-cpu", labels=["rollout"])
 video_env = test_video_generation.make_env
 
 _IMAGE = ImageToolConfig(model="painter", width=64, height=32, max_concurrent_jobs=2, max_retries=0)
-_VIDEO = VideoToolConfig(model="director", max_seconds=5, max_concurrent_jobs=2, deadline_secs=30.0, max_retries=0)
+_VIDEO = VideoToolConfig(
+    model="director",
+    min_seconds=2,
+    max_seconds=5,
+    max_references=1,
+    max_concurrent_jobs=2,
+    deadline_secs=30.0,
+    max_retries=0,
+)
+_H3 = VideoToolConfig(
+    model="h3", min_seconds=4, max_seconds=8, max_concurrent_jobs=1, max_retries=0, request_fields=agents.h3_fields
+)
 
 
 def _call(name: str, arguments, call_id: str = "call-1") -> dict:
@@ -66,7 +82,24 @@ async def test_the_specs_are_sglang_tools_for_the_configured_tools(tmp_path, rou
         "generate_video",
     ]
     assert [spec["function"]["name"] for spec in video_only] == ["generate_video"]
-    assert both[1]["function"]["parameters"]["properties"]["seconds"]["maximum"] == 5
+    video = both[1]["function"]["parameters"]["properties"]
+    assert (video["seconds"]["minimum"], video["seconds"]["maximum"], video["reference_images"]["maxItems"]) == (
+        2,
+        5,
+        1,
+    )
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error"),
+    [
+        ({"min_seconds": 6}, "min_seconds <= max_seconds"),
+        ({"max_references": -1}, "max_references must be at least 0"),
+    ],
+)
+def test_a_video_config_with_impossible_limits_is_refused(kwargs, error):
+    with pytest.raises(ValueError, match=error):
+        VideoToolConfig(model="director", max_seconds=5, max_concurrent_jobs=1, **kwargs)
 
 
 async def test_an_image_call_writes_the_png_and_replies_with_its_path(tmp_path, image_engine, routers):
@@ -118,11 +151,13 @@ async def test_a_video_call_replies_with_the_clip_the_engine_wrote(tmp_path, vid
         ("generate_image", {}, "missing argument(s) ['prompt']"),
         ("generate_image", {"prompt": "a cube", "width": 9}, "unexpected argument(s) ['width']"),
         ("generate_image", {"prompt": " "}, "prompt must be a non-empty string"),
-        ("generate_video", {"prompt": "a walk", "seconds": 6}, "seconds must be a whole number from 1 to 5"),
+        ("generate_video", {"prompt": "a walk", "seconds": 6}, "seconds must be a whole number from 2 to 5"),
+        ("generate_video", {"prompt": "a walk", "seconds": 1}, "seconds must be a whole number from 2 to 5"),
         ("generate_video", {"prompt": "a walk", "seconds": True}, "seconds must be a whole number"),
         ("generate_video", {"prompt": "a walk", "reference_images": "cat.png"}, "must be a list of paths"),
         ("generate_video", {"prompt": "a walk", "reference_images": ["/etc/hosts"]}, "is not a file in"),
         ("generate_video", {"prompt": "a walk", "reference_images": ["{tmp}/gone.png"]}, "is not a file in"),
+        ("generate_video", {"prompt": "a walk", "reference_images": ["{tmp}/a", "{tmp}/b"]}, "at most 1 reference"),
     ],
 )
 async def test_a_call_the_policy_can_fix_comes_back_as_a_tool_error(
@@ -240,3 +275,64 @@ async def test_the_replies_media_are_collected_as_the_same_paths(tmp_path, image
         "videos": [tools.media[1].path],
     }
     assert [media.seed for media in tools.media] == [0, 1]
+
+
+def _mp4(path, *, width: int, height: int, frames: int) -> bytes:
+    writer = imageio_ffmpeg.write_frames(str(path), (width, height), fps=8, macro_block_size=1)
+    writer.send(None)
+    for i in range(frames):
+        writer.send(np.full((height, width, 3), 30 * i, dtype=np.uint8).tobytes())
+    writer.close()
+    return path.read_bytes()
+
+
+@pytest.mark.parametrize(("seconds", "with_reference"), [(4, False), (6, True)], ids=["t2va", "ref2va"])
+async def test_an_h3_call_sends_a_request_h3_accepts(tmp_path, video_env, routers, seconds, with_reference):
+    env = video_env()
+    routers(h3=env.server.url)
+    reference = tmp_path / "cat.png"
+    reference.write_bytes(png_bytes(4, 4))
+    arguments = {"prompt": "<Picture 1> walks", "seconds": seconds}
+    if with_reference:
+        arguments["reference_images"] = [str(reference)]
+
+    reply = await DiffusionTools(seed=3, video=_H3, media_dir=str(tmp_path)).call(_call("generate_video", arguments))
+
+    assert reply["content"][0]["type"] == "video_url"
+    # H3's sampling parameters hold conditions=None for a request that sends none.
+    canonical = minimax_h3_validate_canonical_request(**{"conditions": None, **env.engines[0].submissions[0]})
+    assert (canonical["task"], canonical["target"]["duration_seconds"]) == (
+        "ref2va" if with_reference else "t2va",
+        float(seconds),
+    )
+
+
+async def test_an_h3_call_shorter_than_h3_allows_comes_back_as_a_tool_error(tmp_path, video_env, routers):
+    env = video_env()
+    routers(h3=env.server.url)
+
+    reply = await DiffusionTools(seed=0, video=_H3, media_dir=str(tmp_path)).call(
+        _call("generate_video", {"prompt": "a walk", "seconds": 2})
+    )
+
+    assert "seconds must be a whole number from 4 to 8" in reply["content"]
+    assert env.engines[0].submissions == []
+
+
+def test_an_agent_process_decodes_the_clip_its_reply_names(tmp_path, video_env, routers):
+    env = video_env(clip_bytes=_mp4(tmp_path / "fixture.mp4", width=32, height=16, frames=6))
+    routers(h3=env.server.url)
+
+    result = asyncio.run(
+        call_agent_function(
+            agents.answer_and_decode_clip,
+            mode="subproc",
+            tool_call=_call("generate_video", {"prompt": "a cat walks", "seconds": 4}),
+            video=_H3,
+            media_dir=str(tmp_path),
+        )
+    )
+
+    assert (result["size"], result["frames"]) == ([32, 16], 6)
+    assert result["reply"]["content"][0]["video_url"]["url"].startswith(str(tmp_path))
+    minimax_h3_validate_canonical_request(**{"conditions": None, **env.engines[0].submissions[0]})

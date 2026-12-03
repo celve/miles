@@ -29,15 +29,26 @@ takes only text tool results.
 ## In an agent function
 
 ```python
+import secrets
+
 from miles.rollout.agentic.diffusion_tools import DiffusionTools, ImageToolConfig, VideoToolConfig
 from miles.utils.http_utils import post
 
+
+def h3_fields(seconds, reference_images):
+    # MiniMax-H3 reads the length only from target, and ref2va needs a reference.
+    return {
+        "task": "ref2va" if reference_images else "t2va",
+        "target": {"short_edge": 768, "aspect_ratio": "16:9", "duration_seconds": float(seconds)},
+    }
+
+
 IMAGE = ImageToolConfig(model="z-image", width=768, height=768, max_concurrent_jobs=8)
-VIDEO = VideoToolConfig(model="h3", max_seconds=5, max_concurrent_jobs=4, fields={"task": "ref2va"})
+VIDEO = VideoToolConfig(model="h3", min_seconds=4, max_seconds=8, max_concurrent_jobs=4, request_fields=h3_fields)
 
 
 async def agent(base_url, prompt, request_kwargs, metadata, **kwargs):
-    tools = DiffusionTools(seed=metadata["seed"], image=IMAGE, video=VIDEO)
+    tools = DiffusionTools(seed=secrets.randbits(32), image=IMAGE, video=VIDEO)
     messages = [{"role": "user", "content": prompt}]
     for _ in range(8):
         reply = await post(f"{base_url}/v1/chat/completions", {"messages": messages, "tools": tools.specs, **request_kwargs})
@@ -52,14 +63,23 @@ async def agent(base_url, prompt, request_kwargs, metadata, **kwargs):
 
 - **Schemas.** `tools.specs` lists an OpenAI function for each tool configured:
   `generate_image(prompt, negative_prompt?)` and
-  `generate_video(prompt, seconds?, reference_images?)`. What the run fixes,
-  such as the image size, the steps and H3's `task`, is in the config.
+  `generate_video(prompt, seconds?, reference_images?)`. The schema carries the
+  config's `min_seconds`, `max_seconds` and `max_references`; what the run
+  fixes, such as the image size and the steps, is in the config.
+- **Model fields.** `request_fields(seconds, reference_images)` returns a video
+  model's own request fields for each call, from the length and references
+  already checked against the config. The H3 example above follows H3's
+  contract: 4 to 15 seconds, taken only from `target.duration_seconds`; `t2va`
+  takes no reference and `ref2va` at least one. Define it at module level, so
+  the config can be handed to an agent process.
 - **Replies.** A successful call returns a `tool` message whose content is an
   `image_url` or `video_url` part holding the file's absolute path, then a text
   part giving that path.
 - **Seeds.** The policy never picks a seed. The n-th request the episode sends
   to an engine, counting from 0, uses `(seed + n) % 2**32`, and a retry resends
-  the same seed.
+  the same seed. Give each episode its own seed, as `secrets.randbits(32)` does:
+  the samples of a group share a prompt, so a seed derived from it would give
+  them the same media.
 - **Record.** `tools.media` lists each file the episode made, with its kind,
   seed and tool call id, for the agent to hand to its reward function.
 
@@ -73,8 +93,9 @@ async def agent(base_url, prompt, request_kwargs, metadata, **kwargs):
 - **The episode ends:** when an engine stays unavailable through its retries or
   deadline, or answers with something that is not the media asked for, the call
   raises `AgentEpisodeAborted`. Let it propagate: the generate function marks
-  the episode's samples aborted and the group is dropped. Any other error an
-  agent function raises still trains what it collected.
+  the episode's samples aborted and the group is dropped, unscored by
+  `--group-rm`. Any other error an agent function raises still trains what it
+  collected.
 
 ## Limits
 
