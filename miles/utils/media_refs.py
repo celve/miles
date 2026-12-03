@@ -42,6 +42,21 @@ _TO_SGLANG_MEDIA_FIELDS = {"images": "image_data", "audios": "audio_data", "vide
 _PER_PART_OPTIONS = frozenset(
     {"resized_height", "resized_width", "min_pixels", "max_pixels", "total_pixels", "fps", "nframes", "max_frames"}
 )
+# The rollout executor sets it for the agent processes it starts: --shared-media-dir, when the run sets it.
+SHARED_MEDIA_DIR_ENV_VAR = "MILES_SHARED_MEDIA_DIR"
+
+
+def export_shared_media_dir(args) -> None:
+    """Put ``--shared-media-dir`` in this process's environment, which the agent processes it starts inherit."""
+    if args.shared_media_dir is None:
+        os.environ.pop(SHARED_MEDIA_DIR_ENV_VAR, None)
+    else:
+        os.environ[SHARED_MEDIA_DIR_ENV_VAR] = args.shared_media_dir
+
+
+def agent_shared_media_dir() -> str | None:
+    """``--shared-media-dir`` for an agent function, which has no ``args``; None when the run does not set it."""
+    return os.environ.get(SHARED_MEDIA_DIR_ENV_VAR)
 
 
 def has_media(multimodal_inputs: dict[str, list[str]] | None) -> bool:

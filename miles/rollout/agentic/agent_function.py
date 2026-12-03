@@ -70,6 +70,11 @@ class _ResultPipe:
 _result_pipe: _ResultPipe | None = None
 
 
+class AgentEpisodeAborted(Exception):
+    """Raised by an agent function to give up on its episode: the generate function marks the samples it collected
+    aborted, so the aborted-group filter drops their group. Any other error still trains what was collected."""
+
+
 class _RemoteTraceback(Exception):
     """The agent process's traceback, chained under the error it raised, as concurrent.futures does."""
 
