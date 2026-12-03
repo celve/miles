@@ -9,9 +9,9 @@ PAINTER_IMAGE = ImageToolConfig(model="painter", width=64, height=32, max_concur
 
 
 def h3_fields(seconds: int, reference_images: tuple[str, ...]) -> dict:
-    """MiniMax-H3's fields for one call: it reads the length only from ``target``, and ref2va needs a reference."""
+    """MiniMax-H3 ref2va's fields for one call: it reads the length only from ``target``."""
     return {
-        "task": "ref2va" if reference_images else "t2va",
+        "task": "ref2va",
         "target": {"short_edge": 768, "aspect_ratio": "16:9", "duration_seconds": float(seconds)},
     }
 
