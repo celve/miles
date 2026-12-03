@@ -35,7 +35,7 @@ def count_kwargs(image_kwargs: dict[str, Any]) -> dict[str, Any]:
 
 
 class ImageTokenCounter:
-    """Counts each image's tokens, and expands each clip into the tokens the engines expand it into."""
+    """Expands each image and clip into the tokens the engines expand it into."""
 
     def __init__(
         self,
@@ -48,10 +48,13 @@ class ImageTokenCounter:
         self.placeholder_id = placeholder_id
         self.video_placeholder_id = video_placeholder_id
         self.processor_args = processor_args
-        self.image_kwargs = count_kwargs(json.loads(processor_args.mm_process_config_json).get("image") or {})
+        image_settings = json.loads(processor_args.mm_process_config_json).get("image") or {}
+        # The HF count reads only the resize settings; images under any other setting go through SGLang's processor.
+        self.counts_images = set(image_settings) <= COUNTED_IMAGE_SETTINGS
+        self.image_kwargs = count_kwargs(image_settings)
         self._counts: dict[str, int] = {}
-        # SGLang's token-space processor, built at the first clip so image-only runs never load it.
-        self._video_processor = None
+        # SGLang's token-space processor, built at first use so a run of HF-counted images alone never loads it.
+        self._token_space_processor = None
 
     def count(self, path: str) -> int:
         cached = self._counts.get(path)
@@ -67,26 +70,41 @@ class ImageTokenCounter:
         self._counts[path] = count
         return count
 
+    async def expand_images(self, paths: Sequence[str]) -> list[list[int]]:
+        if self.counts_images:
+            return [[self.placeholder_id] * self.count(path) for path in paths]
+        processor = await self._processor(paths)
+        return await _expand_each(
+            paths,
+            lambda path: processor.core.process(
+                image_data=[path], input_ids=[self.placeholder_id], image_device=processor.image_device
+            ),
+        )
+
     async def expand_videos(self, paths: Sequence[str]) -> list[list[int]]:
         """Each clip's tokens, frames and timestamps included, as SGLang samples it under the run's caps."""
-        if not paths:
-            return []
-        if self._video_processor is None:
-            self._video_processor = await asyncio.to_thread(_build_video_processor, self.processor_args)
-        outputs = await asyncio.gather(
-            *(
-                self._video_processor.process(
-                    video_data=[path], input_ids=[self.video_placeholder_id], video_device="cpu"
-                )
-                for path in paths
-            )
+        processor = await self._processor(paths)
+        return await _expand_each(
+            paths,
+            lambda path: processor.core.process(
+                video_data=[path], input_ids=[self.video_placeholder_id], video_device="cpu"
+            ),
         )
-        return [output["input_ids"][0].tolist() for output in outputs]
+
+    async def _processor(self, paths: Sequence[str]):
+        if paths and self._token_space_processor is None:
+            self._token_space_processor = await asyncio.to_thread(_build_token_space_processor, self.processor_args)
+        return self._token_space_processor
 
 
-def _build_video_processor(processor_args: RolloutEngineProcessorArgs):
+async def _expand_each(paths: Sequence[str], process) -> list[list[int]]:
+    outputs = await asyncio.gather(*(process(path) for path in paths))
+    return [output["input_ids"][0].tolist() for output in outputs]
+
+
+def _build_token_space_processor(processor_args: RolloutEngineProcessorArgs):
     """The engines' token-space processor on this host's CPU, without the engines' feature cache, so the check
-    decodes each clip itself."""
+    decodes each media itself."""
     mm_process_config = json.loads(processor_args.mm_process_config_json)
     # The decode device changes no token, and this host may have no GPU.
     mm_process_config.pop("video_preprocessing_device", None)
@@ -95,16 +113,12 @@ def _build_video_processor(processor_args: RolloutEngineProcessorArgs):
         mm_process_config_json=json.dumps(mm_process_config, sort_keys=True),
         token_space_preprocess_cache_dir=None,
     )
-    return build_trainer_processor(
-        args, mm_processor_worker_num=1, mm_io_worker_num=1, device=torch.device("cpu")
-    ).core
+    return build_trainer_processor(args, mm_processor_worker_num=1, mm_io_worker_num=1, device=torch.device("cpu"))
 
 
 def build_image_token_counter(config: SessionServerConfig, tokenizer: Any) -> ImageTokenCounter | None:
     processor_args = config.rollout_engine_processor_args
     if processor_args is None or config.tito_model not in COUNTED_TITO_MODELS:
-        return None
-    if not set(json.loads(processor_args.mm_process_config_json).get("image") or {}) <= COUNTED_IMAGE_SETTINGS:
         return None
     processor = load_processor(config.hf_checkpoint, trust_remote_code=True)
     if processor is None:
@@ -145,8 +159,9 @@ def carries_only_counted_media(request_body: dict[str, Any]) -> bool:
     return set(collect_media_refs(request_body.get("messages") or [], None) or {}) <= COUNTED_MEDIA
 
 
-def _new_media(refs: list[str], new_placeholders: int, kind: str) -> list[str]:
-    if new_placeholders > len(refs):
+def _new_media(refs: list[str], new_placeholders: int, kind: str, *, start: int) -> list[str]:
+    # As SGLang expands: a full expansion (start 0) uses every media, a partial one only the last few.
+    if new_placeholders > len(refs) or (start == 0 and new_placeholders != len(refs)):
         raise UpstreamResponseError(
             f"the request expands {new_placeholders} {kind} placeholder(s) but its messages carry {len(refs)} {kind}(s)"
         )
@@ -157,10 +172,10 @@ async def expected_engine_prompt(request_body: dict[str, Any], counter: ImageTok
     start = request_body[MM_TOKEN_EXPANSION_START_LEN]
     ids = request_body["input_ids"]
     refs = collect_media_refs(request_body["messages"], None) or {}
-    images = _new_media(refs.get("images", []), ids[start:].count(counter.placeholder_id), "image")
-    videos = _new_media(refs.get("videos", []), ids[start:].count(counter.video_placeholder_id), "video")
+    images = _new_media(refs.get("images", []), ids[start:].count(counter.placeholder_id), "image", start=start)
+    videos = _new_media(refs.get("videos", []), ids[start:].count(counter.video_placeholder_id), "video", start=start)
     expansions = {
-        counter.placeholder_id: [[counter.placeholder_id] * counter.count(path) for path in images],
+        counter.placeholder_id: await counter.expand_images(images),
         counter.video_placeholder_id: await counter.expand_videos(videos),
     }
     return ids[:start] + expand_input_ids(ids[start:], expansions)
