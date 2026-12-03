@@ -39,8 +39,9 @@ from miles.utils.types import Sample
 
 # checkpoint, --tito-model
 MODELS = {"qwen3.5": ("Qwen/Qwen3.5-9B", "qwen35"), "qwen3-vl": ("Qwen/Qwen3-VL-8B-Instruct", "qwen3_vl")}
-# REEL's caps: 12 frames, 65,536 pixels a frame.
-CAPS = {"image": {"max_pixels": 65536}, "video": {"max_frames": 12, "max_pixels": 65536}}
+# REEL's caps, 12 frames and 65,536 pixels a frame, with the checkpoints' own video minimum: SGLang's default for these
+# models (131,072) is above the cap and would upscale a small clip past it.
+CAPS = {"image": {"max_pixels": 65536}, "video": {"max_frames": 12, "min_pixels": 4096, "max_pixels": 65536}}
 VIDEO_PAD, IMAGE_PAD = "<|video_pad|>", "<|image_pad|>"
 
 
@@ -53,6 +54,20 @@ def _decoder_or_skip():
         except Exception:  # noqa: BLE001 - a wheel without its FFmpeg libraries fails at import
             continue
     pytest.skip("no video decoder SGLang can use (torchcodec or decord)")
+
+
+@pytest.fixture(autouse=True)
+def _decode_unpinned_without_cuda(monkeypatch):
+    # SGLang pins decoded frames unless it runs as a CPU engine, and pinning needs a CUDA driver.
+    if torch.cuda.is_available():
+        return
+    try:
+        from sglang.srt.multimodal import qwen_vl_media_processing
+        from sglang.srt.utils import video_decoder
+    except ImportError:
+        return
+    monkeypatch.setattr(video_decoder, "_is_cpu_engine", lambda: True)
+    monkeypatch.setattr(qwen_vl_media_processing, "is_cpu", lambda: True)
 
 
 def _tokenizer(model_path: str, tito_model: str):
@@ -248,7 +263,7 @@ def test_images_and_clips_in_tool_replies_reach_the_trainer_as_the_engine_saw_th
 
 @pytest.mark.parametrize(
     "engine_caps",
-    [{"max_frames": 8, "max_pixels": 65536}, {"max_frames": 12, "max_pixels": 32768}],
+    [{**CAPS["video"], "max_frames": 8}, {**CAPS["video"], "max_pixels": 32768}],
     ids=["frames", "pixels"],
 )
 def test_an_engine_sampling_a_clip_under_other_caps_fails_the_counted_check(model, engine_caps, clips, tmp_path):
@@ -278,7 +293,7 @@ def test_a_trainer_sampling_a_clip_under_other_caps_refuses_the_sample(model, cl
     core, registry = _core(model, engine, tmp_path)
     (sample,) = _samples(core, _run(core, registry, _episode(image, clips)[:2]), "v2")
     other = build_trainer_processor(
-        _with_caps(model.args, {**CAPS, "video": {"max_frames": 8, "max_pixels": 65536}}),
+        _with_caps(model.args, {**CAPS, "video": {**CAPS["video"], "max_frames": 8}}),
         mm_processor_worker_num=1,
         mm_io_worker_num=1,
         device=torch.device("cpu"),
