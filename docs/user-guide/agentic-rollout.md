@@ -498,7 +498,7 @@ Miles does not reconcile tool-call IDs across that boundary: deployments choosin
 Each `--prompt-data` row holds an episode's `messages`, media as shared paths, and its `tools`. `sft_row_from_session` makes a row from the `records` of `GET /sessions/{id}`, with the session's media paths: media a client sent other than as a shared path are written under the run's folder in `--shared-media-dir`, which is removed when that run ends, so keep a copy before then. An assistant message may carry two keys the template never sees:
 
 - `completion_token_ids`: the tokens the policy sampled for it, which `sft_row_from_session` fills in from each record. Without them the message is trained as the template writes it, which differs from a reply the policy wrote in another form (a trailing newline, a second `</think>`).
-- `step_loss_mask`: `0` leaves the message untrained, such as a failed action. `sft_row_from_session` sets it on assistant messages the client wrote, which the session treats as prompt.
+- `step_loss_mask`: `0` leaves the message untrained, such as a failed action. Without `completion_token_ids` as well, the message is prompt, rendered inside the next turn's prompt as the session renders an assistant message the client wrote; `sft_row_from_session` marks those messages so.
 
 Every other token, and every message after the last assistant one, is left out of the loss. Launch a train-only run with the RL run's `--tito-model` and media flags:
 
