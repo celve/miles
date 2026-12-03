@@ -80,4 +80,11 @@ speculative decoding, sampling-support replay, and LoRA training and serving.
 
   </Card>
 
+  <Card title="Reward Service" icon="scale-balanced" href="/advanced/reward-service">
+
+    Score images and clips by name on a reward pool or a frozen VLM judge,
+    with one failure rule for both.
+
+  </Card>
+
 </CardGroup>
