@@ -42,6 +42,16 @@ __all__ = ["_decode_unpinned_without_cuda", "clips", "image", "model"]
 
 ROLLOUT = "miles.rollout.multimodal_sft_rollout.MultimodalSftRollout"
 END = "<|im_end|>"
+TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "generate",
+            "description": "Generate a clip.",
+            "parameters": {"type": "object", "properties": {"prompt": {"type": "string"}}, "required": ["prompt"]},
+        },
+    }
+]
 
 
 class CanonicalEngine(ToolCallingEngine):
@@ -78,17 +88,22 @@ def _reply(response) -> dict:
     return json.loads(response.body)["choices"][0]["message"]
 
 
+async def _chat_with_tools(core, session_id: str, messages: list[dict]):
+    body = json.dumps({"model": "default", "messages": messages, "tools": TOOLS, "max_tokens": 8}).encode()
+    return await core.chat_completions(session_id, method="POST", query="", headers={}, body=body)
+
+
 def _play(core, registry, image: str, clips) -> str:
-    """An agent loop: an image in the user turn, tool replies with a clip, with a clip and the image, and the image
-    alone, then a user turn with a clip; each reply is the engine's own message, sent back as it came."""
+    """An agent loop with a tool: an image in the user turn, tool replies with a clip, with a clip and the image, and
+    the image alone, then a user turn with a clip; each reply is the engine's own message, sent back as it came."""
     session_id = registry.create_session()
     messages = [{"role": "user", "content": [{"type": "text", "text": "make a clip"}, _picture(image)]}]
     tool_replies = [[_clip(clips.long)], [{"type": "text", "text": "two"}, _clip(clips.short), _picture(image)]]
     for content in [*tool_replies, [_picture(image)], "done"]:
-        reply = _reply(asyncio.run(_chat(core, session_id, messages)))
+        reply = _reply(asyncio.run(_chat_with_tools(core, session_id, messages)))
         messages += [reply, {"role": "tool", "tool_call_id": reply["tool_calls"][0]["id"], "content": content}]
     messages.append({"role": "user", "content": [{"type": "text", "text": "and this one"}, _clip(clips.long)]})
-    _reply(asyncio.run(_chat(core, session_id, messages)))
+    _reply(asyncio.run(_chat_with_tools(core, session_id, messages)))
     return session_id
 
 
