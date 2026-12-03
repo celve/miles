@@ -29,9 +29,10 @@ media as well as their tokens. Needs an SGLang whose chat endpoint keeps the mes
 request at `mm_token_expansion_start_len` 0.
 
 **Runs that mix images and clips.** SGLang resizes a request's images on `--sglang-mm-process-config`'s
-`video_preprocessing_device` when the request holds a clip, and on the fast image processor's device otherwise, while
-the trainer rebuilds each sample, clips included, in one request. An image shown before an episode's first clip would
-reach the trainer with pixels one 8-bit level off the engine's, so Miles refuses that combination: launch with
+`video_preprocessing_device` when the request holds a clip, and on the fast image processor's device otherwise. The
+session server sends each turn's new media in its own request, while the trainer rebuilds each sample, clips included,
+in one. An image shown before an episode's first clip would reach the trainer with pixels one 8-bit level off the
+engine's, so with `--use-session-server` Miles refuses that combination: launch with
 `--sglang-image-processor-backend pil`, which resizes images on the CPU in every request, or with
 `video_preprocessing_device` on the engines' own device. Set `min_pixels` under `max_pixels` for images and for video:
 the processor upscales anything smaller than its minimum (65,536 pixels for Qwen3-VL's and Qwen3.5's images, 131,072
