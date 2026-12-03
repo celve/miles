@@ -48,6 +48,7 @@ from miles.rollout.multimodal_sft_rollout import COMPLETION_TOKEN_IDS, sft_row_f
 from miles.utils.async_utils import maybe_await
 from miles.utils.chat_template_utils import apply_chat_template, resolve_fixed_chat_template
 from miles.utils.chat_template_utils.message_matcher_hub import resolve_session_message_matcher
+from miles.utils.types import Sample
 
 register_cpu_ci(est_time=80, suite="stage-b-cpu", labels=["rollout"])
 
@@ -365,13 +366,25 @@ def _play_images(core, registry, image: str) -> str:
     return session_id
 
 
+class _Rows:
+    """The rows as samples: off token space the dataset loader's processor path cannot read an ``image_url`` part."""
+
+    def __init__(self, rows: list[dict]):
+        self.rows = rows
+
+    def get_samples(self, n: int) -> list[list[Sample]]:
+        return [[Sample(prompt=row["messages"], metadata={"tools": row.get("tools")})] for row in self.rows[:n]]
+
+
 def test_an_episode_with_media_needs_token_space_processing(image_model, image, tmp_path):
     engine = CanonicalEngine(image_model.trainer_processor.core, image_model.tokenizer)
     core, registry = _core(image_model, engine, tmp_path / "media", version="v2")
     row = _recorded_row(core, _play_images(core, registry, image))
+    args = _launch_args(image_model, "", token_space=False)
+    rollout = load_rollout_function(RolloutFnConstructorInput(args=args, data_source=_Rows([row])), ROLLOUT)
 
     with pytest.raises(ValueError, match="--multimodal-token-space-processing"):
-        _sft_samples(_launch_args(image_model, "", token_space=False), [row], tmp_path)
+        asyncio.run(maybe_await(rollout(RolloutFnTrainInput(rollout_id=0))))
 
 
 def test_an_assistant_message_with_media_is_refused(image_model, image, tmp_path):
