@@ -23,14 +23,14 @@ from tests.fast.fixtures.session_fixtures import make_session_server_config
 
 from miles.rollout.session.core import SessionCore
 from miles.rollout.session.errors import MessageValidationError, TokenizationError, UpstreamResponseError
-from miles.rollout.session.image_expansion import build_image_token_counter
+from miles.rollout.session.image_expansion import build_image_token_counter, expected_engine_prompt
 from miles.rollout.session.linear_trajectory import SessionRegistry
 from miles.rollout.session.samples.codec import (
     COMPUTED_FIELDS,
     COMPUTED_FIELDS_V2,
     decode_samples_and_merge_input_sample,
 )
-from miles.rollout.session.token_space import engine_input_ids
+from miles.rollout.session.token_space import MM_TOKEN_EXPANSION_START_LEN, engine_input_ids
 from miles.rollout.session.v2.core import SessionCoreV2
 from miles.rollout.session.v2.session_state import SessionRegistryV2
 from miles.utils.chat_template_utils import get_tito_tokenizer
@@ -678,6 +678,27 @@ def test_the_image_count_follows_the_engines_image_settings(tokenizer, engine_ar
         counter.count(path)
         < counter.processor._get_num_multimodal_tokens(image_sizes=[(1080, 1920)]).num_image_tokens[0]
     )
+
+
+def test_a_first_turn_expands_every_image_it_carries(tokenizer, engine_args, processor_core, tmp_path):
+    """At mm_token_expansion_start_len 0 SGLang expands every media of the request; later, only the trailing ones."""
+    from PIL import Image
+
+    engine = TokenSpaceEngine(processor_core, tokenizer)
+    core, _ = _make_core("v2", tokenizer, engine, tmp_path, rollout_engine_processor_args=engine_args)
+    counter = build_image_token_counter(core.config, tokenizer)
+    paths = []
+    for index, size in enumerate(((64, 64), (96, 64))):
+        paths.append(str(tmp_path / f"{index}.png"))
+        Image.new("RGB", size, (index, 40, 90)).save(paths[-1])
+    pad_id = tokenizer.convert_tokens_to_ids(IMAGE_PAD)
+    content = [{"type": "image_url", "image_url": {"url": path}} for path in paths]
+    body = {"input_ids": [1, pad_id, 2], "messages": [{"role": "user", "content": content}]}
+
+    with pytest.raises(UpstreamResponseError, match="expands 1 image placeholder"):
+        asyncio.run(expected_engine_prompt({**body, MM_TOKEN_EXPANSION_START_LEN: 0}, counter))
+    later = asyncio.run(expected_engine_prompt({**body, MM_TOKEN_EXPANSION_START_LEN: 1}, counter))
+    assert later == [1] + [pad_id] * counter.count(paths[1]) + [2]
 
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
