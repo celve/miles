@@ -22,6 +22,8 @@ Agent function contract:
   Returning None means no extra metadata to attach.
   Returning a dict merges it into every sample's metadata, so downstream
   reward models (--custom-rm-path) can read whatever the agent left there.
+  Raising ``AgentEpisodeAborted`` marks the collected samples aborted, so their
+  group is dropped; any other error still trains what was collected.
 
   Under ``subproc`` (the default) each call runs in a child process of its own:
   its arguments and return value must be picklable, and module-level state lasts
@@ -39,7 +41,7 @@ from typing import Any
 import httpx
 from sglang.srt.entrypoints.openai.protocol import ChatCompletionRequest
 
-from miles.rollout.agentic.agent_function import AGENT_FUNCTION_MODES, call_agent_function
+from miles.rollout.agentic.agent_function import AGENT_FUNCTION_MODES, AgentEpisodeAborted, call_agent_function
 from miles.rollout.agentic.sandbox_reporter import push_sandbox_reports
 from miles.rollout.base_types import GenerateFnInput, GenerateFnOutput
 from miles.rollout.generate_utils.openai_endpoint_utils import OpenAIEndpointTracer
@@ -87,6 +89,7 @@ async def generate(input: GenerateFnInput) -> GenerateFnOutput:
     metadata = {**metadata, "session_server_id": tracer.session_server_id}
 
     agent_metadata = None
+    aborted_by_agent = False
     collect_failed = False
     cancelled = False
     t_start = time.monotonic()
@@ -102,6 +105,9 @@ async def generate(input: GenerateFnInput) -> GenerateFnOutput:
             metadata=metadata,
         )
         logger.debug(f"{log_prefix} Agent function returned in {time.monotonic()-t_start:.1f}s")
+    except AgentEpisodeAborted as e:
+        aborted_by_agent = True
+        logger.warning(f"{log_prefix} Agent function aborted its episode: {e}")
     except Exception as e:
         logger.warning(f"{log_prefix} Agent function failed: {e}", exc_info=True)
     except BaseException:
@@ -178,6 +184,8 @@ async def generate(input: GenerateFnInput) -> GenerateFnOutput:
     for sample in samples:
         # The tracer owns this identity; agent metadata must not replace it.
         sample.metadata["session_id"] = tracer.session_id
+        if aborted_by_agent:
+            sample.status = Sample.Status.ABORTED
 
     # If the agent function reports wall-clock time spent outside policy generation
     # (env/tool steps), surface it on Sample.non_generation_time so throughput

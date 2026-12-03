@@ -8,10 +8,16 @@ from tests.fast.fixtures.sglang_config_fixtures import make_sglang_config
 import miles.rollout.generate_hub.agentic_tool_call as agentic_tool_call
 from miles.ray.rollout.rollout_data_conversion import validate_compact_rollout_ids
 from miles.rollout.base_types import GenerateFnInput
+from miles.rollout.filter_hub.base_types import FilterOutput
+from miles.rollout.filter_hub.common_filters import apply_aborted_filter
+from miles.rollout.generate_utils.model_routers import MODEL_ROUTERS_ENV_VAR
 from miles.rollout.session.samples.codec import SamplesReply
 from miles.rollout.session.types import SessionServerInstance
 from miles.rollout.session.v2.metrics import SESSION_ROLLOUT_METRICS_KEY
+from miles.utils.media_refs import SHARED_MEDIA_DIR_ENV_VAR
 from miles.utils.output_store.plan import StorePlanError
+from miles.utils.test_utils import agent_function_stubs, diffusion_tool_agents
+from miles.utils.test_utils.mock_image_engine import MockImageEngine, ScriptedReply
 from miles.utils.types import Sample
 
 
@@ -306,3 +312,32 @@ async def test_collection_error_propagates(monkeypatch, error_type):
 
     with pytest.raises(error_type, match="samples unavailable"):
         await agentic_tool_call.generate(_generate_input())
+
+
+@pytest.mark.parametrize(
+    ("agent", "status", "kept"),
+    [
+        (
+            diffusion_tool_agents.paint_one_image,
+            Sample.Status.ABORTED,
+            FilterOutput(keep=False, reason="group_has_aborted"),
+        ),
+        (agent_function_stubs.fail, Sample.Status.COMPLETED, FilterOutput(keep=True)),
+    ],
+    ids=["episode-aborted", "other-error"],
+)
+async def test_an_agent_that_aborts_its_episode_has_its_group_dropped(monkeypatch, tmp_path, agent, status, kept):
+    """An agent process whose diffusion tool stays unavailable drops its group; any other agent error still trains."""
+    engine = MockImageEngine([ScriptedReply(status=503)])
+    monkeypatch.setenv(MODEL_ROUTERS_ENV_VAR, f'{{"painter": "{engine.url}"}}')
+    monkeypatch.setenv(SHARED_MEDIA_DIR_ENV_VAR, str(tmp_path))
+    sample = Sample(status=Sample.Status.COMPLETED, response="done", response_length=1, tokens=[1])
+    _patch_agent(monkeypatch, _Tracer(SamplesReply(samples=[sample], session_metadata={}, empty_reason=None)))
+    monkeypatch.setattr(agentic_tool_call, "load_function", lambda path: agent)
+    try:
+        output = await agentic_tool_call.generate(_generate_input(custom_agent_function_mode="subproc"))
+    finally:
+        engine.close()
+
+    assert [s.status for s in output.samples] == [status]
+    assert apply_aborted_filter(None, [output.samples]) == kept
