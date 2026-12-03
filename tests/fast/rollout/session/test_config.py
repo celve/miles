@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import functools
 import json
 from argparse import Namespace
 
 import pytest
 from pydantic import ValidationError
 from tests.fast.fixtures.args_fixtures import sglang_router_args
-from tests.fast.fixtures.sglang_config_fixtures import make_sglang_config
+from tests.fast.fixtures.sglang_config_fixtures import make_sglang_config, with_parser_defaults_and_sglang_config
 
 from miles.backends.megatron_utils.megatron_config import MegatronConfig
 from miles.backends.training_utils.data.token_space_media_process import RolloutEngineProcessorArgs
@@ -85,13 +86,23 @@ _DISTINCT_ARGS_VALUES = dict(
 )
 
 
+@functools.cache
+def _parsed_sglang_base_args() -> dict:
+    return with_parser_defaults_and_sglang_config({"hf_checkpoint": "/fake/model"})["sglang"].base_args
+
+
+def _sglang_config(**base_args):
+    """The engines' settings as a launch parses them, so token space can read its processor settings."""
+    return make_sglang_config(**{**_parsed_sglang_base_args(), **base_args})
+
+
 def _make_args(**overrides) -> Namespace:
     values = {**_DISTINCT_ARGS_VALUES, "use_output_store": False, **overrides}
     speculative_algorithm = values.pop("sglang_speculative_algorithm")
     moe_router_topk = values.pop("moe_router_topk")
     return Namespace(
         **values,
-        sglang=make_sglang_config(speculative_algorithm=speculative_algorithm, mm_process_config=None),
+        sglang=_sglang_config(speculative_algorithm=speculative_algorithm, mm_process_config=None),
         raw_megatron=MegatronConfig(trainers=[], base_args={"moe_router_topk": moe_router_topk}),
     )
 
@@ -147,7 +158,7 @@ class TestComputeSessionServerConfig:
     def test_the_actor_engines_media_settings_reach_the_config(self, token_space):
         args = _make_args(multimodal_token_space_processing=token_space)
         mm_process_config = {"image": {"max_pixels": 1003520}, "video": {"max_frames": 12, "max_pixels": 65536}}
-        args.sglang = make_sglang_config(speculative_algorithm="EAGLE", mm_process_config=mm_process_config)
+        args.sglang = _sglang_config(speculative_algorithm="EAGLE", mm_process_config=mm_process_config)
         config = compute_session_server_config(args, host="h", port=1, instance_id="i", backend_url="http://x")
         if not token_space:
             assert config.rollout_engine_processor_args is None
