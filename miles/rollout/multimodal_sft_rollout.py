@@ -99,7 +99,9 @@ def render_episode(
     for turn, message in enumerate(messages):
         if not _is_turn(message):
             continue
-        args = message.get(TEMPLATE_ARGS) or template_args
+        args = message.get(TEMPLATE_ARGS)
+        if args is None:
+            args = template_args
         if committed == 0:
             prompt = tito.apply_chat_template(
                 rendered[:turn], add_generation_prompt=True, tokenize=True, template_args=args

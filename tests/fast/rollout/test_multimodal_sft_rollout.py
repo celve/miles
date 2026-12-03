@@ -57,7 +57,7 @@ __all__ = ["_decode_unpinned_without_cuda", "clips", "image", "model"]
 ROLLOUT = "miles.rollout.multimodal_sft_rollout.MultimodalSftRollout"
 END = "<|im_end|>"
 # qwen38small's template controls differ from Qwen3.5's, and must stay the same across a session's turns.
-IMAGE_MODELS = {"qwen3.5": MODELS["qwen3.5"], "qwen3.8": (QWEN38, "qwen38small")}
+IMAGE_MODELS = {**MODELS, "qwen3.8": (QWEN38, "qwen38small")}
 TOOLS = [
     {
         "type": "function",
@@ -134,9 +134,12 @@ def _without_recorded_tokens(row: dict) -> dict:
     return {**row, "messages": [{k: v for k, v in m.items() if k != COMPLETION_TOKEN_IDS} for m in row["messages"]]}
 
 
-def _launch_args(model, prompt_data: str, *, token_space: bool = True) -> Namespace:
+def _launch_args(
+    model, prompt_data: str, *, token_space: bool = True, template_kwargs: dict | None = None
+) -> Namespace:
     """A train-only SFT launch on ``prompt_data``, with the engines' processor settings and caps of the session's run."""
     template, kwargs = resolve_fixed_chat_template(model.tito_model)
+    kwargs = {**kwargs, **(template_kwargs or {})}
     values = with_parser_defaults_and_sglang_config(
         {
             "hf_checkpoint": model.args.model_path,
@@ -305,8 +308,12 @@ def test_the_row_keeps_the_sessions_own_copy_of_every_message(version, image_mod
         assert sample.tokens == served.tokens and _full_mask(sample) == _full_mask(served)
 
 
-# Qwen3.5 can switch thinking off on any turn; qwen38small takes its effort on the first turn for the whole session.
-TEMPLATE_CHANGES = {"qwen35": (1, {"enable_thinking": False}), "qwen38small": (0, {"reasoning_effort": "low"})}
+# Qwen3.5 can switch thinking off on any turn; the others take theirs on the first turn for the whole session.
+TEMPLATE_CHANGES = {
+    "qwen35": (1, {"enable_thinking": False}),
+    "qwen38small": (0, {"reasoning_effort": "low"}),
+    "qwen3_vl": (0, {"add_vision_id": True}),
+}
 
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
@@ -355,6 +362,29 @@ def test_messages_after_the_last_reply_are_left_out_with_their_media(recorded, m
     (sample,) = _sft_samples(_launch_args(model, ""), [row], tmp_path)
 
     assert sample.tokens == served.tokens and sample.multimodal_inputs == served.multimodal_inputs
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_a_turns_recorded_template_arguments_win_over_the_launchs_even_when_empty(
+    version, image_model, image, tmp_path
+):
+    engine = CanonicalEngine(image_model.trainer_processor.core, image_model.tokenizer)
+    core, registry = _core(image_model, engine, tmp_path / "media", version=version)
+    session_id = registry.create_session()
+    messages = [{"role": "user", "content": [{"type": "text", "text": "make a clip"}, _picture(image)]}]
+    reply = _reply(asyncio.run(_chat(core, session_id, messages)))
+    messages += [reply, {"role": "user", "content": [{"type": "text", "text": "and"}, _picture(image)]}]
+    _reply(asyncio.run(_chat(core, session_id, messages)))
+    (served,) = _samples(core, session_id, version)
+    row = _recorded_row(core, session_id)
+
+    launch = _launch_args(image_model, "", template_kwargs={"add_vision_id": True})
+    (sample,) = _sft_samples(launch, [row], tmp_path)
+
+    # Qwen3-VL pins no template argument, so a turn without tools records an empty map.
+    if image_model.tito_model == "qwen3_vl":
+        assert [m["template_args"] for m in row["messages"] if m["role"] == "assistant"] == [{}, {}]
+    assert sample.tokens == served.tokens and _full_mask(sample) == _full_mask(served)
 
 
 def _play_images(core, registry, image: str) -> str:
