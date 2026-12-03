@@ -79,7 +79,8 @@ item the scorer itself can't score, such as an image HPSv3 can't decode,
 without a retry.
 
 A judge's 400, such as for media the engine can't read, raises
-`NonRetryableError` and stops the rollout.
+`NonRetryableError` and stops the rollout. So does any other error calling the
+judge that isn't the judge's own, such as a clip path that isn't absolute.
 
 ## Limits
 
