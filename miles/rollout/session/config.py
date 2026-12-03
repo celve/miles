@@ -1,6 +1,7 @@
 import logging
 from typing import Any
 
+from miles.backends.training_utils.data.token_space_media_process import RolloutEngineProcessorArgs
 from miles.router.backend import make_router_backend
 from miles.utils.media_refs import run_media_dir
 from miles.utils.output_store.config import output_store_backend_config
@@ -51,7 +52,8 @@ class SessionServerConfig(FrozenStrictBaseModel):
     # Media on the session path: SGLang expands the placeholders, sources are written to run_media_dir.
     multimodal_token_space_processing: bool
     run_media_dir: str | None
-    image_process_config: dict[str, Any]
+    # The actor engines' processor settings, media caps included, as the trainer reads them; None off token space.
+    rollout_engine_processor_args: RolloutEngineProcessorArgs | None
 
 
 def compute_session_server_config(
@@ -95,10 +97,10 @@ def compute_session_server_config(
         replay_layer_splits=args.replay_layer_splits,
         multimodal_token_space_processing=args.multimodal_token_space_processing,
         run_media_dir=run_media_dir(args),
-        image_process_config=(
-            (args.sglang.actor_value("mm_process_config") or {}).get("image") or {}
+        rollout_engine_processor_args=(
+            RolloutEngineProcessorArgs.from_sglang_config(args.sglang, hf_checkpoint=args.hf_checkpoint)
             if args.multimodal_token_space_processing
-            else {}
+            else None
         ),
     )
 
