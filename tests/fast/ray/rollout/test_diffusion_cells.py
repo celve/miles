@@ -154,9 +154,8 @@ class TestGenerationControl:
         ("op", "kwargs"),
         [("pause_generation", {"mode": "abort"}), ("continue_generation", {}), ("flush_cache", {}), ("abort_all", {})],
     )
-    async def test_the_controller_reaches_every_engine_but_a_detached_model_s(self, one_cell_per_model, op, kwargs):
-        """A diffusion engine has none of these routes, and a judge must finish its calls while the policy is paused
-        or aborted; a frozen model that did not opt out, the ref, still takes them."""
+    async def test_the_controller_reaches_every_engine_but_a_diffusion_engine(self, one_cell_per_model, op, kwargs):
+        """A diffusion engine has none of these routes; a detached judge takes them like any other text model."""
         servers, lock, provider = one_cell_per_model
         controller = InferenceController.__new__(InferenceController)
         controller.servers = servers
@@ -164,7 +163,7 @@ class TestGenerationControl:
         await getattr(controller, op)(**kwargs)
         assert {name: len(engine.paths) for name, engine in provider.engines.items()} == {
             "gen-0": 0,
-            "judge-0": 0,
+            "judge-0": 1,
             "policy-0": 1,
             "ref-0": 1,
         }
