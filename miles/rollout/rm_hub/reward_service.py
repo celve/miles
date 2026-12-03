@@ -16,7 +16,7 @@ from pathlib import Path
 from miles.rollout.rm_hub.vlm_judge import JudgeAttemptFailed, JudgeRubric, vlm_judge_client
 from miles.utils.args.configs.reward_service import RewardScorerConfig
 from miles.utils.function_registry import load_function
-from miles.utils.retry_utils import retry
+from miles.utils.retry_utils import NonRetryableError, retry
 
 logger = logging.getLogger(__name__)
 
@@ -75,17 +75,22 @@ class _JudgeScorer:
 
     async def attempt(self, media: list[Media], texts: list[str]) -> list[float | None]:
         (item,), (text,) = media, texts
-        if self._client is None:
-            # The routers are known once the rollout runs, not when its functions are built.
-            self._client = vlm_judge_client(self._args, self._model, **self._client_kwargs)
-        rubric = self._rubrics[type(item)]
         try:
+            if self._client is None:
+                # The routers are known once the rollout runs, not when its functions are built.
+                self._client = vlm_judge_client(self._args, self._model, **self._client_kwargs)
+            rubric = self._rubrics[type(item)]
             if isinstance(item, ImageMedia):
                 verdict = await self._client.score_image(image=item.data, text=text, rubric=rubric)
             else:
                 verdict = await self._client.score_clip(video_path=item.path, text=text, rubric=rubric)
         except JudgeAttemptFailed as e:
             raise _AttemptFailed(str(e)) from e
+        except NonRetryableError:
+            raise
+        except Exception as e:
+            # The client types every failure of the judge itself, so this is bad input or a bug: a retry can't fix it.
+            raise NonRetryableError(f"could not call judge {self._model!r}: {e!r}") from e
         return [verdict.reward]
 
 
