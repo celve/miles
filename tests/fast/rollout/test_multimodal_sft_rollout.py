@@ -35,6 +35,7 @@ from miles.rollout.inference_rollout.compatibility import load_rollout_function
 from miles.rollout.multimodal_sft_rollout import COMPLETION_TOKEN_IDS, sft_row_from_session
 from miles.utils.async_utils import maybe_await
 from miles.utils.chat_template_utils import apply_chat_template, resolve_fixed_chat_template
+from miles.utils.types import Sample
 
 register_cpu_ci(est_time=80, suite="stage-b-cpu", labels=["rollout"])
 
@@ -199,7 +200,9 @@ def test_a_recorded_episode_with_images_and_clips_trains_on_the_sessions_own_sam
     assert len(served.multimodal_inputs["videos"]) == 3 and len(served.multimodal_inputs["images"]) == 3
     spans = _turn_spans(_full_mask(recorded))
     trained = [model.tokenizer.decode(recorded.tokens[start:end]) for start, end in spans]
-    assert len(trained) == 5 and all(f"Step {n}." in text and text.endswith(END) for n, text in enumerate(trained, 1))
+    assert len(trained) == 5 and all('"generate"' in text and text.endswith(END) for text in trained)
+    # Qwen3-VL's template writes no reasoning.
+    assert all((f"Step {n}." in text) == (model.tito_model == "qwen35") for n, text in enumerate(trained, 1))
 
 
 class OffTemplateEngine(CanonicalEngine):
@@ -254,19 +257,30 @@ def test_messages_after_the_last_reply_are_left_out_with_their_media(recorded, m
     assert sample.tokens == served.tokens and sample.multimodal_inputs == served.multimodal_inputs
 
 
-def test_an_episode_with_media_needs_token_space_processing(recorded, model, tmp_path):
+class _Rows:
+    """The rows as samples, without the dataset loader, whose processor path reads media itself off token space."""
+
+    def __init__(self, rows: list[dict]):
+        self.rows = rows
+
+    def get_samples(self, n: int) -> list[list[Sample]]:
+        return [[Sample(prompt=row["messages"], metadata={"tools": row.get("tools")})] for row in self.rows[:n]]
+
+
+def test_an_episode_with_media_needs_token_space_processing(recorded, model):
     row, _ = recorded
+    args = _launch_args(model, "", token_space=False)
+    rollout = load_rollout_function(RolloutFnConstructorInput(args=args, data_source=_Rows([row])), ROLLOUT)
 
     with pytest.raises(ValueError, match="--multimodal-token-space-processing"):
-        _sft_samples(_launch_args(model, "", token_space=False), [row], tmp_path)
+        asyncio.run(maybe_await(rollout(RolloutFnTrainInput(rollout_id=0))))
 
 
-def test_an_image_inside_a_trained_reply_is_refused(recorded, model, image, tmp_path):
+def test_an_assistant_message_with_media_is_refused(recorded, model, image, tmp_path):
     row, _ = recorded
-    last = row["messages"][-1]
-    last["content"] = [{"type": "text", "text": "here"}, _picture(image)]
+    row["messages"][-1]["content"] = [{"type": "text", "text": "here"}, _picture(image)]
 
-    with pytest.raises(ValueError, match="trained assistant turn"):
+    with pytest.raises(ValueError, match="assistant message carries media"):
         _sft_samples(_launch_args(model, ""), [row], tmp_path)
 
 
