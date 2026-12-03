@@ -60,7 +60,8 @@ def sft_row_from_session(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]
             raise ValueError(f"turn {turn}'s reply is not message {at} of the session's last turn")
         output_ids = [token_id for _, token_id in choice["meta_info"]["output_token_logprobs"]]
         messages[at] = {**choice["message"], COMPLETION_TOKEN_IDS: output_ids}
-    return {"messages": messages, "tools": last["request"].get("tools")}
+    tools = last["request"].get("tools")
+    return {"messages": messages, **({"tools": tools} if tools else {})}
 
 
 def render_episode(
