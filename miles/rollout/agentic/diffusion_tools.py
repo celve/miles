@@ -12,8 +12,8 @@ function's own process, which has no ``args``. Jobs per model are limited across
 
 import json
 import os
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from miles.rollout.agentic.errors import InfraAbort
@@ -56,16 +56,27 @@ class ImageToolConfig:
 class VideoToolConfig:
     """What the run fixes for every clip; the policy chooses the prompt, the length and the reference images.
 
-    ``fields`` carries the model's own request fields, such as H3's ``task``."""
+    ``request_fields(seconds, reference_images)`` returns the model's own request fields for one call, such as H3's
+    ``task`` and ``target``, from the length and reference paths already checked against this config. Make it a
+    module-level function, so the config can be handed to an agent process.
+    """
 
     model: str
     max_seconds: int
     max_concurrent_jobs: int
+    min_seconds: int = 1
+    max_references: int | None = None
     deadline_secs: float = 1800.0
     max_retries: int = 2
     num_inference_steps: int | None = None
     guidance_scale: float | None = None
-    fields: Mapping[str, Any] = field(default_factory=dict)
+    request_fields: Callable[[int, tuple[str, ...]], Mapping[str, Any]] | None = None
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.min_seconds <= self.max_seconds:
+            raise ValueError(f"need 1 <= min_seconds <= max_seconds, got {self.min_seconds} and {self.max_seconds}")
+        if self.max_references is not None and self.max_references < 0:
+            raise ValueError(f"max_references must be at least 0, got {self.max_references}")
 
 
 @dataclass(frozen=True)
@@ -164,16 +175,24 @@ class DiffusionTools:
         _check_keys(arguments, required={"prompt"}, optional={"seconds", "reference_images"})
         config = self._video
         seconds = arguments.get("seconds", config.max_seconds)
-        if isinstance(seconds, bool) or not isinstance(seconds, int) or not 1 <= seconds <= config.max_seconds:
-            raise _ToolCallError(f"seconds must be a whole number from 1 to {config.max_seconds}, got {seconds!r}")
+        if (
+            isinstance(seconds, bool)
+            or not isinstance(seconds, int)
+            or not config.min_seconds <= seconds <= config.max_seconds
+        ):
+            raise _ToolCallError(
+                f"seconds must be a whole number from {config.min_seconds} to {config.max_seconds}, got {seconds!r}"
+            )
+        prompt = _text(arguments, "prompt")
+        reference_images = self._reference_images(arguments.get("reference_images", []))
         request = VideoRequest(
-            prompt=_text(arguments, "prompt"),
-            reference_images=self._reference_images(arguments.get("reference_images", [])),
+            prompt=prompt,
+            reference_images=reference_images,
             seed=self._next_seed(),
             seconds=seconds,
             num_inference_steps=config.num_inference_steps,
             guidance_scale=config.guidance_scale,
-            fields=config.fields,
+            fields=config.request_fields(seconds, reference_images) if config.request_fields else {},
         )
         async with rollout_semaphore(f"diffusion-tool-{config.model}", config.max_concurrent_jobs):
             path = await _generate(self._video_client.generate_video(request), refused=VideoGenerationRefused)
@@ -182,6 +201,8 @@ class DiffusionTools:
     def _reference_images(self, paths: Any) -> tuple[str, ...]:
         if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
             raise _ToolCallError(f"reference_images must be a list of paths, got {paths!r}")
+        if (most := self._video.max_references) is not None and len(paths) > most:
+            raise _ToolCallError(f"at most {most} reference image(s), got {len(paths)}")
         for path in paths:
             # Engines read what a reference names, so it must be a file in the shared media directory.
             if not (os.path.isabs(path) and _is_within(path, self.media_dir) and os.path.isfile(path)):
@@ -258,7 +279,7 @@ def _video_spec(config: VideoToolConfig) -> dict:
             "prompt": {"type": "string", "description": "What happens in the clip."},
             "seconds": {
                 "type": "integer",
-                "minimum": 1,
+                "minimum": config.min_seconds,
                 "maximum": config.max_seconds,
                 "description": f"The clip's length in whole seconds, {config.max_seconds} if left out.",
             },
@@ -266,6 +287,7 @@ def _video_spec(config: VideoToolConfig) -> dict:
                 "type": "array",
                 "items": {"type": "string"},
                 "description": "Paths of images from earlier replies that the clip should show.",
+                **({} if config.max_references is None else {"maxItems": config.max_references}),
             },
         },
     )
