@@ -255,9 +255,12 @@
       ]
      },
      {
-      "group": "Image Generation",
+      "group": "Image and Video Generation",
       "pages": [
-       "advanced/prompt-enhancement"
+       "advanced/prompt-enhancement",
+       "advanced/video-generation",
+       "advanced/diffusion-tools",
+       "advanced/reward-service"
       ]
      },
      {

@@ -18,10 +18,12 @@ from miles.rollout.base_types import (
     RolloutFnTrainOutput,
     compute_kv_cache_namespace,
 )
+from miles.rollout.filter_hub.common_filters import apply_aborted_filter
 from miles.rollout.generate_hub.single_turn import generate
 from miles.rollout.generate_utils.generate_endpoint_utils import apply_sample_max_response_len, router_routes_by_key
 from miles.rollout.inference_rollout.compatibility import load_generate_function
 from miles.rollout.rm_hub import async_rm, batched_async_rm
+from miles.rollout.rm_hub.reward_service import RewardService
 from miles.utils.async_utils import DynamicLimitSemaphore
 from miles.utils.lifecycle import TrajectoryLifecycle
 from miles.utils.output_store.dropped import record_dropped_samples
@@ -35,8 +37,7 @@ class GenerateState:
     def __init__(self, args: Namespace, *, reward_pools: Mapping[str, Any] | None = None) -> None:
         # persistent state for the generation process
         self.args = args
-        # rm_hub hands each pool to a custom reward function as its `<name>_pool` kwarg.
-        self.reward_kwargs = {f"{name}_pool": pool for name, pool in (reward_pools or {}).items()}
+        self.reward_kwargs = compute_reward_kwargs(args, reward_pools=reward_pools or {})
         self.tokenizer = load_tokenizer(
             args.hf_checkpoint, chat_template_path=args.chat_template_path, trust_remote_code=True
         )
@@ -68,6 +69,14 @@ class GenerateState:
 
     def reset(self) -> None:
         self.aborted = False
+
+
+def compute_reward_kwargs(args: Namespace, *, reward_pools: Mapping[str, Any]) -> dict[str, Any]:
+    """What rm_hub hands a custom reward function: each pool as `<name>_pool`, and `reward_service` if configured."""
+    kwargs: dict[str, Any] = {f"{name}_pool": pool for name, pool in reward_pools.items()}
+    if args.reward_service:
+        kwargs["reward_service"] = RewardService.from_args(args, pools=reward_pools)
+    return kwargs
 
 
 async def generate_and_rm(
@@ -195,7 +204,8 @@ async def generate_and_rm_group(
         if state.aborted:
             return group
 
-        if args.group_rm:
+        # A group the aborted filter drops is never trained, so its reward is not computed.
+        if args.group_rm and apply_aborted_filter(args, group).keep:
             await batched_async_rm(args, group, inplace_set_reward_field=True, **state.reward_kwargs)
     except BaseException:
         # cancel siblings and let them settle: the group returns only after every

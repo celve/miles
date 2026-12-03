@@ -10,7 +10,8 @@ from dataclasses import dataclass
 
 import httpx
 
-from miles.utils.http_utils import GeneralHttpClientProvider, wrap_ipv6
+from miles.rollout.generate_utils.model_routers import model_router_url
+from miles.utils.http_utils import GeneralHttpClientProvider
 from miles.utils.retry_utils import NonRetryableError, retry
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,10 @@ class ImageRequest:
     num_inference_steps: int | None = None
     guidance_scale: float | None = None
     negative_prompt: str | None = None
+
+
+class ImageGenerationRefused(NonRetryableError):
+    """The engine refused the request (a 4xx), so retrying it cannot help."""
 
 
 class ImageGenerationUnavailable(RuntimeError):
@@ -89,7 +94,7 @@ class ImageGenerationClient:
         if response.status_code >= 500:
             raise _TransientError(f"HTTP {response.status_code}: {response.text[:2000]}")
         if response.status_code != 200:
-            raise NonRetryableError(
+            raise ImageGenerationRefused(
                 f"{self.url} refused the request with {response.status_code}: {response.text[:2000]}"
             )
         try:
@@ -100,12 +105,7 @@ class ImageGenerationClient:
 
 def image_generation_client(args: Namespace, model_name: str, **kwargs) -> ImageGenerationClient:
     """Build a client for the named model's router; ``kwargs`` go to ``ImageGenerationClient``."""
-    routers = args.sglang_model_routers or {}
-    if model_name not in routers:
-        # NonRetryableError, so a reward function that builds the client cannot swallow a misnamed model.
-        raise NonRetryableError(f"no router for model {model_name!r}; the run's models are {sorted(routers)}")
-    host, port = routers[model_name]
-    return ImageGenerationClient(f"http://{wrap_ipv6(host)}:{port}", **kwargs)
+    return ImageGenerationClient(model_router_url(args, model_name), **kwargs)
 
 
 def _payload(request: ImageRequest) -> dict:

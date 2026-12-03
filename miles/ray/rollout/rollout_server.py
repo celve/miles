@@ -50,6 +50,7 @@ async def create_rollout_servers(
             model_name=model_cfg.name,
             update_weights=model_cfg.update_weights,
             engine_kind=model_cfg.engine_kind,
+            detached=model_cfg.detached,
             init_expected_num_cells=_compute_init_expected_num_cells(args, engine_provider, model_cfg=model_cfg),
         )
 
@@ -84,6 +85,7 @@ class RolloutServer:
     model_name: str = "default"
     update_weights: bool = True
     engine_kind: EngineKind = EngineKind.TEXT
+    detached: bool = False
     health_checker_activeness: ActivenessTracker = dataclasses.field(
         default_factory=lambda: ActivenessTracker(active=True)
     )

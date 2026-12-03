@@ -88,6 +88,12 @@ class _ResultPipe:
 # set in a ``subproc`` agent process only (see report_to_caller)
 _result_pipe: _ResultPipe | None = None
 
+
+class AgentEpisodeAborted(Exception):
+    """Raised by an agent function to give up on its episode: the generate function marks the samples it collected
+    aborted, so the aborted-group filter drops their group. Any other error still trains what was collected."""
+
+
 _calls: dict[asyncio.Task, dict[str, Any]] = {}
 
 

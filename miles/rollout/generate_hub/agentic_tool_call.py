@@ -27,6 +27,8 @@ Agent function contract:
   keeps whatever the session recorded, scored by the reward model. A session
   whose last model call failed at the engine is discarded as ModelCallFailed,
   whatever the agent function did.
+  Raising ``AgentEpisodeAborted`` marks the collected samples aborted, so their
+  group is dropped; any other error still trains what was collected.
 
   Under ``subproc`` (the default) each call runs in a child process of its own:
   its arguments and return value must be picklable, and module-level state lasts
@@ -46,6 +48,7 @@ from sglang.srt.entrypoints.openai.protocol import ChatCompletionRequest
 
 from miles.rollout.agentic.agent_function import (
     AGENT_FUNCTION_MODES,
+    AgentEpisodeAborted,
     InfraAbort,
     call_agent_function,
     resolve_worker,
@@ -105,6 +108,7 @@ async def generate(input: GenerateFnInput) -> GenerateFnOutput:
 
     agent_metadata = None
     infra_abort: InfraAbort | None = None
+    aborted_by_agent = False
     collect_failed = False
     cancelled = False
     t_start = time.monotonic()
@@ -127,6 +131,9 @@ async def generate(input: GenerateFnInput) -> GenerateFnOutput:
     except InfraAbort as e:
         infra_abort = e
         logger.warning(f"{log_prefix} Agent function discarded the sample ({e.exit_status}): {e}")
+    except AgentEpisodeAborted as e:
+        aborted_by_agent = True
+        logger.warning(f"{log_prefix} Agent function aborted its episode: {e}")
     except Exception as e:
         logger.warning(f"{log_prefix} Agent function failed: {e}", exc_info=True)
     except BaseException:
@@ -204,6 +211,8 @@ async def generate(input: GenerateFnInput) -> GenerateFnOutput:
     for sample in samples:
         # The tracer owns this identity; agent metadata must not replace it.
         sample.metadata["session_id"] = tracer.session_id
+        if aborted_by_agent:
+            sample.status = Sample.Status.ABORTED
 
     # If the agent function reports wall-clock time spent outside policy generation
     # (env/tool steps), surface it on Sample.non_generation_time so throughput
