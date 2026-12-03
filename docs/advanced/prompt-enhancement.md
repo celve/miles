@@ -98,7 +98,9 @@ in `--reward-pool-config`:
 ```
 
 A worker builds `scorer_path` as `Scorer(device=..., **scorer_kwargs)` and calls
-its `score_batch(images, prompts)`, which returns one `float | None` per image.
+its `score_batch(images, prompts)`, which returns a list or tuple of one number
+or `None` per image. Anything else, a `bool` included, makes `pool.score` raise
+`ValueError`.
 The reward function receives each pool as a `<name>_pool` keyword argument, in
 training and in eval, and calls `await pool.score(images, prompts)`. The pool
 sends at most `batch_size` images per call, round robin across workers, and
