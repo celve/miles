@@ -2,7 +2,8 @@
 
 The session runs as in test_token_space_videos.py: the stub engine expands images and real MP4 clips with SGLang's
 token-space processor on CPU under REEL's caps, and the counted check expands each new one itself. The engine answers
-every turn as the template writes the reply, as a policy writing in its template's form does.
+every turn as the template writes the reply, as a policy writing in its template's form does. The cases on images and
+text need no video decoder, so they also run where none is installed.
 """
 
 from __future__ import annotations
@@ -10,19 +11,30 @@ from __future__ import annotations
 import asyncio
 import json
 from argparse import Namespace
+from types import SimpleNamespace
 
 import pytest
 from tests.ci.ci_register import register_cpu_ci
 from tests.fast.fixtures.sglang_config_fixtures import with_parser_defaults_and_sglang_config
-from tests.fast.rollout.session.test_token_space_images import _chat, _samples
+from tests.fast.rollout.session.test_token_space_images import MODEL as QWEN38
+from tests.fast.rollout.session.test_token_space_images import (
+    _chat,
+    _engine_args,
+    _model_files,
+    _samples,
+    _trainer_processor,
+)
 from tests.fast.rollout.session.test_token_space_videos import (
     CAPS,
+    MODELS,
     ToolCallingEngine,
     _clip,
     _core,
     _decode_unpinned_without_cuda,
     _picture,
+    _tokenizer,
     _tool_call,
+    _with_caps,
     clips,
     image,
     model,
@@ -36,7 +48,6 @@ from miles.rollout.multimodal_sft_rollout import COMPLETION_TOKEN_IDS, sft_row_f
 from miles.utils.async_utils import maybe_await
 from miles.utils.chat_template_utils import apply_chat_template, resolve_fixed_chat_template
 from miles.utils.chat_template_utils.message_matcher_hub import resolve_session_message_matcher
-from miles.utils.types import Sample
 
 register_cpu_ci(est_time=80, suite="stage-b-cpu", labels=["rollout"])
 
@@ -44,6 +55,8 @@ __all__ = ["_decode_unpinned_without_cuda", "clips", "image", "model"]
 
 ROLLOUT = "miles.rollout.multimodal_sft_rollout.MultimodalSftRollout"
 END = "<|im_end|>"
+# qwen38small's template controls differ from Qwen3.5's, and must stay the same across a session's turns.
+IMAGE_MODELS = {"qwen3.5": MODELS["qwen3.5"], "qwen3.8": (QWEN38, "qwen38small")}
 TOOLS = [
     {
         "type": "function",
@@ -66,17 +79,15 @@ class CanonicalEngine(ToolCallingEngine):
     async def do_proxy(self, request, path, *, body, headers):
         payload = json.loads(body)
         turn = len(self.bodies) + 1
-        reply = {
-            "role": "assistant",
-            "content": "ok",
-            "reasoning_content": f"Step {turn}.",
-            "tool_calls": _tool_call(turn),
-        }
-        render = dict(
-            tokenizer=self.tokenizer, tools=payload.get("tools"), **(payload.get("chat_template_kwargs") or {})
-        )
+        kwargs = payload.get("chat_template_kwargs") or {}
+        reply = {"role": "assistant", "content": "ok", "tool_calls": _tool_call(turn)}
+        if kwargs.get("enable_thinking") is not False:
+            reply["reasoning_content"] = f"Step {turn}."
+        render = dict(tokenizer=self.tokenizer, tools=payload.get("tools"), **kwargs)
         prompt = apply_chat_template(payload["messages"], add_generation_prompt=True, **render)
-        text = apply_chat_template([*payload["messages"], reply], add_generation_prompt=False, **render)[len(prompt) :]
+        full = apply_chat_template([*payload["messages"], reply], add_generation_prompt=False, **render)
+        assert full.startswith(prompt), "the template renders the reply under another prompt than it generates"
+        text = full[len(prompt) :]
         self.output_ids = self.tokenizer.encode(text[: text.rindex(END) + len(END)], add_special_tokens=False)
         result = await super().do_proxy(request, path, body=body, headers=headers)
         response = json.loads(result["response_body"])
@@ -90,8 +101,8 @@ def _reply(response) -> dict:
     return json.loads(response.body)["choices"][0]["message"]
 
 
-async def _chat_with_tools(core, session_id: str, messages: list[dict]):
-    body = json.dumps({"model": "default", "messages": messages, "tools": TOOLS, "max_tokens": 8}).encode()
+async def _chat_with_tools(core, session_id: str, messages: list[dict], **extra):
+    body = json.dumps({"model": "default", "messages": messages, "tools": TOOLS, "max_tokens": 8, **extra}).encode()
     return await core.chat_completions(session_id, method="POST", query="", headers={}, body=body)
 
 
@@ -166,6 +177,21 @@ def _turn_spans(mask: list[int]) -> list[tuple[int, int]]:
     return spans
 
 
+@pytest.fixture(scope="module", params=list(IMAGE_MODELS))
+def image_model(request):
+    """``model`` for episodes without clips, which need no video decoder."""
+    checkpoint, tito_model = IMAGE_MODELS[request.param]
+    path = _model_files(checkpoint)
+    args = _with_caps(_engine_args(path), CAPS)
+    return SimpleNamespace(
+        checkpoint=checkpoint,
+        tito_model=tito_model,
+        tokenizer=_tokenizer(path, tito_model),
+        args=args,
+        trainer_processor=_trainer_processor(args),
+    )
+
+
 @pytest.fixture
 def recorded(model, clips, image, tmp_path):
     engine = CanonicalEngine(model.trainer_processor.core, model.tokenizer)
@@ -175,10 +201,13 @@ def recorded(model, clips, image, tmp_path):
     return _recorded_row(core, session_id), served
 
 
-def test_the_launch_reads_the_session_runs_processor_settings(model, tmp_path):
-    args = _launch_args(model, str(tmp_path / "unused.jsonl"))
+def test_the_launch_reads_the_session_runs_processor_settings(image_model, tmp_path):
+    args = _launch_args(image_model, str(tmp_path / "unused.jsonl"))
 
-    assert RolloutEngineProcessorArgs.from_sglang_config(args.sglang, hf_checkpoint=args.hf_checkpoint) == model.args
+    assert (
+        RolloutEngineProcessorArgs.from_sglang_config(args.sglang, hf_checkpoint=args.hf_checkpoint)
+        == image_model.args
+    )
 
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
@@ -235,30 +264,66 @@ def test_a_reply_written_off_the_template_trains_on_the_tokens_the_policy_sample
     assert len(rendered.tokens) == len(served.tokens) - 1
 
 
-def test_the_row_keeps_a_message_the_client_wrote_untrained_and_the_sessions_own_replies(
-    model, clips, image, tmp_path
-):
-    engine = CanonicalEngine(model.trainer_processor.core, model.tokenizer)
-    core, registry = _core(model, engine, tmp_path / "media", version="v2")
-    # The client replays each reply without its reasoning, which only this matcher takes as the same message.
+def _without_reasoning(message: dict) -> dict:
+    return {key: value for key, value in message.items() if key != "reasoning_content"}
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_the_row_keeps_the_sessions_own_copy_of_every_message(version, image_model, image, tmp_path):
+    engine = CanonicalEngine(image_model.trainer_processor.core, image_model.tokenizer)
+    core, registry = _core(image_model, engine, tmp_path / "media", version=version)
+    # The client replays every assistant message without its reasoning, which only this matcher takes as the same.
     registry.message_matcher = resolve_session_message_matcher("loose_tool_call_ignore_reasoning")
     session_id = registry.create_session()
+    written = {"role": "assistant", "content": "Of what?", "reasoning_content": "They did not say."}
     messages = [
         {"role": "user", "content": "make a clip"},
-        {"role": "assistant", "content": "Of what?"},
+        written,
         {"role": "user", "content": [{"type": "text", "text": "this"}, _picture(image)]},
     ]
-    for content in [[_clip(clips.short)], "done"]:
+    for content in [[_picture(image)], "done"]:
         reply = _reply(asyncio.run(_chat_with_tools(core, session_id, messages)))
-        replayed = {key: value for key, value in reply.items() if key != "reasoning_content"}
-        messages += [replayed, {"role": "tool", "tool_call_id": reply["tool_calls"][0]["id"], "content": content}]
+        messages = [_without_reasoning(message) for message in messages]
+        messages += [
+            _without_reasoning(reply),
+            {"role": "tool", "tool_call_id": reply["tool_calls"][0]["id"], "content": content},
+        ]
     _reply(asyncio.run(_chat_with_tools(core, session_id, messages)))
-    (served,) = _samples(core, session_id, "v2")
+    (served,) = _samples(core, session_id, version)
     row = _recorded_row(core, session_id)
 
-    recorded, rendered = _sft_samples(_launch_args(model, ""), [row, _without_recorded_tokens(row)], tmp_path)
+    recorded, rendered = _sft_samples(_launch_args(image_model, ""), [row, _without_recorded_tokens(row)], tmp_path)
 
-    assert row["messages"][1]["step_loss_mask"] == 0
+    assert row["messages"][1] == {**written, "step_loss_mask": 0}
+    for sample in (recorded, rendered):
+        assert sample.tokens == served.tokens and _full_mask(sample) == _full_mask(served)
+
+
+# Qwen3.5 can switch thinking off on any turn; qwen38small takes its effort on the first turn for the whole session.
+TEMPLATE_CHANGES = {"qwen35": (1, {"enable_thinking": False}), "qwen38small": (0, {"reasoning_effort": "low"})}
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_each_turn_renders_with_the_template_arguments_its_request_resolved(version, image_model, image, tmp_path):
+    engine = CanonicalEngine(image_model.trainer_processor.core, image_model.tokenizer)
+    core, registry = _core(image_model, engine, tmp_path / "media", version=version)
+    session_id = registry.create_session()
+    changed_turn, kwargs = TEMPLATE_CHANGES[image_model.tito_model]
+    messages = [{"role": "user", "content": [{"type": "text", "text": "make a clip"}, _picture(image)]}]
+    for turn, content in enumerate([[_picture(image)], "done", None]):
+        extra = {"chat_template_kwargs": kwargs} if turn == changed_turn else {}
+        reply = _reply(asyncio.run(_chat_with_tools(core, session_id, messages, **extra)))
+        if content is not None:
+            messages += [reply, {"role": "tool", "tool_call_id": reply["tool_calls"][0]["id"], "content": content}]
+    (served,) = _samples(core, session_id, version)
+    row = _recorded_row(core, session_id)
+
+    recorded, rendered = _sft_samples(_launch_args(image_model, ""), [row, _without_recorded_tokens(row)], tmp_path)
+
+    replies = [message for message in row["messages"] if message["role"] == "assistant"]
+    assert [kwargs.items() <= reply["template_args"].items() for reply in replies] == [
+        turn >= changed_turn for turn in range(3)
+    ]
     for sample in (recorded, rendered):
         assert sample.tokens == served.tokens and _full_mask(sample) == _full_mask(served)
 
@@ -286,31 +351,32 @@ def test_messages_after_the_last_reply_are_left_out_with_their_media(recorded, m
     assert sample.tokens == served.tokens and sample.multimodal_inputs == served.multimodal_inputs
 
 
-class _Rows:
-    """The rows as samples, without the dataset loader, whose processor path reads media itself off token space."""
+def _play_images(core, registry, image: str) -> str:
+    session_id = registry.create_session()
+    messages = [{"role": "user", "content": [{"type": "text", "text": "make a clip"}, _picture(image)]}]
+    reply = _reply(asyncio.run(_chat_with_tools(core, session_id, messages)))
+    messages += [reply, {"role": "tool", "tool_call_id": reply["tool_calls"][0]["id"], "content": [_picture(image)]}]
+    _reply(asyncio.run(_chat_with_tools(core, session_id, messages)))
+    return session_id
 
-    def __init__(self, rows: list[dict]):
-        self.rows = rows
 
-    def get_samples(self, n: int) -> list[list[Sample]]:
-        return [[Sample(prompt=row["messages"], metadata={"tools": row.get("tools")})] for row in self.rows[:n]]
-
-
-def test_an_episode_with_media_needs_token_space_processing(recorded, model):
-    row, _ = recorded
-    args = _launch_args(model, "", token_space=False)
-    rollout = load_rollout_function(RolloutFnConstructorInput(args=args, data_source=_Rows([row])), ROLLOUT)
+def test_an_episode_with_media_needs_token_space_processing(image_model, image, tmp_path):
+    engine = CanonicalEngine(image_model.trainer_processor.core, image_model.tokenizer)
+    core, registry = _core(image_model, engine, tmp_path / "media", version="v2")
+    row = _recorded_row(core, _play_images(core, registry, image))
 
     with pytest.raises(ValueError, match="--multimodal-token-space-processing"):
-        asyncio.run(maybe_await(rollout(RolloutFnTrainInput(rollout_id=0))))
+        _sft_samples(_launch_args(image_model, "", token_space=False), [row], tmp_path)
 
 
-def test_an_assistant_message_with_media_is_refused(recorded, model, image, tmp_path):
-    row, _ = recorded
+def test_an_assistant_message_with_media_is_refused(image_model, image, tmp_path):
+    engine = CanonicalEngine(image_model.trainer_processor.core, image_model.tokenizer)
+    core, registry = _core(image_model, engine, tmp_path / "media", version="v2")
+    row = _recorded_row(core, _play_images(core, registry, image))
     row["messages"][-1]["content"] = [{"type": "text", "text": "here"}, _picture(image)]
 
     with pytest.raises(ValueError, match="assistant message carries media"):
-        _sft_samples(_launch_args(model, ""), [row], tmp_path)
+        _sft_samples(_launch_args(image_model, ""), [row], tmp_path)
 
 
 def _play_text(core, registry) -> str:
@@ -323,33 +389,44 @@ def _play_text(core, registry) -> str:
     return session_id
 
 
-def test_a_text_episode_trains_without_token_space(model, tmp_path):
-    engine = CanonicalEngine(model.trainer_processor.core, model.tokenizer)
-    core, registry = _core(model, engine, tmp_path / "media", version="v2")
+def test_a_text_episode_trains_without_token_space(image_model, tmp_path):
+    engine = CanonicalEngine(image_model.trainer_processor.core, image_model.tokenizer)
+    core, registry = _core(image_model, engine, tmp_path / "media", version="v2")
     session_id = _play_text(core, registry)
     (served,) = _samples(core, session_id, "v2")
+    row = _recorded_row(core, session_id)
+    # Untrained and with no tokens recorded, a last assistant message is prompt, and so left out.
+    row["messages"].append({"role": "assistant", "content": "x", "step_loss_mask": 0, COMPLETION_TOKEN_IDS: None})
 
-    (sample,) = _sft_samples(_launch_args(model, "", token_space=False), [_recorded_row(core, session_id)], tmp_path)
+    (sample,) = _sft_samples(_launch_args(image_model, "", token_space=False), [row], tmp_path)
 
     assert sample.tokens == served.tokens and sample.loss_mask == served.loss_mask
     assert sample.multimodal_inputs is None
 
 
-def test_a_turn_cut_by_the_length_limit_makes_no_row(model, tmp_path):
-    engine = CanonicalEngine(model.trainer_processor.core, model.tokenizer)
-    core, registry = _core(model, engine, tmp_path / "media", version="v2")
-    records = json.loads(asyncio.run(core.get_session(_play_text(core, registry))).body)["records"]
-    records[1]["response"]["choices"][0]["finish_reason"] = "length"
+@pytest.mark.parametrize(("cut", "refused"), [(2, False), (1, True)], ids=["last-turn", "continued"])
+def test_only_a_turn_the_length_limit_cut_and_a_later_turn_continued_makes_no_row(cut, refused, image_model, tmp_path):
+    engine = CanonicalEngine(image_model.trainer_processor.core, image_model.tokenizer)
+    core, registry = _core(image_model, engine, tmp_path / "media", version="v2")
+    session_id = _play_text(core, registry)
+    (served,) = _samples(core, session_id, "v2")
+    records = json.loads(asyncio.run(core.get_session(session_id)).body)["records"]
+    records[cut]["response"]["choices"][0]["finish_reason"] = "length"
 
-    with pytest.raises(ValueError, match="turn 1 was cut by the length limit"):
-        sft_row_from_session(records)
+    if refused:
+        with pytest.raises(ValueError, match="turn 1 was cut by the length limit and continued"):
+            sft_row_from_session(records)
+    else:
+        (sample,) = _sft_samples(_launch_args(image_model, ""), [sft_row_from_session(records)], tmp_path)
+        assert sample.tokens == served.tokens and sample.loss_mask == served.loss_mask
 
 
-def test_an_sft_rollout_has_no_evaluation(recorded, model, tmp_path):
-    row, _ = recorded
+def test_an_sft_rollout_has_no_evaluation(image_model, tmp_path):
+    engine = CanonicalEngine(image_model.trainer_processor.core, image_model.tokenizer)
+    core, registry = _core(image_model, engine, tmp_path / "media", version="v2")
     path = tmp_path / "episodes.jsonl"
-    path.write_text(json.dumps(row) + "\n")
-    args = _launch_args(model, str(path))
+    path.write_text(json.dumps(_recorded_row(core, _play_text(core, registry))) + "\n")
+    args = _launch_args(image_model, str(path))
     rollout = load_rollout_function(RolloutFnConstructorInput(args=args, data_source=RolloutDataSource(args)), ROLLOUT)
 
     with pytest.raises(AssertionError, match="no evaluation"):
