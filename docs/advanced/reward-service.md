@@ -55,7 +55,9 @@ before any call.
   `detached: true`. It takes the media it has a rubric for: a `JudgeRubric` at
   `image_rubric_path` or `clip_rubric_path`, which sets the instructions, the
   numbers the answer must hold and their weights. The reward is their weighted
-  sum. `max_concurrency` caps its requests in flight.
+  sum. `max_concurrency` caps the requests in flight from one rollout's service.
+  An eval on its own engines (`--eval-num-gpus`) builds another service, so an
+  eval that overlaps training can add as many again.
 - `zero_on_failure` and `timeout_secs` have no default. `max_retries` is 3 and
   `retry_initial_delay_secs` 1.0 unless set.
 
