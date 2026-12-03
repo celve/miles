@@ -548,7 +548,7 @@ def _validate_detached_models(models: list[ModelConfig]) -> None:
                 ("update_weights must be false", not model.update_weights),
                 ("it must not be the first model, whose router serves the policy", index > 0),
                 ("it must not be named eval, the name of the text eval fleet", model.name != "eval"),
-                # Offloaded engines drop weights at startup and in training; only update_weights ones get them back.
+                # Offloaded engines drop their weights at startup, and only update_weights models get theirs back.
                 (
                     "its GPUs must not be offloaded for the trainer, which would lose its weights "
                     "(use --no-offload-rollout)",
