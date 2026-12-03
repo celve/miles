@@ -16,6 +16,7 @@ from miles.rollout.rm_hub.reward_service import ClipMedia, ImageMedia, RewardSer
 from miles.rollout.rm_hub.vlm_judge import JudgeRubric, ScoreField
 from miles.utils.args.configs.reward_pool import RewardPoolConfig
 from miles.utils.args.configs.reward_service import RewardScorerConfig
+from miles.utils.retry_utils import NonRetryableError
 
 _IMAGE_RUBRIC = JudgeRubric(instructions="Rate the image.", fields={"adherence": ScoreField(1, 10, weight=0.1)})
 _CLIP_RUBRIC = JudgeRubric(instructions="Rate the clip.", fields={"adherence": ScoreField(1, 10, weight=0.01)})
@@ -186,4 +187,9 @@ class TestRefusals:
     async def test_an_image_to_a_judge_with_only_a_clip_rubric_is_refused_before_any_call(self, judge):
         with pytest.raises(ValueError, match=r"'clip_judge' takes \['ClipMedia'\], not \['ImageMedia'\]"):
             await _service(judge_port=judge.port).score("clip_judge", _IMAGES[:1], ["t"])
+        assert judge.requests == []
+
+    async def test_a_clip_path_the_client_cannot_send_stops_the_rollout_without_a_retry(self, judge):
+        with pytest.raises(NonRetryableError, match="could not call judge 'judge'.*relative path"):
+            await _service(judge_port=judge.port).score("judge", [ClipMedia(path="clips/a.mp4")], ["t"])
         assert judge.requests == []
