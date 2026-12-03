@@ -495,7 +495,7 @@ Miles does not reconcile tool-call IDs across that boundary: deployments choosin
 
 `miles.rollout.multimodal_sft_rollout.MultimodalSftRollout` trains on episodes in the tokens the session server builds for them, so an RL run on the same `--tito-model` and media settings can start from the SFT checkpoint. Images and clips are expanded as the session server's counted check expects the engines to expand them (`qwen35`, `qwen3_vl`, `qwen38small`).
 
-Each `--prompt-data` row holds an episode's `messages`, media as shared paths, and its `tools`. `sft_row_from_session` makes a row from the `records` of `GET /sessions/{id}`. An assistant message may carry two keys the template never sees:
+Each `--prompt-data` row holds an episode's `messages`, media as shared paths, and its `tools`. `sft_row_from_session` makes a row from the `records` of `GET /sessions/{id}`, with the session's media paths: media a client sent other than as a shared path are written under the run's folder in `--shared-media-dir`, which is removed when that run ends, so keep a copy before then. An assistant message may carry two keys the template never sees:
 
 - `completion_token_ids`: the tokens the policy sampled for it, which `sft_row_from_session` fills in from each record. Without them the message is trained as the template writes it, which differs from a reply the policy wrote in another form (a trailing newline, a second `</think>`).
 - `step_loss_mask`: `0` leaves the message untrained, such as a failed action. `sft_row_from_session` sets it on assistant messages the client wrote, which the session treats as prompt.
