@@ -71,7 +71,8 @@ def sft_row_from_session(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]
             {**message, STEP_LOSS_MASK: 0} if message["role"] == "assistant" else message
             for message in sent[len(messages) :]
         ]
-        output_ids = [token_id for _, token_id in choice["meta_info"]["output_token_logprobs"]]
+        # SGLang's entries are (logprob, token id, token text).
+        output_ids = [entry[1] for entry in choice["meta_info"]["output_token_logprobs"]]
         messages.append(
             {
                 **choice["message"],
