@@ -82,9 +82,8 @@ class _RawModelConfig(FrozenStrictBaseModel):
                         otherwise.
         detached: Set to ``True`` for a frozen model that serves requests of
                   its own, such as a judge a reward function calls.  Its
-                  engines are never paused, continued, flushed or aborted with
-                  the policy's, and do not raise the policy's request limit.
-                  A diffusion model is always detached.
+                  engines do not raise the policy's request limit.  A
+                  diffusion model is always detached.
         request_defaults: Diffusion models only. Request fields every call to
                           this model sends unless the call sets the field
                           itself; empty leaves SGLang Diffusion's per-model
@@ -156,8 +155,8 @@ class _RawSglangConfig(FrozenStrictBaseModel):
 
     Set ``update_weights: false`` for frozen models (reference, reward,
     etc.) that should not receive weight updates from training, and
-    ``detached: true`` as well for one that must keep serving while the
-    policy is paused or aborted.
+    ``detached: true`` as well for one that serves requests of its own
+    rather than the policy's.
 
     .. note::
 
@@ -424,8 +423,8 @@ class SglangConfig(FrozenStrictBaseModel):
                 "num_gpus per group, and optional per-group 'overrides' dict of "
                 "ServerArgs field names that override the base --sglang-* CLI args. "
                 "Placeholder groups reserve GPU slots without creating engines. "
-                "A frozen model with 'detached: true', such as a judge, keeps serving while the policy is paused, "
-                "flushed or aborted, and its engines do not raise the policy's request limit. "
+                "A frozen model with 'detached: true', such as a judge, serves requests of its own, so its engines "
+                "do not raise the policy's request limit. "
                 "A group with 'engine_kind: diffusion' serves a frozen sglang.multimodal_gen image or video "
                 "generator, which must be a later, update_weights: false model whose engines each fit on one "
                 "node, with --router miles; its model entry may set request_defaults, request_timeout_secs and "
@@ -551,11 +550,6 @@ def _validate_detached_models(models: list[ModelConfig]) -> None:
                 ("update_weights must be false", not model.update_weights),
                 ("it must not be the first model, whose router serves the policy", index > 0),
                 ("it must not be named eval, the name of the text eval fleet", model.name != "eval"),
-                # Offloading first flushes the engine, which fails while it has requests; a detached one never pauses.
-                (
-                    "its GPUs must not be offloaded for the trainer",
-                    not any(group.needs_offload for group in model.server_groups),
-                ),
             ]
             if not holds
         ]
