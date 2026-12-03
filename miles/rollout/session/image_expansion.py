@@ -123,14 +123,23 @@ def _build_token_space_processor(processor_args: RolloutEngineProcessorArgs):
 
 
 def build_image_token_counter(config: SessionServerConfig, tokenizer: Any) -> ImageTokenCounter | None:
-    processor_args = config.rollout_engine_processor_args
-    if processor_args is None or config.tito_model not in COUNTED_TITO_MODELS:
+    return media_token_counter(
+        hf_checkpoint=config.hf_checkpoint,
+        processor_args=config.rollout_engine_processor_args,
+        tito_model=config.tito_model,
+        tokenizer=tokenizer,
+    )
+
+
+def media_token_counter(
+    *, hf_checkpoint: str, processor_args: RolloutEngineProcessorArgs | None, tito_model: str, tokenizer: Any
+) -> ImageTokenCounter | None:
+    """The counter for a run's media, or None off token space or for a family whose turns are not counted."""
+    if processor_args is None or tito_model not in COUNTED_TITO_MODELS:
         return None
-    processor = load_processor(config.hf_checkpoint, trust_remote_code=True)
+    processor = load_processor(hf_checkpoint, trust_remote_code=True)
     if processor is None:
-        raise ValueError(
-            f"--tito-model {config.tito_model} needs an image processor, but {config.hf_checkpoint!r} has none"
-        )
+        raise ValueError(f"--tito-model {tito_model} needs an image processor, but {hf_checkpoint!r} has none")
     placeholder_id, video_placeholder_id = (
         _placeholder_id(tokenizer, token) for token in (processor.image_token, processor.video_token)
     )
