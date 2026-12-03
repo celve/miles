@@ -50,7 +50,7 @@ from miles.utils.chat_template_utils import apply_chat_template, resolve_fixed_c
 from miles.utils.chat_template_utils.message_matcher_hub import resolve_session_message_matcher
 from miles.utils.types import Sample
 
-register_cpu_ci(est_time=70, suite="stage-b-cpu", labels=["rollout"])
+register_cpu_ci(est_time=80, suite="stage-b-cpu", labels=["rollout"])
 
 __all__ = ["_decode_unpinned_without_cuda", "clips", "image", "model"]
 
