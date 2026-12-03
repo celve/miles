@@ -147,8 +147,6 @@ def execute(args: ScriptArgs):
         f"--trainer-mm-io-worker-num {profile['trainer_mm_workers']} "
         "--sglang-enable-token-space-processor "
         f"--sglang-mm-process-config '{json.dumps(_MM_PROCESS_CONFIG)}' "
-        # Miles refuses a fast image processor on another device than the videos' (agentic-rollout.md).
-        "--sglang-image-processor-backend pil "
         f"{profile['engine_vision_args'].format(data_dir=data_dir)}"
     )
 
