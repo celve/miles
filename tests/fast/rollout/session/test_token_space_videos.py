@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
+from tests.ci.ci_register import register_cpu_ci
 from tests.fast.rollout.session.test_token_space_images import (
     TokenSpaceEngine,
     _chat,
@@ -36,6 +37,8 @@ from miles.rollout.session.samples.codec import COMPUTED_FIELDS_V2, decode_sampl
 from miles.utils.chat_template_utils.tito_tokenizer import TEMPLATE_DIR, TITOTokenizerType
 from miles.utils.media_refs import collect_media_refs
 from miles.utils.types import Sample
+
+register_cpu_ci(est_time=40, suite="stage-b-cpu", labels=["rollout"])
 
 # checkpoint, --tito-model
 MODELS = {"qwen3.5": ("Qwen/Qwen3.5-9B", "qwen35"), "qwen3-vl": ("Qwen/Qwen3-VL-8B-Instruct", "qwen3_vl")}
