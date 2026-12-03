@@ -31,7 +31,7 @@ from miles.rollout.session.errors import (
 from miles.rollout.session.image_expansion import (
     ImageTokenCounter,
     assert_engine_expansion_matches,
-    carries_only_images,
+    carries_only_counted_media,
 )
 from miles.rollout.session.linear_trajectory import LinearTrajectory, SessionRegistry
 from miles.rollout.session.request_args import ClientResponseIntent, filter_turn_args, parse_chat_request
@@ -486,7 +486,7 @@ class SessionCore:
             return proxy_result_to_response(result)
 
         response, choice, assistant_message, completion_token_ids = completion
-        self._check_engine_prompt(request_body, choice)
+        await self._check_engine_prompt(request_body, choice)
         assistant_message = tito_tokenizer.postprocess_completion(
             choice=choice,
             assistant_message=assistant_message,
@@ -551,9 +551,9 @@ class SessionCore:
             request_body["input_ids"],
         )
 
-    def _check_engine_prompt(self, request_body: dict, choice: dict) -> None:
-        if self.image_token_counter is not None and carries_only_images(request_body):
-            assert_engine_expansion_matches(request_body, choice, self.image_token_counter)
+    async def _check_engine_prompt(self, request_body: dict, choice: dict) -> None:
+        if self.image_token_counter is not None and carries_only_counted_media(request_body):
+            await assert_engine_expansion_matches(request_body, choice, self.image_token_counter)
         else:
             check_engine_prompt(request_body, choice)
 
