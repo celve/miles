@@ -114,6 +114,18 @@ async def _boom(images, prompts):
     raise RuntimeError("the scorer broke")
 
 
+async def _a_string(images, prompts):
+    return "12"
+
+
+async def _a_dict(images, prompts):
+    return {"1": "not a score", "2": "not a score"}
+
+
+async def _a_bool_and_text(images, prompts):
+    return [True, "2.5"]
+
+
 async def _slow(images, prompts):
     await asyncio.sleep(5)
     return await _by_length(images, prompts)
@@ -126,6 +138,9 @@ class TestPoolFailures:
         [
             pytest.param(_wrong_length, 5.0, "returned 1 scores for 2 outputs", id="wrong-length"),
             pytest.param(_nan, 5.0, "malformed result", id="nan"),
+            pytest.param(_a_string, 5.0, "returned a str, not a list of scores", id="a-string"),
+            pytest.param(_a_dict, 5.0, "returned a dict, not a list of scores", id="a-dict"),
+            pytest.param(_a_bool_and_text, 5.0, "aren't numbers or None: [True, '2.5']", id="a-bool-and-text"),
             pytest.param(_boom, 5.0, "the scorer broke", id="server-error"),
             pytest.param(_slow, 0.05, "no answer within 0.05s", id="timeout"),
         ],

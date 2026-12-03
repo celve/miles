@@ -69,13 +69,14 @@ functions.
 
 Each attempt has `timeout_secs`. A pool scores the whole list in one attempt,
 and a judge each item in its own. An attempt fails when it times out, when it
-gets a server error (a judge's 5xx or lost connection, or a pool worker's
-error after the pool's own restarts), or when its result is malformed (an
-answer the rubric rejects or one cut off, or a pool result of the wrong length
-or with a non-finite number). A failed attempt is retried up to `max_retries`
-times. An item every attempt failed on gets 0.0 with `zero_on_failure`, else
-None, which drops the sample's group. So does an item the scorer itself can't
-score, such as an image HPSv3 can't decode, without a retry.
+gets a server error (a judge's 5xx or lost connection, or a pool worker's error
+after the pool's own restarts), or when its result is malformed (an answer the
+rubric rejects or one cut off, or a pool result that isn't a list of numbers
+and None of the right length, or holds a non-finite number). A failed attempt
+is retried up to `max_retries` times. An item every attempt failed on gets 0.0
+with `zero_on_failure`, else None, which drops the sample's group. So does an
+item the scorer itself can't score, such as an image HPSv3 can't decode,
+without a retry.
 
 A judge's 400, such as for media the engine can't read, raises
 `NonRetryableError` and stops the rollout.
