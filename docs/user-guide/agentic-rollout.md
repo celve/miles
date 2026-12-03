@@ -491,6 +491,28 @@ Choose the matcher for the agent framework a recipe runs:
 
 Miles does not reconcile tool-call IDs across that boundary: deployments choosing `role_content_only` must themselves keep a stored call ID `A` followed by a replayed tool result referencing `B` protocol-compatible.
 
+## Train on recorded episodes (SFT)
+
+`miles.rollout.multimodal_sft_rollout.MultimodalSftRollout` trains on episodes in the tokens the session server builds for them, so an RL run on the same `--tito-model` and media settings can start from the SFT checkpoint. Images and clips are expanded as the session server's counted check expects the engines to expand them (`qwen35`, `qwen3_vl`, `qwen38small`).
+
+Each `--prompt-data` row holds an episode's `messages`, media as shared paths, and its `tools`. `sft_row_from_session` makes a row from the `records` of `GET /sessions/{id}`. An assistant message may carry two keys the template never sees:
+
+- `completion_token_ids`: the tokens the policy sampled for it, which `sft_row_from_session` fills in from each record. Without them the message is trained as the template writes it, which differs from a reply the policy wrote in another form (a trailing newline, a second `</think>`).
+- `step_loss_mask`: `0` leaves the message untrained, such as a failed action. `sft_row_from_session` sets it on assistant messages the client wrote, which the session treats as prompt.
+
+Every other token, and every message after the last assistant one, is left out of the loss. Launch a train-only run with the RL run's `--tito-model` and media flags:
+
+```bash
+--debug-train-only --loss-type sft_loss
+--rollout-function-path miles.rollout.multimodal_sft_rollout.MultimodalSftRollout
+--prompt-data /shared/episodes.jsonl --input-key messages --tool-key tools
+--tito-model qwen35
+--multimodal-token-space-processing --sglang-enable-token-space-processor
+--sglang-mm-process-config '<the RL run's caps>'
+```
+
+A turn the engine cut by `finish_reason=length` cannot come from `sft_row_from_session`; filter such episodes first.
+
 ## Example
 
 [`examples/swe-agent-harbor-docker`](https://github.com/radixark/miles/tree/main/examples/swe-agent-harbor-docker)
