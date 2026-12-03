@@ -65,6 +65,7 @@ class VideoToolConfig:
     max_seconds: int
     max_concurrent_jobs: int
     min_seconds: int = 1
+    min_references: int = 0
     max_references: int | None = None
     deadline_secs: float = 1800.0
     max_retries: int = 2
@@ -75,8 +76,10 @@ class VideoToolConfig:
     def __post_init__(self) -> None:
         if not 1 <= self.min_seconds <= self.max_seconds:
             raise ValueError(f"need 1 <= min_seconds <= max_seconds, got {self.min_seconds} and {self.max_seconds}")
-        if self.max_references is not None and self.max_references < 0:
-            raise ValueError(f"max_references must be at least 0, got {self.max_references}")
+        if self.min_references < 0 or (self.max_references is not None and self.max_references < self.min_references):
+            raise ValueError(
+                f"need 0 <= min_references <= max_references, got {self.min_references} and {self.max_references}"
+            )
 
 
 @dataclass(frozen=True)
@@ -203,6 +206,8 @@ class DiffusionTools:
             raise _ToolCallError(f"reference_images must be a list of paths, got {paths!r}")
         if (most := self._video.max_references) is not None and len(paths) > most:
             raise _ToolCallError(f"at most {most} reference image(s), got {len(paths)}")
+        if len(paths) < (least := self._video.min_references):
+            raise _ToolCallError(f"at least {least} reference image(s), got {len(paths)}")
         for path in paths:
             # Engines read what a reference names, so it must be a file in the shared media directory.
             if not (os.path.isabs(path) and _is_within(path, self.media_dir) and os.path.isfile(path)):
@@ -268,6 +273,7 @@ def _image_spec() -> dict:
             "prompt": {"type": "string", "description": "What the image shows."},
             "negative_prompt": {"type": "string", "description": "What the image must not show."},
         },
+        required=["prompt"],
     )
 
 
@@ -287,12 +293,14 @@ def _video_spec(config: VideoToolConfig) -> dict:
                 "type": "array",
                 "items": {"type": "string"},
                 "description": "Paths of images from earlier replies that the clip should show.",
+                **({"minItems": config.min_references} if config.min_references else {}),
                 **({} if config.max_references is None else {"maxItems": config.max_references}),
             },
         },
+        required=["prompt", "reference_images"] if config.min_references else ["prompt"],
     )
 
 
-def _function_spec(name: str, description: str, properties: dict) -> dict:
-    parameters = {"type": "object", "properties": properties, "required": ["prompt"], "additionalProperties": False}
+def _function_spec(name: str, description: str, properties: dict, *, required: list[str]) -> dict:
+    parameters = {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
     return {"type": "function", "function": {"name": name, "description": description, "parameters": parameters}}

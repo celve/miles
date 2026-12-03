@@ -11,6 +11,9 @@ from pydantic import TypeAdapter
 from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.request_validation import (
     minimax_h3_validate_canonical_request,
 )
+from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.task_profiles import (
+    partition_for_task,
+)
 from sglang.srt.entrypoints.openai.protocol import Tool
 from tests.ci.ci_register import register_cpu_ci
 from tests.fast.rollout.generate_utils import test_video_generation
@@ -40,7 +43,13 @@ _VIDEO = VideoToolConfig(
     max_retries=0,
 )
 _H3 = VideoToolConfig(
-    model="h3", min_seconds=4, max_seconds=8, max_concurrent_jobs=1, max_retries=0, request_fields=agents.h3_fields
+    model="h3",
+    min_seconds=4,
+    max_seconds=8,
+    min_references=1,
+    max_concurrent_jobs=1,
+    max_retries=0,
+    request_fields=agents.h3_fields,
 )
 
 
@@ -72,7 +81,7 @@ def routers(monkeypatch):
 
 
 async def test_the_specs_are_sglang_tools_for_the_configured_tools(tmp_path, routers):
-    routers(painter="http://127.0.0.1:1", director="http://127.0.0.1:2")
+    routers(painter="http://127.0.0.1:1", director="http://127.0.0.1:2", h3="http://127.0.0.1:3")
 
     both = DiffusionTools(seed=0, image=_IMAGE, video=_VIDEO, media_dir=str(tmp_path)).specs
     video_only = DiffusionTools(seed=0, video=_VIDEO, media_dir=str(tmp_path)).specs
@@ -82,19 +91,20 @@ async def test_the_specs_are_sglang_tools_for_the_configured_tools(tmp_path, rou
         "generate_video",
     ]
     assert [spec["function"]["name"] for spec in video_only] == ["generate_video"]
-    video = both[1]["function"]["parameters"]["properties"]
-    assert (video["seconds"]["minimum"], video["seconds"]["maximum"], video["reference_images"]["maxItems"]) == (
-        2,
-        5,
-        1,
-    )
+    video = both[1]["function"]["parameters"]
+    assert (video["properties"]["seconds"]["minimum"], video["properties"]["seconds"]["maximum"]) == (2, 5)
+    assert video["properties"]["reference_images"]["maxItems"] == 1 and video["required"] == ["prompt"]
+    h3 = DiffusionTools(seed=0, video=_H3, media_dir=str(tmp_path)).specs[0]["function"]["parameters"]
+    assert h3["properties"]["reference_images"]["minItems"] == 1
+    assert h3["required"] == ["prompt", "reference_images"]
 
 
 @pytest.mark.parametrize(
     ("kwargs", "error"),
     [
         ({"min_seconds": 6}, "min_seconds <= max_seconds"),
-        ({"max_references": -1}, "max_references must be at least 0"),
+        ({"min_references": -1}, "min_references <= max_references"),
+        ({"min_references": 2, "max_references": 1}, "min_references <= max_references"),
     ],
 )
 def test_a_video_config_with_impossible_limits_is_refused(kwargs, error):
@@ -286,25 +296,38 @@ def _mp4(path, *, width: int, height: int, frames: int) -> bytes:
     return path.read_bytes()
 
 
-@pytest.mark.parametrize(("seconds", "with_reference"), [(4, False), (6, True)], ids=["t2va", "ref2va"])
-async def test_an_h3_call_sends_a_request_h3_accepts(tmp_path, video_env, routers, seconds, with_reference):
-    env = video_env()
-    routers(h3=env.server.url)
+def _reference(tmp_path) -> str:
     reference = tmp_path / "cat.png"
     reference.write_bytes(png_bytes(4, 4))
-    arguments = {"prompt": "<Picture 1> walks", "seconds": seconds}
-    if with_reference:
-        arguments["reference_images"] = [str(reference)]
+    return str(reference)
+
+
+@pytest.mark.parametrize("seconds", [4, 6])
+async def test_an_h3_call_sends_a_request_the_ref2va_checkpoint_accepts(tmp_path, video_env, routers, seconds):
+    env = video_env()
+    routers(h3=env.server.url)
+    arguments = {"prompt": "<Picture 1> walks", "seconds": seconds, "reference_images": [_reference(tmp_path)]}
 
     reply = await DiffusionTools(seed=3, video=_H3, media_dir=str(tmp_path)).call(_call("generate_video", arguments))
 
     assert reply["content"][0]["type"] == "video_url"
-    # H3's sampling parameters hold conditions=None for a request that sends none.
-    canonical = minimax_h3_validate_canonical_request(**{"conditions": None, **env.engines[0].submissions[0]})
-    assert (canonical["task"], canonical["target"]["duration_seconds"]) == (
-        "ref2va" if with_reference else "t2va",
+    canonical = minimax_h3_validate_canonical_request(**env.engines[0].submissions[0])
+    assert (canonical["target"]["duration_seconds"], partition_for_task(canonical["task"])) == (
         float(seconds),
+        "ref2va",
     )
+
+
+async def test_an_h3_call_without_a_reference_comes_back_as_a_tool_error(tmp_path, video_env, routers):
+    env = video_env()
+    routers(h3=env.server.url)
+
+    reply = await DiffusionTools(seed=0, video=_H3, media_dir=str(tmp_path)).call(
+        _call("generate_video", {"prompt": "a walk", "seconds": 4})
+    )
+
+    assert "at least 1 reference image(s), got 0" in reply["content"]
+    assert env.engines[0].submissions == []
 
 
 async def test_an_h3_call_shorter_than_h3_allows_comes_back_as_a_tool_error(tmp_path, video_env, routers):
@@ -312,7 +335,7 @@ async def test_an_h3_call_shorter_than_h3_allows_comes_back_as_a_tool_error(tmp_
     routers(h3=env.server.url)
 
     reply = await DiffusionTools(seed=0, video=_H3, media_dir=str(tmp_path)).call(
-        _call("generate_video", {"prompt": "a walk", "seconds": 2})
+        _call("generate_video", {"prompt": "a walk", "seconds": 2, "reference_images": [_reference(tmp_path)]})
     )
 
     assert "seconds must be a whole number from 4 to 8" in reply["content"]
@@ -327,7 +350,10 @@ def test_an_agent_process_decodes_the_clip_its_reply_names(tmp_path, video_env, 
         call_agent_function(
             agents.answer_and_decode_clip,
             mode="subproc",
-            tool_call=_call("generate_video", {"prompt": "a cat walks", "seconds": 4}),
+            tool_call=_call(
+                "generate_video",
+                {"prompt": "<Picture 1> walks", "seconds": 4, "reference_images": [_reference(tmp_path)]},
+            ),
             video=_H3,
             media_dir=str(tmp_path),
         )
@@ -335,4 +361,6 @@ def test_an_agent_process_decodes_the_clip_its_reply_names(tmp_path, video_env, 
 
     assert (result["size"], result["frames"]) == ([32, 16], 6)
     assert result["reply"]["content"][0]["video_url"]["url"].startswith(str(tmp_path))
-    minimax_h3_validate_canonical_request(**{"conditions": None, **env.engines[0].submissions[0]})
+    assert (
+        partition_for_task(minimax_h3_validate_canonical_request(**env.engines[0].submissions[0])["task"]) == "ref2va"
+    )
