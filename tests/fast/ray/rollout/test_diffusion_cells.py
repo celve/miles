@@ -78,7 +78,9 @@ class _Provider:
         return None
 
 
-def _cell_info(*, cell_id: str, model_id: str, gpu_offset: int, gpus: int = 1) -> CellInfo:
+def _cell_info(
+    *, cell_id: str, model_id: str, gpu_offset: int, gpus: int = 1, needs_offload: bool = False
+) -> CellInfo:
     return CellInfo(
         cell_id=cell_id,
         pool_id=f"pool-{model_id}",
@@ -91,7 +93,7 @@ def _cell_info(*, cell_id: str, model_id: str, gpu_offset: int, gpus: int = 1) -
             num_gpus_per_engine=gpus,
             gpu_offset=gpu_offset,
             sglang_api_key=None,
-            needs_offload=False,
+            needs_offload=needs_offload,
             update_weights=model_id == "policy",
             health_check_timeout_seconds=20,
         ),
@@ -167,6 +169,36 @@ class TestGenerationControl:
             "policy-0": 1,
             "ref-0": 1,
         }
+
+
+class TestOffload:
+    @pytest.mark.parametrize(
+        ("op", "route"), [("offload", "/release_memory_occupation"), ("onload", "/resume_memory_occupation")]
+    )
+    async def test_a_detached_judge_s_cells_follow_their_group_s_offloading(self, tmp_path, op, route):
+        """Offloading picks cells by needs_offload, not detached, so a judge on the trainer's GPUs is released too."""
+        servers, lock, provider = await _make_servers(
+            tmp_path,
+            [
+                _cell_info(cell_id="policy-0", model_id="policy", gpu_offset=0, needs_offload=True),
+                _cell_info(cell_id="ref-0", model_id="ref", gpu_offset=1),
+                _cell_info(cell_id="judge-0", model_id="judge", gpu_offset=4, needs_offload=True),
+                _cell_info(cell_id="judge-1", model_id="judge", gpu_offset=5),
+            ],
+            gpus=1,
+        )
+        controller = InferenceController.__new__(InferenceController)
+        controller.servers = servers
+        controller.context_lock = lock
+        try:
+            await getattr(controller, op)()
+        finally:
+            await _dispose(servers, lock, provider)
+
+        assert sorted(name for name, engine in provider.engines.items() if route in engine.paths) == [
+            "judge-0",
+            "policy-0",
+        ]
 
 
 class TestPolicyEngineCount:
