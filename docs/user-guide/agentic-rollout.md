@@ -507,12 +507,13 @@ Miles does not reconcile tool-call IDs across that boundary: deployments choosin
 
 `miles.rollout.multimodal_sft_rollout.MultimodalSftRollout` trains on episodes in the tokens the session server builds for them, so an RL run on the same `--tito-model` and media settings can start from the SFT checkpoint. Images and clips are expanded as the session server's counted check expects the engines to expand them (`qwen35`, `qwen3_vl`, `qwen38small`).
 
-Each `--prompt-data` row holds an episode's `messages`, media as shared paths, and its `tools`. `sft_row_from_session` makes a row from the `records` of `GET /sessions/{id}`, with the session's media paths: media a client sent other than as a shared path are written under the run's folder in `--shared-media-dir`, which is removed when that run ends, so keep a copy before then. An assistant message may carry two keys the template never sees:
+Each `--prompt-data` row holds an episode's `messages`, media as shared paths that exist when the run loads the row, and its `tools`. `sft_row_from_session` makes a row from the `records` of `GET /sessions/{id}`, which serve the session's latest path: each turn's new messages and its reply, with the session's own copy of every earlier message and the session's media paths. Media a client sent other than as a shared path are written under the run's folder in `--shared-media-dir`, which is removed when that run ends, so keep a copy before then. An assistant message may carry three keys the template never sees:
 
 - `completion_token_ids`: the tokens the policy sampled for it, which `sft_row_from_session` fills in from each record. Without them the message is trained as the template writes it, which differs from a reply the policy wrote in another form (a trailing newline, a second `</think>`).
+- `template_args`: the template arguments (`chat_template_kwargs` and tools) its turn was rendered with, which `sft_row_from_session` takes from each record's resolved request, so a turn that changed them, such as `enable_thinking`, renders as it was served. Without them the turn renders with the launch's `--apply-chat-template-kwargs` and the row's `tools`.
 - `step_loss_mask`: `0` leaves the message untrained, such as a failed action. Without `completion_token_ids` as well, the message is prompt, rendered inside the next turn's prompt as the session renders an assistant message the client wrote; `sft_row_from_session` marks those messages so.
 
-Every other token, and every message after the last assistant one, is left out of the loss. Launch a train-only run with the RL run's `--tito-model` and media flags:
+Every other token, and every message after the last assistant one, is left out of the loss. A row is one path: when a v2 session kept several leaves, RL trains a reply the leaves share in one leaf's sample only, while the row of the latest path trains every reply on it. Launch a train-only run with the RL run's `--tito-model` and media flags:
 
 ```bash
 --debug-train-only --loss-type sft_loss
@@ -523,7 +524,7 @@ Every other token, and every message after the last assistant one, is left out o
 --sglang-mm-process-config '<the RL run's caps>'
 ```
 
-A turn the engine cut by `finish_reason=length` cannot come from `sft_row_from_session`; filter such episodes first.
+`sft_row_from_session` refuses a session in which a later turn continued a turn the length limit cut, since the session closed that turn with tokens no message holds; a cut last turn is trained as sampled.
 
 ## Example
 

@@ -6,10 +6,11 @@ TITO tokenizer (``--tito-model``) the way the session server tokenizes a traject
 clip is expanded as the session server's counted check expects the engines to expand it, under the run's
 ``--sglang-mm-process-config``.
 
-An assistant message may carry two SFT keys, which the template never sees: ``completion_token_ids``, the tokens the
-policy sampled for it (else it is trained as the template writes it), and ``step_loss_mask`` 0, which leaves it
-untrained. Untrained and without its tokens, it is prompt, as the session server renders an assistant message the
-client wrote. Every other token is untrained.
+An assistant message may carry three SFT keys, which the template never sees: ``completion_token_ids``, the tokens the
+policy sampled for it (else it is trained as the template writes it); ``template_args``, the template arguments its
+turn was rendered with (else the launch's, as the session server resolves a new trajectory's); and ``step_loss_mask``
+0, which leaves it untrained. Untrained and without its tokens, it is prompt, as the session server renders an
+assistant message the client wrote. Every other token is untrained.
 """
 
 import logging
@@ -31,37 +32,54 @@ from miles.utils.media_refs import collect_media_refs
 from miles.utils.processing_utils import load_tokenizer
 from miles.utils.types import Sample
 
-__all__ = ["COMPLETION_TOKEN_IDS", "MultimodalSftRollout", "expand_media", "render_episode", "sft_row_from_session"]
+__all__ = [
+    "COMPLETION_TOKEN_IDS",
+    "TEMPLATE_ARGS",
+    "MultimodalSftRollout",
+    "expand_media",
+    "render_episode",
+    "sft_row_from_session",
+]
 
 logger = logging.getLogger(__name__)
 
 COMPLETION_TOKEN_IDS = "completion_token_ids"
 STEP_LOSS_MASK = "step_loss_mask"
-_SFT_KEYS = (COMPLETION_TOKEN_IDS, STEP_LOSS_MASK)
+TEMPLATE_ARGS = "template_args"
+_SFT_KEYS = (COMPLETION_TOKEN_IDS, STEP_LOSS_MASK, TEMPLATE_ARGS)
 
 
 def sft_row_from_session(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """An SFT row from a session's records as ``GET /sessions/{id}`` returns them: the last turn's messages and reply,
-    each reply the session generated as the engine returned it, with the tokens it sampled, and the turn's tools.
+    """An SFT row from a session's records as ``GET /sessions/{id}`` returns them (its latest path): each turn's new
+    messages and its reply, as the engine returned it, with the tokens it sampled and the template arguments the turn
+    was rendered with; the row's tools are the first turn's.
 
-    An assistant message the client wrote itself is prompt to the session, so it stays untrained here too.
+    The session keeps its own copy of every earlier message, whatever spelling the client replays, so only the messages
+    a request adds count. An assistant message the client wrote is prompt to the session, so it stays untrained here.
     """
-    last = records[-1]
-    messages = [
-        {**message, STEP_LOSS_MASK: 0} if message["role"] == "assistant" else message
-        for message in [*last["request"]["messages"], last["response"]["choices"][0]["message"]]
-    ]
+    messages: list[dict[str, Any]] = []
     for turn, record in enumerate(records):
-        choice = record["response"]["choices"][0]
-        if choice.get("finish_reason") == "length":
-            raise ValueError(f"turn {turn} was cut by the length limit; its tokens do not end the turn")
-        # The session keeps its own copy of a reply, whatever spelling the client replays it in.
-        at = len(record["request"]["messages"])
-        if messages[at]["role"] != "assistant":
-            raise ValueError(f"turn {turn}'s reply is not message {at} of the session's last turn")
+        sent, choice = record["request"]["messages"], record["response"]["choices"][0]
+        if len(sent) < len(messages):
+            raise ValueError(f"turn {turn} does not extend the turns before it")
+        if choice.get("finish_reason") == "length" and turn < len(records) - 1:
+            raise ValueError(
+                f"turn {turn} was cut by the length limit and continued; the session closed it with tokens no "
+                "message holds"
+            )
+        messages += [
+            {**message, STEP_LOSS_MASK: 0} if message["role"] == "assistant" else message
+            for message in sent[len(messages) :]
+        ]
         output_ids = [token_id for _, token_id in choice["meta_info"]["output_token_logprobs"]]
-        messages[at] = {**choice["message"], COMPLETION_TOKEN_IDS: output_ids}
-    tools = last["request"].get("tools")
+        messages.append(
+            {
+                **choice["message"],
+                COMPLETION_TOKEN_IDS: output_ids,
+                TEMPLATE_ARGS: extract_template_args(record["request"]),
+            }
+        )
+    tools = records[0]["request"].get("tools")
     return {"messages": messages, **({"tools": tools} if tools else {})}
 
 
@@ -71,7 +89,7 @@ def render_episode(
     """The tokens of ``messages`` through their last turn, one placeholder per media, and their loss mask.
 
     The first prompt is the template's render; each later one extends the tokens before it with ``merge_tokens``, as
-    the session server extends a checkpoint.
+    the session server extends a checkpoint. A turn renders with its own ``template_args``, else ``template_args``.
     """
     rendered = [{key: value for key, value in message.items() if key not in _SFT_KEYS} for message in messages]
     tokens: list[int] = []
@@ -80,17 +98,18 @@ def render_episode(
     for turn, message in enumerate(messages):
         if not _is_turn(message):
             continue
+        args = message.get(TEMPLATE_ARGS) or template_args
         if committed == 0:
             prompt = tito.apply_chat_template(
-                rendered[:turn], add_generation_prompt=True, tokenize=True, template_args=template_args
+                rendered[:turn], add_generation_prompt=True, tokenize=True, template_args=args
             )
         else:
-            prompt = tito.merge_tokens(rendered[:committed], rendered[:turn], tokens, template_args=template_args)
+            prompt = tito.merge_tokens(rendered[:committed], rendered[:turn], tokens, template_args=args)
         if prompt[: len(tokens)] != tokens:
             raise ValueError(f"the prompt of message {turn} rewrites the tokens before it")
         completion = message.get(COMPLETION_TOKEN_IDS)
         if completion is None:
-            completion = _template_completion_ids(tito, rendered[: turn + 1], template_args=template_args)
+            completion = _template_completion_ids(tito, rendered[: turn + 1], template_args=args)
         trained = int(message.get(STEP_LOSS_MASK, 1) == 1)
         mask += [0] * (len(prompt) - len(tokens)) + [trained] * len(completion)
         tokens = prompt + list(completion)
@@ -137,7 +156,8 @@ async def expand_media(
 
 def _is_turn(message: Mapping[str, Any]) -> bool:
     """An assistant message the policy wrote: trained, or carrying the tokens it sampled."""
-    return message["role"] == "assistant" and (message.get(STEP_LOSS_MASK, 1) == 1 or COMPLETION_TOKEN_IDS in message)
+    trained = message.get(STEP_LOSS_MASK, 1) == 1
+    return message["role"] == "assistant" and (trained or message.get(COMPLETION_TOKEN_IDS) is not None)
 
 
 def _through_last_turn(messages: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
