@@ -95,7 +95,7 @@ def _media_source(part: Any) -> tuple[str, str | None, Any] | None:
         )
     field = next((field for field in fields if part.get(field) is not None), None)
     source = part[field] if field is not None else None
-    if key == "videos" and (options := _video_url_options(source)):
+    if field == "video_url" and (options := _video_url_options(source)):
         raise ValueError(
             f"Video options {sorted(options)} are not supported: a media reference carries only its source, so "
             "set them for every video in the processor configuration (--sglang-mm-process-config)."
