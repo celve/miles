@@ -24,7 +24,7 @@ from miles.rollout.session.image_expansion import (
     expand_input_ids,
     media_token_counter,
 )
-from miles.utils.chat_template_utils import TITOTokenizer, get_tito_tokenizer, strict_message_matches
+from miles.utils.chat_template_utils import TITOTokenizer, get_tito_tokenizer
 from miles.utils.chat_template_utils.tito_tokenizer import extract_template_args
 from miles.utils.media_refs import collect_media_refs
 from miles.utils.processing_utils import load_tokenizer
@@ -41,7 +41,7 @@ _SFT_KEYS = (COMPLETION_TOKEN_IDS, STEP_LOSS_MASK)
 
 def sft_row_from_session(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """An SFT row from a session's records as ``GET /sessions/{id}`` returns them: the last turn's messages and reply,
-    each reply the session generated carrying the tokens the engine sampled for it, and the turn's tools.
+    each reply the session generated as the engine returned it, with the tokens it sampled, and the turn's tools.
 
     An assistant message the client wrote itself is prompt to the session, so it stays untrained here too.
     """
@@ -54,12 +54,12 @@ def sft_row_from_session(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]
         choice = record["response"]["choices"][0]
         if choice.get("finish_reason") == "length":
             raise ValueError(f"turn {turn} was cut by the length limit; its tokens do not end the turn")
+        # The session keeps its own copy of a reply, whatever spelling the client replays it in.
         at = len(record["request"]["messages"])
-        if not strict_message_matches(choice["message"], messages[at]):
+        if messages[at]["role"] != "assistant":
             raise ValueError(f"turn {turn}'s reply is not message {at} of the session's last turn")
         output_ids = [token_id for _, token_id in choice["meta_info"]["output_token_logprobs"]]
-        generated = {key: value for key, value in messages[at].items() if key != STEP_LOSS_MASK}
-        messages[at] = {**generated, COMPLETION_TOKEN_IDS: output_ids}
+        messages[at] = {**choice["message"], COMPLETION_TOKEN_IDS: output_ids}
     return {"messages": messages, "tools": last["request"].get("tools")}
 
 
