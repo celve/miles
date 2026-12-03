@@ -92,6 +92,11 @@ class CanonicalEngine(ToolCallingEngine):
         result = await super().do_proxy(request, path, body=body, headers=headers)
         response = json.loads(result["response_body"])
         response["choices"][0]["message"] = reply
+        meta = response["choices"][0]["meta_info"]
+        # As SGLang returns them: (logprob, token id, token text).
+        meta["output_token_logprobs"] = [
+            [logprob, token_id, None] for logprob, token_id, *_ in meta["output_token_logprobs"]
+        ]
         result["response_body"] = json.dumps(response)
         return result
 
@@ -245,7 +250,7 @@ class OffTemplateEngine(CanonicalEngine):
                 self.output_ids[:-1] + self.tokenizer.encode("\n", add_special_tokens=False) + self.output_ids[-1:]
             )
             response = json.loads(result["response_body"])
-            response["choices"][0]["meta_info"]["output_token_logprobs"] = [[-0.1, t] for t in self.output_ids]
+            response["choices"][0]["meta_info"]["output_token_logprobs"] = [[-0.1, t, None] for t in self.output_ids]
             response["choices"][0]["meta_info"]["completion_tokens"] = len(self.output_ids)
             result["response_body"] = json.dumps(response)
         return result
