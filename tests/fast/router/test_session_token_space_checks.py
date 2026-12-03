@@ -316,7 +316,14 @@ class TestEngineExpansionCheck:
         assert ran == expected
 
     @pytest.mark.parametrize("use_session_server", ["v1", "v2"])
-    def test_a_video_turn_the_engine_expanded_keeps_the_prefix_check(self, vlm, tmp_path, use_session_server):
+    @pytest.mark.parametrize(("pads", "status"), [(VIDEO_TOKENS, 200), (VIDEO_TOKENS - 1, 502)], ids=["same", "other"])
+    def test_a_video_turn_runs_the_counted_check(self, vlm, tmp_path, monkeypatch, use_session_server, pads, status):
+        """The clip's expansion stands in for SGLang's; test_token_space_videos.py decodes real clips."""
+
+        async def expand_videos(self, paths):
+            return [[vlm.video_pad_id] * pads for _ in paths]
+
+        monkeypatch.setattr(image_expansion.ImageTokenCounter, "expand_videos", expand_videos)
         with session_server(vlm, tmp_path, use_session_server=use_session_server) as env:
             session_id = _create_session(env.url)
             first = [user_turn(SHOT1, "one")]
@@ -324,7 +331,7 @@ class TestEngineExpansionCheck:
             assert response.status_code == 200, response.content
             second = first + [response.json()["choices"][0]["message"], video_turn("two")]
             response = chat(env, session_id, second)
-            assert response.status_code == 200, response.content
+            assert response.status_code == status, response.content
             assert env.backend.calls[-1]["input_ids"].count(vlm.video_pad_id) == 1
 
     @pytest.mark.parametrize(
