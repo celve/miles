@@ -4,6 +4,7 @@ import logging
 from typing import Any
 
 from miles.backends.sglang_utils.sglang_api_client import SGLangApiClient
+from miles.backends.sglang_utils.sglang_config import EngineKind
 from miles.backends.sglang_utils.sglang_router_api_client import SGLangRouterApiClient
 from miles.ray.rollout.server_cell import ServerCell, ServerCellMetadata
 from miles.ray.rollout.serving_registry import ServingRegistry
@@ -48,6 +49,7 @@ async def create_rollout_servers(
             router_port=router_addr.port,
             model_name=model_cfg.name,
             update_weights=model_cfg.update_weights,
+            engine_kind=model_cfg.engine_kind,
             detached=model_cfg.detached,
             init_expected_num_cells=_compute_init_expected_num_cells(args, engine_provider, model_cfg=model_cfg),
         )
@@ -82,6 +84,7 @@ class RolloutServer:
     router_port: int | None = None
     model_name: str = "default"
     update_weights: bool = True
+    engine_kind: EngineKind = EngineKind.TEXT
     detached: bool = False
     health_checker_activeness: ActivenessTracker = dataclasses.field(
         default_factory=lambda: ActivenessTracker(active=True)
@@ -213,9 +216,8 @@ class RolloutServer:
 
     @requires_lock
     def _generation_cells(self) -> list[ServerCell]:
-        """Cells that take pause, continue, flush and abort: none of a detached model's, whose requests are not the
-        policy's; sglang.multimodal_gen serves none of those routes either."""
-        return [] if self.detached else self._addressable_cells()
+        """Cells that take pause, continue, flush and abort; sglang.multimodal_gen serves none of those routes."""
+        return self._addressable_cells() if self.engine_kind == EngineKind.TEXT else []
 
     @lock_exempt
     async def wait_init_expected_num_cells(self, timeout: float = 3600):
