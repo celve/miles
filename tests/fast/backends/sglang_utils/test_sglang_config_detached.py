@@ -10,7 +10,7 @@ _RULES = {
     "update_weights": "update_weights must be false",
     "first": "must not be the first model",
     "eval_name": "must not be named eval",
-    "weight_offload": "weights must not be offloaded for the trainer",
+    "offload": "GPUs must not be offloaded for the trainer",
 }
 
 
@@ -58,13 +58,13 @@ class TestDetachedModelRules:
             ("first", (_judge(), _POLICY), {}),
             ("eval_name", (_POLICY, _judge(name="eval")), {}),
             (
-                "weight_offload",
+                "offload",
                 (_POLICY, _judge()),
                 {
                     "colocate": True,
                     "offload_rollout": True,
                     "actor_num_gpus_per_node": 2,
-                    "offload_rollout_level": ["weight"],
+                    "offload_rollout_level": ["kv_cache"],
                 },
             ),
         ],
@@ -85,25 +85,27 @@ class TestDetachedWithTheParsersGpuLayout:
         return parse("--sglang-config", str(path), "--actor-num-gpus-per-node", "2", "--rollout-num-gpus", "2", *argv)
 
     @pytest.mark.parametrize(
-        ("parse", "argv", "offloaded"),
+        ("parse", "argv"),
         [
-            (parse_fsdp_test_config, ("--offload-rollout",), False),
-            (parse_fsdp_test_config, ("--colocate", "--no-offload-rollout"), False),
-            (parse_megatron_test_config, ("--colocate", "--no-offload-rollout", "--fully-async"), False),
-            (parse_fsdp_test_config, ("--colocate", "--offload-rollout-level", "kv_cache"), True),
-            (parse_megatron_test_config, ("--colocate", "--fully-async", "--offload-rollout-level", "kv_cache"), True),
+            (parse_fsdp_test_config, ("--offload-rollout",)),
+            (parse_fsdp_test_config, ("--colocate", "--no-offload-rollout")),
+            (parse_megatron_test_config, ("--colocate", "--no-offload-rollout", "--fully-async")),
         ],
     )
-    def test_allowed_unless_its_weights_are_offloaded(self, tmp_path, parse, argv, offloaded):
-        """A KV cache comes back empty after an offload, which a judge never minds."""
+    def test_allowed_where_its_gpus_are_not_offloaded(self, tmp_path, parse, argv):
         judge = self._parse(tmp_path, *argv, parse=parse).sglang.models[1]
-        assert judge.detached and judge.server_groups[0].needs_offload == offloaded
+        assert judge.detached and not judge.server_groups[0].needs_offload
 
     @pytest.mark.parametrize(
         ("parse", "argv"),
-        [(parse_fsdp_test_config, ()), (parse_megatron_test_config, ("--fully-async",))],
+        [
+            (parse_fsdp_test_config, ()),
+            (parse_megatron_test_config, ("--fully-async",)),
+            (parse_fsdp_test_config, ("--offload-rollout-level", "kv_cache")),
+            (parse_megatron_test_config, ("--fully-async", "--offload-rollout-level", "kv_cache")),
+        ],
     )
-    def test_refused_where_colocate_offloads_its_weights_by_default(self, tmp_path, parse, argv):
-        """Only update_weights models get their weights back after an offload, so a frozen judge would lose its own."""
-        with pytest.raises(ValueError, match="Detached model 'judge' .* its weights must not be offloaded"):
+    def test_refused_wherever_colocate_offloads_its_gpus(self, tmp_path, parse, argv):
+        """Even a KV-only offload releases the weights at startup, and only update_weights models get them back."""
+        with pytest.raises(ValueError, match="Detached model 'judge' .* its GPUs must not be offloaded"):
             self._parse(tmp_path, "--colocate", *argv, parse=parse)
