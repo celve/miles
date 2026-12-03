@@ -1,6 +1,8 @@
 import asyncio
 import json
 import os
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import imageio_ffmpeg
@@ -8,12 +10,6 @@ import numpy as np
 import pytest
 from PIL import Image
 from pydantic import TypeAdapter
-from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.request_validation import (
-    minimax_h3_validate_canonical_request,
-)
-from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.task_profiles import (
-    partition_for_task,
-)
 from sglang.srt.entrypoints.openai.protocol import Tool
 from tests.ci.ci_register import register_cpu_ci
 from tests.fast.rollout.generate_utils import test_video_generation
@@ -27,7 +23,7 @@ from miles.utils.test_utils import diffusion_tool_agents as agents
 from miles.utils.test_utils.mock_image_engine import MockImageEngine, ScriptedReply, png_bytes
 from miles.utils.test_utils.mock_video_engine import CLIP_BYTES
 
-register_cpu_ci(est_time=30, suite="stage-b-cpu", labels=["rollout"])
+register_cpu_ci(est_time=70, suite="stage-b-cpu", labels=["rollout"])
 
 # the video engines behind a real Miles router
 video_env = test_video_generation.make_env
@@ -296,6 +292,41 @@ def _mp4(path, *, width: int, height: int, frames: int) -> bytes:
     return path.read_bytes()
 
 
+_H3_VALIDATOR = """
+import json, sys
+from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3 import (
+    request_validation, task_profiles,
+)
+for line in sys.stdin:
+    try:
+        canonical = request_validation.minimax_h3_validate_canonical_request(**json.loads(line))
+        read = {"seconds": canonical["target"]["duration_seconds"], "task": task_profiles.partition_for_task(canonical["task"])}
+    except Exception as error:
+        read = {"error": f"{type(error).__name__}: {error}"}
+    print(json.dumps(read), flush=True)
+"""
+
+
+@pytest.fixture(scope="module")
+def h3_checkpoint():
+    """What SGLang's MiniMax-H3 validator reads from a request: its length and task partition, or its error."""
+    # A child, as an engine runs it: conftest's torchtitan shim replaces MixedPrecisionPolicy on torch < 2.15.
+    child = subprocess.Popen(
+        [sys.executable, "-c", _H3_VALIDATOR], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    )
+
+    def reads(request: dict) -> dict:
+        child.stdin.write(json.dumps(request) + "\n")
+        child.stdin.flush()
+        line = child.stdout.readline()
+        assert line, f"the H3 validator exited with {child.wait()}"
+        return json.loads(line)
+
+    yield reads
+    child.stdin.close()
+    child.wait(timeout=30)
+
+
 def _reference(tmp_path) -> str:
     reference = tmp_path / "cat.png"
     reference.write_bytes(png_bytes(4, 4))
@@ -303,7 +334,9 @@ def _reference(tmp_path) -> str:
 
 
 @pytest.mark.parametrize("seconds", [4, 6])
-async def test_an_h3_call_sends_a_request_the_ref2va_checkpoint_accepts(tmp_path, video_env, routers, seconds):
+async def test_an_h3_call_sends_a_request_the_ref2va_checkpoint_accepts(
+    tmp_path, video_env, routers, h3_checkpoint, seconds
+):
     env = video_env()
     routers(h3=env.server.url)
     arguments = {"prompt": "<Picture 1> walks", "seconds": seconds, "reference_images": [_reference(tmp_path)]}
@@ -311,11 +344,7 @@ async def test_an_h3_call_sends_a_request_the_ref2va_checkpoint_accepts(tmp_path
     reply = await DiffusionTools(seed=3, video=_H3, media_dir=str(tmp_path)).call(_call("generate_video", arguments))
 
     assert reply["content"][0]["type"] == "video_url"
-    canonical = minimax_h3_validate_canonical_request(**env.engines[0].submissions[0])
-    assert (canonical["target"]["duration_seconds"], partition_for_task(canonical["task"])) == (
-        float(seconds),
-        "ref2va",
-    )
+    assert h3_checkpoint(env.engines[0].submissions[0]) == {"seconds": float(seconds), "task": "ref2va"}
 
 
 async def test_an_h3_call_without_a_reference_comes_back_as_a_tool_error(tmp_path, video_env, routers):
@@ -342,7 +371,7 @@ async def test_an_h3_call_shorter_than_h3_allows_comes_back_as_a_tool_error(tmp_
     assert env.engines[0].submissions == []
 
 
-def test_an_agent_process_decodes_the_clip_its_reply_names(tmp_path, video_env, routers):
+def test_an_agent_process_decodes_the_clip_its_reply_names(tmp_path, video_env, routers, h3_checkpoint):
     env = video_env(clip_bytes=_mp4(tmp_path / "fixture.mp4", width=32, height=16, frames=6))
     routers(h3=env.server.url)
 
@@ -361,6 +390,4 @@ def test_an_agent_process_decodes_the_clip_its_reply_names(tmp_path, video_env, 
 
     assert (result["size"], result["frames"]) == ([32, 16], 6)
     assert result["reply"]["content"][0]["video_url"]["url"].startswith(str(tmp_path))
-    assert (
-        partition_for_task(minimax_h3_validate_canonical_request(**env.engines[0].submissions[0])["task"]) == "ref2va"
-    )
+    assert h3_checkpoint(env.engines[0].submissions[0]) == {"seconds": 4.0, "task": "ref2va"}
