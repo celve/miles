@@ -95,7 +95,9 @@ def _build_video_processor(processor_args: RolloutEngineProcessorArgs):
         mm_process_config_json=json.dumps(mm_process_config, sort_keys=True),
         token_space_preprocess_cache_dir=None,
     )
-    return build_trainer_processor(args, mm_processor_worker_num=1, mm_io_worker_num=1, device=torch.device("cpu")).core
+    return build_trainer_processor(
+        args, mm_processor_worker_num=1, mm_io_worker_num=1, device=torch.device("cpu")
+    ).core
 
 
 def build_image_token_counter(config: SessionServerConfig, tokenizer: Any) -> ImageTokenCounter | None:

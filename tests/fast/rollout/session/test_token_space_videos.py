@@ -241,7 +241,9 @@ def test_images_and_clips_in_tool_replies_reach_the_trainer_as_the_engine_saw_th
     assert long_grid[0] == 6 and short_grid[0] == 3
     patch = model.trainer_processor.core.strategy.hf_config.vision_config.patch_size
     assert all(h * w * patch**2 <= CAPS["video"]["max_pixels"] for _, h, w in (long_grid, short_grid))
-    assert sample.tokens.count(video_pad) == sum(t * h * w // merge**2 for t, h, w in (long_grid, short_grid, long_grid))
+    assert sample.tokens.count(video_pad) == sum(
+        t * h * w // merge**2 for t, h, w in (long_grid, short_grid, long_grid)
+    )
 
     built = compute_multimodal_train_inputs(
         model.trainer_processor,
@@ -312,7 +314,9 @@ def test_a_trainer_sampling_a_clip_under_other_caps_refuses_the_sample(model, cl
 
 def _clip_frames(prompt: list[int], tokenizer) -> list[list[tuple[int, int]]]:
     """Each clip's frames in the prompt, as (where its timestamp starts, its vision end)."""
-    video_pad, vision_start, vision_end = tokenizer.convert_tokens_to_ids([VIDEO_PAD, "<|vision_start|>", "<|vision_end|>"])
+    video_pad, vision_start, vision_end = tokenizer.convert_tokens_to_ids(
+        [VIDEO_PAD, "<|vision_start|>", "<|vision_end|>"]
+    )
     clips: list[list[tuple[int, int]]] = []
     for index in range(len(prompt) - 1):
         if prompt[index] != vision_start or prompt[index + 1] != video_pad:
