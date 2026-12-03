@@ -1,8 +1,8 @@
 """Client for scoring a video clip with a frozen VLM this run serves, through its router's OpenAI chat endpoint.
 
-A judge is a later model in ``--sglang-config`` with ``update_weights: false`` and ``detached: true``, so a call in
-flight outlives a weight update or a rollout abort. The caller owns the rubric: its text, the numbers the answer must
-hold and their weights. The clip is sent as a path, so it must be in a directory every engine's node mounts.
+A judge is a later model in ``--sglang-config`` with ``update_weights: false`` and ``detached: true``, so its engines
+don't raise the policy's request limit. The caller owns the rubric: its text, the numbers the answer must hold and
+their weights. The clip is sent as a path, so it must be in a directory every engine's node mounts.
 """
 
 import asyncio
