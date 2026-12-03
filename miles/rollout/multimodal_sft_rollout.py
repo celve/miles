@@ -138,6 +138,8 @@ def _through_last_assistant(messages: Sequence[dict[str, Any]]) -> list[dict[str
     last = max((i for i, message in enumerate(messages) if message["role"] == "assistant"), default=None)
     if last is None:
         raise ValueError("an SFT episode needs an assistant turn")
+    if any(message["role"] == "assistant" and collect_media_refs([message], None) for message in messages):
+        raise ValueError("an assistant message carries media, which a policy never writes")
     return list(messages[: last + 1])
 
 
