@@ -234,6 +234,32 @@ def test_a_reply_written_off_the_template_trains_on_the_tokens_the_policy_sample
     assert len(rendered.tokens) == len(served.tokens) - 1
 
 
+def test_the_row_keeps_a_message_the_client_wrote_untrained_and_the_sessions_own_replies(
+    model, clips, image, tmp_path
+):
+    engine = CanonicalEngine(model.trainer_processor.core, model.tokenizer)
+    core, registry = _core(model, engine, tmp_path / "media", version="v2")
+    session_id = registry.create_session()
+    messages = [
+        {"role": "user", "content": "make a clip"},
+        {"role": "assistant", "content": "Of what?"},
+        {"role": "user", "content": [{"type": "text", "text": "this"}, _picture(image)]},
+    ]
+    for content in [[_clip(clips.short)], "done"]:
+        reply = _reply(asyncio.run(_chat_with_tools(core, session_id, messages)))
+        replayed = {key: value for key, value in reply.items() if key != "reasoning_content"}
+        messages += [replayed, {"role": "tool", "tool_call_id": reply["tool_calls"][0]["id"], "content": content}]
+    _reply(asyncio.run(_chat_with_tools(core, session_id, messages)))
+    (served,) = _samples(core, session_id, "v2")
+    row = _recorded_row(core, session_id)
+
+    recorded, rendered = _sft_samples(_launch_args(model, ""), [row, _without_recorded_tokens(row)], tmp_path)
+
+    assert row["messages"][1]["step_loss_mask"] == 0
+    for sample in (recorded, rendered):
+        assert sample.tokens == served.tokens and _full_mask(sample) == _full_mask(served)
+
+
 @pytest.mark.parametrize("off", [0, 2], ids=["first", "middle"])
 def test_a_turn_switched_off_is_the_only_one_left_untrained(off, recorded, model, tmp_path):
     row, served = recorded
@@ -284,21 +310,36 @@ def test_an_assistant_message_with_media_is_refused(recorded, model, image, tmp_
         _sft_samples(_launch_args(model, ""), [row], tmp_path)
 
 
-def test_a_text_episode_trains_without_token_space(model, tmp_path):
-    engine = CanonicalEngine(model.trainer_processor.core, model.tokenizer)
-    core, registry = _core(model, engine, tmp_path / "media", version="v2")
+def _play_text(core, registry) -> str:
     session_id = registry.create_session()
     messages = [{"role": "user", "content": "make a clip"}]
     for content in ["one", "two"]:
         reply = _reply(asyncio.run(_chat(core, session_id, messages)))
         messages += [reply, {"role": "tool", "tool_call_id": reply["tool_calls"][0]["id"], "content": content}]
     _reply(asyncio.run(_chat(core, session_id, messages)))
+    return session_id
+
+
+def test_a_text_episode_trains_without_token_space(model, tmp_path):
+    engine = CanonicalEngine(model.trainer_processor.core, model.tokenizer)
+    core, registry = _core(model, engine, tmp_path / "media", version="v2")
+    session_id = _play_text(core, registry)
     (served,) = _samples(core, session_id, "v2")
 
     (sample,) = _sft_samples(_launch_args(model, "", token_space=False), [_recorded_row(core, session_id)], tmp_path)
 
     assert sample.tokens == served.tokens and sample.loss_mask == served.loss_mask
     assert sample.multimodal_inputs is None
+
+
+def test_a_turn_cut_by_the_length_limit_makes_no_row(model, tmp_path):
+    engine = CanonicalEngine(model.trainer_processor.core, model.tokenizer)
+    core, registry = _core(model, engine, tmp_path / "media", version="v2")
+    records = json.loads(asyncio.run(core.get_session(_play_text(core, registry))).body)["records"]
+    records[1]["response"]["choices"][0]["finish_reason"] = "length"
+
+    with pytest.raises(ValueError, match="turn 1 was cut by the length limit"):
+        sft_row_from_session(records)
 
 
 def test_an_sft_rollout_has_no_evaluation(recorded, model, tmp_path):
