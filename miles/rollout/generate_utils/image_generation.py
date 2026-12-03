@@ -33,6 +33,10 @@ class ImageRequest:
     negative_prompt: str | None = None
 
 
+class ImageGenerationRefused(NonRetryableError):
+    """The engine refused the request (a 4xx), so retrying it cannot help."""
+
+
 class ImageGenerationUnavailable(RuntimeError):
     """The engine failed or timed out on every attempt; a reward function maps this to a ``None`` reward."""
 
@@ -90,7 +94,7 @@ class ImageGenerationClient:
         if response.status_code >= 500:
             raise _TransientError(f"HTTP {response.status_code}: {response.text[:2000]}")
         if response.status_code != 200:
-            raise NonRetryableError(
+            raise ImageGenerationRefused(
                 f"{self.url} refused the request with {response.status_code}: {response.text[:2000]}"
             )
         try:

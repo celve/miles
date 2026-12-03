@@ -33,6 +33,8 @@ class MockVideoEngine:
     delete_trickle_secs: float = 0.0
     # writes clips here instead of the request's output_path, as an engine that ignores it would
     clip_dir_override: str | None = None
+    # answers every submission with this status, as an engine refusing the request would
+    refuse_status: int | None = None
     host: str = "127.0.0.1"
     port: int = field(default_factory=lambda: find_available_port(31000))
     submissions: list[dict] = field(default_factory=list)
@@ -71,6 +73,8 @@ class MockVideoEngine:
     async def _create(self, request: Request):
         body = await request.json()
         self.submissions.append(body)
+        if self.refuse_status is not None:
+            return JSONResponse(status_code=self.refuse_status, content={"detail": "the request is refused"})
         if body.get("negative_prompt"):
             return JSONResponse(status_code=400, content={"detail": "negative_prompt is not supported"})
         job_id = str(uuid.uuid4())
