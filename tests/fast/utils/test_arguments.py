@@ -4650,6 +4650,30 @@ class TestMultimodalTokenSpaceProcessingArgs:
         with pytest.raises(ValueError, match=match):
             _check_multimodal_token_space_processing_args(args, sglang=sglang)
 
+    _CPU_CLIPS = {"video": {"max_frames": 12}, "video_preprocessing_device": "cpu"}
+
+    def test_a_fast_image_processor_on_another_device_than_the_clips_is_rejected(self):
+        """A clip request's images go to the video device, others to the fast processor's: pixels one level apart."""
+        sglang = make_sglang_config(**{**self._SUPPORTED, "mm_process_config": self._CPU_CLIPS})
+
+        with pytest.raises(ValueError, match="video_preprocessing_device.*--sglang-image-processor-backend pil"):
+            _check_multimodal_token_space_processing_args(self._args(), sglang=sglang)
+
+    @pytest.mark.parametrize(
+        "engine_overrides",
+        [
+            {"image_processor_backend": "pil"},
+            {"disable_fast_image_processor": True},
+            {"mm_process_config": {"video_preprocessing_device": "cuda"}},
+            {"mm_process_config": {"video": {"max_frames": 12}}},
+        ],
+    )
+    def test_an_image_device_no_request_changes_passes(self, engine_overrides):
+        overrides = {"mm_process_config": self._CPU_CLIPS} | engine_overrides
+        sglang = make_sglang_config(**{**self._SUPPORTED, **overrides})
+
+        _check_multimodal_token_space_processing_args(self._args(), sglang=sglang)
+
     @pytest.mark.parametrize("train_backend", ["fsdp", "torchtitan"])
     def test_a_trainer_that_never_consumes_the_rebuilt_features_is_rejected(self, train_backend):
         """torchtitan has no consumer of multimodal_train_inputs, so it would train on placeholder tokens alone."""
