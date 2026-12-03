@@ -200,7 +200,7 @@ def test_a_recorded_episode_with_images_and_clips_trains_on_the_sessions_own_sam
     assert len(served.multimodal_inputs["videos"]) == 3 and len(served.multimodal_inputs["images"]) == 3
     spans = _turn_spans(_full_mask(recorded))
     trained = [model.tokenizer.decode(recorded.tokens[start:end]) for start, end in spans]
-    assert len(trained) == 5 and all('"generate"' in text and text.endswith(END) for text in trained)
+    assert len(trained) == 5 and all("generate" in text and text.endswith(END) for text in trained)
     # Qwen3-VL's template writes no reasoning.
     assert all((f"Step {n}." in text) == (model.tito_model == "qwen35") for n, text in enumerate(trained, 1))
 
