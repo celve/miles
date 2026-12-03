@@ -4652,13 +4652,24 @@ class TestMultimodalTokenSpaceProcessingArgs:
 
     _CPU_CLIPS = {"video": {"max_frames": 12}, "video_preprocessing_device": "cpu"}
 
+    @classmethod
+    def _session_args(cls):
+        return cls._args(use_session_server=True, router=RouterKind.MILES)
+
     def test_a_fast_image_processor_on_another_device_than_the_clips_is_rejected(self, monkeypatch):
         """A clip request's images go to the video device, others to the fast processor's: pixels one level apart."""
         monkeypatch.delenv("SGLANG_USE_CPU_ENGINE", raising=False)
         sglang = make_sglang_config(**{**self._SUPPORTED, "mm_process_config": self._CPU_CLIPS})
 
         with pytest.raises(ValueError, match="video_preprocessing_device.*--sglang-image-processor-backend pil"):
-            _check_multimodal_token_space_processing_args(self._args(), sglang=sglang)
+            _check_multimodal_token_space_processing_args(self._session_args(), sglang=sglang)
+
+    def test_a_direct_rollout_with_the_fast_image_processor_and_cpu_clips_passes(self, monkeypatch):
+        """A direct rollout sends a sample's images and clips in one request, as the trainer rebuilds it."""
+        monkeypatch.delenv("SGLANG_USE_CPU_ENGINE", raising=False)
+        sglang = make_sglang_config(**{**self._SUPPORTED, "mm_process_config": self._CPU_CLIPS})
+
+        _check_multimodal_token_space_processing_args(self._args(), sglang=sglang)
 
     @pytest.mark.parametrize(("video_device", "refused"), [("cpu", False), ("cuda", True)])
     def test_a_cpu_engine_resizes_images_on_the_cpu(self, monkeypatch, video_device, refused):
@@ -4670,9 +4681,9 @@ class TestMultimodalTokenSpaceProcessingArgs:
 
         if refused:
             with pytest.raises(ValueError, match=r"video_preprocessing_device \('cuda'\).*device \('cpu'\)"):
-                _check_multimodal_token_space_processing_args(self._args(), sglang=sglang)
+                _check_multimodal_token_space_processing_args(self._session_args(), sglang=sglang)
         else:
-            _check_multimodal_token_space_processing_args(self._args(), sglang=sglang)
+            _check_multimodal_token_space_processing_args(self._session_args(), sglang=sglang)
 
     @pytest.mark.parametrize(
         ("engine_overrides", "match"),
@@ -4712,7 +4723,7 @@ class TestMultimodalTokenSpaceProcessingArgs:
         overrides = {"mm_process_config": self._CPU_CLIPS} | engine_overrides
         sglang = make_sglang_config(**{**self._SUPPORTED, **overrides})
 
-        _check_multimodal_token_space_processing_args(self._args(), sglang=sglang)
+        _check_multimodal_token_space_processing_args(self._session_args(), sglang=sglang)
 
     @pytest.mark.parametrize("train_backend", ["fsdp", "torchtitan"])
     def test_a_trainer_that_never_consumes_the_rebuilt_features_is_rejected(self, train_backend):
