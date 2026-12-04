@@ -24,6 +24,7 @@ from miles.backends.sglang_utils.sglang_config import SglangConfig
 from miles.backends.sglang_utils.sglang_scaling_config import SglangScalingConfig
 from miles.backends.torchtitan_utils.args_namespace import TorchtitanArgsNamespace
 from miles.backends.training_utils.data.token_space_media_process import RolloutEngineProcessorArgs
+from miles.platforms import current_platform
 from miles.ray.specs.train import external_trainer_controller_addrs
 from miles.rollout.checkpoint_eval import is_checkpoint_eval_fn
 from miles.rollout.fully_async_rollout import FullyAsyncRolloutFn
@@ -1202,6 +1203,35 @@ def _check_multimodal_token_space_processing_args(args, *, sglang: SglangConfig)
             "--multimodal-token-space-processing builds one trainer processor for every rollout engine, so the "
             f"engine groups must launch with the same processor settings: {error}"
         ) from error
+    if args.use_session_server:
+        _check_image_device_is_the_same_in_every_request(sglang)
+
+
+def _check_image_device_is_the_same_in_every_request(sglang: SglangConfig) -> None:
+    """SGLang resizes a request's images on the video preprocessing device when the request holds a clip, and on the
+    fast image processor's device otherwise; the trainer rebuilds a whole sample, clips included, in one request.
+    Only the session server sends a sample's media over several requests, so only it can split them."""
+    video_device = (sglang.actor_value("mm_process_config") or {}).get("video_preprocessing_device")
+    fast_image_processor = (
+        not sglang.actor_value("disable_fast_image_processor")
+        and sglang.actor_value("image_processor_backend") != "pil"
+    )
+    device_type = _fast_image_processor_device_type()
+    if video_device is None or not fast_image_processor or str(video_device).split(":")[0] == device_type:
+        return
+    raise ValueError(
+        "--multimodal-token-space-processing: --sglang-mm-process-config's video_preprocessing_device "
+        f"({video_device!r}) is not the fast image processor's device ({device_type!r}), so an image shown before an "
+        "episode's first clip is resized on another device in the engine than in the trainer, which rebuilds the "
+        "whole sample with its clips (one 8-bit level apart). Set --sglang-image-processor-backend pil, which resizes "
+        f"images on the CPU in every request, or video_preprocessing_device {device_type!r}."
+    )
+
+
+def _fast_image_processor_device_type() -> str:
+    # As SGLang's fast_image_processor_device: a CPU engine resizes on the CPU, and its on-policy settings, which would
+    # too, are refused above.
+    return "cpu" if os.environ.get("SGLANG_USE_CPU_ENGINE", "0") == "1" else current_platform.device_type
 
 
 def miles_validate_args(args):

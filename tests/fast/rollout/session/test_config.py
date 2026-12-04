@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import json
 from argparse import Namespace
 
 import pytest
 from pydantic import ValidationError
 from tests.fast.fixtures.args_fixtures import sglang_router_args
-from tests.fast.fixtures.sglang_config_fixtures import make_sglang_config
+from tests.fast.fixtures.sglang_config_fixtures import make_parsed_sglang_config
 
 from miles.backends.megatron_utils.megatron_config import MegatronConfig
+from miles.backends.training_utils.data.token_space_media_process import RolloutEngineProcessorArgs
 from miles.rollout.session.config import SessionServerConfig, compute_session_server_config
 from miles.utils.output_store.config import output_store_backend_config
 
@@ -44,7 +46,7 @@ _ARGS_TO_CONFIG_FIELD = {
 
 _CALL_SITE_FIELDS = ("host", "port", "instance_id", "backend_url")
 # Derived from several args, tested on their own below.
-_DERIVED_FIELDS = ("output_store_backend_config", "run_media_dir", "image_process_config")
+_DERIVED_FIELDS = ("output_store_backend_config", "run_media_dir", "rollout_engine_processor_args")
 _ROUTER_DERIVED_FIELDS = ("routing_key_header",)
 
 _DISTINCT_ARGS_VALUES = dict(
@@ -89,7 +91,7 @@ def _make_args(**overrides) -> Namespace:
     moe_router_topk = values.pop("moe_router_topk")
     return Namespace(
         **values,
-        sglang=make_sglang_config(speculative_algorithm=speculative_algorithm, mm_process_config=None),
+        sglang=make_parsed_sglang_config(speculative_algorithm=speculative_algorithm, mm_process_config=None),
         raw_megatron=MegatronConfig(trainers=[], base_args={"moe_router_topk": moe_router_topk}),
     )
 
@@ -141,17 +143,19 @@ class TestComputeSessionServerConfig:
         )
         assert config.run_media_dir == "/fake/media/fakerun"
 
-    @pytest.mark.parametrize(
-        ("token_space", "expected"), [(True, {"max_pixels": 1003520}), (False, {})], ids=["token-space", "off"]
-    )
-    def test_the_actor_engines_image_settings_reach_the_config(self, token_space, expected):
+    @pytest.mark.parametrize("token_space", [True, False], ids=["token-space", "off"])
+    def test_the_actor_engines_media_settings_reach_the_config(self, token_space):
         args = _make_args(multimodal_token_space_processing=token_space)
-        args.sglang = make_sglang_config(
-            speculative_algorithm="EAGLE",
-            mm_process_config={"image": {"max_pixels": 1003520}, "video": {"fps": 2.0}},
-        )
+        mm_process_config = {"image": {"max_pixels": 1003520}, "video": {"max_frames": 12, "max_pixels": 65536}}
+        args.sglang = make_parsed_sglang_config(speculative_algorithm="EAGLE", mm_process_config=mm_process_config)
         config = compute_session_server_config(args, host="h", port=1, instance_id="i", backend_url="http://x")
-        assert config.image_process_config == expected
+        if not token_space:
+            assert config.rollout_engine_processor_args is None
+            return
+        assert config.rollout_engine_processor_args == RolloutEngineProcessorArgs.from_sglang_config(
+            args.sglang, hf_checkpoint=args.hf_checkpoint
+        )
+        assert json.loads(config.rollout_engine_processor_args.mm_process_config_json) == mm_process_config
 
     def test_no_shared_media_dir_means_no_session_media_dir(self):
         config = compute_session_server_config(
@@ -245,7 +249,7 @@ _COMPLETE_CONFIG_KWARGS = dict(
     replay_layer_splits=[],
     multimodal_token_space_processing=False,
     run_media_dir=None,
-    image_process_config={},
+    rollout_engine_processor_args=None,
 )
 
 
