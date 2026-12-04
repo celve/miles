@@ -15,15 +15,17 @@ import os
 import threading
 import uuid
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import torch
 from tests.fast.fixtures.session_fixtures import make_session_server_config
 
+from miles.rollout.session import image_expansion
 from miles.rollout.session.core import SessionCore
 from miles.rollout.session.errors import MessageValidationError, TokenizationError, UpstreamResponseError
-from miles.rollout.session.image_expansion import build_image_token_counter, expected_engine_prompt
+from miles.rollout.session.image_expansion import ImageTokenCounter, build_image_token_counter, expected_engine_prompt
 from miles.rollout.session.linear_trajectory import SessionRegistry
 from miles.rollout.session.samples.codec import (
     COMPUTED_FIELDS,
@@ -84,6 +86,46 @@ class TestEngineInputIds:
             engine_input_ids(
                 [1, 4], checkpoint_token_ids=[1, 9, 2], checkpoint_engine_ids=[1, 9, 9, 2], checkpoint_completion_len=0
             )
+
+
+async def _doubled(input_ids, **media):
+    return {"input_ids": torch.tensor([input_ids * 2])}
+
+
+class TestTokenSpaceProcessorBuild:
+    BUILT = SimpleNamespace(image_device="cpu", core=SimpleNamespace(process=_doubled))
+
+    def _counter(self, monkeypatch, build) -> ImageTokenCounter:
+        monkeypatch.setattr(image_expansion, "_build_token_space_processor", build)
+        # An image setting the HF count cannot read sends images through SGLang's processor too.
+        args = SimpleNamespace(mm_process_config_json=json.dumps({"image": {"do_rescale": False}}))
+        return ImageTokenCounter(processor=None, placeholder_id=7, video_placeholder_id=8, processor_args=args)
+
+    @pytest.mark.parametrize("media,placeholder", [("images", 7), ("videos", 8)])
+    async def test_sessions_reaching_their_first_media_together_build_one_processor(
+        self, media, placeholder, monkeypatch
+    ):
+        builds = []
+        counter = self._counter(monkeypatch, lambda args: builds.append(args) or self.BUILT)
+        expand = getattr(counter, f"expand_{media}")
+        outputs = await asyncio.gather(*(expand([f"/media/{index}"]) for index in range(8)))
+        assert len(builds) == 1
+        assert outputs == [[[placeholder, placeholder]]] * 8
+
+    async def test_a_failed_build_is_tried_again_by_the_next_call(self, monkeypatch):
+        builds = []
+
+        def build(args):
+            builds.append(args)
+            if len(builds) == 1:
+                raise RuntimeError("processor files unreadable")
+            return self.BUILT
+
+        counter = self._counter(monkeypatch, build)
+        with pytest.raises(RuntimeError, match="unreadable"):
+            await counter.expand_videos(["/media/0"])
+        assert await counter.expand_videos(["/media/0"]) == [[8, 8]]
+        assert len(builds) == 2
 
 
 def _skip_off_ci(reason: str):

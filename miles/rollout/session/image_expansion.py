@@ -55,6 +55,7 @@ class ImageTokenCounter:
         self._counts: dict[str, int] = {}
         # SGLang's token-space processor, built at first use so a run of HF-counted images alone never loads it.
         self._token_space_processor = None
+        self._token_space_processor_lock = asyncio.Lock()
 
     def count(self, path: str) -> int:
         cached = self._counts.get(path)
@@ -93,7 +94,12 @@ class ImageTokenCounter:
 
     async def _processor(self, paths: Sequence[str]):
         if paths and self._token_space_processor is None:
-            self._token_space_processor = await asyncio.to_thread(_build_token_space_processor, self.processor_args)
+            # Sessions share this counter, and several reach their first media together at a batch's start.
+            async with self._token_space_processor_lock:
+                if self._token_space_processor is None:
+                    self._token_space_processor = await asyncio.to_thread(
+                        _build_token_space_processor, self.processor_args
+                    )
         return self._token_space_processor
 
 
