@@ -73,6 +73,7 @@ def test_the_reward_and_log_hooks_get_their_settings(config):
         llmi_edit_max_concurrency=1,
         llmi_code_python="/root/datasets/llmi/code-venv/bin/python",
     )
+    assert config.custom_rm_path.config.llmi_mllm_max_pixels == 0
     for hook in (config.custom_rollout_log_function_path, config.custom_eval_rollout_log_function_path):
         assert hook.config == LlmiLogConfig(llmi_sample_log="/root/shared_data/test/samples")
     assert not config.group_rm

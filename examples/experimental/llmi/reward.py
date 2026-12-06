@@ -70,7 +70,7 @@ class LlmiRewardConfig(BaseConfig):
     llmi_edit_max_concurrency: A[int | None, Arg(help="Edit requests in flight to the edit model.")] = None
     llmi_mllm_max_pixels: A[
         int, Arg(help="Scale each image the MLLM judge sees to at most this many pixels first; 0 sends it as is.")
-    ] = (28 * 28 * 1000)
+    ] = 0
     llmi_code_python: A[str | None, Arg(help="The interpreter the code tool runs; unset, this process's.")] = None
     llmi_serpapi_key_env: A[str, Arg(help="The environment variable holding the SerpAPI key.")] = "SERP_API_KEY"
     llmi_max_tool_samples: A[int, Arg(help="Responses whose tools run at once (LLM-I's vlm_max_workers).")] = 6
