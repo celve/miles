@@ -51,6 +51,9 @@ GPUS_PER_NODE = 8
 JUDGE_CONTEXT_LENGTH = 32768
 # One epoch of LLM-I's 2,166 training prompts at 32 a step, the steps veRL spreads its lr schedule over.
 EPOCH_STEPS = 2166 // 32
+# veRL's token-mean averages each micro-batch of 4 sequences, cut from one length-balanced partition per rank of 2 x 8.
+VERL_MICRO_BATCH = 4
+VERL_RANKS = 16
 # LLM-I ran model code in its trainer's interpreter: numpy<2 as its requirements.txt pins, the pandas and matplotlib of
 # its release (pandas 3 rejects the "M" and "Y" frequencies policy code uses), and scipy, which vLLM installs there.
 CODE_LIBRARIES = "'matplotlib<3.11' 'pandas<3' 'seaborn==0.13.2' 'numpy<2' scipy pillow"
@@ -281,15 +284,15 @@ def _train_args(args: ScriptArgs) -> str:
         "--eps-clip 0.2 "
         "--eps-clip-c 10 "
         "--entropy-coef 0.0 "
-        # veRL's loss_agg_mode token-mean.
-        "--calculate-per-token-loss "
+        f"--loss-token-mean-group-size {VERL_MICRO_BATCH} --loss-token-mean-partitions {VERL_RANKS} "
     )
 
     optimizer_args = (
         "--optimizer adam --lr 1e-6 --lr-decay-style cosine --min-lr 1e-8 --lr-warmup-iters 5 "
         # Pinned so a run cut short by --num-rollout keeps the epoch's schedule instead of compressing it.
         f"--lr-decay-iters {EPOCH_STEPS} "
-        "--weight-decay 0.1 --adam-beta1 0.9 --adam-beta2 0.999 --adam-eps 1e-8 --clip-grad 1.0 "
+        "--weight-decay 0.1 --apply-wd-to-all-params "
+        "--adam-beta1 0.9 --adam-beta2 0.999 --adam-eps 1e-8 --clip-grad 1.0 "
     )
 
     sglang_config = _SGLANG_CONFIG.format(
