@@ -11,9 +11,13 @@ trains instead of veRL.
 The job's GPUs, placed in this order across nodes of 8, hold the trainer, the policy's engines, the MLLM judge
 (Qwen2.5-VL-72B-Instruct, one TP engine), the LLM judge (Qwen3-235B-A22B-Instruct-2507, one TP engine), and one
 Qwen-Image and one Qwen-Image-Edit engine per GPU; the default fills 3 nodes so that each judge sits on one node:
-node 0 the trainer, policy and MLLM judge, node 1 the LLM judge, node 2 the image engines. Each node needs the models
-its engines load under --model-dir. The rollout process runs on the Ray head, where `prepare` builds the code tool's
-venv. Search calls SerpAPI with the key in $SERP_API_KEY; without one every search tag fails.
+node 0 the trainer, policy and MLLM judge, node 1 the LLM judge, node 2 the image engines. Miles numbers nodes by IP,
+so the job needs a Ray cluster already joined across the nodes with its head on the lowest-IP node, and
+MILES_SCRIPT_EXTERNAL_RAY=1 (the launcher refuses a multi-node run without it, since Miles would otherwise stop that
+cluster and start a one-node one). `prepare` downloads on each node the models its engines load, under --model-dir on
+that node, and on the head the data, the code tool's venv and the policy's Megatron checkpoint; the rollout process,
+which runs the tools, stays on the head. Search calls SerpAPI with the key in $SERP_API_KEY; without one every search
+tag fails.
 
 Args:
     --train-gpus, --policy-gpus, --mllm-judge-gpus, --llm-judge-gpus, --diffusion-gpus, --edit-gpus: the layout; they
@@ -21,8 +25,9 @@ Args:
     --model-dir, --data-dir: models and data; checkpoints, samples and images go under --output-dir.
     --num-rollout: stop after this many steps (unset: one epoch); --save-images keeps every tool image.
 
-Example:
-    python examples/experimental/llmi/run_qwen3_4b_llmi.py --num-nodes 3
+Example, on the head of a joined 3-node cluster:
+    MILES_SCRIPT_EXTERNAL_RAY=1 RAY_ADDRESS=http://127.0.0.1:8265 python examples/experimental/llmi/run_qwen3_4b_llmi.py \
+        --model-dir /scratch/models --data-dir /scratch/datasets --output-dir /scratch/out
 """
 
 import os
@@ -106,6 +111,8 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     data_dir: str = "/root/datasets"
     megatron_path: str = "/root/Megatron-LM"
     extra_args: str = ""
+    # The cluster is external and may be shared; the non-graceful cleanup pkills every sglang on the head.
+    graceful_ray_stop: bool = True
 
     def __post_init__(self):
         layout = self.gpu_layout
@@ -133,6 +140,25 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
             "qwen_image_edit": self.edit_gpus,
         }
 
+    @property
+    def models_by_node(self) -> dict[int, list[str]]:
+        repos = {
+            "trainer": POLICY,
+            "policy": POLICY,
+            "mllm_judge": MLLM_JUDGE,
+            "llm_judge": LLM_JUDGE,
+            "qwen_image": DIFFUSION,
+            "qwen_image_edit": EDIT,
+        }
+        nodes: dict[int, list[str]] = {node: [] for node in range(self.num_nodes)}
+        offset = 0
+        for name, gpus in self.gpu_layout.items():
+            for node in range(offset // GPUS_PER_NODE, (offset + gpus - 1) // GPUS_PER_NODE + 1):
+                if gpus and repos[name] not in nodes[node]:
+                    nodes[node].append(repos[name])
+            offset += gpus
+        return nodes
+
     def model_path(self, repo: str) -> str:
         return f"{self.model_dir}/{repo.split('/')[1]}"
 
@@ -150,10 +176,10 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
 
 
 def prepare(args: ScriptArgs):
+    _require_joined_cluster()
     U = args.create_backend()
-    U.exec_command_cpu(f"mkdir -p {args.model_dir} {args.recipe_data_dir}")
-    for repo in (POLICY, LLM_JUDGE, MLLM_JUDGE, DIFFUSION, EDIT):
-        U.exec_command_cpu(f"hf download {repo} --local-dir {args.model_path(repo)}")
+    U.exec_command_multi_node(_download_models_command(args), num_nodes=args.num_nodes)
+    U.exec_command_cpu(f"mkdir -p {args.recipe_data_dir}")
     U.exec_command_cpu(
         f"hf download --repo-type dataset {DATASET} --include train/train.parquet --include train/test.parquet "
         f"--local-dir {args.recipe_data_dir}"
@@ -179,6 +205,7 @@ def prepare(args: ScriptArgs):
 
 
 def execute(args: ScriptArgs):
+    _require_joined_cluster()
     U = args.create_backend()
     U.execute_train(
         train_args=_train_args(args),
@@ -187,6 +214,23 @@ def execute(args: ScriptArgs):
         megatron_path=args.megatron_path,
         extra_env_vars=_search_key_env(),
     )
+
+
+def _require_joined_cluster() -> None:
+    assert command_utils.get_bool_env_var("MILES_SCRIPT_EXTERNAL_RAY"), (
+        "the LLM-I layout spans several nodes: join a Ray cluster across them (head on the lowest-IP node), set "
+        "MILES_SCRIPT_EXTERNAL_RAY=1 and RAY_ADDRESS, and launch from the head; without it Miles stops that cluster "
+        "and starts a one-node one"
+    )
+
+
+def _download_models_command(args: ScriptArgs) -> str:
+    # {{node_rank}} counts the head first and then by IP, which is Miles' placement order when the head has the lowest IP.
+    cases = " ".join(
+        f"{node}) " + " && ".join(f"hf download {repo} --local-dir {args.model_path(repo)}" for repo in repos) + " ;;"
+        for node, repos in args.models_by_node.items()
+    )
+    return f"mkdir -p {args.model_dir} && case {{{{node_rank}}}} in {cases} esac"
 
 
 def _search_key_env() -> dict[str, str]:

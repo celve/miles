@@ -34,21 +34,27 @@ Per rollout under `rollout/llmi/`, per eval dataset under `eval/<name>/llmi/`:
 - `score/*`: LLM-I's training metrics, with its names: `img_num_score` (the rule, the paper's Fig. 7), `llm_score`, `llm_text_score`, `llm_image_score`, `r_tool`, `overall_score`, and `mllm_score`, `img_quality_score`, `ti_rel_score` (task relevance: image-question), `tq_rel_score` (text-image relevance) averaged only over responses with an image, as LLM-I averages them.
 - `val/*` (eval only): veRL's validation means of the same components, zeros included.
 - `stats/<tool>_total`, `_success`, `_success_rate`: tool calls and images back, summed over the batch.
-- `tool_f1`, `tool_precision`, `tool_recall`: tools the response attempted against the prompt's `extra_info["tools"]`. No released code computes the paper's Fig. 6 tool F1, so it is defined here per response as F1 = 2|attempted ∩ listed| / (|attempted| + |listed|), 1 when both are empty, averaged over responses; a tool counts as attempted when a valid tag named it, whether or not an image came back.
+- `tool_f1`, `tool_precision`, `tool_recall`: tools the response attempted against the prompt's `extra_info["tools"]`. No released code computes the paper's Fig. 6 tool F1, so it is defined here per response as F1 = 2|attempted ∩ listed| / (|attempted| + |listed|), 1 when both are empty, averaged over responses; a tool counts as attempted when a valid tag named it (LLM-I's per-tool `total`), even one that could not run, such as an edit of an image that does not exist, and whether or not an image came back.
 - `failed_samples`, `llm_judge_failures`, `mllm_judge_failures`, `images`, `tags`, and tool and judge latencies.
 
 `--llmi-sample-log` writes every scored response with its components; `--llmi-image-dir` keeps every image a tool returned.
 
 ## Run
 
-The launcher's default fills 3 nodes of 8 GPUs, in this order: 2 trainer GPUs, 2 policy engines, the MLLM judge (Qwen2.5-VL-72B-Instruct, TP 4), the LLM judge (Qwen3-235B-A22B-Instruct-2507, TP 8), 7 Qwen-Image engines and 1 Qwen-Image-Edit engine. Miles places GPUs by node address, so node 0 holds the trainer, policy and MLLM judge, node 1 the LLM judge and node 2 the image engines, and each node needs the models its engines load. With the Ray cluster joined across the nodes:
+The launcher's default fills 3 nodes of 8 GPUs, in this order: 2 trainer GPUs, 2 policy engines, the MLLM judge (Qwen2.5-VL-72B-Instruct, TP 4), the LLM judge (Qwen3-235B-A22B-Instruct-2507, TP 8), 7 Qwen-Image engines and 1 Qwen-Image-Edit engine. Miles numbers nodes by IP address, so node 0 (the lowest IP) holds the trainer, policy and MLLM judge, node 1 the LLM judge and node 2 the image engines.
+
+1. Join a Ray cluster across the 3 nodes with its head on node 0, and give `--model-dir`, `--data-dir` and `--output-dir` paths that exist on every node (node-local disks are fine: each node gets only its own models).
+2. On the head:
 
 ```bash
-export SERP_API_KEY=...   # unset, every search tag fails
-python examples/experimental/llmi/run_qwen3_4b_llmi.py --num-nodes 3
+export MILES_SCRIPT_EXTERNAL_RAY=1             # use the joined cluster; the launcher refuses to run without it
+export RAY_ADDRESS=http://127.0.0.1:8265       # the head's dashboard address
+export SERP_API_KEY=...                        # unset, every search tag fails
+python examples/experimental/llmi/run_qwen3_4b_llmi.py \
+    --model-dir /scratch/models --data-dir /scratch/datasets --output-dir /scratch/out
 ```
 
-`prepare` downloads the models and data, converts the data, converts the policy's checkpoint and builds the code tool's venv (matplotlib, pandas, seaborn, numpy and scipy, pinned as the settings table says). The rollout process, which runs the tools, stays on the Ray head (`--pin-rollout-manager-to-head`), where that venv is.
+`prepare` downloads on each node the models its engines load (node 0: Qwen3-4B-Instruct-2507 and Qwen2.5-VL-72B-Instruct; node 1: Qwen3-235B-A22B-Instruct-2507; node 2: Qwen-Image and Qwen-Image-Edit; about 740 GB in all), and on the head LLM-I's data, the converted prompts, the policy's Megatron checkpoint and the code tool's venv (matplotlib, pandas, seaborn, numpy and scipy, pinned as the settings table says). `execute` submits the job; run it alone (`execute(ScriptArgs(...))`) when everything is in place. The rollout process, which runs the tools, stays on the head (`--pin-rollout-manager-to-head`), where that venv is. The launcher stops Ray gracefully by default (`--graceful-ray-stop`), so a shared node's other processes survive.
 
 ## Settings against `llmi_grpo.sh`
 
@@ -56,11 +62,13 @@ Every setting of LLM-I's recipe, tools and judges, and what this recipe runs. Ro
 
 | LLM-I | This recipe |
 |---|---|
+| `train/train.parquet` (2,166 rows) and `train/test.parquet` (114 rows) | `make_data.py` converts both to JSONL with the row's `data_source` and `extra_info` as metadata |
 | GRPO, std-normalized advantages (`norm_adv_by_std_in_grpo`, ε 1e-6) | `--advantage-estimator grpo`, Miles' default std normalization (unbiased std, ε 1e-6) |
 | clip ratio 0.2 / 0.2, dual-clip `clip_ratio_c=10`, log-ratio clamped to ±20 | `--eps-clip 0.2` (high defaults to it), `--eps-clip-c 10`; Miles clamps at ±20 |
 | no KL in reward or loss, entropy coefficient 0 | no `--use-kl-loss`, `--kl-coef 0`, `--entropy-coef 0` |
 | `loss_agg_mode=token-mean` | `--calculate-per-token-loss`. **Differs:** veRL averages over the tokens of each micro-batch (4 sequences a GPU) and then over micro-batches and ranks; Miles averages over every token of the step. |
-| 32 prompts × 8 responses, mini-batch = batch, 1 PPO epoch; old log-probs recomputed by the actor | `--rollout-batch-size 32 --n-samples-per-prompt 8 --global-batch-size 256` (one optimizer step a rollout); Miles recomputes them by default |
+| 32 prompts × 8 responses, mini-batch = batch, 1 PPO epoch; old log-probs recomputed by the actor in micro-batches of 8 sequences a GPU (`log_prob_micro_batch_size_per_gpu=8`, no dynamic batching) | `--rollout-batch-size 32 --n-samples-per-prompt 8 --global-batch-size 256` (one optimizer step a rollout); Miles recomputes them by default, in its token-budget micro-batches (below); the split does not change the values |
+| reference model (`ref.*`: log-prob micro-batching, offload off, SP 2) | not built: veRL builds one only for KL in the reward or loss, and so does Miles; KL is off in both. `--ref-load` only names the initial checkpoint. |
 | prompts ≤ 8,192 tokens, `truncation=error`, no overlong filter | `make_data.py` refuses a longer prompt; no `--rollout-max-prompt-len` |
 | responses ≤ 24,576 tokens, in training and validation | `--rollout-max-response-len 24576 --eval-max-response-len 24576` |
 | shuffled, 1 epoch: 2,166 // 32 = 67 steps | `--rollout-shuffle --num-epoch 1`: 67 steps. **Differs:** the order (seed 42, not veRL's sampler seed). |
@@ -68,10 +76,12 @@ Every setting of LLM-I's recipe, tools and judges, and what this recipe runs. Ro
 | sampling temperature 1, top-p 1, top-k −1 | the same, explicit |
 | AdamW lr 1e-6, β (0.9, 0.999), ε 1e-8, weight decay 0.1, grad clip 1 | `--optimizer adam --lr 1e-6 --adam-beta1 0.9 --adam-beta2 0.999 --adam-eps 1e-8 --weight-decay 0.1 --clip-grad 1.0`. **Differs:** Megatron decays no bias or norm weight; veRL's AdamW decays all. |
 | 5 warmup steps from 0, cosine (0.5 cycles) to `min_lr_ratio=0.01` over the 67 steps | `--lr-warmup-iters 5 --lr-decay-style cosine --min-lr 1e-8 --lr-decay-iters 67`: the same lr at every step, 0 on the first, also in a run `--num-rollout` stops early |
-| validation before training and every 10 steps, n = 1, greedy | `--eval-prompt-data llmi_test test.jsonl --eval-interval 10 --n-samples-per-eval-prompt 1 --eval-temperature 0`; Miles evaluates before training by default and after the last step |
-| checkpoint every 10 steps | `--save-interval 10` |
-| veRL FSDP, Ulysses SP 2, 16 GPUs, gradient checkpointing, micro-batch 4 | **Differs:** Miles' Megatron trainer on 2 GPUs (TP 1), token-budget micro-batches of 32k, full recompute |
-| vLLM rollout, TP 2, 0.8 memory | **Differs:** 2 SGLang engines (TP 1), `--sglang-mem-fraction-static 0.8` |
+| validation before training, every 10 steps and after the last step, n = 1, greedy | `--eval-prompt-data llmi_test test.jsonl --eval-interval 10 --n-samples-per-eval-prompt 1 --eval-temperature 0`; Miles also evaluates before training (its default) and after the last step |
+| checkpoint every 10 steps and after the last step, to `default_local_dir` | `--save-interval 10 --save <output-dir>/<run>/checkpoints`; Miles also saves after the last step |
+| logging: console and W&B (project `LLMI`, run `Qwen3-4B-main`); 8 validation responses per validation, and 8 training responses every 20 steps (`log_val_generations=8`, `log_train_generations=8`, `log_train_freq=20`) | console, and W&B when `WANDB_API_KEY` is set (project `miles-run_qwen3_4b_llmi`); the metrics above per step; `--llmi-sample-log` writes every training and validation response of every step with its components. **Differs:** no W&B sample tables; the JSONL holds all responses instead of 8. |
+| veRL FSDP (no parameter or optimizer offload, `fsdp_size=-1`), Ulysses SP 2, 2 nodes × 8 GPUs, gradient checkpointing, padding removed, micro-batches of 4 sequences a GPU (`use_dynamic_bsz=false`, so `ppo_max_token_len_per_gpu` is unused) | **Differs:** Miles' Megatron trainer on 2 GPUs (TP 1, no offload), packed sequences with no padding, token-budget micro-batches (`--use-dynamic-batch-size --max-tokens-per-gpu 32768`), full recompute (`--recompute-granularity full`); the job takes 3 nodes because the judges and image engines run in it |
+| vLLM rollout, TP 2, 0.8 memory, `max_num_batched_tokens=32768` (its scheduler's tokens per step) | **Differs:** 2 SGLang engines (TP 1), `--sglang-mem-fraction-static 0.8`, SGLang's scheduler defaults (chunked prefill 8,192 tokens, 16,384 prefill tokens a batch, as the smoke resolved them); scheduling, not results |
+| `max_num_gen_batches=-1` | set in the script but never passed to veRL; nothing to map |
 | reward factors 1.4 / 0.6 / 1 / 1 / 1, 0.5 / 0.3 / 0.2 | `--llmi-*-factor` defaults |
 | diffusion: Seedream 3.0 (or Qwen-Image on its diffusers server: 1024×1024, 25 steps, no negative prompt, so no CFG, a fresh seed, one attempt with a 120 s timeout) | **Differs:** Qwen-Image as frozen SGLang Diffusion engines, sent 1024×1024, 25 steps, `guidance_scale=1` (SGLang otherwise runs CFG with a blank negative prompt) and a random seed (otherwise always 42); one attempt, 120 s; one request in flight per engine |
 | edit: SeedEdit 3.0 (or Qwen-Image-Edit: 50 steps, no CFG) | **Differs:** Qwen-Image-Edit on SGLang Diffusion: 50 steps, `guidance_scale=1`, the input's aspect ratio at about 1024×1024, one attempt, 120 s |

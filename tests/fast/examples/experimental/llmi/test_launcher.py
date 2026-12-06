@@ -1,18 +1,26 @@
 """The launcher's argv, parsed by Miles: `llmi_grpo.sh`'s settings, the judges and image engines behind Miles' router."""
 
 import shlex
+import subprocess
 from types import SimpleNamespace
 
 import pytest
 import torch
 from examples.experimental.llmi.reward import LlmiLogConfig, LlmiRewardConfig
-from examples.experimental.llmi.run_qwen3_4b_llmi import ScriptArgs, _train_args, prepare
+from examples.experimental.llmi.run_qwen3_4b_llmi import (
+    ScriptArgs,
+    _download_models_command,
+    _train_args,
+    execute,
+    prepare,
+)
 from tests.fast.fixtures.args_fixtures import parse_megatron_test_config
 from transformers import Qwen3Config
 
 from miles.backends.megatron_utils.model import get_optimizer_param_scheduler
 from miles.backends.sglang_utils.sglang_config import EngineKind, ModelRole
 from miles.utils.args.trainer_utils import compute_trainer_config
+from miles.utils.external_utils.command_utils.common import substitute_placeholders
 
 
 def _parse(tmp_path, monkeypatch, **script_args):
@@ -126,20 +134,63 @@ def test_a_short_run_keeps_the_epochs_lr_schedule(monkeypatch, tmp_path):
     assert optimizer.param_groups[0]["lr"] == 0.0
 
 
-def test_prepare_converts_the_data_and_builds_the_code_venv(monkeypatch):
-    conversions, commands = [], []
-    backend = SimpleNamespace(exec_command_cpu=commands.append, convert_checkpoint=lambda **kw: conversions.append(kw))
+def _backend(monkeypatch, **calls) -> SimpleNamespace:
+    backend = SimpleNamespace(**calls)
     monkeypatch.setattr(ScriptArgs, "create_backend", lambda self: backend)
+    return backend
+
+
+def test_prepare_converts_the_data_and_builds_the_code_venv(monkeypatch):
+    monkeypatch.setenv("MILES_SCRIPT_EXTERNAL_RAY", "1")
+    conversions, commands, everywhere = [], [], []
+    _backend(
+        monkeypatch,
+        exec_command_cpu=commands.append,
+        exec_command_multi_node=lambda cmd, num_nodes: everywhere.append((cmd, num_nodes)),
+        convert_checkpoint=lambda **kw: conversions.append(kw),
+    )
 
     prepare(ScriptArgs(model_dir="/m", data_dir="/d"))
 
     (conversion,) = conversions
     assert (conversion["hf_checkpoint"], conversion["num_gpus_per_node"]) == ("/m/Qwen3-4B-Instruct-2507", 2)
-    assert "hf download Qwen/Qwen-Image-Edit --local-dir /m/Qwen-Image-Edit" in commands
+    assert [num_nodes for _, num_nodes in everywhere] == [3]
     assert any("make_data /d/llmi/train/test.parquet /d/llmi/test.jsonl" in c for c in commands)
     assert any(
         "pip install -q 'matplotlib<3.11' 'pandas<3' 'seaborn==0.13.2' 'numpy<2' scipy pillow" in c for c in commands
     )
+
+
+def test_each_node_downloads_the_models_its_engines_load(tmp_path):
+    (tmp_path / "hf").write_text('#!/bin/sh\necho "$2" >> "$(dirname "$0")/downloads"\n')
+    (tmp_path / "hf").chmod(0o755)
+    command = _download_models_command(ScriptArgs(model_dir=str(tmp_path / "m")))
+
+    downloads = {}
+    for node in range(3):
+        (tmp_path / "downloads").write_text("")
+        node_command = substitute_placeholders(command, node_rank=str(node), nnodes="3", master_addr="h", node_ip="n")
+        subprocess.run(["bash", "-c", node_command], check=True, env={"PATH": f"{tmp_path}:/usr/bin:/bin"})
+        downloads[node] = (tmp_path / "downloads").read_text().split()
+
+    assert downloads == {
+        0: ["Qwen/Qwen3-4B-Instruct-2507", "Qwen/Qwen2.5-VL-72B-Instruct"],
+        1: ["Qwen/Qwen3-235B-A22B-Instruct-2507"],
+        2: ["Qwen/Qwen-Image", "Qwen/Qwen-Image-Edit"],
+    }
+
+
+@pytest.mark.parametrize("entrypoint", [prepare, execute])
+def test_a_launch_without_a_joined_cluster_is_refused(monkeypatch, entrypoint):
+    monkeypatch.delenv("MILES_SCRIPT_EXTERNAL_RAY", raising=False)
+    _backend(monkeypatch, exec_command_cpu=print, exec_command_multi_node=print, execute_train=print)
+
+    with pytest.raises(AssertionError, match="MILES_SCRIPT_EXTERNAL_RAY=1"):
+        entrypoint(ScriptArgs())
+
+
+def test_ray_is_stopped_gracefully_by_default():
+    assert ScriptArgs().graceful_ray_stop
 
 
 def test_the_search_key_reaches_the_job_only_when_set(monkeypatch):
