@@ -119,13 +119,6 @@ async def test_step_cap_still_scores_the_page(page, e2b):
     assert len(session.requests) == CounterRecipe.max_steps and page.reward_calls == 1
 
 
-async def test_session_refusal_ends_the_episode_with_reward_zero(page, e2b):
-    result, _ = await _run(["tap 100 50", 400])
-
-    assert result == {**result, "reward": 0.0, "exit_status": "model_refused"}
-    assert page.reward_calls == 0 and e2b.created[0].killed
-
-
 async def test_step_budget_ends_the_episode_with_reward_zero(page, e2b):
     page.faults["/action"] = "hang"
     recipe = CounterRecipe()
@@ -399,16 +392,44 @@ async def test_a_refused_first_turn_is_a_failed_model_call(page, e2b, status):
     assert error.exit_status == "ModelCallFailed" and page.reward_calls == 0 and e2b.created[0].killed
 
 
-@pytest.mark.parametrize("status", [402, 405, 410, 415, 422])
+@pytest.mark.parametrize("status", [400, 402, 405, 409, 410, 413, 415, 422])
 async def test_a_later_turn_refused_for_the_caller_is_a_failed_model_call(page, e2b, status):
     error = await _abort(["tap 100 50", status])
 
     assert error.exit_status == "ModelCallFailed" and page.reward_calls == 0
 
 
-@pytest.mark.parametrize("status", [409, 413])
-async def test_a_later_turn_refused_for_its_length_is_the_policys(page, e2b, status):
-    result, _ = await _run(["tap 100 50", status])
+def _bad_request(message: str) -> web.Response:
+    return web.json_response({"object": "error", "message": message, "type": "BadRequest", "code": 400}, status=400)
 
-    assert result["exit_status"] == "model_refused" and result["reward"] == 0.0
 
+async def test_a_later_turn_refused_for_another_reason_is_a_failed_model_call(page, e2b):
+    # SGLang's tokenizer_manager answers this 400 while a LoRA adapter is being published
+    refusal = _bad_request("LoRA adapter 'policy' is awaiting publication and cannot be served or backfilled yet.")
+
+    error = await _abort(["tap 100 50", refusal])
+
+    assert error.exit_status == "ModelCallFailed" and page.reward_calls == 0
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "The input (40961 tokens) is longer than the model's context length (40960 tokens).",
+        "Requested token count exceeds the model's maximum context length of 40960 tokens. You requested a total of 41000",
+        "This model's maximum context length is 32768 tokens. However, you requested 33000 tokens.",
+    ],
+)
+async def test_a_later_turn_past_the_context_is_the_policys(page, e2b, message):
+    result, _ = await _run(["tap 100 50", _bad_request(message)])
+
+    assert result == {**result, "reward": 0.0, "exit_status": "model_refused"}
+    assert page.reward_calls == 0 and e2b.created[0].killed
+
+
+async def test_a_first_turn_past_the_context_is_a_failed_model_call(page, e2b):
+    error = await _abort(
+        [_bad_request("The input (50000 tokens) is longer than the model's context length (40960 tokens).")]
+    )
+
+    assert error.exit_status == "ModelCallFailed"

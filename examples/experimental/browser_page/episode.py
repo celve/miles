@@ -16,6 +16,7 @@ asks the recipe for the reward. Failures the policy cannot cause raise ``InfraAb
 import asyncio
 import base64
 import logging
+import re
 import time
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -30,9 +31,8 @@ from miles.rollout.agentic.errors import InfraAbort
 logger = logging.getLogger(__name__)
 
 OMITTED_IMAGE_TEXT = "(earlier screenshot omitted)"
-# the 4xx a request's length earns (context, body size, a truncated turn the family cannot continue); any other is the
-# endpoint's, about its configuration, auth, credit or rate, which the policy cannot cause
-_LENGTH_REFUSALS = (400, 409, 413)
+# the 400 body of a request past the model's context: SGLang's two length checks, vLLM's and OpenAI's wording and code
+_CONTEXT_REFUSAL = re.compile(r"(model's|maximum) context length|context_length_exceeded", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -240,15 +240,15 @@ async def _observe(page: PageClient, *, step: int, info: dict) -> Observation:
 async def _chat(policy: httpx.AsyncClient, messages: list[dict], request_kwargs: dict, *, first: bool) -> dict | None:
     """The assistant message, or None when the session refused the request, which is the policy's outcome.
 
-    A refusal is one of ``_LENGTH_REFUSALS`` after the episode's first turn; any other 4xx, or any 4xx before the policy
-    has written anything, aborts the episode like a 5xx."""
+    A refusal is a 400 whose body says the request outgrew the model's context, after the episode's first turn; any other
+    4xx, or any 4xx before the policy has written anything, aborts the episode like a 5xx."""
     try:
         response = await policy.post(
             "/v1/chat/completions", json={"model": "default", "messages": messages, **request_kwargs}
         )
     except httpx.HTTPError as e:
         raise InfraAbort("ModelCallFailed", f"chat request: {e!r}") from e
-    if response.status_code in _LENGTH_REFUSALS and not first:
+    if response.status_code == 400 and not first and _CONTEXT_REFUSAL.search(response.text):
         logger.info(f"session refused a turn with {response.status_code}: {response.text[:300]}")
         return None
     if response.status_code != 200:

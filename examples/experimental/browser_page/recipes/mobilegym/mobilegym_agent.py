@@ -12,7 +12,8 @@ prompt of ``[{"role": "system", "content": SYSTEM_PROMPT}]`` (``dataset_row``) a
   running (REPETITIVE_LOOP, not executed) or the task's step limit (MAX_STEPS), and ``/task/reward`` scores it.
 
 ``MOBILEGYM_TEMPLATE`` names the sandbox template (default: ``mobilegym_template.alias()``), and
-``MOBILEGYM_MAX_SANDBOXES`` caps the sandboxes alive at once across the rollout (default 96), over-sampling included.
+``MOBILEGYM_MAX_SANDBOXES`` caps the episodes holding a sandbox slot at once across the rollout (default 96), over-sampling
+included.
 """
 
 import argparse

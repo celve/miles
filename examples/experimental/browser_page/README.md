@@ -184,9 +184,9 @@ What ends an episode, and who it is charged to:
 | an action answered 4xx (`invalid_action`, `page_error`, `bad_request`) | none: the error goes back to the recipe in the next observation |
 | a reply `parse` cannot read | none: the recipe's `Step.error` goes back in the next observation, and the reward scores the page |
 | the session answers 200 without a chat message | `InfraAbort("ModelCallFailed")` |
-| the session answers a later turn 400, 409 or 413 (context length, a turn it cannot continue, a body too large) | `reward` 0, `exit_status` `model_refused` |
+| the session answers a later turn 400 whose body says the request is past the model's context (SGLang's, vLLM's or OpenAI's wording) | `reward` 0, `exit_status` `model_refused` |
 | the session answers the episode's first turn 4xx: the policy has written nothing yet | `InfraAbort("ModelCallFailed")` |
-| the endpoint answers any other 4xx (authentication, credit, a wrong path, a rate limit, a malformed request) | `InfraAbort("ModelCallFailed")` |
+| the endpoint answers any other 4xx, including a 400 for another reason (authentication, credit, a wrong path, a rate limit, an adapter being published) | `InfraAbort("ModelCallFailed")` |
 | `step_budget_s` runs out while an action or the page is in flight | `reward` 0, `exit_status` `timeout` |
 | `step_budget_s` runs out while a model request is in flight (a reply is bounded by `max_tokens`) | `InfraAbort("ModelCallFailed")` |
 | the create fails, or the local server exits | `InfraAbort("BrowserSandboxCreateFailed")` |
