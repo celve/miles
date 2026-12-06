@@ -23,6 +23,7 @@ def _args(**overrides) -> Namespace:
             "advantage_estimator": "grpo",
             "rewards_normalization": True,
             "grpo_std_normalization": False,
+            "loss_token_mean_group_size": None,
             "enable_sample_ownership_checker": False,
             "rollout_top_logprobs_num": 0,
             "use_dynamic_global_batch_size": False,

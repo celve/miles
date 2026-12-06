@@ -158,6 +158,8 @@ def _make_args(dump_dir: Path, *, num_prompts: int, n_samples_per_prompt: int) -
         use_dynamic_global_batch_size=False,
         advantage_estimator="grpo",
         rewards_normalization=True,
+        loss_token_mean_group_size=None,
+        loss_token_mean_partitions=1,
         grpo_std_normalization=True,
         rollout_batch_size=num_prompts,
         n_samples_per_prompt=n_samples_per_prompt,

@@ -298,3 +298,20 @@ class AlgoRolloutOnlyConfig(BaseConfig):
             help="Disable rewards normalization",
         ),
     ] = True
+    loss_token_mean_group_size: A[
+        int | None,
+        Arg(
+            help=(
+                "Average the loss over the tokens of each group of this many samples and then over the groups, "
+                "as veRL's token-mean does over its micro-batches: each token weighs 1/(groups x its group's loss "
+                "tokens). Groups are cut as veRL cuts micro-batches: the rollout's samples are split into "
+                "--loss-token-mean-partitions partitions balanced by prompt+response length (veRL's balance_batch, "
+                "one per veRL rank), each cut in sample order into consecutive groups. It replaces the per-rollout "
+                "loss denominators, and needs one optimizer step per rollout and no --calculate-per-token-loss."
+            )
+        ),
+    ] = None
+    loss_token_mean_partitions: A[
+        int,
+        Arg(help="The length-balanced partitions --loss-token-mean-group-size cuts into groups (veRL's world size)."),
+    ] = 1
