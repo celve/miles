@@ -4,7 +4,7 @@ import pytest
 import requests
 from tests.ci.ci_register import register_cpu_ci
 
-from miles.router import video_jobs
+from miles.router import video
 from miles.router.config import MilesRouterConfig
 from miles.router.router import MilesRouter
 from miles.utils.http_utils import find_available_port
@@ -33,7 +33,7 @@ class VideoRouterEnv:
         return requests.get(f"{self.url}/v1/videos/{job_id}", timeout=5)
 
     def stats(self) -> dict:
-        return requests.get(f"{self.url}/video_jobs", timeout=5).json()["workers"]
+        return requests.get(f"{self.url}/list_video_jobs", timeout=5).json()["workers"]
 
     def owner(self, job_id: str) -> MockVideoEngine:
         (engine,) = [e for e in self.engines if job_id in e.accepted_ids]
@@ -158,7 +158,7 @@ class TestJobAffinity:
         assert env.poll(job_id).status_code == 404
         assert env.owner(second) is not owner
         assert env.stats()[owner.url] == {"open_jobs": 1, "tracked_jobs": 0, "abandoned_jobs": 1, "accepted_jobs": 1}
-        monkeypatch.setattr(video_jobs, "IDLE_JOB_SECONDS", 0.0)
+        monkeypatch.setattr(video, "IDLE_JOB_SECONDS", 0.0)
         assert env.stats()[owner.url]["open_jobs"] == 0
         assert env.router.worker_request_counts[owner.url] == 0
 
@@ -243,7 +243,7 @@ class TestUnavailableEngine:
 def test_an_unpolled_job_stops_counting(make_env, monkeypatch):
     env = make_env(num_engines=1, job_seconds=3600)
     job_id = env.submit()
-    monkeypatch.setattr(video_jobs, "IDLE_JOB_SECONDS", 0.0)
+    monkeypatch.setattr(video, "IDLE_JOB_SECONDS", 0.0)
 
     stats = env.stats()[env.engines[0].url]
 
