@@ -47,7 +47,7 @@ class RewardModelRolloutOnlyConfig(BaseConfig):
             )
         ),
     ] = None
-    reward_service_config: A[
+    scorer_config: A[
         str | None,
         Arg(
             help=(
