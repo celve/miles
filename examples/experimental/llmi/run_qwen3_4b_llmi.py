@@ -112,7 +112,7 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     data_dir: str = "/root/datasets"
     megatron_path: str = "/root/Megatron-LM"
     extra_args: str = ""
-    # The cluster is external and may be shared; the non-graceful cleanup pkills every sglang on the head.
+    # The cluster is external and may be shared; without this Miles first pkills every sglang and miles on the head.
     graceful_ray_stop: bool = True
 
     def __post_init__(self):
