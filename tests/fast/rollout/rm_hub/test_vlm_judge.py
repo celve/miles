@@ -267,6 +267,12 @@ class TestUnderBothFailureSettings:
         with pytest.raises(JudgeRefused, match="400"):
             _score(_client(judge.port))
 
+    def test_an_unexpected_status_stops_the_rollout(self, judge_factory, zero_on_failure):
+        judge = judge_factory(_Reply(status=307, body=b"elsewhere"))
+        with pytest.raises(NonRetryableError, match="307") as raised:
+            _service_score(judge.port, zero_on_failure=zero_on_failure)
+        assert not isinstance(raised.value, JudgeRefused) and len(judge.requests) == 1
+
     def test_an_unknown_model_name_is_an_error(self, zero_on_failure):
         """get_model_url would send this call to the policy's router."""
         with pytest.raises(NonRetryableError, match=r"'jugde'.*\['judge', 'policy'\]"):
