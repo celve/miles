@@ -518,6 +518,8 @@ Every other token, and every message after the last assistant one, is left out o
 
 `sft_row_from_session` refuses a session in which a later turn continued a turn the length limit cut, since the session closed that turn with tokens no message holds; a cut last turn is trained as sampled.
 
+An episode longer than `--max-seq-len` (or its dataset's lower `max_seq_len`) is cut as RL truncates the session's sample: inside the trained reply the limit falls in, or else at the end of the last trained reply before it, so later turns and their images and clips are dropped. An episode whose first trained reply starts past the limit is refused.
+
 ## Example
 
 [`examples/swe-agent-harbor-docker`](https://github.com/radixark/miles/tree/main/examples/swe-agent-harbor-docker)
