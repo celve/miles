@@ -45,6 +45,7 @@ from miles.rollout.base_types import RolloutFnConstructorInput, RolloutFnEvalInp
 from miles.rollout.data_source import RolloutDataSource
 from miles.rollout.inference_rollout.compatibility import load_rollout_function
 from miles.rollout.multimodal_sft_rollout import COMPLETION_TOKEN_IDS, sft_row_from_session
+from miles.rollout.session.samples.codec import COMPUTED_FIELDS_V2, decode_samples_and_merge_input_sample
 from miles.utils.async_utils import maybe_await
 from miles.utils.chat_template_utils import apply_chat_template, resolve_fixed_chat_template
 from miles.utils.chat_template_utils.message_matcher_hub import resolve_session_message_matcher
@@ -394,6 +395,50 @@ def _play_images(core, registry, image: str) -> str:
     messages += [reply, {"role": "tool", "tool_call_id": reply["tool_calls"][0]["id"], "content": [_picture(image)]}]
     _reply(asyncio.run(_chat_with_tools(core, session_id, messages)))
     return session_id
+
+
+def _served_within(core, session_id: str, max_seq_len: int) -> list[Sample]:
+    reply = asyncio.run(core.collect_samples(session_id, max_seq_len=max_seq_len))
+    assert reply.status_code == 200, reply.body
+    return decode_samples_and_merge_input_sample(reply.body, Sample(), fields=COMPUTED_FIELDS_V2).samples
+
+
+@pytest.mark.parametrize("cut", ["in-the-last-reply", "in-the-last-prompts-image", "at-the-last-prompts-end"])
+def test_an_episode_past_the_length_limit_is_cut_as_rl_cuts_it(cut, image_model, image, tmp_path):
+    engine = CanonicalEngine(image_model.trainer_processor.core, image_model.tokenizer)
+    core, registry = _core(image_model, engine, tmp_path / "media", version="v2")
+    session_id = _play_images(core, registry, image)
+    (whole,) = _samples(core, session_id, "v2")
+    (first, last) = _turn_spans(_full_mask(whole))
+    image_id = image_model.tokenizer.convert_tokens_to_ids("<|image_pad|>")
+    in_last_image = max(i for i in range(first[1], last[0]) if whole.tokens[i] == image_id)
+    max_seq_len = {
+        "in-the-last-reply": last[1] - 2,
+        "in-the-last-prompts-image": in_last_image,
+        "at-the-last-prompts-end": last[0],
+    }[cut]
+    (served,) = _served_within(core, session_id, max_seq_len)
+    args = _launch_args(image_model, "")
+    args.max_seq_len = max_seq_len
+
+    (sample,) = _sft_samples(args, [_recorded_row(core, session_id)], tmp_path)
+
+    assert len(served.tokens) == (max_seq_len if cut == "in-the-last-reply" else first[1])
+    assert sample.tokens == served.tokens and _full_mask(sample) == _full_mask(served)
+    assert sample.multimodal_inputs == served.multimodal_inputs
+    assert len(sample.multimodal_inputs["images"]) == (2 if cut == "in-the-last-reply" else 1)
+
+
+def test_an_episode_whose_first_reply_starts_past_the_length_limit_is_refused(image_model, image, tmp_path):
+    engine = CanonicalEngine(image_model.trainer_processor.core, image_model.tokenizer)
+    core, registry = _core(image_model, engine, tmp_path / "media", version="v2")
+    session_id = _play_images(core, registry, image)
+    (whole,) = _samples(core, session_id, "v2")
+    args = _launch_args(image_model, "")
+    args.max_seq_len = _turn_spans(_full_mask(whole))[0][0]
+
+    with pytest.raises(ValueError, match="first trained reply starts past --max-seq-len"):
+        _sft_samples(args, [_recorded_row(core, session_id)], tmp_path)
 
 
 class _Rows:
