@@ -11,8 +11,13 @@ The sandbox every browser-page CUA recipe drives: an [AgentENV](../agentenv/READ
 | `template/build_template.py` | builds the template on AgentENV and derives recipe templates |
 | `fixtures/` | CJK, counter and touch pages, a glyph check, and `counter_adapter.py`, a minimal adapter |
 | `smoke_agentenv.py` | the AgentENV smoke: template, screenshot size, CJK glyphs, state, reset, latencies, memory |
+| `page_client.py` | the Miles-side client of the HTTP contract, sorting failures into `PageError` and `InfraAbort` |
+| `sandbox.py` | where an episode's server runs: an AgentENV sandbox, or a local process |
+| `episode.py` | the generic episode loop and the recipe interface |
+| `fixtures/counter_recipe.py` | a model-free recipe on the counter fixture, for the tests and the C3 run |
+| `scripted_episode.py` | C3: scripted episodes through the agent function on AgentENV |
 
-Tests: `tests/fast/examples/experimental/browser_page/`. `test_protocol.py` needs nothing beyond Miles; `test_page_server.py` runs the server against a local Chromium and skips without one (`pip install playwright && playwright install chromium-headless-shell`).
+Tests: `tests/fast/examples/experimental/browser_page/`. `test_protocol.py` needs nothing beyond Miles; `test_page_server.py` and `test_episode_local.py` run the server against a local Chromium and skip without one (`pip install playwright && playwright install chromium-headless-shell`); `test_episode.py` drives the loop against a fake page server, session and e2b SDK.
 
 ## Build the template
 
@@ -26,7 +31,7 @@ python examples/experimental/browser_page/smoke_agentenv.py             # C1 smo
 
 The alias carries a digest of the Dockerfile, the server source, the start command and the build resources, so an edit builds a new template and an unchanged tree reuses the built one. The build runs on the cluster; AgentENV builds cannot `COPY`, so the server source goes in through a `RUN` layer. The template's start command starts nginx and the page server on port 8000, and the snapshot keeps them running: a sandbox created from it answers `/health` without launching a browser. The server's URL is the sandbox's gateway host for port 8000, `http://{sandbox.get_host(8000)}` on AgentENV, and every request through that gateway carries the header `e2b-traffic-access-token: {sandbox.traffic_access_token}`; without it the gateway answers 401.
 
-On macOS, e2b releases from 2.40 resolve names with their own DNS client, which cannot see the tailnet's MagicDNS names; use `e2b>=2.12,<2.40` there, or run from a Linux host on the tailnet.
+On macOS, e2b releases from 2.40 resolve names with their own DNS client, which cannot see the tailnet's MagicDNS names; 2.39 already fails the same way, so pin `e2b==2.30.*` there, or run from a Linux host on the tailnet.
 
 ## HTTP contract
 
@@ -128,3 +133,68 @@ async def reward(page, task) -> dict: ...      # {"reward": float, ...anything e
 `fixtures/counter_adapter.py` is a complete one. The server imports the adapter at startup and refuses to start when either hook is missing. An exception from a hook answers 500 `adapter_error`, so a hook should return a zero reward, not raise, for a task the agent failed.
 
 The usual episode: `POST /reset` with the app's URL and the recipe's device, `POST /task/reset`, then screenshot and action steps, then `POST /task/reward`.
+
+## Run an episode from Miles
+
+A recipe's agent function (`--custom-agent-function-path`, see [Agentic Rollout](../../../docs/user-guide/agentic-rollout.md)) opens one sandbox per call and runs the loop in `episode.py`:
+
+```python
+from examples.experimental.browser_page.episode import BrowserRecipe, Step, run_browser_episode
+from examples.experimental.browser_page.sandbox import SandboxSpec
+
+class MyRecipe(BrowserRecipe):
+    max_steps = 20
+    keep_images = 1  # image-history policy
+
+    def reset_request(self, metadata): return {"url": "http://127.0.0.1/app/", "viewport": {"width": 360, "height": 800}, "has_touch": True}
+    def parse(self, reply): ...  # -> Step(actions=({"type": "tap", "x": 10, "y": 20},), done=False, error=None)
+
+async def run(base_url, prompt, request_kwargs, metadata, **kwargs):
+    return await run_browser_episode(MyRecipe(), SandboxSpec(template="my-recipe-<digest>"), base_url, prompt, request_kwargs, metadata)
+```
+
+The loop resets the page with `reset_request`, sends `task(metadata)` (by default `metadata["task"]`; None skips it) to `/task/reset`, then per step takes a screenshot, appends `observation_message` (by default the screenshot, the page title and URL, and what went wrong last step) to the prompt, posts the messages to `{base_url}/v1/chat/completions` with `request_kwargs`, appends the assistant message, parses its content with `parse` and sends the step's actions. It stops at a `Step` with `done`, or at `max_steps`, and returns `{"reward", "exit_status", "browser_page": {steps, actions, action_errors, parse_errors, timings, reward_report}}`, the reward from `reward` (by default the adapter's `/task/reward`, given the `EpisodeLog` so a recipe can score a step-capped episode differently).
+
+| Recipe member | Default | |
+|---|---|---|
+| `reset_request(metadata)` | none | the `POST /reset` body |
+| `task(metadata)` | `metadata["task"]` | sent to the adapter's `reset_task` and `reward` |
+| `observation_message(observation)` | screenshot + text | the user turn for an `Observation` (step, screenshot, url, title, previous `Step`, rejected actions) |
+| `parse(reply)` | none | a `Step`: actions, `done`, or a parse `error` |
+| `reward(page, task, log)` | `/task/reward` | `{"reward": float, ...}` |
+| `max_steps` | 20 | |
+| `keep_images` | 1 | screenshots sent per request: the last N, earlier ones replaced by a text part; None keeps all |
+| `step_budget_s` | 1800 | wall clock for the steps |
+
+Any `keep_images` but None rewrites earlier turns, which a v1 session rejects as divergence: run those recipes on a v2 session, where each rewrite branches, or keep every image.
+
+`SandboxSpec` picks the sandbox: `provider="e2b"` creates one from `template` on the service the SDK points at, with `browser-page-owner` (`BROWSER_PAGE_OWNER`, else the user), `browser-page-run` (`BROWSER_PAGE_RUN_ID`) and the spec's own `metadata`, at most `create_concurrency` creates at once per rollout, and a TTL of `ttl_s` that a keepalive re-arms until the episode closes it; `provider="local"` runs `server/page_server.py` on this host with `adapter` from `adapter_dir`. Every exit path closes the sandbox, cancellation included.
+
+What ends an episode, and who it is charged to:
+
+| Outcome | Result |
+|---|---|
+| `done`, or `max_steps` | the recipe's reward |
+| an action answered 4xx (`invalid_action`, `page_error`, `bad_request`) | none: the error goes back to the recipe in the next observation |
+| a reply `parse` cannot read | none: the recipe's `Step.error` goes back in the next observation, and the reward scores the page |
+| the session answers a turn 4xx (context length, a refused request) | `reward` 0, `exit_status` `model_refused` |
+| `step_budget_s` runs out | `reward` 0, `exit_status` `timeout` |
+| the create fails, or the local server exits | `InfraAbort("BrowserSandboxCreateFailed")` |
+| `/health` not 200 within `ready_timeout_s` | `InfraAbort("BrowserSandboxNotReady")` |
+| any 5xx from the server (`adapter_error`, `internal`, `no_adapter`, `browser_error`, `timeout`) | `InfraAbort("BrowserPageServerError")` |
+| an answer that is not the server's (a gateway 401, 404 or 502: the sandbox is gone) or no connection | `InfraAbort("BrowserPageUnreachable")` |
+| no answer within `request_timeout_s` | `InfraAbort("BrowserPageTimeout")` |
+| a 4xx on a request the loop or recipe makes, not an action (reset, task reset, screenshot, reward) | `InfraAbort("BrowserPageRejected")` |
+| the session answers 5xx or cannot be reached | `InfraAbort("ModelCallFailed")` |
+
+A recipe whose `reward` reads page state the policy can break (an `evaluate` the agent's navigation can make throw) catches `PageError` there and scores it, or the episode is discarded as `BrowserPageRejected`.
+
+### C3: scripted episodes on AgentENV
+
+```bash
+pip install 'e2b==2.30.*' aiohttp httpx
+export E2B_API_URL=... E2B_SANDBOX_URL=... E2B_API_KEY_FILE=~/.config/e2b/api_key   # the sandbox-service setup
+python -m examples.experimental.browser_page.scripted_episode   # from the repository root; exit 0 = pass
+```
+
+It derives `browser-page-counter-<digest>` from this template with the counter fixture and `counter_adapter`, serves a scripted session on this host, and runs `fixtures/counter_recipe.run` through `call_agent_function` in an agent process of its own, one sandbox at a time: a full episode that returns the adapter's reward 1.0, a sandbox the session kills mid-episode (`BrowserPageUnreachable`), and a task the adapter cannot score (`BrowserPageServerError`). It prints a JSON report and fails if a sandbox of the run is left.
