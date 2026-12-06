@@ -15,7 +15,7 @@ import pytest
 
 from miles.rollout.filter_hub.common_filters import apply_missing_reward_filter
 from miles.rollout.rm_hub.reward_service import ClipMedia, RewardService
-from miles.rollout.rm_hub.vlm_judge import JudgeRubric, ScoreField, VlmJudgeClient, vlm_judge_client
+from miles.rollout.rm_hub.vlm_judge import JudgeRefused, JudgeRubric, ScoreField, VlmJudgeClient, vlm_judge_client
 from miles.utils.args.configs.reward_service import RewardScorerConfig
 from miles.utils.retry_utils import NonRetryableError
 from miles.utils.types import Sample
@@ -226,6 +226,8 @@ class TestUnderBothFailureSettings:
             pytest.param(_Reply(content=None), 5.0, "has no text", id="no-text"),
             pytest.param(_Reply(body=b"[]"), 5.0, "no chat message", id="not-a-completion"),
             pytest.param(_Reply(status=500, body=b"boom"), 5.0, "HTTP 500: boom", id="5xx"),
+            pytest.param(_Reply(status=429, body=b"slow down"), 5.0, "HTTP 429: slow down", id="too-many-requests"),
+            pytest.param(_Reply(status=408, body=b""), 5.0, "HTTP 408", id="request-timeout"),
             pytest.param(_Reply(delay_secs=1.0), 0.1, "no answer within 0.1s", id="timeout"),
         ],
     )
@@ -254,12 +256,16 @@ class TestUnderBothFailureSettings:
         assert _service_score(judge.port, zero_on_failure=zero_on_failure) == pytest.approx(0.7)
         assert len(judge.requests) == 3
 
-    def test_a_refused_request_raises_without_a_retry(self, judge_factory, zero_on_failure):
-        """A 400 fails the same way every time, so neither setting may turn it into a reward."""
+    def test_a_refused_item_fails_alone_without_a_retry(self, judge_factory, caplog, zero_on_failure):
+        """A 400 fails the same way every time: the item fails, and the rollout goes on."""
         judge = judge_factory(_Reply(status=400, body=b"Could not decode video"))
-        with pytest.raises(NonRetryableError, match="refused the request with 400: Could not decode video"):
-            _service_score(judge.port, zero_on_failure=zero_on_failure)
+        with caplog.at_level(logging.WARNING, logger="miles.rollout.rm_hub.reward_service"):
+            reward = _service_score(judge.port, zero_on_failure=zero_on_failure)
+        assert reward == (0.0 if zero_on_failure else None)
+        assert "refused the request with 400: Could not decode video" in caplog.text
         assert len(judge.requests) == 1
+        with pytest.raises(JudgeRefused, match="400"):
+            _score(_client(judge.port))
 
     def test_an_unknown_model_name_is_an_error(self, zero_on_failure):
         """get_model_url would send this call to the policy's router."""
