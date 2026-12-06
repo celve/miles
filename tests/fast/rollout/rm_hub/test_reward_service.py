@@ -211,6 +211,13 @@ class TestRefusals:
             pytest.param("judge", [ClipMedia(path=None)], ["t"], "not an absolute path", id="no-clip-path"),
             pytest.param("hpsv3", [ImageMedia(data=b"")], ["t"], "not encoded bytes", id="empty-image"),
             pytest.param("judge", [ImageMedia(data="png")], ["t"], "not encoded bytes", id="image-as-text"),
+            pytest.param(["judge"], [ClipMedia(path="/a.mp4")], ["t"], "name is a list", id="name-as-list"),
+            pytest.param("judge", None, ["t"], "media is a NoneType", id="no-media"),
+            pytest.param("hpsv3", _IMAGES, None, "texts is a NoneType", id="no-texts"),
+            pytest.param("hpsv3", _IMAGES, {"a": "x", "b": "y"}, "texts is a dict", id="texts-as-mapping"),
+            pytest.param(
+                "judge", (m for m in [ClipMedia(path="/a.mp4")]), ["t"], "media is a generator", id="media-gen"
+            ),
         ],
     )
     async def test_an_input_outside_the_contract_stops_the_rollout_before_any_call(

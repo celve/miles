@@ -139,6 +139,11 @@ class RewardService:
 
     def _check_call(self, name: str, media: Sequence[Media], texts: Sequence[str]) -> None:
         # Any other error only drops the group, and the same call would drop every refill.
+        if not isinstance(name, str):
+            raise NonRetryableError(f"the scorer name is a {type(name).__name__}, not a str")
+        for argument, value in (("media", media), ("texts", texts)):
+            if not isinstance(value, list | tuple):
+                raise NonRetryableError(f"{argument} is a {type(value).__name__}, not a list or tuple")
         if name not in self._scorers:
             raise NonRetryableError(
                 f"no scorer {name!r} in --reward-service-config; the run's scorers are {sorted(self._scorers)}"
