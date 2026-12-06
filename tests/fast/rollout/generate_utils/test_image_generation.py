@@ -9,7 +9,9 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from tests.fast.fixtures.sglang_config_fixtures import make_sglang_config
 
+from miles.backends.sglang_utils.sglang_config import ModelConfig
 from miles.rollout.generate_utils.image_generation import (
     ImageGenerationClient,
     ImageGenerationUnavailable,
@@ -81,6 +83,48 @@ class TestRequest:
             "response_format",
             "output_format",
         }
+
+
+class TestRequestDefaults:
+    def test_a_default_is_sent_unless_the_call_sets_the_field(self, engine_factory):
+        engine = engine_factory()
+        defaults = {"width": 64, "height": 32, "num_inference_steps": 4, "guidance_scale": 1.5, "cfg_normalization": 1}
+        request = ImageRequest(prompt="a red cube", seed=7, num_inference_steps=8)
+
+        png = asyncio.run(_client(engine.url, request_defaults=defaults).generate_image(request))
+
+        assert png == _png(64, 32)
+        (body,) = engine.requests
+        assert body == {
+            "width": 64,
+            "height": 32,
+            "num_inference_steps": 8,
+            "guidance_scale": 1.5,
+            "cfg_normalization": 1,
+            "prompt": "a red cube",
+            "seed": 7,
+            "n": 1,
+            "response_format": "b64_json",
+            "output_format": "png",
+        }
+
+    def test_a_default_size_is_checked_like_the_calls_own(self, engine_factory):
+        engine = engine_factory(_Reply(size=(64, 64)))
+        request = ImageRequest(prompt="a red cube", seed=7)
+
+        with pytest.raises(NonRetryableError, match="asked for a 64x32 image, the engine made 64x64"):
+            asyncio.run(_client(engine.url, request_defaults={"width": 64, "height": 32}).generate_image(request))
+
+    def test_with_no_size_the_engine_picks_it(self, engine_factory):
+        engine = engine_factory()
+
+        png = asyncio.run(_client(engine.url).generate_image(ImageRequest(prompt="a red cube", seed=7)))
+
+        assert png == _png(16, 16) and "width" not in engine.requests[0]
+
+    def test_a_default_may_not_set_what_the_client_sets(self):
+        with pytest.raises(ValueError, match=r"\['n', 'seed'\]"):
+            _client("http://127.0.0.1:1", request_defaults={"seed": 1, "n": 2, "width": 64})
 
 
 class TestErrors:
@@ -171,33 +215,58 @@ class TestConcurrency:
 
 
 class TestFactory:
-    def test_the_named_models_router_is_used(self, engine_factory):
+    def test_the_named_models_router_and_request_settings_are_used(self, engine_factory):
         generator, policy = engine_factory(), engine_factory()
-        args = SimpleNamespace(
-            sglang_model_routers={"policy": _host_port(policy.url), "generator": _host_port(generator.url)},
-            sglang_router_ip="127.0.0.1",
-            sglang_router_port=_host_port(policy.url)[1],
+        args = _args(
+            {"policy": _host_port(policy.url), "generator": _host_port(generator.url)},
+            _generator(request_defaults={"width": 64, "height": 32}, request_timeout_secs=12.0),
         )
 
-        client = image_generation_client(args, "generator", timeout_secs=5.0)
-        asyncio.run(client.generate_image(_REQUEST))
+        client = image_generation_client(args, "generator")
+        asyncio.run(client.generate_image(ImageRequest(prompt="a red cube", seed=1)))
 
         assert len(generator.requests) == 1 and policy.requests == []
+        assert (generator.requests[0]["width"], generator.requests[0]["height"]) == (64, 32)
+        assert client._timeout_secs == 12.0
+
+    def test_explicit_arguments_win_over_the_models_settings(self):
+        args = _args({"generator": ("127.0.0.1", 1)}, _generator(request_timeout_secs=12.0))
+
+        assert image_generation_client(args, "generator", timeout_secs=5.0)._timeout_secs == 5.0
+
+    def test_a_model_without_settings_gets_the_clients_defaults(self):
+        args = _args({"generator": ("127.0.0.1", 1)})
+
+        assert image_generation_client(args, "generator")._timeout_secs == 300.0
 
     def test_an_unknown_model_never_falls_back_to_the_policy(self):
-        args = SimpleNamespace(
-            sglang_model_routers={"policy": ("127.0.0.1", 1)}, sglang_router_ip="127.0.0.1", sglang_router_port=1
-        )
+        args = _args({"policy": ("127.0.0.1", 1)})
 
         with pytest.raises(NonRetryableError, match=r"'generator'.*\['policy'\]"):
             image_generation_client(args, "generator", timeout_secs=5.0)
 
     def test_an_ipv6_router_is_bracketed(self):
-        args = SimpleNamespace(sglang_model_routers={"generator": ("::1", 30000)})
+        args = _args({"generator": ("::1", 30000)})
 
         client = image_generation_client(args, "generator", timeout_secs=5.0)
 
         assert client.url == "http://[::1]:30000/v1/images/generations"
+
+
+def _generator(**settings) -> ModelConfig:
+    return ModelConfig(
+        name="generator", model_path="/models/z-image", server_groups=[], update_weights=False, **settings
+    )
+
+
+def _args(routers: dict, *models: ModelConfig) -> SimpleNamespace:
+    policy_host, policy_port = routers.get("policy", ("127.0.0.1", 1))
+    return SimpleNamespace(
+        sglang_model_routers=routers,
+        sglang_router_ip=policy_host,
+        sglang_router_port=policy_port,
+        sglang=make_sglang_config().model_copy(update={"models": list(models)}),
+    )
 
 
 def test_the_module_does_not_import_torch():

@@ -7,7 +7,9 @@ from types import SimpleNamespace
 import pytest
 import requests
 from tests.ci.ci_register import register_cpu_ci
+from tests.fast.fixtures.sglang_config_fixtures import make_sglang_config
 
+from miles.backends.sglang_utils.sglang_config import ModelConfig
 from miles.rollout.generate_utils import video_generation
 from miles.rollout.generate_utils.video_generation import (
     VideoGenerationClient,
@@ -188,6 +190,23 @@ class TestGenerateVideo:
         (engine,) = env.engines
         assert len(engine.submissions) == 2 and sorted(engine.deleted_ids) == sorted(engine.accepted_ids)
 
+    async def test_a_default_is_sent_unless_the_call_sets_the_field(self, make_env, tmp_path):
+        env = make_env()
+        defaults = {"task": "ref2va", "target": {"short_edge": 512}, "num_inference_steps": 8, "guidance_scale": 5.0}
+        request = VideoRequest(
+            prompt="a", seed=0, seconds=4, num_inference_steps=30, fields={"target": {"short_edge": 768}}
+        )
+
+        await env.client(tmp_path, request_defaults=defaults).generate_video(request)
+
+        (body,) = env.engines[0].submissions
+        assert (body["task"], body["target"], body["num_inference_steps"]) == ("ref2va", {"short_edge": 768}, 30)
+        assert (body["guidance_scale"], body["prompt"], body["output_path"]) == (5.0, "a", str(tmp_path))
+
+    def test_a_default_may_not_set_what_each_call_sets(self, make_env, tmp_path):
+        with pytest.raises(ValueError, match=r"\['output_path', 'seconds'\]"):
+            make_env().client(tmp_path, request_defaults={"seconds": 4, "output_path": "/x", "task": "ref2va"})
+
     @pytest.mark.parametrize(
         "request_, match",
         [
@@ -251,20 +270,43 @@ class TestUnavailableEngine:
 
 
 class TestFactory:
-    async def test_the_named_models_router_is_used(self, make_env, tmp_path):
+    async def test_the_named_models_router_and_request_settings_are_used(self, make_env, tmp_path):
         env = make_env()
-        args = SimpleNamespace(sglang_model_routers={"policy": ("127.0.0.1", 1), "h3": ("127.0.0.1", env.server.port)})
+        h3 = ModelConfig(
+            name="h3",
+            model_path="/models/h3",
+            server_groups=[],
+            update_weights=False,
+            request_defaults={"task": "ref2va"},
+            request_timeout_secs=10.0,
+        )
+        args = _args({"policy": ("127.0.0.1", 1), "h3": ("127.0.0.1", env.server.port)}, h3)
 
-        client = video_generation_client(args, "h3", clip_dir=str(tmp_path), deadline_secs=10, poll_interval_secs=0.05)
+        client = video_generation_client(args, "h3", clip_dir=str(tmp_path), poll_interval_secs=0.05)
         await client.generate_video(_REQUEST)
 
         assert len(env.engines[0].accepted_ids) == 1
+        assert env.engines[0].submissions[0]["task"] == "ref2va" and client._deadline_secs == 10.0
+
+    def test_a_model_without_settings_gets_the_clients_defaults(self, tmp_path):
+        args = _args({"h3": ("127.0.0.1", 1)})
+
+        assert video_generation_client(args, "h3", clip_dir=str(tmp_path))._deadline_secs == 1800.0
 
     def test_an_unknown_model_never_falls_back_to_the_policy(self, tmp_path):
-        args = SimpleNamespace(sglang_model_routers={"policy": ("127.0.0.1", 1)})
+        args = _args({"policy": ("127.0.0.1", 1)})
 
         with pytest.raises(NonRetryableError, match=r"'h3'.*\['policy'\]"):
             video_generation_client(args, "h3", clip_dir=str(tmp_path), deadline_secs=10)
+
+
+def _args(routers: dict, *models: ModelConfig) -> SimpleNamespace:
+    return SimpleNamespace(
+        sglang_model_routers=routers,
+        sglang_router_ip="127.0.0.1",
+        sglang_router_port=1,
+        sglang=make_sglang_config().model_copy(update={"models": list(models)}),
+    )
 
 
 def test_the_module_does_not_import_torch():

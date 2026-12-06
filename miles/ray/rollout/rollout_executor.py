@@ -36,7 +36,6 @@ from miles.rollout.checkpoint_eval import CheckpointEvalFn, EvalSkip
 from miles.rollout.data_source import RolloutDataResumeMismatch
 from miles.rollout.fully_async_data_buffer import Group
 from miles.rollout.fully_async_rollout import FullyAsyncRolloutFn
-from miles.rollout.generate_utils.model_routers import export_model_routers
 from miles.rollout.inference_rollout.compatibility import load_rollout_function
 from miles.utils import object_store, observers
 from miles.utils.args.custom_function import CustomFunctionConfig
@@ -130,7 +129,6 @@ class RolloutExecutor(DedicatedRpcLoopWorker):
         if args.starts_inference_engines:
             await resolve_router_addrs(args, router_providers=self._router_providers)
             await wait_session_server_ready(args, provider=self._session_server_provider)
-        export_model_routers(args)
         export_shared_media_dir(args)
         await self._refresh_inference_runtime_mut_state()
 

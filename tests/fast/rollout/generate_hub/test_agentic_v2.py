@@ -15,6 +15,7 @@ from tests.fast.utils.output_store.test_dropped import sample_owning
 from tests.session_parity_utils import _serve_session
 
 import miles.rollout.generate_hub.agentic_tool_call as agentic_tool_call
+from miles.backends.sglang_utils.sglang_config import ModelConfig
 from miles.ray.rollout.metrics import _compute_metrics_from_samples
 from miles.ray.rollout.rollout_data_conversion import validate_compact_rollout_ids
 from miles.rollout import sglang_rollout
@@ -22,7 +23,6 @@ from miles.rollout.agentic.agent_function import InfraAbort
 from miles.rollout.base_types import GenerateFnInput
 from miles.rollout.filter_hub.base_types import FilterOutput
 from miles.rollout.filter_hub.common_filters import apply_aborted_filter
-from miles.rollout.generate_utils.model_routers import MODEL_ROUTERS_ENV_VAR
 from miles.rollout.inference_rollout import inference_rollout_train
 from miles.rollout.session.samples.codec import SamplesReply
 from miles.rollout.session.types import SessionServerInstance
@@ -72,6 +72,7 @@ def _generate_input(
             "rollout_dataset_agent_functions": [],
             "sglang_router_ip": "127.0.0.1",
             "sglang_router_port": 30000,
+            "sglang_model_routers": None,
             "max_seq_len": None,
             "partial_rollout": False,
             "use_session_server": "v2",
@@ -616,6 +617,7 @@ async def test_a_branch_dropped_by_max_seq_len_is_reported_once_and_the_others_s
     ):
         args.custom_agent_function_path = "test_agents.three_conversations"
         args.max_seq_len = 200
+        args.sglang_model_routers = None
         generate_input = GenerateFnInput(
             state=SimpleNamespace(args=args, aborted=False),
             sample=Sample(group_index=3, index=7, prompt="unused"),
@@ -766,18 +768,58 @@ async def test_session_roots_reach_rollout_metrics_through_the_session_server(mo
 )
 async def test_an_agent_that_aborts_its_episode_has_its_group_dropped(monkeypatch, tmp_path, agent, status, kept):
     """An agent process whose diffusion tool stays unavailable drops its group; any other agent error still trains."""
-    engine = MockImageEngine([ScriptedReply(status=503)])
-    monkeypatch.setenv(MODEL_ROUTERS_ENV_VAR, f'{{"painter": "{engine.url}"}}')
+    engine = MockImageEngine([ScriptedReply(status=503)] * 3)
     monkeypatch.setenv(SHARED_MEDIA_DIR_ENV_VAR, str(tmp_path))
     sample = Sample(status=Sample.Status.COMPLETED, response="done", response_length=1, tokens=[1])
     _patch_agent(
         monkeypatch, _Tracer(SamplesReply(samples=[sample], session_metadata=_session_metadata(), empty_reason=None))
     )
     monkeypatch.setattr(agentic_tool_call, "load_function", lambda path: agent)
+    routers = {"painter": ("127.0.0.1", int(engine.url.rsplit(":", 1)[1]))}
     try:
-        output = await agentic_tool_call.generate(_generate_input(custom_agent_function_mode="subproc"))
+        output = await agentic_tool_call.generate(
+            _generate_input(custom_agent_function_mode="subproc", sglang_model_routers=routers)
+        )
     finally:
         engine.close()
 
     assert [s.status for s in output.samples] == [status]
     assert apply_aborted_filter(None, [output.samples]) == kept
+
+
+async def test_an_agent_process_gets_each_models_url_and_request_settings(monkeypatch):
+    sample = Sample(status=Sample.Status.COMPLETED, response="done", response_length=1, tokens=[1])
+    tracer = _Tracer(SamplesReply(samples=[sample], session_metadata=_session_metadata(), empty_reason=None))
+    _patch_agent(monkeypatch, tracer)
+    monkeypatch.setattr(agentic_tool_call, "load_function", lambda path: diffusion_tool_agents.report_models)
+    painter = ModelConfig(
+        name="painter",
+        model_path="/models/z-image",
+        server_groups=[],
+        update_weights=False,
+        request_defaults={"width": 768, "height": 768},
+        max_concurrent_requests=4,
+    )
+    sglang = make_sglang_config()
+
+    await agentic_tool_call.generate(
+        _generate_input(
+            custom_agent_function_mode="subproc",
+            sglang_model_routers={"default": ("10.0.0.1", 30000), "painter": ("::1", 30001)},
+            sglang=sglang.model_copy(update={"models": [*sglang.models, painter]}),
+        )
+    )
+
+    defaults = {"request_defaults": {}, "request_timeout_secs": None, "max_concurrent_requests": None}
+    assert tracer.agent_metadata == {
+        "models": {
+            "default": {"name": "default", "url": "http://10.0.0.1:30000", **defaults},
+            "painter": {
+                "name": "painter",
+                "url": "http://[::1]:30001",
+                "request_defaults": {"width": 768, "height": 768},
+                "request_timeout_secs": None,
+                "max_concurrent_requests": 4,
+            },
+        }
+    }

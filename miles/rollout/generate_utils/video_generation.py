@@ -15,7 +15,6 @@ from typing import Any
 
 import httpx
 
-from miles.rollout.generate_utils.model_routers import model_router_url
 from miles.utils.http_utils import GeneralHttpClientProvider
 from miles.utils.retry_utils import NonRetryableError, retry
 
@@ -25,22 +24,12 @@ _ENDPOINT = "/v1/videos"
 # How long past its deadline a call may still spend deleting the job it gives up on.
 _CLEANUP_GRACE_SECS = 5.0
 _TERMINAL_STATUSES = frozenset({"completed", "failed"})
-# Request fields the client sets from VideoRequest's own fields, which ``VideoRequest.fields`` may not set.
-_CLIENT_FIELDS = frozenset(
-    {
-        "prompt",
-        "seed",
-        "seconds",
-        "conditions",
-        "video_path",
-        "output_path",
-        "n",
-        "num_outputs_per_prompt",
-        "num_inference_steps",
-        "guidance_scale",
-        "negative_prompt",
-    }
+# Request fields every call sets itself, which request defaults may not set either.
+_OWNED_FIELDS = frozenset(
+    {"prompt", "seed", "seconds", "conditions", "video_path", "output_path", "n", "num_outputs_per_prompt"}
 )
+# Request fields the client sets from VideoRequest's own fields, which ``VideoRequest.fields`` may not set.
+_CLIENT_FIELDS = _OWNED_FIELDS | {"num_inference_steps", "guidance_scale", "negative_prompt"}
 
 
 @dataclass(frozen=True)
@@ -88,16 +77,20 @@ class VideoGenerationClient:
         base_url: str,
         *,
         clip_dir: str,
-        deadline_secs: float,
+        deadline_secs: float = 1800.0,
         max_retries: int = 2,
         poll_interval_secs: float = 2.0,
         request_timeout_secs: float = 60.0,
         max_poll_failures: int = 5,
         retry_initial_delay_secs: float = 1.0,
+        request_defaults: Mapping[str, Any] | None = None,
     ) -> None:
         assert os.path.isabs(clip_dir), f"the clip directory must be an absolute path every node mounts: {clip_dir!r}"
         assert deadline_secs > 0 and max_retries >= 0 and max_poll_failures >= 0
+        if clashes := sorted(_OWNED_FIELDS & (request_defaults or {}).keys()):
+            raise ValueError(f"request defaults may not set what the client sets for each call: {clashes}")
         self.url = base_url.rstrip("/") + _ENDPOINT
+        self._request_defaults = dict(request_defaults or {})
         self.clip_dir = os.path.normpath(clip_dir)
         self._deadline_secs = deadline_secs
         self._max_attempts = max_retries + 1
@@ -106,9 +99,17 @@ class VideoGenerationClient:
         self._max_poll_failures = max_poll_failures
         self._retry_initial_delay_secs = retry_initial_delay_secs
 
+    @classmethod
+    def for_model(cls, model: Mapping[str, Any], **kwargs) -> "VideoGenerationClient":
+        """A client for one entry of an agent function's ``models``; ``kwargs`` win over the entry's settings."""
+        settings: dict[str, Any] = {"request_defaults": model.get("request_defaults")}
+        if (deadline_secs := model.get("request_timeout_secs")) is not None:
+            settings["deadline_secs"] = deadline_secs
+        return cls(model["url"], **{**settings, **kwargs})
+
     async def generate_video(self, request: VideoRequest) -> str:
         """Return the path of one clip in ``clip_dir``; every retry resubmits the same body, seed included."""
-        payload = _payload(request, clip_dir=self.clip_dir)
+        payload = _payload(request, clip_dir=self.clip_dir, request_defaults=self._request_defaults)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._deadline_secs
         try:
@@ -215,11 +216,18 @@ class VideoGenerationClient:
 
 
 def video_generation_client(args: Namespace, model_name: str, **kwargs) -> VideoGenerationClient:
-    """Build a client for the named model's router; ``kwargs`` go to ``VideoGenerationClient``."""
-    return VideoGenerationClient(model_router_url(args, model_name), **kwargs)
+    """Build a client for the named model's router and its ``--sglang-config`` request settings.
+
+    ``kwargs`` go to ``VideoGenerationClient`` and win over those settings; an unknown name raises
+    ``NonRetryableError``, never meaning the policy's model.
+    """
+    # Imported here: sglang_rollout imports torch, which an agent process importing this module must not load.
+    from miles.rollout.sglang_rollout import model_entry
+
+    return VideoGenerationClient.for_model(model_entry(args, model_name), **kwargs)
 
 
-def _payload(request: VideoRequest, *, clip_dir: str) -> dict:
+def _payload(request: VideoRequest, *, clip_dir: str, request_defaults: Mapping[str, Any]) -> dict:
     if not 0 <= request.seed < 2**32:
         raise ValueError(f"the seed must be in [0, 2**32), got {request.seed}")
     if request.seconds < 1:
@@ -235,7 +243,9 @@ def _payload(request: VideoRequest, *, clip_dir: str) -> dict:
         negative_prompt=request.negative_prompt,
         video_path=request.control_video,
     )
+    # The call's own fields win over the model's request defaults.
     payload = {
+        **request_defaults,
         **request.fields,
         **{name: value for name, value in sampling.items() if value is not None},
         "prompt": request.prompt,

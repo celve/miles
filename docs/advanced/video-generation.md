@@ -38,7 +38,7 @@ accepted since the router started.
 ```python
 from miles.rollout.generate_utils.video_generation import VideoRequest, video_generation_client
 
-client = video_generation_client(args, "h3", clip_dir="/shared/clips", deadline_secs=1800)
+client = video_generation_client(args, "h3", clip_dir="/shared/clips")
 path = await client.generate_video(
     VideoRequest(
         prompt=prompt,
@@ -46,7 +46,7 @@ path = await client.generate_video(
         seconds=5,
         reference_images=("/shared/refs/cat.png",),
         num_inference_steps=30,
-        fields={"task": "ref2va", "target": {"short_edge": 768, "aspect_ratio": "16:9", "duration_seconds": 5.0}},
+        fields={"target": {"short_edge": 768, "aspect_ratio": "16:9", "duration_seconds": 5.0}},
     )
 )
 ```
@@ -60,9 +60,15 @@ every node mounts, since only paths travel.
   `conditions` list, the form its MiniMax-H3 pipeline reads (keyframes at
   frame 0 and -1, then references); a control video goes as SGLang's
   `video_path`. Paths must be absolute.
-- **Model fields.** `fields` carries the model's own request fields, such as
-  H3's `task`, `target` and `reference_resize_mode`; it may not set what the
-  client sets itself.
+- **Model fields.** `fields` carries the model's own request fields for this
+  call, such as H3's `target` and `reference_resize_mode`; it may not set what
+  the client sets itself.
+- **Run settings.** `video_generation_client` reads the model's
+  `--sglang-config` entry: its `request_defaults` (here H3's `task: ref2va`)
+  go into every request whose own fields leave them unset, and its
+  `request_timeout_secs` is the deadline (1800 s when unset). Keyword
+  arguments to the factory win over the entry, as in
+  [Image and Video Generation as Tools](/advanced/diffusion-tools).
 - **Seeds.** The seed must be in `[0, 2**32)`. Every retry resubmits the same
   body, seed included.
 - **Errors.** A 4xx at submission raises `VideoGenerationRefused`, a

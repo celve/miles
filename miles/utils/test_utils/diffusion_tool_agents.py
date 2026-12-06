@@ -1,48 +1,48 @@
 """Agent functions that use the diffusion tools, module-level so that an agent process imports them as a real agent."""
 
+from collections.abc import Mapping
+from typing import Any
+
 import imageio_ffmpeg
 
-from miles.rollout.agentic.diffusion_tools import DiffusionTools, ImageToolConfig, VideoToolConfig
-from miles.rollout.generate_utils.model_routers import agent_model_router_url
-
-PAINTER_IMAGE = ImageToolConfig(model="painter", width=64, height=32, max_concurrent_jobs=1, max_retries=0)
+from miles.rollout.agentic.diffusion_tools import ImageTool, VideoTool
 
 
 def h3_fields(seconds: int, reference_images: tuple[str, ...]) -> dict:
-    """MiniMax-H3 ref2va's fields for one call: it reads the length only from ``target``."""
-    return {
-        "task": "ref2va",
-        "target": {"short_edge": 768, "aspect_ratio": "16:9", "duration_seconds": float(seconds)},
-    }
+    """MiniMax-H3's per-call field: it reads the length only from ``target``."""
+    return {"target": {"short_edge": 768, "aspect_ratio": "16:9", "duration_seconds": float(seconds)}}
 
 
-async def answer_tool_call(
-    *,
-    seed: int,
-    tool_call: dict,
-    image: ImageToolConfig | None = None,
-    video: VideoToolConfig | None = None,
-    media_dir: str | None = None,
-    **kwargs,
-) -> dict:
-    tools = DiffusionTools(seed=seed, image=image, video=video, media_dir=media_dir)
-    return await tools.call(tool_call)
+def h3_tool(model: Mapping[str, Any], *, seed: int = 0, media_dir: str | None = None) -> VideoTool:
+    return VideoTool(
+        model,
+        seed=seed,
+        min_seconds=4,
+        max_seconds=8,
+        min_references=1,
+        request_fields=h3_fields,
+        media_dir=media_dir,
+    )
 
 
-async def answer_and_decode_clip(*, tool_call: dict, video: VideoToolConfig, media_dir: str, **kwargs) -> dict:
+async def answer_image_call(*, model: dict, seed: int, tool_call: dict, media_dir: str, **kwargs) -> dict:
+    return await ImageTool(model, seed=seed, media_dir=media_dir).call(tool_call)
+
+
+async def answer_and_decode_clip(*, model: dict, tool_call: dict, media_dir: str, **kwargs) -> dict:
     """Answers a ``generate_video`` call and decodes the clip its reply names, in this agent's own process."""
-    reply = await DiffusionTools(seed=0, video=video, media_dir=media_dir).call(tool_call)
+    reply = await h3_tool(model, media_dir=media_dir).call(tool_call)
     path = reply["content"][0]["video_url"]["url"]
     frames = imageio_ffmpeg.read_frames(path)
     meta = next(frames)
     return {"reply": reply, "size": list(meta["size"]), "frames": sum(1 for _ in frames)}
 
 
-async def find_router(*, model: str, **kwargs) -> str:
-    return agent_model_router_url(model)
+async def report_models(*, models: dict, **kwargs) -> dict:
+    return {"models": models}
 
 
-async def paint_one_image(**kwargs) -> None:
+async def paint_one_image(*, models: dict, **kwargs) -> None:
     """An agentic_tool_call agent that asks the run's ``painter`` model for one image."""
-    tools = DiffusionTools(seed=0, image=PAINTER_IMAGE)
-    await tools.call({"id": "call-0", "function": {"name": "generate_image", "arguments": '{"prompt": "a red cube"}'}})
+    tool = ImageTool(models["painter"], seed=0)
+    await tool.call({"id": "call-0", "function": {"name": "generate_image", "arguments": '{"prompt": "a red cube"}'}})

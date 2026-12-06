@@ -23,7 +23,7 @@ def png_bytes(width: int, height: int) -> bytes:
 class ScriptedReply:
     status: int = 200
     delay_secs: float = 0.0
-    size: tuple[int, int] | None = None  # None: the size the request asked for
+    size: tuple[int, int] | None = None  # None: the size the request asked for, else 16x16
     body: bytes | None = None
 
 
@@ -79,7 +79,7 @@ class MockImageEngine:
                 return reply.status, reply.body
             if reply.status != 200:
                 return reply.status, json.dumps({"detail": f"scripted {reply.status}"}).encode()
-            width, height = reply.size or (body["width"], body["height"])
+            width, height = reply.size or (body.get("width", 16), body.get("height", 16))
             image = base64.b64encode(png_bytes(width, height)).decode()
             return 200, json.dumps({"id": "x", "data": [{"b64_json": image}]}).encode()
         finally:
