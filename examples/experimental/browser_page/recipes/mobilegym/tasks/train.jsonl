@@ -1,0 +1,160 @@
+{"task_id": "alipay.AnalyzeSpending", "task_seed": 2933093417, "suite": "alipay", "task_name": "AnalyzeSpending", "data_source": "alipay", "difficulty": "L3", "apps": ["alipay"]}
+{"task_id": "alipay.CheckBalance", "task_seed": 3053764482, "suite": "alipay", "task_name": "CheckBalance", "data_source": "alipay", "difficulty": "L1", "apps": ["alipay"]}
+{"task_id": "alipay.CheckDailyIncome", "task_seed": 2991173722, "suite": "alipay", "task_name": "CheckDailyIncome", "data_source": "alipay", "difficulty": "L1", "apps": ["alipay"]}
+{"task_id": "alipay.CheckLatestMessageContent", "task_seed": 3227779461, "suite": "alipay", "task_name": "CheckLatestMessageContent", "data_source": "alipay", "difficulty": "L2", "apps": ["alipay"]}
+{"task_id": "alipay.ConfigureLanguageAndFastPay", "task_seed": 2387160305, "suite": "alipay", "task_name": "ConfigureLanguageAndFastPay", "data_source": "alipay", "difficulty": "L3", "apps": ["alipay"]}
+{"task_id": "alipay.DisableAllNotifications", "task_seed": 4200761974, "suite": "alipay", "task_name": "DisableAllNotifications", "data_source": "alipay", "difficulty": "L3", "apps": ["alipay"]}
+{"task_id": "alipay.EnableDarkMode", "task_seed": 3745748010, "suite": "alipay", "task_name": "EnableDarkMode", "data_source": "alipay", "difficulty": "L1", "apps": ["alipay"]}
+{"task_id": "alipay.MonthlyIncomeByCounterparty", "task_seed": 3169535044, "suite": "alipay", "task_name": "MonthlyIncomeByCounterparty", "data_source": "alipay", "difficulty": "L2", "apps": ["alipay"]}
+{"task_id": "alipay.SendMessageToContact", "task_seed": 323621218, "suite": "alipay", "task_name": "SendMessageToContact", "data_source": "alipay", "difficulty": "L2", "apps": ["alipay"]}
+{"task_id": "alipay.ShowReceiveQRCode", "task_seed": 2709634839, "suite": "alipay", "task_name": "ShowReceiveQRCode", "data_source": "alipay", "difficulty": "L1", "apps": ["alipay"]}
+{"task_id": "bilibili.FavVideoAndCountTask", "task_seed": 2370502073, "suite": "bilibili", "task_name": "FavVideoAndCountTask", "data_source": "bilibili", "difficulty": "L3", "apps": ["bilibili"]}
+{"task_id": "bilibili.SearchUserFollowerCountTask", "task_seed": 3995961279, "suite": "bilibili", "task_name": "SearchUserFollowerCountTask", "data_source": "bilibili", "difficulty": "L2", "apps": ["bilibili"]}
+{"task_id": "bilibili.SetBirthdayTask", "task_seed": 3865965006, "suite": "bilibili", "task_name": "SetBirthdayTask", "data_source": "bilibili", "difficulty": "L3", "apps": ["bilibili"]}
+{"task_id": "bilibili.SubscribeTask", "task_seed": 2408767125, "suite": "bilibili", "task_name": "SubscribeTask", "data_source": "bilibili", "difficulty": "L2", "apps": ["bilibili"]}
+{"task_id": "bilibili.UpdateNicknameTask", "task_seed": 301514073, "suite": "bilibili", "task_name": "UpdateNicknameTask", "data_source": "bilibili", "difficulty": "L2", "apps": ["bilibili"]}
+{"task_id": "bilibili.UpdateSignTask", "task_seed": 3813755255, "suite": "bilibili", "task_name": "UpdateSignTask", "data_source": "bilibili", "difficulty": "L2", "apps": ["bilibili"]}
+{"task_id": "bilibili.VideoAnswerOnlineTask", "task_seed": 1847597406, "suite": "bilibili", "task_name": "VideoAnswerOnlineTask", "data_source": "bilibili", "difficulty": "L2", "apps": ["bilibili"]}
+{"task_id": "bilibili.VideoCommentContainsAnswerLocationTask", "task_seed": 2894448135, "suite": "bilibili", "task_name": "VideoCommentContainsAnswerLocationTask", "data_source": "bilibili", "difficulty": "L4", "apps": ["bilibili"]}
+{"task_id": "bilibili.ViewFavoritesFolderCountTask", "task_seed": 3365879990, "suite": "bilibili", "task_name": "ViewFavoritesFolderCountTask", "data_source": "bilibili", "difficulty": "L2", "apps": ["bilibili"]}
+{"task_id": "bilibili.ViewMyUidTask", "task_seed": 2436205434, "suite": "bilibili", "task_name": "ViewMyUidTask", "data_source": "bilibili", "difficulty": "L2", "apps": ["bilibili"]}
+{"task_id": "bilibili.ViewProfileStatTask", "task_seed": 2392799676, "suite": "bilibili", "task_name": "ViewProfileStatTask", "data_source": "bilibili", "difficulty": "L1", "apps": ["bilibili"]}
+{"task_id": "calendar.CalculateDateInterval", "task_seed": 1489207155, "suite": "calendar", "task_name": "CalculateDateInterval", "data_source": "calendar", "difficulty": "L2", "apps": ["calendar"]}
+{"task_id": "calendar.CompareScheduleDensity", "task_seed": 3276631640, "suite": "calendar", "task_name": "CompareScheduleDensity", "data_source": "calendar", "difficulty": "L4", "apps": ["calendar"]}
+{"task_id": "calendar.CreateBirthdayEvent", "task_seed": 4202150226, "suite": "calendar", "task_name": "CreateBirthdayEvent", "data_source": "calendar", "difficulty": "L2", "apps": ["calendar"]}
+{"task_id": "calendar.CreateEvent", "task_seed": 3028223304, "suite": "calendar", "task_name": "CreateEvent", "data_source": "calendar", "difficulty": "L2", "apps": ["calendar"]}
+{"task_id": "calendar.CreateEventWithReminder", "task_seed": 1546001590, "suite": "calendar", "task_name": "CreateEventWithReminder", "data_source": "calendar", "difficulty": "L3", "apps": ["calendar"]}
+{"task_id": "calendar.DeleteEvent", "task_seed": 3274348956, "suite": "calendar", "task_name": "DeleteEvent", "data_source": "calendar", "difficulty": "L2", "apps": ["calendar"]}
+{"task_id": "calendar.QueryFirstEventOnDate", "task_seed": 284945116, "suite": "calendar", "task_name": "QueryFirstEventOnDate", "data_source": "calendar", "difficulty": "L3", "apps": ["calendar"]}
+{"task_id": "calendar.QueryHolidayLength", "task_seed": 2871280784, "suite": "calendar", "task_name": "QueryHolidayLength", "data_source": "calendar", "difficulty": "L3", "apps": ["calendar"]}
+{"task_id": "calendar.ToggleShowWeekNumber", "task_seed": 1933488896, "suite": "calendar", "task_name": "ToggleShowWeekNumber", "data_source": "calendar", "difficulty": "L1", "apps": ["calendar"]}
+{"task_id": "clock.AddAlarm", "task_seed": 2158255170, "suite": "clock", "task_name": "AddAlarm", "data_source": "clock", "difficulty": "L2", "apps": ["clock"]}
+{"task_id": "clock.AddWorldCity", "task_seed": 4228971332, "suite": "clock", "task_name": "AddWorldCity", "data_source": "clock", "difficulty": "L2", "apps": ["clock"]}
+{"task_id": "clock.CheckCityTime", "task_seed": 2043700638, "suite": "clock", "task_name": "CheckCityTime", "data_source": "clock", "difficulty": "L3", "apps": ["clock"]}
+{"task_id": "clock.CityLocalTimeDiff", "task_seed": 3905167227, "suite": "clock", "task_name": "CityLocalTimeDiff", "data_source": "clock", "difficulty": "L3", "apps": ["clock"]}
+{"task_id": "clock.DeleteAlarm", "task_seed": 4176204073, "suite": "clock", "task_name": "DeleteAlarm", "data_source": "clock", "difficulty": "L2", "apps": ["clock"]}
+{"task_id": "clock.LatestTimezoneCity", "task_seed": 2627654057, "suite": "clock", "task_name": "LatestTimezoneCity", "data_source": "clock", "difficulty": "L3", "apps": ["clock"]}
+{"task_id": "clock.RemoveWorldCity", "task_seed": 1796223772, "suite": "clock", "task_name": "RemoveWorldCity", "data_source": "clock", "difficulty": "L2", "apps": ["clock"]}
+{"task_id": "clock.ReorganizeWorldClock", "task_seed": 3248426917, "suite": "clock", "task_name": "ReorganizeWorldClock", "data_source": "clock", "difficulty": "L4", "apps": ["clock"]}
+{"task_id": "clock.SetAlarmRepeat", "task_seed": 3463794946, "suite": "clock", "task_name": "SetAlarmRepeat", "data_source": "clock", "difficulty": "L2", "apps": ["clock"]}
+{"task_id": "crossapp_commerce.AlipayBalanceToWechat", "task_seed": 3490119054, "suite": "crossapp_commerce", "task_name": "AlipayBalanceToWechat", "data_source": "crossapp_commerce", "difficulty": "L2", "apps": ["alipay", "wechat"]}
+{"task_id": "crossapp_commerce.AlipayMonthlySpendToWechat", "task_seed": 2937904176, "suite": "crossapp_commerce", "task_name": "AlipayMonthlySpendToWechat", "data_source": "crossapp_commerce", "difficulty": "L3", "apps": ["alipay", "wechat"]}
+{"task_id": "crossapp_commerce.AlipayMonthlyToNotesAndWechat", "task_seed": 2877865808, "suite": "crossapp_commerce", "task_name": "AlipayMonthlyToNotesAndWechat", "data_source": "crossapp_commerce", "difficulty": "L3", "apps": ["alipay", "notes", "wechat"]}
+{"task_id": "crossapp_commerce.AlipayRecentTransactionsToNotes", "task_seed": 1306948569, "suite": "crossapp_commerce", "task_name": "AlipayRecentTransactionsToNotes", "data_source": "crossapp_commerce", "difficulty": "L3", "apps": ["alipay", "notes"]}
+{"task_id": "crossapp_commerce.EbayPriceBelowBudgetToNotes", "task_seed": 3309943705, "suite": "crossapp_commerce", "task_name": "EbayPriceBelowBudgetToNotes", "data_source": "crossapp_commerce", "difficulty": "L4", "apps": ["ebay", "notes"]}
+{"task_id": "crossapp_commerce.FinancialReportToNotes", "task_seed": 2456102299, "suite": "crossapp_commerce", "task_name": "FinancialReportToNotes", "data_source": "crossapp_commerce", "difficulty": "L4", "apps": ["alipay", "notes"]}
+{"task_id": "crossapp_content.FileManagerSendFileToWechatContact", "task_seed": 1901184894, "suite": "crossapp_content", "task_name": "FileManagerSendFileToWechatContact", "data_source": "crossapp_content", "difficulty": "L4", "apps": ["file_manager", "wechat"]}
+{"task_id": "crossapp_content.NotesToWechatAndRedbook", "task_seed": 2627043643, "suite": "crossapp_content", "task_name": "NotesToWechatAndRedbook", "data_source": "crossapp_content", "difficulty": "L4", "apps": ["notes", "wechat", "redbook"]}
+{"task_id": "crossapp_content.RedbookAuthorFollowersToWechat", "task_seed": 937659595, "suite": "crossapp_content", "task_name": "RedbookAuthorFollowersToWechat", "data_source": "crossapp_content", "difficulty": "L3", "apps": ["redbook", "wechat"]}
+{"task_id": "crossapp_content.SpotifyNowPlayingToWechat", "task_seed": 1582602355, "suite": "crossapp_content", "task_name": "SpotifyNowPlayingToWechat", "data_source": "crossapp_content", "difficulty": "L2", "apps": ["spotify", "wechat"]}
+{"task_id": "crossapp_content.SpotifySaveCurrentSongToNotes", "task_seed": 644076442, "suite": "crossapp_content", "task_name": "SpotifySaveCurrentSongToNotes", "data_source": "crossapp_content", "difficulty": "L2", "apps": ["spotify", "notes"]}
+{"task_id": "crossapp_content.SpotifySongFullDetailsToRedbook", "task_seed": 3890529724, "suite": "crossapp_content", "task_name": "SpotifySongFullDetailsToRedbook", "data_source": "crossapp_content", "difficulty": "L4", "apps": ["spotify", "redbook"]}
+{"task_id": "crossapp_content.WechatReadingShareBookList", "task_seed": 259037367, "suite": "crossapp_content", "task_name": "WechatReadingShareBookList", "data_source": "crossapp_content", "difficulty": "L3", "apps": ["wechat_reading", "wechat"]}
+{"task_id": "crossapp_life.CalendarEventToWechat", "task_seed": 305393079, "suite": "crossapp_life", "task_name": "CalendarEventToWechat", "data_source": "crossapp_life", "difficulty": "L3", "apps": ["calendar", "wechat"]}
+{"task_id": "crossapp_life.WeatherCalendar_CreateEventIfNotSunny", "task_seed": 2230594786, "suite": "crossapp_life", "task_name": "WeatherCalendar_CreateEventIfNotSunny", "data_source": "crossapp_life", "difficulty": "L3", "apps": ["weather", "calendar"]}
+{"task_id": "crossapp_life.WeatherRainBranchNotify", "task_seed": 713712217, "suite": "crossapp_life", "task_name": "WeatherRainBranchNotify", "data_source": "crossapp_life", "difficulty": "L3", "apps": ["weather", "wechat"]}
+{"task_id": "crossapp_life.WeatherReportToNotes", "task_seed": 291541635, "suite": "crossapp_life", "task_name": "WeatherReportToNotes", "data_source": "crossapp_life", "difficulty": "L4", "apps": ["weather", "notes"]}
+{"task_id": "crossapp_work.CalendarEarliestToAlarm", "task_seed": 3852224069, "suite": "crossapp_work", "task_name": "CalendarEarliestToAlarm", "data_source": "crossapp_work", "difficulty": "L3", "apps": ["calendar", "clock"]}
+{"task_id": "ebay.SearchFirstResult", "task_seed": 4005248931, "suite": "ebay", "task_name": "SearchFirstResult", "data_source": "ebay", "difficulty": "L2", "apps": ["ebay"]}
+{"task_id": "ebay.SortSearchResults", "task_seed": 3257832018, "suite": "ebay", "task_name": "SortSearchResults", "data_source": "ebay", "difficulty": "L2", "apps": ["ebay"]}
+{"task_id": "ebay.SwitchTheme", "task_seed": 2458752270, "suite": "ebay", "task_name": "SwitchTheme", "data_source": "ebay", "difficulty": "L1", "apps": ["ebay"]}
+{"task_id": "notes.AddNewTodo", "task_seed": 3312660073, "suite": "notes", "task_name": "AddNewTodo", "data_source": "notes", "difficulty": "L2", "apps": ["notes"]}
+{"task_id": "notes.ChangeViewMode", "task_seed": 540773414, "suite": "notes", "task_name": "ChangeViewMode", "data_source": "notes", "difficulty": "L2", "apps": ["notes"]}
+{"task_id": "notes.CreateNewNote", "task_seed": 426851967, "suite": "notes", "task_name": "CreateNewNote", "data_source": "notes", "difficulty": "L2", "apps": ["notes"]}
+{"task_id": "notes.PinNote", "task_seed": 3208771860, "suite": "notes", "task_name": "PinNote", "data_source": "notes", "difficulty": "L2", "apps": ["notes"]}
+{"task_id": "notes.PrivateNotesWorkflow", "task_seed": 3456351589, "suite": "notes", "task_name": "PrivateNotesWorkflow", "data_source": "notes", "difficulty": "L4", "apps": ["notes"]}
+{"task_id": "notes.ReadNoteContent", "task_seed": 262994859, "suite": "notes", "task_name": "ReadNoteContent", "data_source": "notes", "difficulty": "L2", "apps": ["notes"]}
+{"task_id": "notes.ReadNotesCount", "task_seed": 2417694151, "suite": "notes", "task_name": "ReadNotesCount", "data_source": "notes", "difficulty": "L1", "apps": ["notes"]}
+{"task_id": "notes.RestoreFromTrash", "task_seed": 848104413, "suite": "notes", "task_name": "RestoreFromTrash", "data_source": "notes", "difficulty": "L3", "apps": ["notes"]}
+{"task_id": "notes.SearchNoteTitle", "task_seed": 3388072723, "suite": "notes", "task_name": "SearchNoteTitle", "data_source": "notes", "difficulty": "L3", "apps": ["notes"]}
+{"task_id": "notes.TodoBatchWorkflow", "task_seed": 1616295718, "suite": "notes", "task_name": "TodoBatchWorkflow", "data_source": "notes", "difficulty": "L4", "apps": ["notes"]}
+{"task_id": "railway12306.CheckDefaultPassengerName", "task_seed": 3752733796, "suite": "railway12306", "task_name": "CheckDefaultPassengerName", "data_source": "railway12306", "difficulty": "L1", "apps": ["railway12306"]}
+{"task_id": "railway12306.CheckIdVerificationStatus", "task_seed": 2489766447, "suite": "railway12306", "task_name": "CheckIdVerificationStatus", "data_source": "railway12306", "difficulty": "L3", "apps": ["railway12306"]}
+{"task_id": "railway12306.CheckTicketPriceByDate", "task_seed": 4049745833, "suite": "railway12306", "task_name": "CheckTicketPriceByDate", "data_source": "railway12306", "difficulty": "L2", "apps": ["railway12306"]}
+{"task_id": "railway12306.OpenServicePhone", "task_seed": 2694766203, "suite": "railway12306", "task_name": "OpenServicePhone", "data_source": "railway12306", "difficulty": "L2", "apps": ["railway12306"]}
+{"task_id": "redbook.CheckFirstCollectedAuthorField", "task_seed": 3628920491, "suite": "redbook", "task_name": "CheckFirstCollectedAuthorField", "data_source": "redbook", "difficulty": "L4", "apps": ["redbook"]}
+{"task_id": "redbook.CheckMyProfileField", "task_seed": 4130318105, "suite": "redbook", "task_name": "CheckMyProfileField", "data_source": "redbook", "difficulty": "L1", "apps": ["redbook"]}
+{"task_id": "redbook.CheckSearchNoteField", "task_seed": 3369482155, "suite": "redbook", "task_name": "CheckSearchNoteField", "data_source": "redbook", "difficulty": "L2", "apps": ["redbook"]}
+{"task_id": "redbook.CheckSearchUserField", "task_seed": 3042343746, "suite": "redbook", "task_name": "CheckSearchUserField", "data_source": "redbook", "difficulty": "L3", "apps": ["redbook"]}
+{"task_id": "redbook.CollectSearchNote", "task_seed": 3068589493, "suite": "redbook", "task_name": "CollectSearchNote", "data_source": "redbook", "difficulty": "L2", "apps": ["redbook"]}
+{"task_id": "redbook.DMFollowedUser", "task_seed": 349295051, "suite": "redbook", "task_name": "DMFollowedUser", "data_source": "redbook", "difficulty": "L3", "apps": ["redbook"]}
+{"task_id": "redbook.LikeFirstFeedNote", "task_seed": 4263536859, "suite": "redbook", "task_name": "LikeFirstFeedNote", "data_source": "redbook", "difficulty": "L2", "apps": ["redbook"]}
+{"task_id": "redbook.PublishNoteWithTitleAndContent", "task_seed": 102688658, "suite": "redbook", "task_name": "PublishNoteWithTitleAndContent", "data_source": "redbook", "difficulty": "L3", "apps": ["redbook"]}
+{"task_id": "redbook.ReplyToFeedNoteFirstComment", "task_seed": 2768775413, "suite": "redbook", "task_name": "ReplyToFeedNoteFirstComment", "data_source": "redbook", "difficulty": "L4", "apps": ["redbook"]}
+{"task_id": "redbook.SearchCollectAndReportAuthor", "task_seed": 694895833, "suite": "redbook", "task_name": "SearchCollectAndReportAuthor", "data_source": "redbook", "difficulty": "L4", "apps": ["redbook"]}
+{"task_id": "redbook.UncollectFirstCollectedNote", "task_seed": 2465198428, "suite": "redbook", "task_name": "UncollectFirstCollectedNote", "data_source": "redbook", "difficulty": "L3", "apps": ["redbook"]}
+{"task_id": "reddit.Reddit_AddCommentToPost", "task_seed": 2855472990, "suite": "reddit", "task_name": "Reddit_AddCommentToPost", "data_source": "reddit", "difficulty": "L3", "apps": ["reddit"]}
+{"task_id": "reddit.Reddit_DeepThreadReplyAndDeleteSeedMessage", "task_seed": 1498730983, "suite": "reddit", "task_name": "Reddit_DeepThreadReplyAndDeleteSeedMessage", "data_source": "reddit", "difficulty": "L4", "apps": ["reddit"]}
+{"task_id": "reddit.Reddit_DeleteSeededOwnComment", "task_seed": 2205571947, "suite": "reddit", "task_name": "Reddit_DeleteSeededOwnComment", "data_source": "reddit", "difficulty": "L3", "apps": ["reddit"]}
+{"task_id": "reddit.Reddit_DeleteSeededOwnPost", "task_seed": 1127142221, "suite": "reddit", "task_name": "Reddit_DeleteSeededOwnPost", "data_source": "reddit", "difficulty": "L3", "apps": ["reddit"]}
+{"task_id": "reddit.Reddit_EditSeededOwnComment", "task_seed": 3924122742, "suite": "reddit", "task_name": "Reddit_EditSeededOwnComment", "data_source": "reddit", "difficulty": "L3", "apps": ["reddit"]}
+{"task_id": "reddit.Reddit_OpenLinksOutsideApp", "task_seed": 3092213975, "suite": "reddit", "task_name": "Reddit_OpenLinksOutsideApp", "data_source": "reddit", "difficulty": "L2", "apps": ["reddit"]}
+{"task_id": "reddit.Reddit_SendChatMessage", "task_seed": 1569273559, "suite": "reddit", "task_name": "Reddit_SendChatMessage", "data_source": "reddit", "difficulty": "L3", "apps": ["reddit"]}
+{"task_id": "reddit.Reddit_TurnOffMatureContentButKeepUnblurred", "task_seed": 1912886529, "suite": "reddit", "task_name": "Reddit_TurnOffMatureContentButKeepUnblurred", "data_source": "reddit", "difficulty": "L4", "apps": ["reddit"]}
+{"task_id": "reddit.Reddit_UpvoteAnyComment", "task_seed": 2591594940, "suite": "reddit", "task_name": "Reddit_UpvoteAnyComment", "data_source": "reddit", "difficulty": "L2", "apps": ["reddit"]}
+{"task_id": "reddit.Reddit_UpvoteSpecificFeedPost", "task_seed": 987616490, "suite": "reddit", "task_name": "Reddit_UpvoteSpecificFeedPost", "data_source": "reddit", "difficulty": "L3", "apps": ["reddit"]}
+{"task_id": "sms.DeleteConversation", "task_seed": 2099090032, "suite": "sms", "task_name": "DeleteConversation", "data_source": "sms", "difficulty": "L4", "apps": ["sms"]}
+{"task_id": "sms.FindAndReplySendersByKeyword", "task_seed": 2907158066, "suite": "sms", "task_name": "FindAndReplySendersByKeyword", "data_source": "sms", "difficulty": "L3", "apps": ["sms"]}
+{"task_id": "sms.MarkAllConversationsRead", "task_seed": 1465231659, "suite": "sms", "task_name": "MarkAllConversationsRead", "data_source": "sms", "difficulty": "L3", "apps": ["sms"]}
+{"task_id": "sms.ReadUnreadConversationCount", "task_seed": 1461708059, "suite": "sms", "task_name": "ReadUnreadConversationCount", "data_source": "sms", "difficulty": "L2", "apps": ["sms"]}
+{"task_id": "sms.ReplyToConversation", "task_seed": 2385465840, "suite": "sms", "task_name": "ReplyToConversation", "data_source": "sms", "difficulty": "L3", "apps": ["sms"]}
+{"task_id": "sms.ReplyToLatestUnread", "task_seed": 2642157829, "suite": "sms", "task_name": "ReplyToLatestUnread", "data_source": "sms", "difficulty": "L4", "apps": ["sms"]}
+{"task_id": "sms.ToggleMainSetting", "task_seed": 732588806, "suite": "sms", "task_name": "ToggleMainSetting", "data_source": "sms", "difficulty": "L2", "apps": ["sms"]}
+{"task_id": "spotify.CreateNewPlaylist", "task_seed": 540004711, "suite": "spotify", "task_name": "CreateNewPlaylist", "data_source": "spotify", "difficulty": "L2", "apps": ["spotify"]}
+{"task_id": "spotify.FollowAndPlayArtist", "task_seed": 3263643091, "suite": "spotify", "task_name": "FollowAndPlayArtist", "data_source": "spotify", "difficulty": "L3", "apps": ["spotify"]}
+{"task_id": "spotify.LikeAndAddToPlaylist", "task_seed": 1590802237, "suite": "spotify", "task_name": "LikeAndAddToPlaylist", "data_source": "spotify", "difficulty": "L3", "apps": ["spotify"]}
+{"task_id": "spotify.SearchAlbumInfo", "task_seed": 3115539925, "suite": "spotify", "task_name": "SearchAlbumInfo", "data_source": "spotify", "difficulty": "L3", "apps": ["spotify"]}
+{"task_id": "spotify.TogglePrivacy", "task_seed": 1072641399, "suite": "spotify", "task_name": "TogglePrivacy", "data_source": "spotify", "difficulty": "L1", "apps": ["spotify"]}
+{"task_id": "tencent_meeting.ChatInMeeting", "task_seed": 3170867954, "suite": "tencent_meeting", "task_name": "ChatInMeeting", "data_source": "tencent_meeting", "difficulty": "L2", "apps": ["tencent_meeting"]}
+{"task_id": "tencent_meeting.ChatWithSpecificUser", "task_seed": 2120979905, "suite": "tencent_meeting", "task_name": "ChatWithSpecificUser", "data_source": "tencent_meeting", "difficulty": "L4", "apps": ["tencent_meeting"]}
+{"task_id": "tencent_meeting.CheckPendingMeetingId", "task_seed": 1787846877, "suite": "tencent_meeting", "task_name": "CheckPendingMeetingId", "data_source": "tencent_meeting", "difficulty": "L2", "apps": ["tencent_meeting"]}
+{"task_id": "tencent_meeting.CheckPersonalRoomId", "task_seed": 1487370554, "suite": "tencent_meeting", "task_name": "CheckPersonalRoomId", "data_source": "tencent_meeting", "difficulty": "L1", "apps": ["tencent_meeting"]}
+{"task_id": "tencent_meeting.CheckScheduledMeetingEndTime", "task_seed": 3559325660, "suite": "tencent_meeting", "task_name": "CheckScheduledMeetingEndTime", "data_source": "tencent_meeting", "difficulty": "L2", "apps": ["tencent_meeting"]}
+{"task_id": "tencent_meeting.CompareParticipationDurations", "task_seed": 232972642, "suite": "tencent_meeting", "task_name": "CompareParticipationDurations", "data_source": "tencent_meeting", "difficulty": "L4", "apps": ["tencent_meeting"]}
+{"task_id": "tencent_meeting.ConfigPrivacySettings", "task_seed": 1251040245, "suite": "tencent_meeting", "task_name": "ConfigPrivacySettings", "data_source": "tencent_meeting", "difficulty": "L2", "apps": ["tencent_meeting"]}
+{"task_id": "tencent_meeting.FindMeetingWithMostParticipants", "task_seed": 3851651018, "suite": "tencent_meeting", "task_name": "FindMeetingWithMostParticipants", "data_source": "tencent_meeting", "difficulty": "L3", "apps": ["tencent_meeting"]}
+{"task_id": "tencent_meeting.GetSecondParticipationTime", "task_seed": 1382217652, "suite": "tencent_meeting", "task_name": "GetSecondParticipationTime", "data_source": "tencent_meeting", "difficulty": "L3", "apps": ["tencent_meeting"]}
+{"task_id": "tencent_meeting.JoinMeetingAndRename", "task_seed": 1885058115, "suite": "tencent_meeting", "task_name": "JoinMeetingAndRename", "data_source": "tencent_meeting", "difficulty": "L3", "apps": ["tencent_meeting"]}
+{"task_id": "tencent_meeting.ShareScreenAndConfirm", "task_seed": 2664154415, "suite": "tencent_meeting", "task_name": "ShareScreenAndConfirm", "data_source": "tencent_meeting", "difficulty": "L4", "apps": ["tencent_meeting"]}
+{"task_id": "tencent_meeting.StartFastMeeting", "task_seed": 2060660340, "suite": "tencent_meeting", "task_name": "StartFastMeeting", "data_source": "tencent_meeting", "difficulty": "L2", "apps": ["tencent_meeting"]}
+{"task_id": "weather.CheckAQIPollutant", "task_seed": 2065066049, "suite": "weather", "task_name": "CheckAQIPollutant", "data_source": "weather", "difficulty": "L2", "apps": ["weather"]}
+{"task_id": "weather.CheckCurrentWeather", "task_seed": 1208300897, "suite": "weather", "task_name": "CheckCurrentWeather", "data_source": "weather", "difficulty": "L1", "apps": ["weather"]}
+{"task_id": "weather.CheckLifeIndex", "task_seed": 1987481224, "suite": "weather", "task_name": "CheckLifeIndex", "data_source": "weather", "difficulty": "L2", "apps": ["weather"]}
+{"task_id": "weather.CompareCityTemp", "task_seed": 1042663439, "suite": "weather", "task_name": "CompareCityTemp", "data_source": "weather", "difficulty": "L2", "apps": ["weather"]}
+{"task_id": "weather.CompareHumidity", "task_seed": 1800535397, "suite": "weather", "task_name": "CompareHumidity", "data_source": "weather", "difficulty": "L3", "apps": ["weather"]}
+{"task_id": "weather.CompareTempRange", "task_seed": 3525055390, "suite": "weather", "task_name": "CompareTempRange", "data_source": "weather", "difficulty": "L3", "apps": ["weather"]}
+{"task_id": "weather.ConditionalAction", "task_seed": 1679544704, "suite": "weather", "task_name": "ConditionalAction", "data_source": "weather", "difficulty": "L4", "apps": ["weather"]}
+{"task_id": "weather.FeelsLikeDiff", "task_seed": 1477926407, "suite": "weather", "task_name": "FeelsLikeDiff", "data_source": "weather", "difficulty": "L3", "apps": ["weather"]}
+{"task_id": "weather.OpenDailyForecast", "task_seed": 2734520353, "suite": "weather", "task_name": "OpenDailyForecast", "data_source": "weather", "difficulty": "L2", "apps": ["weather"]}
+{"task_id": "weather.SwitchTempUnit", "task_seed": 2116825258, "suite": "weather", "task_name": "SwitchTempUnit", "data_source": "weather", "difficulty": "L2", "apps": ["weather"]}
+{"task_id": "weather.SwitchWindUnit", "task_seed": 1848756099, "suite": "weather", "task_name": "SwitchWindUnit", "data_source": "weather", "difficulty": "L2", "apps": ["weather"]}
+{"task_id": "weather.ThreeCityRainCheck", "task_seed": 2294231366, "suite": "weather", "task_name": "ThreeCityRainCheck", "data_source": "weather", "difficulty": "L4", "apps": ["weather"]}
+{"task_id": "weather.WeekendTempRange3City", "task_seed": 3390434205, "suite": "weather", "task_name": "WeekendTempRange3City", "data_source": "weather", "difficulty": "L4", "apps": ["weather"]}
+{"task_id": "wechat.BlacklistContact", "task_seed": 2659394847, "suite": "wechat", "task_name": "BlacklistContact", "data_source": "wechat", "difficulty": "L3", "apps": ["wechat"]}
+{"task_id": "wechat.EnableDarkMode", "task_seed": 3524303019, "suite": "wechat", "task_name": "EnableDarkMode", "data_source": "wechat", "difficulty": "L1", "apps": ["wechat"]}
+{"task_id": "wechat.OpenBlacklist", "task_seed": 3208901582, "suite": "wechat", "task_name": "OpenBlacklist", "data_source": "wechat", "difficulty": "L2", "apps": ["wechat"]}
+{"task_id": "wechat.OpenNewFriends", "task_seed": 3293667435, "suite": "wechat", "task_name": "OpenNewFriends", "data_source": "wechat", "difficulty": "L1", "apps": ["wechat"]}
+{"task_id": "wechat.OpenRadarAddFriend", "task_seed": 3692841867, "suite": "wechat", "task_name": "OpenRadarAddFriend", "data_source": "wechat", "difficulty": "L1", "apps": ["wechat"]}
+{"task_id": "wechat.ReadMyWxid", "task_seed": 399643895, "suite": "wechat", "task_name": "ReadMyWxid", "data_source": "wechat", "difficulty": "L1", "apps": ["wechat"]}
+{"task_id": "wechat.ScenicPhotoToMomentsWithPhrase", "task_seed": 2745826653, "suite": "wechat", "task_name": "ScenicPhotoToMomentsWithPhrase", "data_source": "wechat", "difficulty": "L3", "apps": ["wechat"]}
+{"task_id": "wechat.SetAddMeSearch", "task_seed": 729738220, "suite": "wechat", "task_name": "SetAddMeSearch", "data_source": "wechat", "difficulty": "L3", "apps": ["wechat"]}
+{"task_id": "wechat.SetFriendChatOnly", "task_seed": 1701700790, "suite": "wechat", "task_name": "SetFriendChatOnly", "data_source": "wechat", "difficulty": "L3", "apps": ["wechat"]}
+{"task_id": "wechat.SetPatText", "task_seed": 457451300, "suite": "wechat", "task_name": "SetPatText", "data_source": "wechat", "difficulty": "L2", "apps": ["wechat"]}
+{"task_id": "wechat.SetSignature", "task_seed": 4168038660, "suite": "wechat", "task_name": "SetSignature", "data_source": "wechat", "difficulty": "L2", "apps": ["wechat"]}
+{"task_id": "wechat.StarAndRestrictFriend", "task_seed": 917196412, "suite": "wechat", "task_name": "StarAndRestrictFriend", "data_source": "wechat", "difficulty": "L4", "apps": ["wechat"]}
+{"task_id": "wechat.ToggleFriendConfirmation", "task_seed": 2656930291, "suite": "wechat", "task_name": "ToggleFriendConfirmation", "data_source": "wechat", "difficulty": "L1", "apps": ["wechat"]}
+{"task_id": "wechat.ToggleMobileAutoPlayMomentsVideo", "task_seed": 422884246, "suite": "wechat", "task_name": "ToggleMobileAutoPlayMomentsVideo", "data_source": "wechat", "difficulty": "L2", "apps": ["wechat"]}
+{"task_id": "wechat.ToggleStrangerViewMoments", "task_seed": 4283315374, "suite": "wechat", "task_name": "ToggleStrangerViewMoments", "data_source": "wechat", "difficulty": "L2", "apps": ["wechat"]}
+{"task_id": "wechat_reading.AddBookToShelf", "task_seed": 4065387798, "suite": "wechat_reading", "task_name": "AddBookToShelf", "data_source": "wechat_reading", "difficulty": "L2", "apps": ["wechat_reading"]}
+{"task_id": "wechat_reading.AnalyzeReadingHabit", "task_seed": 1685887863, "suite": "wechat_reading", "task_name": "AnalyzeReadingHabit", "data_source": "wechat_reading", "difficulty": "L3", "apps": ["wechat_reading"]}
+{"task_id": "wechat_reading.CheckBookRating", "task_seed": 2024701796, "suite": "wechat_reading", "task_name": "CheckBookRating", "data_source": "wechat_reading", "difficulty": "L1", "apps": ["wechat_reading"]}
+{"task_id": "wechat_reading.CheckCalendarMonthReading", "task_seed": 1160252088, "suite": "wechat_reading", "task_name": "CheckCalendarMonthReading", "data_source": "wechat_reading", "difficulty": "L3", "apps": ["wechat_reading"]}
+{"task_id": "wechat_reading.CheckCoinBalance", "task_seed": 2952970628, "suite": "wechat_reading", "task_name": "CheckCoinBalance", "data_source": "wechat_reading", "difficulty": "L1", "apps": ["wechat_reading"]}
+{"task_id": "wechat_reading.EditProfileName", "task_seed": 4175442686, "suite": "wechat_reading", "task_name": "EditProfileName", "data_source": "wechat_reading", "difficulty": "L2", "apps": ["wechat_reading"]}
+{"task_id": "wechat_reading.FindAudiobookPlays", "task_seed": 1371546344, "suite": "wechat_reading", "task_name": "FindAudiobookPlays", "data_source": "wechat_reading", "difficulty": "L2", "apps": ["wechat_reading"]}
+{"task_id": "wechat_reading.FindHighestRatedBookInCategory", "task_seed": 3928801968, "suite": "wechat_reading", "task_name": "FindHighestRatedBookInCategory", "data_source": "wechat_reading", "difficulty": "L3", "apps": ["wechat_reading"]}
+{"task_id": "wechat_reading.SearchBookAuthor", "task_seed": 3912647891, "suite": "wechat_reading", "task_name": "SearchBookAuthor", "data_source": "wechat_reading", "difficulty": "L2", "apps": ["wechat_reading"]}
+{"task_id": "x.SearchAndBookmark", "task_seed": 3207995624, "suite": "x", "task_name": "SearchAndBookmark", "data_source": "x", "difficulty": "L2", "apps": ["x"]}
+{"task_id": "x.SearchMultipleKeywordsAndInteract", "task_seed": 1640880057, "suite": "x", "task_name": "SearchMultipleKeywordsAndInteract", "data_source": "x", "difficulty": "L4", "apps": ["x"]}
+{"task_id": "x.SetAudiencePrivacyBundle", "task_seed": 3745357087, "suite": "x", "task_name": "SetAudiencePrivacyBundle", "data_source": "x", "difficulty": "L3", "apps": ["x"]}
+{"task_id": "x.SetPushNotificationMix", "task_seed": 3450854727, "suite": "x", "task_name": "SetPushNotificationMix", "data_source": "x", "difficulty": "L3", "apps": ["x"]}
