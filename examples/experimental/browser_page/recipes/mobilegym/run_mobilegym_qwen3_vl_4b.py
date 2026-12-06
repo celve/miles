@@ -3,10 +3,10 @@
 The agent function is ``mobilegym_agent.run``: one episode per sample in a ``mobilegym`` sandbox, on a v2 session in
 which each step is a sample of its own, every sample of an episode carrying its reward. The cookbook
 (``mobilegym-rl/cookbooks/mobilegym/train_qwen3_vl_4b_verl.sh``) maps onto Miles as the README's table says: 12 tasks
-x 8 rollouts and one update per batch, temperature 0.7 and top-p 0.95 (0.1 for the 256 test tasks every 10 rollouts),
-1024 tokens a turn, lr 1e-6, entropy 0.01, clip 0.2 / 0.28; its 0.001 KL is left out, as Miles cannot combine it with
-top-p replay. 96 episodes run at once, each in its own agent
-process, their sandbox creates paced 0.5 s apart.
+x 8 rollouts and one update per batch, temperature 0.7 and top-p 0.95, 1024 tokens a turn, lr 1e-6, entropy 0.01,
+clip 0.2 / 0.28; its 0.001 KL is left out, as Miles cannot combine it with top-p replay. 96 episodes run at once, each
+in its own agent process, their sandbox creates paced 0.5 s apart. Validation is ``evaluate.py`` on the HF snapshot
+saved every 10 rollouts.
 
 Needs: the ``mobilegym`` template built on AgentENV (``mobilegym_template.py``), the e2b SDK and the AgentENV endpoint
 variables (``E2B_API_URL``, ``E2B_SANDBOX_URL``, the key in ``E2B_API_KEY_FILE``), and a host near AgentENV (us-west).
@@ -49,7 +49,6 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     num_rollout: int = 14
     rollout_batch_size: int = 12
     n_samples_per_prompt: int = 8
-    eval_interval: int = 10
     save_interval: int = 10
     session_server_workers: int = 16
     e2b_api_key_file: str = field(default_factory=lambda: os.environ.get("E2B_API_KEY_FILE", ""))
@@ -77,7 +76,8 @@ def execute(args: ScriptArgs):
         "--megatron-to-hf-mode bridge "
         f"--save {args.output_dir}/{args.run_id}/checkpoints "
         f"--save-interval {args.save_interval} "
-        # HF snapshots, which evaluate.py scores once SGLang serves one
+        # the cookbook validates every 10 steps; evaluate.py scores these snapshots, one reward per episode and 96
+        # sandboxes at a time, which Miles' own eval of step samples would give neither
         f"--save-hf {args.output_dir}/{args.run_id}/hf/iter_{{rollout_id}} "
     )
 
@@ -97,14 +97,6 @@ def execute(args: ScriptArgs):
         "--rollout-top-k 64 "
         "--rollout-max-response-len 1024 "
         "--max-seq-len 40960 "
-    )
-
-    eval_args = (
-        f"--eval-interval {args.eval_interval} "
-        f"--eval-prompt-data mobilegym_test {args.task_dir}/test.jsonl "
-        "--n-samples-per-eval-prompt 1 "
-        "--eval-temperature 0.1 "
-        "--eval-top-p 0.95 "
     )
 
     # each step drops the previous screenshot, so each step opens a root of its own on the v2 session
@@ -135,7 +127,7 @@ def execute(args: ScriptArgs):
         "--clip-grad 1.0 "
     )
 
-    # 34000 tokens per GPU is the cookbook's ppo_max_token_len_per_gpu; one step is at most ~33k with its screenshot
+    # the cookbook's ppo_max_token_len_per_gpu; a longer step sample gets a micro-batch of its own, up to --max-seq-len
     perf_args = (
         "--tensor-model-parallel-size 1 "
         "--pipeline-model-parallel-size 1 "
@@ -167,7 +159,6 @@ def execute(args: ScriptArgs):
     train_args = (
         f"{ckpt_args} "
         f"{rollout_args} "
-        f"{eval_args} "
         f"{agentic_args} "
         f"{grpo_args} "
         f"{optimizer_args} "

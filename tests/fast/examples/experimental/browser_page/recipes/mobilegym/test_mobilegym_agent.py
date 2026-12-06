@@ -4,6 +4,7 @@ recorded them in ``generic_v2_golden.json``, and its episode loop against a fake
 import asyncio
 import io
 import json
+import os
 import random
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from examples.experimental.browser_page.page_client import PageError
-from examples.experimental.browser_page.recipes.mobilegym import mobilegym_agent, mobilegym_template
+from examples.experimental.browser_page.recipes.mobilegym import evaluate, mobilegym_agent, mobilegym_template
 from examples.experimental.browser_page.recipes.mobilegym.mobilegym_agent import (
     MobileGymRecipe,
     dataset_row,
@@ -28,6 +29,8 @@ from examples.experimental.browser_page.recipes.mobilegym.mobilegym_policy impor
     parse_reply,
 )
 from PIL import Image
+
+from miles.rollout.agentic import rollout_limits
 
 from ...fakes import ScriptedSession, install_fake_e2b, tiny_png
 
@@ -275,3 +278,36 @@ def test_template_defaults_to_this_checkouts_alias(monkeypatch):
     assert mobilegym_agent.sandbox_spec().template == mobilegym_template.alias()
     monkeypatch.setenv(mobilegym_agent.TEMPLATE_ENV, "mobilegym-other")
     assert mobilegym_agent.sandbox_spec().template == "mobilegym-other"
+
+
+async def _evaluate(monkeypatch, tmp_path, replies, limit=1):
+    # main sets both for its run; monkeypatch puts them back
+    monkeypatch.setenv("BROWSER_PAGE_RUN_ID", "eval-7")
+    monkeypatch.setenv(rollout_limits.SCOPE_ENV_VAR, "unset")
+    page = FakeMobileGymServer(max_steps=5)
+    await page.start()
+    install_fake_e2b(monkeypatch, page.host)
+    session = ScriptedSession(replies)
+    await session.start()
+    out = tmp_path / "rows.jsonl"
+    argv = ["--base-url", session.base_url, "--limit", str(limit), "--processes", "1", "--out", str(out)]
+    try:
+        with pytest.raises(SystemExit) as code:
+            await asyncio.to_thread(evaluate.main, argv)
+    finally:
+        await session.stop()
+        await page.server.close()
+    return code.value.code, [json.loads(line) for line in out.read_text().splitlines()]
+
+
+async def test_evaluation_fails_when_the_endpoint_refuses_the_caller(monkeypatch, tmp_path):
+    code, rows = await _evaluate(monkeypatch, tmp_path, [401])
+
+    assert code == 1 and rows[0]["aborted"] == "ModelCallFailed" and rows[0]["reward"] == 0.0
+
+
+async def test_evaluation_scores_an_episode_and_shares_the_rollout_limits(monkeypatch, tmp_path):
+    code, rows = await _evaluate(monkeypatch, tmp_path, [GOLDEN["episodes"][2]["replies"][0]])
+
+    assert code == 0 and rows[0]["reward"] == 0.25 and rows[0]["stop_reason"] == "ABORT"
+    assert os.environ[rollout_limits.SCOPE_ENV_VAR] == "browser-page-eval-7"

@@ -185,6 +185,7 @@ What ends an episode, and who it is charged to:
 | a reply `parse` cannot read | none: the recipe's `Step.error` goes back in the next observation, and the reward scores the page |
 | the session answers 200 without a chat message | `InfraAbort("ModelCallFailed")` |
 | the session answers a turn 4xx (context length, a refused request) | `reward` 0, `exit_status` `model_refused` |
+| the endpoint answers 401, 403, 404, 408 or 429 (authentication, a wrong path, a timeout, a rate limit) | `InfraAbort("ModelCallFailed")` |
 | `step_budget_s` runs out | `reward` 0, `exit_status` `timeout` |
 | the create fails, or the local server exits | `InfraAbort("BrowserSandboxCreateFailed")` |
 | `/health` not 200 within `ready_timeout_s` | `InfraAbort("BrowserSandboxNotReady")` |

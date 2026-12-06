@@ -24,6 +24,7 @@ from pathlib import Path
 from examples.experimental.browser_page.recipes.mobilegym.mobilegym_agent import dataset_row, run
 
 from miles.rollout.agentic.errors import InfraAbort
+from miles.rollout.agentic.rollout_limits import SCOPE_ENV_VAR
 
 TASKS_DIR = Path(__file__).resolve().parent / "tasks"
 
@@ -112,11 +113,15 @@ def _line(name: str, rows: list[dict]) -> str:
     mean = sum(row["reward"] for row in rows) / len(rows)
     success = sum(bool(row.get("is_correct")) for row in rows) / len(rows)
     aborted = sum("aborted" in row for row in rows)
-    return f"{name:<32} n={len(rows):<4} reward={mean:.4f} success={success:.4f} aborted={aborted}"
+    refused = sum(row.get("exit_status") == "model_refused" for row in rows)
+    return f"{name:<32} n={len(rows):<4} reward={mean:.4f} success={success:.4f} aborted={aborted} refused={refused}"
 
 
 def main(argv=None) -> None:
     args = parse_args(argv)
+    run_id = os.environ.setdefault("BROWSER_PAGE_RUN_ID", f"mobilegym-eval-{os.getpid()}")
+    # the driver processes share one create limit and one pacing slot, as a rollout's agent processes do
+    os.environ[SCOPE_ENV_VAR] = f"browser-page-{run_id}"
     records = load_tasks(args.split, args.limit)
     processes = max(1, min(args.processes, len(records)))
     chunks = [records[i::processes] for i in range(processes)]
@@ -134,10 +139,9 @@ def main(argv=None) -> None:
     with open(args.out, "w") as f:
         f.writelines(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
     print(summarize(rows))
-    print(f"sandboxes are labelled browser-page-run={os.environ['BROWSER_PAGE_RUN_ID']}")
+    print(f"sandboxes are labelled browser-page-run={run_id}")
     sys.exit(0 if rows and not all("aborted" in row for row in rows) else 1)
 
 
 if __name__ == "__main__":
-    os.environ.setdefault("BROWSER_PAGE_RUN_ID", f"mobilegym-eval-{os.getpid()}")
     main()

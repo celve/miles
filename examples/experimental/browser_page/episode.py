@@ -30,6 +30,8 @@ from miles.rollout.agentic.errors import InfraAbort
 logger = logging.getLogger(__name__)
 
 OMITTED_IMAGE_TEXT = "(earlier screenshot omitted)"
+# 4xx answers about the caller, never the request: an endpoint's auth, a wrong path, a timeout, a rate limit
+_ENDPOINT_REFUSALS = (401, 403, 404, 408, 429)
 
 
 @dataclass(frozen=True)
@@ -230,14 +232,16 @@ async def _observe(page: PageClient, *, step: int, info: dict) -> Observation:
 
 
 async def _chat(policy: httpx.AsyncClient, messages: list[dict], request_kwargs: dict) -> dict | None:
-    """The assistant message, or None when the session refused the request (a 4xx), which is the policy's outcome."""
+    """The assistant message, or None when the session refused the request, which is the policy's outcome.
+
+    A refusal is a 4xx other than ``_ENDPOINT_REFUSALS``, which like a 5xx abort the episode."""
     try:
         response = await policy.post(
             "/v1/chat/completions", json={"model": "default", "messages": messages, **request_kwargs}
         )
     except httpx.HTTPError as e:
         raise InfraAbort("ModelCallFailed", f"chat request: {e!r}") from e
-    if 400 <= response.status_code < 500:
+    if 400 <= response.status_code < 500 and response.status_code not in _ENDPOINT_REFUSALS:
         logger.info(f"session refused a turn with {response.status_code}: {response.text[:300]}")
         return None
     if response.status_code != 200:

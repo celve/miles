@@ -96,7 +96,7 @@ export E2B_API_URL=... E2B_SANDBOX_URL=... E2B_API_KEY_FILE=~/.config/e2b/api_ke
 python examples/experimental/browser_page/recipes/mobilegym/run_mobilegym_qwen3_vl_4b.py --num-gpus-per-node 8
 ```
 
-`prepare` downloads the model and writes the prompt data; `execute` submits the run. Each episode is its own agent process, so the page clients spread over the host's cores. Sandbox creates are paced 0.5 s apart (`SandboxSpec.create_interval_s`): AgentENV failed some readiness checks when 160 creates landed in the same second. A run stopped by hand leaves its in-flight sandboxes running until their TTL; the launcher labels them with the run id, and
+`prepare` downloads the model and writes the prompt data; `execute` submits the run. The launcher runs no validation of its own: Miles' evaluation would average the step samples, so an episode would weigh by its length, and would open a sandbox for every one of the 256 test tasks at once. Score the HF snapshot it saves every 10 rollouts with `evaluate.py` (below). Each episode is its own agent process, so the page clients spread over the host's cores. Sandbox creates are paced 0.5 s apart (`SandboxSpec.create_interval_s`): AgentENV failed some readiness checks when 160 creates landed in the same second. A run stopped by hand leaves its in-flight sandboxes running until their TTL; the launcher labels them with the run id, and
 
 ```bash
 python -m examples.experimental.browser_page.sandbox --kill-run <run id>
@@ -111,10 +111,10 @@ kills them. How the cookbook's settings map:
 | GRPO, the trajectory's advantage on every step | GRPO: one reward per rollout, normalized in its group and given to each of its step samples |
 | clip 0.2 / 0.28, entropy 0.01, lr 1e-6, grad clip 1.0, verl's AdamW defaults | the same |
 | KL loss 0.001 (low_var_kl) | none: see the differences below |
-| temperature 0.7, top-p 0.95 (validation 0.1) | the same, top-p with top-k 64 through sampling-support replay; eval 0.1 |
+| temperature 0.7, top-p 0.95 (validation 0.1) | the same, top-p with top-k 64 through sampling-support replay; `evaluate.py` 0.1 |
 | 96 parallel tasks | 96 episodes at once, one sandbox each |
 | `max_response_length` 1024, `max_model_len` 40960, 34000 tokens per GPU | `--rollout-max-response-len 1024 --max-seq-len 40960 --max-tokens-per-gpu 34000` |
-| validation on the 256 test tasks every 10 steps, checkpoint every 10 | `--eval-interval 10` on `test.jsonl`, `--save-interval 10` and HF snapshots (`--save-hf`) |
+| validation on the 256 test tasks every 10 steps, checkpoint every 10 | `--save-interval 10` with an HF snapshot each time (`--save-hf`), which `evaluate.py` scores |
 | 1 epoch over 160 tasks | `--num-rollout 14` |
 
 ## Evaluate
@@ -124,11 +124,11 @@ python -m sglang.launch_server --model-path <run>/hf/iter_<n> --port 30000
 python -m examples.experimental.browser_page.recipes.mobilegym.evaluate --base-url http://127.0.0.1:30000 --out test.jsonl
 ```
 
-It runs the 256 test tasks through `mobilegym_agent.run` at MobileGym's evaluation sampling (temperature 0.1, top-p 0.95), 96 at a time over 4 processes, writes one line per episode and prints the mean reward and success rate, overall and per suite and difficulty. An episode the infrastructure aborted counts 0, as in Miles' evaluation, and is counted apart. `--api-key-file` and `--model` point it at an authenticated endpoint.
+It runs the 256 test tasks through `mobilegym_agent.run` at MobileGym's evaluation sampling (temperature 0.1, top-p 0.95), 96 at a time over 4 processes that share one sandbox-create limit and its 0.5 s pacing, writes one line per episode and prints the mean reward and success rate, overall and per suite and difficulty. An episode the infrastructure aborted, an endpoint's 401, 403, 404, 408 or 429 included, counts 0 and is counted apart, and a run in which every episode aborted exits 1; turns the endpoint refused for their length are counted too. `--api-key-file` and `--model` point it at an authenticated endpoint.
 
 ## Screenshot size
 
-The model sees MobileGym's screenshot unchanged: 1080x2400, JPEG at quality 80. Qwen3-VL's processor (patch 16, merge 2, at most 16.7 M pixels) keeps it at 1088x2400: 10,200 vision patches and 2,550 tokens a screenshot. There is one screenshot per request, so a step sample holds 2,550 image tokens plus the text history, inside the 34,000 tokens per GPU a 4B model trains on an H200; a smaller screenshot would change what the model sees against the paper.
+The model sees MobileGym's screenshot unchanged: 1080x2400, JPEG at quality 80. Qwen3-VL's processor (patch 16, merge 2, at most 16.7 M pixels) keeps it at 1088x2400: 10,200 vision patches and 2,550 tokens a screenshot, measured with Qwen3-VL-4B-Instruct's processor; a step of the smoke prefilled about 2,700 new tokens. There is one screenshot per request, so a step sample is 2,550 image tokens plus the text history, which grows with each step's reply over up to 70 steps (15 to 60 by difficulty, 10 more for answer-sheet tasks). `--max-tokens-per-gpu 34000` is the cookbook's packing target, not a measured bound: a later step past it trains in a micro-batch of its own, and `--max-seq-len 40960` truncates a sample beyond that. H200 memory at that length is not measured here; the GPU run (LIN-3672) measures it. A smaller screenshot would change what the model sees against the paper.
 
 ## Deliberate differences from MobileGym
 
@@ -141,6 +141,7 @@ The model sees MobileGym's screenshot unchanged: 1080x2400, JPEG at quality 80. 
 - **Screenshots** are the page server's PNG re-encoded as JPEG quality 80 with Pillow, where MobileGym takes Chromium's JPEG.
 - **Fallbacks.** Where MobileGym's simulator API is missing, a swipe or drag falls back to a touch swipe, where MobileGym drags the mouse; the pinned build always has the API, and the parity tests cover the paths it takes.
 - **One sandbox per episode,** a fresh browser, where the cookbook reuses a pool of pages reset in the background.
+- **Validation runs out of the trainer.** The cookbook validates the 256 test tasks in-process every 10 steps; here `evaluate.py` scores the HF snapshot saved every 10 rollouts, at the same sampling, one reward per episode.
 - **Per-turn length.** 1024 tokens, the cookbook's `max_response_length`; its agent asks for up to 8192, which its verl engine may let through.
 - The abort penalty never applies, as in MobileGym's own runner (above).
 

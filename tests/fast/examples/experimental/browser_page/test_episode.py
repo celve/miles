@@ -373,3 +373,10 @@ async def test_headers_go_with_every_chat_request(page, e2b):
     finally:
         await session.stop()
     assert [headers.get("Authorization") for headers in session.headers] == ["Bearer k", "Bearer k"]
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 408, 429])
+async def test_an_endpoint_refusing_the_caller_is_a_failed_model_call(page, e2b, status):
+    error = await _abort([status])
+
+    assert error.exit_status == "ModelCallFailed" and e2b.created[0].killed
