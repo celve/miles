@@ -56,6 +56,11 @@ Env vars (read on the rollout worker):
                          registered under ``agent_name``
   HARBOR_AGENT_KWARGS    JSON object added to ``AgentConfig.kwargs``; a key the
                          binding sets is refused
+  HARBOR_OPENCODE_CONFIG JSON object merged into the opencode binding's
+                         ``opencode_config``, e.g. to send OpenCode's title and
+                         compaction agents to another provider, since every
+                         request on the session URL joins the trained session;
+                         the binding's own provider entry is refused
   HARBOR_VERIFIER_IMPORT_PATH / HARBOR_VERIFIER_KWARGS
                          a Harbor verifier class, and its JSON kwargs, run in
                          place of the task's ``tests/``
@@ -553,17 +558,22 @@ def _opencode_kwargs(
     session_url: str, api_key: str, sampling_params: dict[str, Any], model: str, max_seq_len: int | None
 ) -> dict[str, Any]:
     provider, model_id = _opencode_provider_model(model)
+    extra = _env_json_object("HARBOR_OPENCODE_CONFIG")
+    if provider in (extra.get("provider") or {}):
+        raise ValueError(f"HARBOR_OPENCODE_CONFIG sets provider {provider!r}, which the opencode binding owns")
     # Deliberately no max_turns: the OpenCode agent exposes no turn-cap flag,
     # so honouring HARBOR_AGENT_MAX_ITERATIONS would be a silent no-op.
     return {
         "opencode_config": {
+            **extra,
             "provider": {
+                **(extra.get("provider") or {}),
                 provider: {
                     "npm": "@ai-sdk/openai-compatible",
                     "options": {"baseURL": session_url, "apiKey": api_key},
                     "models": {model_id: _opencode_model_entry(sampling_params, max_seq_len)},
-                }
-            }
+                },
+            },
         }
     }
 

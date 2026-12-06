@@ -322,6 +322,26 @@ def test_opencode_binding_remaps_the_openai_provider(tasks_dir, monkeypatch):
     assert "max_turns" not in cfg.agent.kwargs
 
 
+def test_opencode_config_from_the_env_merges_beside_the_session_provider(tasks_dir, monkeypatch):
+    aux = {"npm": "@ai-sdk/openai-compatible", "options": {"baseURL": "http://aux/v1"}, "models": {"m": {}}}
+    monkeypatch.setenv(
+        "HARBOR_OPENCODE_CONFIG",
+        json.dumps({"compaction": {"auto": False}, "agent": {"title": {"model": "aux/m"}}, "provider": {"aux": aux}}),
+    )
+    cfg = haf.build_trial_config({"instance_id": "task-1", "agent_name": "opencode"}, "http://s/v1", {})
+    config = cfg.agent.kwargs["opencode_config"]
+    assert config["compaction"] == {"auto": False}
+    assert config["agent"] == {"title": {"model": "aux/m"}}
+    assert config["provider"]["aux"] == aux
+    assert config["provider"]["openai-compatible"]["options"]["baseURL"] == "http://s/v1"
+
+
+def test_opencode_config_from_the_env_cannot_replace_the_session_provider(tasks_dir, monkeypatch):
+    monkeypatch.setenv("HARBOR_OPENCODE_CONFIG", json.dumps({"provider": {"openai-compatible": {}}}))
+    with pytest.raises(ValueError, match="binding owns"):
+        haf.build_trial_config({"instance_id": "task-1", "agent_name": "opencode"}, "http://s/v1", {})
+
+
 def test_openwebrl_binding_samples_and_caps_as_the_request_says(tasks_dir, monkeypatch):
     monkeypatch.setenv("HARBOR_AGENT_MAX_ITERATIONS", "20")
     cfg = haf.build_trial_config(
