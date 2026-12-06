@@ -505,7 +505,7 @@ Miles does not reconcile tool-call IDs across that boundary: deployments choosin
 
 ## Train on recorded episodes (SFT)
 
-`miles.rollout.multimodal_sft_rollout.MultimodalSftRollout` trains on episodes in the tokens the session server builds for them, so an RL run on the same `--tito-model` and media settings can start from the SFT checkpoint. Images and clips are expanded as the session server's counted check expects the engines to expand them (`qwen35`, `qwen3_vl`, `qwen38small`).
+`miles.rollout.multimodal_sft_rollout.MultimodalSftRollout` trains on episodes in the tokens the session server builds for them, so an RL run on the same `--tito-model` and media settings can start from the SFT checkpoint. Images and clips are expanded by the engines' own token-space processor, built on the rollout host's CPU from the run's `--sglang-mm-process-config`; an RL run never runs it outside the engines, but an SFT run has no engine.
 
 Each `--prompt-data` row holds an episode's `messages`, media as shared paths that exist when the run loads the row, and its `tools`. `sft_row_from_session` makes a row from the `records` of `GET /sessions/{id}`, which serve the session's latest path: each turn's new messages and its reply, with the session's own copy of every earlier message and the session's media paths. Media a client sent other than as a shared path are written under the run's folder in `--shared-media-dir`, which is removed when that run ends, so keep a copy before then. An assistant message may carry three keys the template never sees:
 

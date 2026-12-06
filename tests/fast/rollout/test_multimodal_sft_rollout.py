@@ -1,9 +1,9 @@
 """SFT on an episode the session server recorded: its messages, rendered by MultimodalSftRollout, are the session's sample.
 
 The session runs as in test_token_space_videos.py: the stub engine expands images and real MP4 clips with SGLang's
-token-space processor on CPU under REEL's caps, and the counted check expands each new one itself. The engine answers
-every turn as the template writes the reply, as a policy writing in its template's form does. The cases on images and
-text need no video decoder, so they also run where none is installed.
+token-space processor on CPU under REEL's caps, and the SFT rollout expands them with the same processor. The engine
+answers every turn as the template writes the reply, as a policy writing in its template's form does. The cases on
+images and text need no video decoder, so they also run where none is installed.
 """
 
 from __future__ import annotations
@@ -76,6 +76,22 @@ TOOLS = [
 ]
 
 
+def _as_sglang_renders(messages: list[dict]) -> list[dict]:
+    """SGLang's chat route renders each ``video_url`` part as ``{"type": "video"}``."""
+    return [
+        (
+            {**message, "content": [_video_part(part) for part in message["content"]]}
+            if isinstance(message.get("content"), list)
+            else message
+        )
+        for message in messages
+    ]
+
+
+def _video_part(part):
+    return {"type": "video"} if isinstance(part, dict) and part.get("type") == "video_url" else part
+
+
 class CanonicalEngine(ToolCallingEngine):
     """Replies with a thought and a ``generate`` call, emitting the reply's tokens as the template writes them."""
 
@@ -91,8 +107,9 @@ class CanonicalEngine(ToolCallingEngine):
         if kwargs.get("enable_thinking") is not False:
             reply["reasoning_content"] = f"Step {turn}."
         render = dict(tokenizer=self.tokenizer, tools=payload.get("tools"), **kwargs)
-        prompt = apply_chat_template(payload["messages"], add_generation_prompt=True, **render)
-        full = apply_chat_template([*payload["messages"], reply], add_generation_prompt=False, **render)
+        messages = _as_sglang_renders(payload["messages"])
+        prompt = apply_chat_template(messages, add_generation_prompt=True, **render)
+        full = apply_chat_template([*messages, reply], add_generation_prompt=False, **render)
         assert full.startswith(prompt), "the template renders the reply under another prompt than it generates"
         text = full[len(prompt) :]
         self.output_ids = self.tokenizer.encode(text[: text.rindex(END) + len(END)], add_special_tokens=False)
@@ -446,10 +463,10 @@ def test_an_episode_whose_first_reply_starts_past_the_length_limit_is_refused(im
         _sft_samples(args, [_recorded_row(core, session_id)], tmp_path)
 
 
-class _CountingCounter:
+class _CountingExpander:
     """Expands an image to 3 tokens and a clip to 5, so cuts land at known places without a video decoder."""
 
-    placeholder_id, video_placeholder_id = 7, 8
+    image_token_id, video_token_id = 7, 8
 
     async def expand_images(self, paths):
         return [[70] * 3 for _ in paths]
@@ -475,7 +492,7 @@ def test_a_cut_keeps_the_images_and_clips_before_it(max_seq_len, end, kept):
     tokens = [1, 7, 8, 2, 2, 2, 3, 8, 7, 4, 4]
     mask = [0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1]
     media = {"images": ["/i1", "/i2"], "videos": ["/v1", "/v2"]}
-    expanded, expanded_mask, ends = asyncio.run(_expand_media(_CountingCounter(), tokens, mask, media))
+    expanded, expanded_mask, ends = asyncio.run(_expand_media(_CountingExpander(), tokens, mask, media))
     assert len(expanded) == 23 and ends == {"images": [4, 21], "videos": [9, 18]}
 
     cut_tokens, cut_mask, cut_media = _cut_to_length(expanded, expanded_mask, media, ends, max_seq_len)

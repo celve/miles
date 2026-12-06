@@ -3,8 +3,7 @@
 Each row is an episode's ``messages``, media as shared paths (``miles.utils.media_refs``), with its ``tools`` under
 ``--tool-key``; ``sft_row_from_session`` makes one from a session's records. The episode is rendered with the run's
 TITO tokenizer (``--tito-model``) the way the session server tokenizes a trajectory turn by turn, and every image and
-clip is expanded as the session server's counted check expects the engines to expand it, under the run's
-``--sglang-mm-process-config``.
+clip is expanded by the engines' own token-space processor, under the run's ``--sglang-mm-process-config``.
 
 An assistant message may carry three SFT keys, which the template never sees: ``completion_token_ids``, the tokens the
 policy sampled for it (else it is trained as the template writes it); ``template_args``, the template arguments its
@@ -16,19 +15,20 @@ An episode longer than ``--max-seq-len`` is cut as RL truncates a session's traj
 limit falls in, or else at the end of the last trained reply before it, dropping later turns and their media.
 """
 
+import asyncio
+import json
 import logging
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
-from miles.backends.training_utils.data.token_space_media_process import RolloutEngineProcessorArgs
-from miles.rollout.base_types import BaseRolloutFn, RolloutFnConstructorInput, RolloutFnInput, RolloutFnTrainOutput
-from miles.rollout.session.image_expansion import (
-    COUNTED_MEDIA,
-    COUNTED_TITO_MODELS,
-    ImageTokenCounter,
-    expand_input_ids,
-    media_token_counter,
+import torch
+
+from miles.backends.training_utils.data.token_space_media_process import (
+    RolloutEngineProcessorArgs,
+    build_trainer_processor,
 )
+from miles.rollout.base_types import BaseRolloutFn, RolloutFnConstructorInput, RolloutFnInput, RolloutFnTrainOutput
 from miles.utils.chat_template_utils import TITOTokenizer, get_tito_tokenizer
 from miles.utils.chat_template_utils.tito_tokenizer import extract_template_args
 from miles.utils.media_refs import collect_media_refs
@@ -39,6 +39,7 @@ from miles.utils.types import Sample
 __all__ = [
     "COMPLETION_TOKEN_IDS",
     "TEMPLATE_ARGS",
+    "MediaExpander",
     "MultimodalSftRollout",
     "expand_media",
     "render_episode",
@@ -139,24 +140,84 @@ def _template_completion_ids(
     return ids
 
 
+class MediaExpander:
+    """Each image's and clip's tokens as the engines expand them, by SGLang's token-space processor on this host's CPU.
+
+    An RL run checks no clip expansion of its own: it takes the engines' (see the agentic rollout guide). An SFT run has
+    no engine, so this processor is the only expansion, and the trainer's rebuild checks it as it checks the engines'.
+    """
+
+    def __init__(self, processor_args: RolloutEngineProcessorArgs) -> None:
+        self.processor = _build_cpu_processor(processor_args)
+        params = self.processor.core.strategy.mm_token_expansion_params
+        self.image_token_id: int = params["image_token_id"]
+        self.video_token_id: int = params["video_token_id"]
+
+    async def expand_images(self, paths: Sequence[str]) -> list[list[int]]:
+        return await _expand_each(
+            paths,
+            lambda path: self.processor.core.process(
+                image_data=[path], input_ids=[self.image_token_id], image_device=self.processor.image_device
+            ),
+        )
+
+    async def expand_videos(self, paths: Sequence[str]) -> list[list[int]]:
+        return await _expand_each(
+            paths,
+            lambda path: self.processor.core.process(
+                video_data=[path], input_ids=[self.video_token_id], video_device="cpu"
+            ),
+        )
+
+
+async def _expand_each(paths: Sequence[str], process) -> list[list[int]]:
+    outputs = await asyncio.gather(*(process(path) for path in paths))
+    return [output["input_ids"][0].tolist() for output in outputs]
+
+
+def _build_cpu_processor(processor_args: RolloutEngineProcessorArgs):
+    mm_process_config = json.loads(processor_args.mm_process_config_json)
+    # The decode device changes no token, and the rollout host may have no GPU.
+    mm_process_config.pop("video_preprocessing_device", None)
+    args = replace(processor_args, mm_process_config_json=json.dumps(mm_process_config, sort_keys=True))
+    return build_trainer_processor(args, mm_processor_worker_num=1, mm_io_worker_num=1, device=torch.device("cpu"))
+
+
+def _expand_input_ids(ids: Sequence[int], expansions: Mapping[int, Sequence[Sequence[int]]]) -> list[int]:
+    """``ids`` with each placeholder of ``expansions`` replaced by its media's tokens, in order."""
+    for placeholder_id, media in expansions.items():
+        found = sum(1 for token_id in ids if token_id == placeholder_id)
+        if found != len(media):
+            raise ValueError(f"the episode has {found} placeholder token(s) {placeholder_id} but {len(media)} media")
+    expanded: list[int] = []
+    taken = dict.fromkeys(expansions, 0)
+    for token_id in ids:
+        if token_id in expansions:
+            expanded.extend(expansions[token_id][taken[token_id]])
+            taken[token_id] += 1
+        else:
+            expanded.append(token_id)
+    return expanded
+
+
 async def expand_media(
-    counter: ImageTokenCounter, tokens: list[int], mask: list[int], media: Mapping[str, list[str]]
+    expander: MediaExpander, tokens: list[int], mask: list[int], media: Mapping[str, list[str]]
 ) -> tuple[list[int], list[int]]:
     """Each media placeholder replaced by the media's tokens, as the engines expand it, untrained."""
-    expanded_tokens, expanded_mask, _ = await _expand_media(counter, tokens, mask, media)
+    expanded_tokens, expanded_mask, _ = await _expand_media(expander, tokens, mask, media)
     return expanded_tokens, expanded_mask
 
 
 async def _expand_media(
-    counter: ImageTokenCounter, tokens: list[int], mask: list[int], media: Mapping[str, list[str]]
+    expander: MediaExpander, tokens: list[int], mask: list[int], media: Mapping[str, list[str]]
 ) -> tuple[list[int], list[int], dict[str, list[int]]]:
     """``expand_media``'s tokens and mask, and where each media's tokens end, by kind, in order."""
-    kinds = {counter.placeholder_id: "images", counter.video_placeholder_id: "videos"}
+    kinds = {expander.image_token_id: "images", expander.video_token_id: "videos"}
     expansions = {
-        counter.placeholder_id: await counter.expand_images(media.get("images", [])),
-        counter.video_placeholder_id: await counter.expand_videos(media.get("videos", [])),
+        expander.image_token_id: await expander.expand_images(media.get("images", [])),
+        expander.video_token_id: await expander.expand_videos(media.get("videos", [])),
     }
-    expanded_tokens = expand_input_ids(tokens, expansions)
+    expanded_tokens = _expand_input_ids(tokens, expansions)
     expanded_mask: list[int] = []
     ends: dict[str, list[int]] = {kind: [] for kind in kinds.values()}
     for token_id, trained in zip(tokens, mask, strict=True):
@@ -219,20 +280,14 @@ class MultimodalSftRollout(BaseRolloutFn):
         tokenizer = load_tokenizer(
             args.hf_checkpoint, chat_template_path=args.chat_template_path, trust_remote_code=True
         )
-        # The session server's tokenizer and counter, built from the same launch args.
+        # The session server's tokenizer and the engines' processor, built from the same launch args.
         self.tito = get_tito_tokenizer(
             tokenizer, tokenizer_type=args.tito_model, chat_template_kwargs=args.apply_chat_template_kwargs
         )
-        processor_args = (
-            RolloutEngineProcessorArgs.from_sglang_config(args.sglang, hf_checkpoint=args.hf_checkpoint)
+        self.expander = (
+            MediaExpander(RolloutEngineProcessorArgs.from_sglang_config(args.sglang, hf_checkpoint=args.hf_checkpoint))
             if args.multimodal_token_space_processing
             else None
-        )
-        self.counter = media_token_counter(
-            hf_checkpoint=args.hf_checkpoint,
-            processor_args=processor_args,
-            tito_model=args.tito_model,
-            tokenizer=tokenizer,
         )
 
     async def __call__(self, input: RolloutFnInput) -> RolloutFnTrainOutput:
@@ -257,7 +312,7 @@ class MultimodalSftRollout(BaseRolloutFn):
         media = collect_media_refs(messages, None)
         media_ends: dict[str, list[int]] = {}
         if media:
-            tokens, mask, media_ends = await _expand_media(self._counter_for(media), tokens, mask, media)
+            tokens, mask, media_ends = await _expand_media(self._expander_for(media), tokens, mask, media)
         max_seq_len = lower_limit(self.args.max_seq_len, sample.max_seq_len)
         if max_seq_len is not None:
             tokens, mask, media = _cut_to_length(tokens, mask, media, media_ends, max_seq_len)
@@ -268,12 +323,9 @@ class MultimodalSftRollout(BaseRolloutFn):
         sample.multimodal_inputs = media
         sample.reward = 0
 
-    def _counter_for(self, media: Mapping[str, list[str]]) -> ImageTokenCounter:
-        if self.counter is None:
-            raise ValueError(
-                "an episode with media needs --multimodal-token-space-processing and a --tito-model whose turns the "
-                f"session server counts ({', '.join(sorted(COUNTED_TITO_MODELS))})"
-            )
-        if other := set(media) - COUNTED_MEDIA:
+    def _expander_for(self, media: Mapping[str, list[str]]) -> MediaExpander:
+        if self.expander is None:
+            raise ValueError("an episode with media needs --multimodal-token-space-processing")
+        if other := set(media) - {"images", "videos"}:
             raise ValueError(f"multimodal SFT takes images and clips only, not {sorted(other)}")
-        return self.counter
+        return self.expander
