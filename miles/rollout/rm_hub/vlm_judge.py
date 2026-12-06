@@ -1,7 +1,7 @@
 """One attempt at scoring an image or a video clip with a frozen VLM this run serves, through its router's OpenAI chat
 endpoint; ``reward_service`` owns the retries and what a failed item scores.
 
-A judge is a later model in ``--sglang-config`` with ``update_weights: false`` and ``detached: true``, so its engines
+A judge is a later model in ``--sglang-config`` with ``update_weights: false`` and ``role: reward``, so its engines
 don't raise the policy's request limit. The caller owns the rubric: its text, the numbers the answer must hold and
 their weights. A clip is sent as a path, so it must be in a directory every engine's node mounts, and an image inline.
 """
