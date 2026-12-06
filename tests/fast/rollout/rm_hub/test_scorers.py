@@ -104,6 +104,13 @@ class TestScoring:
         assert clip_request["messages"][0]["content"] == "Rate the clip."
         assert clip_request["messages"][1]["content"][0]["video_url"]["url"] == "file:///shared/a.mp4"
 
+    async def test_a_subclass_of_a_medium_gets_that_medium_s_rubric(self, judge):
+        class LabeledClip(ClipMedia):
+            pass
+
+        rewards = await _scorers(judge_port=judge.port)["clip_judge"].score([LabeledClip(path="/shared/a.mp4")], ["t"])
+        assert rewards == [pytest.approx(0.07)]
+
     async def test_an_item_the_judge_refuses_fails_alone(self):
         judge = _FakeJudge(
             [_Reply(status=400, body=b"the clip exceeds the context"), _Reply(content='{"adherence": 7}')]
