@@ -97,6 +97,18 @@ class TestScoring:
         assert clip_request["messages"][0]["content"] == "Rate the clip."
         assert clip_request["messages"][1]["content"][0]["video_url"]["url"] == "file:///shared/a.mp4"
 
+    async def test_an_item_the_judge_refuses_fails_alone(self):
+        judge = _FakeJudge(
+            [_Reply(status=400, body=b"the clip exceeds the context"), _Reply(content='{"adherence": 7}')]
+        )
+        try:
+            media = [ClipMedia(path="/shared/a.mp4"), ClipMedia(path="/shared/b.mp4")]
+            rewards = await _service(judge_port=judge.port).score("clip_judge", media, _TEXTS)
+        finally:
+            judge.close()
+        assert sorted(rewards, key=lambda reward: reward is None) == [pytest.approx(0.07), None]
+        assert len(judge.requests) == 2
+
     async def test_nothing_to_score_makes_no_call(self):
         worker = _Worker()
         assert await _service(pools={"hpsv3": _pool(worker)}).score("hpsv3", [], []) == []
@@ -146,22 +158,17 @@ class TestPoolFailures:
             pytest.param(_slow, 0.05, "no answer within 0.05s", id="timeout"),
         ],
     )
-    async def test_a_failure_on_every_attempt_gets_what_the_setting_says(
+    async def test_a_failed_attempt_gets_what_the_setting_says_without_a_retry(
         self, caplog, zero_on_failure, reply, timeout_secs, error
     ):
-        worker = _Worker(reply)
+        """The pool restarts a dead worker itself, and a batch that timed out keeps running, so a retry only adds load."""
+        worker = _Worker(reply, _by_length)
         service = _service(pools={"hpsv3": _pool(worker)}, zero_on_failure=zero_on_failure, timeout_secs=timeout_secs)
         with caplog.at_level(logging.WARNING, logger="miles.rollout.rm_hub.reward_service"):
             rewards = await asyncio.wait_for(service.score("hpsv3", _IMAGES, _TEXTS), 3)
         assert rewards == [0.0 if zero_on_failure else None] * 2
-        assert error in caplog.text and "3 attempts failed" in caplog.text
-        assert len(worker.batches) == 3
-
-    async def test_a_later_good_batch_replaces_the_failures_before_it(self, zero_on_failure):
-        worker = _Worker(_boom, _nan, _by_length)
-        service = _service(pools={"hpsv3": _pool(worker)}, zero_on_failure=zero_on_failure)
-        assert await service.score("hpsv3", _IMAGES, _TEXTS) == [5.0, 6.0]
-        assert len(worker.batches) == 3
+        assert error in caplog.text and "1 attempt failed" in caplog.text
+        assert len(worker.batches) == 1
 
     async def test_an_image_the_scorer_cannot_score_is_not_retried(self, zero_on_failure):
         async def second_unscorable(images, prompts):
