@@ -13,7 +13,7 @@ from miles.ray.rollout.eval_fleet import RolloutExecutorEvalFleet
 from miles.rollout import fully_async_rollout
 from miles.rollout.base_types import GenerateFnOutput, RolloutFnConstructorInput
 from miles.rollout.inference_rollout import inference_rollout_common as common
-from miles.utils.retry_utils import NonRetryableError
+from miles.rollout.rm_hub.scorers import WorkerScorer
 from miles.utils.types import Sample
 
 _POOL = object()
@@ -94,7 +94,7 @@ def test_the_eval_fleet_state_scores_on_the_run_pools(monkeypatch):
     assert built == [{"reward_pools": {"hpsv3": _POOL}}]
 
 
-def test_the_state_adds_the_reward_service_when_the_run_has_one(monkeypatch, tmp_path):
+def test_the_state_adds_each_scorer_under_its_name(monkeypatch, tmp_path):
     monkeypatch.setattr(common, "load_tokenizer", lambda *a, **k: None)
     monkeypatch.setattr(common, "load_processor", lambda *a, **k: None)
     pool = dict(name="hpsv3", scorer_path="unused.Scorer", num_workers=1, uses_gpu=True, batch_size=4)
@@ -114,6 +114,5 @@ def test_the_state_adds_the_reward_service_when_the_run_has_one(monkeypatch, tmp
 
     kwargs = common.GenerateState(args, reward_pools={"hpsv3": _POOL}).reward_kwargs
 
-    assert kwargs.keys() == {"hpsv3_pool", "reward_service"} and kwargs["hpsv3_pool"] is _POOL
-    with pytest.raises(NonRetryableError, match=r"the run's scorers are \['hps'\]"):
-        asyncio.run(kwargs["reward_service"].score("hpsv3", [], []))
+    assert kwargs.keys() == {"hpsv3_pool", "hps"} and kwargs["hpsv3_pool"] is _POOL
+    assert isinstance(kwargs["hps"], WorkerScorer) and asyncio.run(kwargs["hps"].score([], [])) == []

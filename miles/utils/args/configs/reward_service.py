@@ -1,4 +1,5 @@
 import enum
+import keyword
 
 import pydantic
 import yaml
@@ -11,13 +12,17 @@ from miles.utils.function_registry import load_function
 from miles.utils.pydantic_utils import FrozenStrictBaseModel
 
 
+# What rm_hub passes a reward function itself, beside the pools and scorers.
+_REWARD_FUNCTION_ARGUMENTS = frozenset({"args", "sample", "samples", "inplace_set_reward_field"})
+
+
 class RewardBackend(str, enum.Enum):
     WORKER = "worker"
     SGLANG = "sglang"
 
 
 class RewardScorerConfig(FrozenStrictBaseModel):
-    """One scorer a reward function names in `reward_service.score`.
+    """One scorer, which a reward function gets as its keyword argument `name` and calls as `scorer.score(media, texts)`.
 
     `backend: worker` scores on scorer workers, the reward pool in --reward-pool-config that `target` names; `backend:
     sglang` asks the frozen model in --sglang-config that `target` names, a judge with role: reward. An item that fails
@@ -63,6 +68,12 @@ def _broken_rules(args, scorers: list[RewardScorerConfig], *, sglang: SglangConf
     if duplicates := sorted({name for name in names if names.count(name) > 1}):
         problems.append(f"scorer names must be unique, but {duplicates} repeat")
     pool_names = {pool.name for pool in pools}
+    taken = _REWARD_FUNCTION_ARGUMENTS | {f"{name}_pool" for name in pool_names}
+    if bad := sorted(name for name in names if not name.isidentifier() or keyword.iskeyword(name) or name in taken):
+        problems.append(
+            f"scorer names {bad} must be Python identifiers other than a keyword, {sorted(_REWARD_FUNCTION_ARGUMENTS)} "
+            "or a pool's `<name>_pool`, since each is a reward function's keyword argument"
+        )
     models = {model.name: model for model in sglang.models}
     for scorer in scorers:
         if scorer.backend == RewardBackend.WORKER:
@@ -75,8 +86,8 @@ def _broken_rules(args, scorers: list[RewardScorerConfig], *, sglang: SglangConf
         else:
             problems.extend(_judge_problems(scorer, models.get(scorer.target)))
     if scorers and (use_legacy_rollout_v1() or _plain_rollout_functions(args)):
-        # Only the v2 rollout's class-based functions build the keyword arguments the service rides in.
-        problems.append("the service needs the v2 rollout and class-based rollout and eval functions")
+        # Only the v2 rollout's class-based functions build the keyword arguments the scorers ride in.
+        problems.append("scorers need the v2 rollout and class-based rollout and eval functions")
     return problems
 
 
