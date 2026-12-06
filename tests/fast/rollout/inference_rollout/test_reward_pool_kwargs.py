@@ -13,6 +13,7 @@ from miles.ray.rollout.eval_fleet import RolloutExecutorEvalFleet
 from miles.rollout import fully_async_rollout
 from miles.rollout.base_types import GenerateFnOutput, RolloutFnConstructorInput
 from miles.rollout.inference_rollout import inference_rollout_common as common
+from miles.utils.retry_utils import NonRetryableError
 from miles.utils.types import Sample
 
 _POOL = object()
@@ -114,5 +115,5 @@ def test_the_state_adds_the_reward_service_when_the_run_has_one(monkeypatch, tmp
     kwargs = common.GenerateState(args, reward_pools={"hpsv3": _POOL}).reward_kwargs
 
     assert kwargs.keys() == {"hpsv3_pool", "reward_service"} and kwargs["hpsv3_pool"] is _POOL
-    with pytest.raises(KeyError, match=r"the run's scorers are \['hps'\]"):
+    with pytest.raises(NonRetryableError, match=r"the run's scorers are \['hps'\]"):
         asyncio.run(kwargs["reward_service"].score("hpsv3", [], []))
