@@ -38,6 +38,11 @@ def _env_line(name: str) -> re.Pattern:
     return re.compile(rf"^{re.escape(name)}\s*=.*\n", re.MULTILINE)
 
 
+def _toml_string(value: str) -> str:
+    # JSON escapes every control character TOML forbids raw except DEL.
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
 def move_question_to_verifier_env(task_toml: str) -> str:
     """``task_toml`` with WH_TASK_QUES under ``[verifier.env]`` instead of ``[environment.env]``."""
     original = tomllib.loads(task_toml)
@@ -47,9 +52,7 @@ def move_question_to_verifier_env(task_toml: str) -> str:
     moved, count = _env_line(TASK_QUESTION_ENV).subn("", task_toml)
     if count != 1:
         raise ValueError(f"task.toml has {count} {TASK_QUESTION_ENV} lines; expected one")
-    moved = (
-        moved.rstrip("\n") + f"\n\n[verifier.env]\n{TASK_QUESTION_ENV} = {json.dumps(question, ensure_ascii=False)}\n"
-    )
+    moved = moved.rstrip("\n") + f"\n\n[verifier.env]\n{TASK_QUESTION_ENV} = {_toml_string(question)}\n"
     original.setdefault("verifier", {})["env"] = {TASK_QUESTION_ENV: question}
     if tomllib.loads(moved) != original:
         raise ValueError(f"moving {TASK_QUESTION_ENV} changed more of task.toml than that key")

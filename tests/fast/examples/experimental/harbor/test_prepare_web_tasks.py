@@ -149,6 +149,14 @@ def test_a_question_outside_the_basic_plane_moves_intact():
     assert moved["verifier"]["env"]["WH_TASK_QUES"] == "Rank the 🎲 games by <weight>."
 
 
+def test_a_question_with_an_escaped_control_character_moves_intact():
+    toml = _WEBHARBOR_TOML.replace(json.dumps(_QUESTION), '"tab\\there, del\\u007Fhere"')
+
+    moved = tomllib.loads(prep.move_question_to_verifier_env(toml))
+
+    assert moved["verifier"]["env"]["WH_TASK_QUES"] == "tab\there, del\x7fhere"
+
+
 def test_a_refused_task_leaves_nothing_behind_to_block_a_retry(tmp_path, monkeypatch):
     src = _task(tmp_path / "src", "4shared--0", test_sh="#!/bin/bash\n")
     argv = (
