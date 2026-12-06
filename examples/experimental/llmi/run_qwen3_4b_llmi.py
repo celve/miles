@@ -11,13 +11,14 @@ trains instead of veRL.
 The job's GPUs, placed in this order across nodes of 8, hold the trainer, the policy's engines, the MLLM judge
 (Qwen2.5-VL-72B-Instruct, one TP engine), the LLM judge (Qwen3-235B-A22B-Instruct-2507, one TP engine), and one
 Qwen-Image and one Qwen-Image-Edit engine per GPU; the default fills 3 nodes so that each judge sits on one node:
-node 0 the trainer, policy and MLLM judge, node 1 the LLM judge, node 2 the image engines. Miles numbers nodes by IP,
-so the job needs a Ray cluster already joined across the nodes with its head on the lowest-IP node, and
-MILES_SCRIPT_EXTERNAL_RAY=1 (the launcher refuses a multi-node run without it, since Miles would otherwise stop that
-cluster and start a one-node one). `prepare` downloads on each node the models its engines load, under --model-dir on
-that node, and on the head the data, the code tool's venv and the policy's Megatron checkpoint; the rollout process,
-which runs the tools, stays on the head. Search calls SerpAPI with the key in $SERP_API_KEY; without one every search
-tag fails.
+node 0 the trainer, policy and MLLM judge, node 1 the LLM judge, node 2 the image engines. Miles numbers nodes by
+their IPv4 addresses, compared numerically, so the job needs a Ray cluster already joined across the nodes with its head
+on node 0, the lowest address, and MILES_SCRIPT_EXTERNAL_RAY=1 (the launcher refuses a multi-node run without it, since
+Miles would otherwise stop that cluster and start a one-node one). Every node needs the models its engines load under
+--model-dir, which `models_by_node` lists and the README spells out: `prepare` downloads node 0's on the head, with the
+data, the code tool's venv and the policy's Megatron checkpoint, and the other nodes' are downloaded there beforehand.
+The rollout process, which runs the tools, stays on the head. Search calls SerpAPI with the key in $SERP_API_KEY;
+without one every search tag fails.
 
 Args:
     --train-gpus, --policy-gpus, --mllm-judge-gpus, --llm-judge-gpus, --diffusion-gpus, --edit-gpus: the layout; they
@@ -178,8 +179,9 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
 def prepare(args: ScriptArgs):
     _require_joined_cluster()
     U = args.create_backend()
-    U.exec_command_multi_node(_download_models_command(args), num_nodes=args.num_nodes)
-    U.exec_command_cpu(f"mkdir -p {args.recipe_data_dir}")
+    U.exec_command_cpu(f"mkdir -p {args.model_dir} {args.recipe_data_dir}")
+    for repo in args.models_by_node[0]:
+        U.exec_command_cpu(f"hf download {repo} --local-dir {args.model_path(repo)}")
     U.exec_command_cpu(
         f"hf download --repo-type dataset {DATASET} --include train/train.parquet --include train/test.parquet "
         f"--local-dir {args.recipe_data_dir}"
@@ -218,19 +220,10 @@ def execute(args: ScriptArgs):
 
 def _require_joined_cluster() -> None:
     assert command_utils.get_bool_env_var("MILES_SCRIPT_EXTERNAL_RAY"), (
-        "the LLM-I layout spans several nodes: join a Ray cluster across them (head on the lowest-IP node), set "
+        "the LLM-I layout spans several nodes: join a Ray cluster across them (head on node 0), set "
         "MILES_SCRIPT_EXTERNAL_RAY=1 and RAY_ADDRESS, and launch from the head; without it Miles stops that cluster "
         "and starts a one-node one"
     )
-
-
-def _download_models_command(args: ScriptArgs) -> str:
-    # {{node_rank}} counts the head first and then by IP, which is Miles' placement order when the head has the lowest IP.
-    cases = " ".join(
-        f"{node}) " + " && ".join(f"hf download {repo} --local-dir {args.model_path(repo)}" for repo in repos) + " ;;"
-        for node, repos in args.models_by_node.items()
-    )
-    return f"mkdir -p {args.model_dir} && case {{{{node_rank}}}} in {cases} esac"
 
 
 def _search_key_env() -> dict[str, str]:

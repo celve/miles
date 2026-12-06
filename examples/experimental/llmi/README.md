@@ -34,17 +34,25 @@ Per rollout under `rollout/llmi/`, per eval dataset under `eval/<name>/llmi/`:
 - `score/*`: LLM-I's training metrics, with its names: `img_num_score` (the rule, the paper's Fig. 7), `llm_score`, `llm_text_score`, `llm_image_score`, `r_tool`, `overall_score`, and `mllm_score`, `img_quality_score`, `ti_rel_score` (task relevance: image-question), `tq_rel_score` (text-image relevance) averaged only over responses with an image, as LLM-I averages them.
 - `val/*` (eval only): veRL's validation means of the same components, zeros included.
 - `stats/<tool>_total`, `_success`, `_success_rate`: tool calls and images back, summed over the batch.
-- `tool_f1`, `tool_precision`, `tool_recall`: tools the response attempted against the prompt's `extra_info["tools"]`. No released code computes the paper's Fig. 6 tool F1, so it is defined here per response as F1 = 2|attempted ∩ listed| / (|attempted| + |listed|), 1 when both are empty, averaged over responses; a tool counts as attempted when a valid tag named it (LLM-I's per-tool `total`), even one that could not run, such as an edit of an image that does not exist, and whether or not an image came back.
+- `tool_f1`, `tool_precision`, `tool_recall`: tools the response attempted against the prompt's `extra_info["tools"]`. No released code computes the paper's Fig. 6 tool F1, so it is defined here per response as F1 = 2|attempted ∩ listed| / (|attempted| + |listed|), 1 when both are empty, averaged over responses; a tool counts as attempted when LLM-I's per-tool `total` is above 0, that is when a parsed tag named it, whether or not the tag could run (an edit of an image that does not exist, malformed parameters) or an image came back.
 - `failed_samples`, `llm_judge_failures`, `mllm_judge_failures`, `images`, `tags`, and tool and judge latencies.
 
 `--llmi-sample-log` writes every scored response with its components; `--llmi-image-dir` keeps every image a tool returned.
 
 ## Run
 
-The launcher's default fills 3 nodes of 8 GPUs, in this order: 2 trainer GPUs, 2 policy engines, the MLLM judge (Qwen2.5-VL-72B-Instruct, TP 4), the LLM judge (Qwen3-235B-A22B-Instruct-2507, TP 8), 7 Qwen-Image engines and 1 Qwen-Image-Edit engine. Miles numbers nodes by IP address, so node 0 (the lowest IP) holds the trainer, policy and MLLM judge, node 1 the LLM judge and node 2 the image engines.
+The launcher's default fills 3 nodes of 8 GPUs, in this order: 2 trainer GPUs, 2 policy engines, the MLLM judge (Qwen2.5-VL-72B-Instruct, TP 4), the LLM judge (Qwen3-235B-A22B-Instruct-2507, TP 8), 7 Qwen-Image engines and 1 Qwen-Image-Edit engine. Miles numbers nodes by their IPv4 addresses, compared numerically (10.0.0.9 before 10.0.0.10), so node 0, the lowest address, holds the trainer, policy and MLLM judge, node 1 the LLM judge and node 2 the image engines.
 
-1. Join a Ray cluster across the 3 nodes with its head on node 0, and give `--model-dir`, `--data-dir` and `--output-dir` paths that exist on every node (node-local disks are fine: each node gets only its own models).
-2. On the head:
+1. Join a Ray cluster across the 3 nodes with its head on node 0. `--model-dir`, `--data-dir` and `--output-dir` must exist on every node; node-local disks are fine.
+2. On node 1 and node 2, download the models their engines load into `--model-dir`:
+
+```bash
+hf download Qwen/Qwen3-235B-A22B-Instruct-2507 --local-dir /scratch/models/Qwen3-235B-A22B-Instruct-2507   # node 1
+hf download Qwen/Qwen-Image --local-dir /scratch/models/Qwen-Image                                          # node 2
+hf download Qwen/Qwen-Image-Edit --local-dir /scratch/models/Qwen-Image-Edit                                # node 2
+```
+
+3. On the head:
 
 ```bash
 export MILES_SCRIPT_EXTERNAL_RAY=1             # use the joined cluster; the launcher refuses to run without it
@@ -54,7 +62,7 @@ python examples/experimental/llmi/run_qwen3_4b_llmi.py \
     --model-dir /scratch/models --data-dir /scratch/datasets --output-dir /scratch/out
 ```
 
-`prepare` downloads on each node the models its engines load (node 0: Qwen3-4B-Instruct-2507 and Qwen2.5-VL-72B-Instruct; node 1: Qwen3-235B-A22B-Instruct-2507; node 2: Qwen-Image and Qwen-Image-Edit; about 740 GB in all), and on the head LLM-I's data, the converted prompts, the policy's Megatron checkpoint and the code tool's venv (matplotlib, pandas, seaborn, numpy and scipy, pinned as the settings table says). `execute` submits the job; run it alone (`execute(ScriptArgs(...))`) when everything is in place. The rollout process, which runs the tools, stays on the head (`--pin-rollout-manager-to-head`), where that venv is. The launcher stops Ray gracefully by default (`--graceful-ray-stop`), so a shared node's other processes survive.
+`prepare` downloads, on the head, node 0's models (Qwen3-4B-Instruct-2507 and Qwen2.5-VL-72B-Instruct), LLM-I's data, the converted prompts, the policy's Megatron checkpoint and the code tool's venv (matplotlib, pandas, seaborn, numpy and scipy, pinned as the settings table says). `execute` submits the job through the Ray dashboard at `RAY_ADDRESS`; run it alone (`execute(ScriptArgs(...))`) when everything is in place. A layout other than the default moves engines between nodes; `ScriptArgs.models_by_node` lists what each node then needs. The rollout process, which runs the tools, stays on the head (`--pin-rollout-manager-to-head`), where that venv is. The launcher stops Ray gracefully by default (`--graceful-ray-stop`), so a shared node's other processes survive.
 
 ## Settings against `llmi_grpo.sh`
 
