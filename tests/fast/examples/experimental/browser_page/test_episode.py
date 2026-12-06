@@ -17,8 +17,13 @@ from .fakes import FakePageServer, ScriptedSession, contract_error, image_parts,
 TASK = {"start": 0, "target": 2}
 METADATA = {"url": "http://app/", "task": TASK}
 PROMPT = [{"role": "system", "content": "Tap the button twice."}, {"role": "user", "content": "Go."}]
+# pacing has its own test (test_sandbox.py)
 SPEC = SandboxSpec(
-    template="browser-page-test", ready_timeout_s=2, request_timeout_s=2, metadata={"recipe": "counter"}
+    template="browser-page-test",
+    ready_timeout_s=2,
+    request_timeout_s=2,
+    create_interval_s=0,
+    metadata={"recipe": "counter"},
 )
 
 
@@ -114,22 +119,25 @@ async def test_step_cap_still_scores_the_page(page, e2b):
     assert len(session.requests) == CounterRecipe.max_steps and page.reward_calls == 1
 
 
-async def test_session_refusal_ends_the_episode_with_reward_zero(page, e2b):
-    result, _ = await _run(["tap 100 50", 400])
-
-    assert result == {**result, "reward": 0.0, "exit_status": "model_refused"}
-    assert page.reward_calls == 0 and e2b.created[0].killed
-
-
 async def test_step_budget_ends_the_episode_with_reward_zero(page, e2b):
+    page.faults["/action"] = "hang"
+    recipe = CounterRecipe()
+    recipe.step_budget_s = 0.3
+    result, _ = await _run(["tap 100 50"], recipe=recipe)
+
+    assert result["exit_status"] == "timeout" and result["reward"] == 0.0 and page.reward_calls == 0
+
+
+@pytest.mark.parametrize("script", [[], ["tap 100 50"]], ids=["first_turn", "later_turn"])
+async def test_a_model_call_that_outlasts_the_step_budget_is_a_failed_model_call(page, e2b, script):
     async def stall():
         await asyncio.sleep(10)
 
     recipe = CounterRecipe()
     recipe.step_budget_s = 0.3
-    result, _ = await _run([stall], recipe=recipe)
+    error = await _abort([*script, stall], recipe=recipe)
 
-    assert result["exit_status"] == "timeout" and result["reward"] == 0.0 and page.reward_calls == 0
+    assert error.exit_status == "ModelCallFailed" and page.reward_calls == 0
 
 
 @pytest.mark.parametrize(
@@ -321,3 +329,107 @@ async def test_success_that_is_not_json_is_infrastructure(page, e2b, path):
 )
 async def test_session_success_without_a_message_is_a_failed_model_call(page, e2b, reply):
     assert (await _abort([reply])).exit_status == "ModelCallFailed"
+
+
+def test_trim_images_without_a_placeholder_drops_the_part():
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}
+    messages = [
+        {"role": "user", "content": [image, {"type": "text", "text": "a"}]},
+        {"role": "user", "content": [image]},
+    ]
+
+    assert trim_images(messages, keep=1, placeholder=None)[0]["content"] == [{"type": "text", "text": "a"}]
+
+
+class _HookedCounter(CounterRecipe):
+    """The counter recipe, recording the task-reset answer and sending each action itself."""
+
+    def __init__(self):
+        super().__init__()
+        self.task_info = None
+        self.executed = []
+
+    def start(self, task_info):
+        self.task_info = task_info
+
+    async def execute(self, page, action):
+        self.executed.append(action)
+        return await page.action(action)
+
+
+async def test_recipe_hooks_see_the_task_reset_and_send_the_actions(page, e2b):
+    recipe = _HookedCounter()
+
+    result, _ = await _run(["tap 100 50", "tap 100 50", "done"], recipe=recipe)
+
+    assert recipe.task_info == {"count": 0}
+    assert recipe.executed == [{"type": "tap", "x": 100.0, "y": 50.0}] * 2 and result["reward"] == 1.0
+
+
+async def test_headers_go_with_every_chat_request(page, e2b):
+    session = ScriptedSession(["tap 100 50", "done"])
+    await session.start()
+    try:
+        await run_browser_episode(
+            CounterRecipe(), SPEC, session.base_url, PROMPT, {}, METADATA, headers={"Authorization": "Bearer k"}
+        )
+    finally:
+        await session.stop()
+    assert [headers.get("Authorization") for headers in session.headers] == ["Bearer k", "Bearer k"]
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 408, 429])
+async def test_an_endpoint_refusing_the_caller_is_a_failed_model_call(page, e2b, status):
+    error = await _abort([status])
+
+    assert error.exit_status == "ModelCallFailed" and e2b.created[0].killed
+
+
+@pytest.mark.parametrize("status", [400, 413, 422])
+async def test_a_refused_first_turn_is_a_failed_model_call(page, e2b, status):
+    error = await _abort([status])
+
+    assert error.exit_status == "ModelCallFailed" and page.reward_calls == 0 and e2b.created[0].killed
+
+
+@pytest.mark.parametrize("status", [400, 402, 405, 409, 410, 413, 415, 422])
+async def test_a_later_turn_refused_for_the_caller_is_a_failed_model_call(page, e2b, status):
+    error = await _abort(["tap 100 50", status])
+
+    assert error.exit_status == "ModelCallFailed" and page.reward_calls == 0
+
+
+def _bad_request(message: str) -> web.Response:
+    return web.json_response({"object": "error", "message": message, "type": "BadRequest", "code": 400}, status=400)
+
+
+async def test_a_later_turn_refused_for_another_reason_is_a_failed_model_call(page, e2b):
+    # SGLang's tokenizer_manager answers this 400 while a LoRA adapter is being published
+    refusal = _bad_request("LoRA adapter 'policy' is awaiting publication and cannot be served or backfilled yet.")
+
+    error = await _abort(["tap 100 50", refusal])
+
+    assert error.exit_status == "ModelCallFailed" and page.reward_calls == 0
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "The input (40961 tokens) is longer than the model's context length (40960 tokens).",
+        "Requested token count exceeds the model's maximum context length of 40960 tokens. You requested a total of 41000",
+        "This model's maximum context length is 32768 tokens. However, you requested 33000 tokens.",
+    ],
+)
+async def test_a_later_turn_past_the_context_is_the_policys(page, e2b, message):
+    result, _ = await _run(["tap 100 50", _bad_request(message)])
+
+    assert result == {**result, "reward": 0.0, "exit_status": "model_refused"}
+    assert page.reward_calls == 0 and e2b.created[0].killed
+
+
+async def test_a_first_turn_past_the_context_is_a_failed_model_call(page, e2b):
+    error = await _abort(
+        [_bad_request("The input (50000 tokens) is longer than the model's context length (40960 tokens).")]
+    )
+
+    assert error.exit_status == "ModelCallFailed"

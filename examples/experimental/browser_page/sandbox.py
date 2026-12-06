@@ -4,13 +4,20 @@
 cancellation included. A create that fails or a server that never turns healthy raises ``InfraAbort``.
 
 - ``e2b``: a sandbox from ``spec.template`` (``template/build_template.py`` builds it, or a recipe's derived one),
-  created under a rollout-wide limit of ``spec.create_concurrency``, with ownership metadata and a TTL that a
-  keepalive re-arms until close, so a sandbox whose kill fails or whose process dies expires within ``ttl_s``.
-  Endpoint and key as ``template/build_template.py`` documents.
+  created under a rollout-wide limit of ``spec.create_concurrency``, its starts at least ``spec.create_interval_s``
+  apart across the rollout, at most ``spec.max_live`` episode slots at once across the rollout (one held from before the
+  create until the kill returns), with ownership metadata and a TTL that a keepalive re-arms until close, so a sandbox
+  whose kill fails or whose process dies expires within ``ttl_s``. Endpoint and key as ``template/build_template.py``
+  documents.
 - ``local``: ``server/page_server.py`` in a child process on a free port, which needs Playwright's Chromium on this
   host; for tests and for hosts without a sandbox service.
+
+A stopped run leaves its in-flight sandboxes running until their TTL; kill them by the run's metadata::
+
+    python -m examples.experimental.browser_page.sandbox --kill-run <BROWSER_PAGE_RUN_ID>
 """
 
+import argparse
 import asyncio
 import contextlib
 import getpass
@@ -50,6 +57,11 @@ class SandboxSpec:
     ready_timeout_s: float = 120.0
     request_timeout_s: float = 120.0
     create_concurrency: int = 8
+    # AgentENV fails some readiness checks when many creates land in the same second; 0.5 s apart held 160
+    create_interval_s: float = 0.5
+    create_timeout_s: float = 60.0
+    # episode slots across the rollout, each held from before the create until the kill returns; None leaves them unbounded
+    max_live: int | None = None
     scheme: str = "http"
     metadata: Mapping[str, str] = field(default_factory=dict)
 
@@ -79,6 +91,21 @@ def sandbox_metadata(spec: SandboxSpec) -> dict[str, str]:
 async def _open_e2b(spec: SandboxSpec) -> AsyncIterator[PageClient]:
     if not spec.template:
         raise ValueError("an e2b browser-page sandbox needs spec.template")
+    async with _live_slot(spec.max_live), _e2b_page(spec) as client:
+        yield client
+
+
+@contextlib.asynccontextmanager
+async def _live_slot(max_live: int | None) -> AsyncIterator[None]:
+    if max_live is None:
+        yield
+        return
+    async with rollout_semaphore("browser-page-e2b-live", max_live):
+        yield
+
+
+@contextlib.asynccontextmanager
+async def _e2b_page(spec: SandboxSpec) -> AsyncIterator[PageClient]:
     sandbox = await _create_e2b(spec)
     keepalive = asyncio.create_task(_keepalive(sandbox, spec.ttl_s))
     try:
@@ -101,15 +128,24 @@ async def _create_e2b(spec: SandboxSpec):
     from e2b import AsyncSandbox  # optional dependency: the local provider and the tests run without the SDK
 
     async with rollout_semaphore("browser-page-e2b-create", spec.create_concurrency):
+        await _pace_create(spec.create_interval_s)
         try:
             return await AsyncSandbox.create(
                 template=spec.template,
                 timeout=spec.ttl_s,
                 metadata=sandbox_metadata(spec),
+                request_timeout=spec.create_timeout_s,
                 **build_template.api_opts(),
             )
         except Exception as e:
             raise InfraAbort("BrowserSandboxCreateFailed", f"create from {spec.template}: {e!r}") from e
+
+
+async def _pace_create(interval_s: float) -> None:
+    """Hold the rollout's one pacing slot for *interval_s*, so the next create starts no sooner than that after this one."""
+    if interval_s > 0:
+        async with rollout_semaphore("browser-page-e2b-create-pace", 1):
+            await asyncio.sleep(interval_s)
 
 
 async def _keepalive(sandbox, ttl_s: int) -> None:
@@ -184,3 +220,28 @@ def _free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
+
+
+async def kill_run(run_id: str) -> list[str]:
+    """Kill every running sandbox labelled ``browser-page-run=<run_id>``; return their ids."""
+    from e2b import AsyncSandbox, SandboxQuery
+
+    opts = build_template.api_opts()
+    paginator = AsyncSandbox.list(query=SandboxQuery(metadata={"browser-page-run": run_id}), **opts)
+    killed = []
+    while paginator.has_next:
+        for info in await paginator.next_items():
+            await AsyncSandbox.kill(info.sandbox_id, **opts)
+            killed.append(info.sandbox_id)
+    return killed
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Kill the browser-page sandboxes a stopped run left running.")
+    parser.add_argument("--kill-run", required=True, metavar="RUN_ID", help=f"the run's {RUN_ID_ENV}")
+    killed = asyncio.run(kill_run(parser.parse_args().kill_run))
+    print(f"killed {len(killed)} sandbox(es): {' '.join(killed)}")
+
+
+if __name__ == "__main__":
+    main()

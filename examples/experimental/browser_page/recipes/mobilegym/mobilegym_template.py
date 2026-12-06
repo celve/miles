@@ -50,6 +50,11 @@ def extra_commands() -> list[str]:
 ENVS = {"BROWSER_PAGE_ADAPTER": ADAPTER.stem, "MOBILEGYM_ROOT": MOBILEGYM_ROOT, "MOBILEGYM_APP_URL": APP_URL}
 
 
+def alias() -> str:
+    """The alias ``ensure`` builds or finds, computed without the service."""
+    return build_template.template_alias("mobilegym", extra_commands(), ENVS, cpu_count=CPU_COUNT, memory_mb=MEMORY_MB)
+
+
 def ensure(force: bool = False, on_logs=None) -> str:
     return build_template.ensure_template(
         "mobilegym",

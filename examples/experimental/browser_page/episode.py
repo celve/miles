@@ -16,6 +16,7 @@ asks the recipe for the reward. Failures the policy cannot cause raise ``InfraAb
 import asyncio
 import base64
 import logging
+import re
 import time
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -30,6 +31,8 @@ from miles.rollout.agentic.errors import InfraAbort
 logger = logging.getLogger(__name__)
 
 OMITTED_IMAGE_TEXT = "(earlier screenshot omitted)"
+# the 400 body of a request past the model's context: SGLang's two length checks, vLLM's and OpenAI's wording and code
+_CONTEXT_REFUSAL = re.compile(r"(model's|maximum) context length|context_length_exceeded", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -59,6 +62,7 @@ class EpisodeLog:
     action_errors: int = 0
     parse_errors: int = 0
     end: str = "max_steps"
+    awaiting_model: bool = False
     timings: dict[str, float] = field(default_factory=dict)
 
 
@@ -68,6 +72,8 @@ class BrowserRecipe:
     max_steps: int = 20
     # image-history policy: send only the last N screenshots, replacing earlier ones with a text part; None keeps all
     keep_images: int | None = 1
+    # the text part that replaces a dropped screenshot; None drops the image part with nothing in its place
+    omitted_image_text: str | None = OMITTED_IMAGE_TEXT
     # wall clock for the steps; past it the episode ends with reward 0, which the policy can cause by stalling
     step_budget_s: float = 1800.0
 
@@ -78,6 +84,9 @@ class BrowserRecipe:
     def task(self, metadata: dict) -> Any:
         """The task sent to the adapter's ``reset_task`` and ``reward``; None skips ``/task/reset``."""
         return metadata.get("task")
+
+    def start(self, task_info: dict | None) -> None:
+        """Called once the page and task are reset, with ``/task/reset``'s answer (None without a task)."""
 
     def observation_message(self, observation: Observation) -> dict:
         """The user turn that shows the model the page; the first one follows the sample's prompt."""
@@ -91,6 +100,10 @@ class BrowserRecipe:
     def parse(self, reply: str) -> Step:
         raise NotImplementedError
 
+    async def execute(self, page: PageClient, action: dict) -> dict:
+        """Send one of a ``Step``'s actions and return the page's ``{"url", "title"}``; a ``PageError`` is the policy's."""
+        return await page.action(action)
+
     async def reward(self, page: PageClient, task: Any, log: EpisodeLog) -> dict:
         """``{"reward": float, ...}``; by default the adapter's ``/task/reward``."""
         return await page.task_reward(task)
@@ -100,8 +113,10 @@ def image_part(png: bytes) -> dict:
     return {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png).decode()}}
 
 
-def trim_images(messages: list[dict], keep: int | None) -> list[dict]:
-    """The messages with every image part but the last *keep* replaced by a text part; the input is not changed."""
+def trim_images(messages: list[dict], keep: int | None, placeholder: str | None = OMITTED_IMAGE_TEXT) -> list[dict]:
+    """The messages with every image part but the last *keep* replaced by *placeholder*, or removed when it is None.
+
+    The input is not changed."""
     if keep is None:
         return messages
     if keep < 1:
@@ -121,10 +136,12 @@ def trim_images(messages: list[dict], keep: int | None) -> list[dict]:
         if not any(i == m for m, _ in dropped):
             trimmed.append(message)
             continue
-        content = [
-            {"type": "text", "text": OMITTED_IMAGE_TEXT} if (i, j) in dropped else part
-            for j, part in enumerate(message["content"])
-        ]
+        content = []
+        for j, part in enumerate(message["content"]):
+            if (i, j) not in dropped:
+                content.append(part)
+            elif placeholder is not None:
+                content.append({"type": "text", "text": placeholder})
         trimmed.append({**message, "content": content})
     return trimmed
 
@@ -136,18 +153,28 @@ async def run_browser_episode(
     prompt: Any,
     request_kwargs: dict | None,
     metadata: dict | None,
+    *,
+    headers: dict[str, str] | None = None,
 ) -> dict:
-    """One episode, for an agent function to return: ``{"reward", "exit_status", "browser_page": {...}}``."""
+    """One episode, for an agent function to return: ``{"reward", "exit_status", "browser_page": {...}}``.
+
+    *headers* go with every chat request, such as an endpoint's ``Authorization``; a Miles session needs none."""
     metadata = metadata or {}
     log = EpisodeLog()
     task = recipe.task(metadata)
-    async with open_sandbox(spec) as page, httpx.AsyncClient(base_url=base_url, timeout=None) as policy:
+    async with (
+        open_sandbox(spec) as page,
+        httpx.AsyncClient(base_url=base_url, timeout=None, headers=headers) as policy,
+    ):
         first = await _setup(recipe, page, task, metadata, log)
         start = time.monotonic()
         try:
             async with asyncio.timeout(recipe.step_budget_s):
                 await _steps(recipe, page, policy, list(_messages(prompt)), request_kwargs or {}, first, log)
-        except TimeoutError:
+        except TimeoutError as e:
+            # a reply is bounded by max_tokens, so a model call the budget outlasts is the endpoint stalling
+            if log.awaiting_model:
+                raise InfraAbort("ModelCallFailed", f"no reply within the {recipe.step_budget_s} s step budget") from e
             log.end = "timeout"
         log.timings["steps_s"] = round(time.monotonic() - start, 3)
         if log.end in ("timeout", "model_refused"):
@@ -159,8 +186,8 @@ async def run_browser_episode(
 async def _setup(recipe: BrowserRecipe, page: PageClient, task: Any, metadata: dict, log: EpisodeLog) -> Observation:
     start = time.monotonic()
     info = await _outside_policy("reset", page.reset(recipe.reset_request(metadata)))
-    if task is not None:
-        await _outside_policy("task reset", page.task_reset(task))
+    task_info = None if task is None else await _outside_policy("task reset", page.task_reset(task))
+    recipe.start(task_info)
     log.timings["reset_s"] = round(time.monotonic() - start, 3)
     return await _observe(page, step=0, info=info)
 
@@ -176,7 +203,10 @@ async def _steps(
 ) -> None:
     for step in range(recipe.max_steps):
         messages.append(recipe.observation_message(observation))
-        reply = await _chat(policy, trim_images(messages, recipe.keep_images), request_kwargs)
+        request = trim_images(messages, recipe.keep_images, recipe.omitted_image_text)
+        log.awaiting_model = True
+        reply = await _chat(policy, request, request_kwargs, first=step == 0)
+        log.awaiting_model = False
         if reply is None:
             log.end = "model_refused"
             return
@@ -188,7 +218,7 @@ async def _steps(
         for action in parsed.actions:
             log.actions += 1
             try:
-                info = await page.action(action)
+                info = await recipe.execute(page, action)
             except PageError as e:
                 errors.append(e)
         log.action_errors += len(errors)
@@ -207,15 +237,18 @@ async def _observe(page: PageClient, *, step: int, info: dict) -> Observation:
     return Observation(step=step, screenshot=screenshot, url=info.get("url", ""), title=info.get("title", ""))
 
 
-async def _chat(policy: httpx.AsyncClient, messages: list[dict], request_kwargs: dict) -> dict | None:
-    """The assistant message, or None when the session refused the request (a 4xx), which is the policy's outcome."""
+async def _chat(policy: httpx.AsyncClient, messages: list[dict], request_kwargs: dict, *, first: bool) -> dict | None:
+    """The assistant message, or None when the session refused the request, which is the policy's outcome.
+
+    A refusal is a 400 whose body says the request outgrew the model's context, after the episode's first turn; any other
+    4xx, or any 4xx before the policy has written anything, aborts the episode like a 5xx."""
     try:
         response = await policy.post(
             "/v1/chat/completions", json={"model": "default", "messages": messages, **request_kwargs}
         )
     except httpx.HTTPError as e:
         raise InfraAbort("ModelCallFailed", f"chat request: {e!r}") from e
-    if 400 <= response.status_code < 500:
+    if response.status_code == 400 and not first and _CONTEXT_REFUSAL.search(response.text):
         logger.info(f"session refused a turn with {response.status_code}: {response.text[:300]}")
         return None
     if response.status_code != 200:
