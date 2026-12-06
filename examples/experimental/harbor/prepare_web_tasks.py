@@ -47,7 +47,9 @@ def move_question_to_verifier_env(task_toml: str) -> str:
     moved, count = _env_line(TASK_QUESTION_ENV).subn("", task_toml)
     if count != 1:
         raise ValueError(f"task.toml has {count} {TASK_QUESTION_ENV} lines; expected one")
-    moved = moved.rstrip("\n") + f"\n\n[verifier.env]\n{TASK_QUESTION_ENV} = {json.dumps(question)}\n"
+    moved = (
+        moved.rstrip("\n") + f"\n\n[verifier.env]\n{TASK_QUESTION_ENV} = {json.dumps(question, ensure_ascii=False)}\n"
+    )
     original.setdefault("verifier", {})["env"] = {TASK_QUESTION_ENV: question}
     if tomllib.loads(moved) != original:
         raise ValueError(f"moving {TASK_QUESTION_ENV} changed more of task.toml than that key")
@@ -64,14 +66,16 @@ def prepare_task(src: Path, out: Path, *, kind: str, contract: str | None) -> Pa
     dst = out / src.name
     if dst.exists():
         raise FileExistsError(f"{dst} exists: two task dirs share the id {src.name}")
-    shutil.copytree(src, dst)
+    rewritten = {}
     if kind == "webharbor":
-        toml_path, test_sh = dst / "task.toml", dst / "tests" / "test.sh"
-        toml_path.write_text(move_question_to_verifier_env(toml_path.read_text()))
-        test_sh.write_text(without_site_db_in_logs(test_sh.read_text()))
+        rewritten["task.toml"] = move_question_to_verifier_env((src / "task.toml").read_text())
+        rewritten["tests/test.sh"] = without_site_db_in_logs((src / "tests" / "test.sh").read_text())
     if contract:
-        instruction = dst / "instruction.md"
-        instruction.write_text(instruction.read_text().rstrip("\n") + "\n\n" + contract.strip() + "\n")
+        instruction = (src / "instruction.md").read_text()
+        rewritten["instruction.md"] = instruction.rstrip("\n") + "\n\n" + contract.strip() + "\n"
+    shutil.copytree(src, dst)
+    for name, text in rewritten.items():
+        (dst / name).write_text(text)
     return dst
 
 

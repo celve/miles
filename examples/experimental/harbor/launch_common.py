@@ -146,6 +146,8 @@ def harbor_env_vars(args, *, agent_worker: bool = False) -> dict[str, str]:
     ):
         if value := os.environ.get(var, "").strip():
             env[var] = value
+    # WebHarbor's checkout for webharbor_compat, and the values WildAWM task env templates read.
+    env.update({k: v for k, v in os.environ.items() if k.startswith(("WEBHARBOR_", "WILDAWM_")) and v.strip()})
     return env
 
 

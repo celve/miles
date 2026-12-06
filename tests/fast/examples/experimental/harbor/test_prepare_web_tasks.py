@@ -141,6 +141,35 @@ def test_a_task_whose_verifier_layout_changed_is_refused(tmp_path):
         prep.move_question_to_verifier_env(_WEBHARBOR_TOML + '\n[verifier.env]\nX = "1"\n')
 
 
+def test_a_question_outside_the_basic_plane_moves_intact():
+    toml = _WEBHARBOR_TOML.replace(json.dumps(_QUESTION), '"Rank the 🎲 games by <weight>."')
+
+    moved = tomllib.loads(prep.move_question_to_verifier_env(toml))
+
+    assert moved["verifier"]["env"]["WH_TASK_QUES"] == "Rank the 🎲 games by <weight>."
+
+
+def test_a_refused_task_leaves_nothing_behind_to_block_a_retry(tmp_path, monkeypatch):
+    src = _task(tmp_path / "src", "4shared--0", test_sh="#!/bin/bash\n")
+    argv = (
+        "--kind",
+        "webharbor",
+        "--agent-name",
+        "openwebrl",
+        "--out",
+        tmp_path / "out",
+        "--rows",
+        tmp_path / "r.jsonl",
+    )
+
+    with pytest.raises(ValueError, match="after.db"):
+        _run(monkeypatch, *argv, src)
+    (src / "tests" / "test.sh").write_text(_WEBHARBOR_TEST_SH)
+    _run(monkeypatch, *argv, src)
+
+    assert (tmp_path / "out" / "4shared--0" / "task.toml").exists()
+
+
 def test_the_written_task_is_one_harbor_loads_with_the_question_for_the_verifier_only(tmp_path, monkeypatch):
     task_config = pytest.importorskip("harbor.models.task.config")
     src = _task(tmp_path / "src", "4shared--0")

@@ -197,14 +197,27 @@ Responses API that the session server does not answer (see the `opencode` bindin
 WebHarbor tasks name a prebuilt image, so `HARBOR_ENV_TYPE=e2b` builds them; the anonymous Docker
 Hub pull limit (about 100 per 6 hours per IP) applies to the first build of each site's image.
 
+WebHarbor does not train through the session server yet, so a Miles launch cannot run it. The
+default session server (v1) rejects OpenWebRL's screenshots with HTTP 400. Beyond that, OpenWebRL
+keeps only its latest screenshot, so each turn rewrites its first user message; `linear_trajectory`
+rolls such a request back past the rewrite, discarding the turns before it, and how a WebHarbor
+trajectory should become training samples is a recipe choice not made here.
+Handed a plain OpenAI-compatible endpoint as its session URL, the agent function runs WebHarbor
+tasks end to end, for evaluation or smoke runs.
+
 **WildAWM** runs through the `opencode` binding with the OpenCode version its tasks were validated
 with, on `HARBOR_ENV_TYPE=agentenv`, since its Dockerfiles `COPY`:
 
 ```bash
-export HARBOR_ENV_TYPE=agentenv HARBOR_AGENT_KWARGS='{"version": "1.17.7"}'
+unset HARBOR_AGENT_IMPORT_PATH   # native OpenCode, not a WebHarbor agent
+export HARBOR_ENV_TYPE=agentenv HARBOR_ENV_KWARGS='{"run_entrypoint": true}' HARBOR_AGENT_KWARGS='{"version": "1.17.7"}'
 # the describe_image tool's model, read by each task's environment.env
-export WILDAWM_VISION_LLM_ENDPOINT=http://<vision-server>/v1 WILDAWM_VISION_LLM_MODEL_NAME=<model>
+export WILDAWM_VISION_LLM_ENDPOINT=http://vision-server:8000/v1 WILDAWM_VISION_LLM_MODEL_NAME=vision-model
 ```
+
+The launcher forwards `WEBHARBOR_DIR` and every `WILDAWM_*` variable to the rollout processes, and
+the agent function forwards `WILDAWM_*` (and `webharbor_compat` `WEBHARBOR_*`) to an agent worker,
+where Harbor resolves the task env; a worker host needs its own WebHarbor checkout at that path.
 
 Each task builds its own template on the 3.46 GB runtime image. The training reward is the binary
 `reward` its verifier writes; the per-check results in `reward.json` reach the sample's

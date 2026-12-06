@@ -123,6 +123,19 @@ def test_agent_and_verifier_classes_are_forwarded_with_their_kwargs(monkeypatch)
     assert {var: env[var] for var in knobs} == knobs
 
 
+def test_web_task_recipe_inputs_are_forwarded(monkeypatch):
+    monkeypatch.setenv("E2B_API_KEY", "e2b_x")
+    monkeypatch.setenv("WEBHARBOR_DIR", "/src/WebHarbor")
+    monkeypatch.setenv("WILDAWM_VISION_LLM_ENDPOINT", "http://vision:8000/v1")
+    monkeypatch.setenv("WILDAWM_VISION_LLM_MODEL_NAME", "")
+
+    env = launch_common.harbor_env_vars(_args())
+
+    assert env["WEBHARBOR_DIR"] == "/src/WebHarbor"
+    assert env["WILDAWM_VISION_LLM_ENDPOINT"] == "http://vision:8000/v1"
+    assert "WILDAWM_VISION_LLM_MODEL_NAME" not in env
+
+
 def test_agentic_wiring_is_the_shipped_wiring():
     """One shared copy: the flags the GPU e2e exercises are the flags the recipes ship."""
     args = launch_common.agentic_train_args(tito_model="qwen3", session_server_workers=4)

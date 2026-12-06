@@ -91,6 +91,18 @@ def test_a_harbor_recipe_module_env_reaches_the_agent_on_a_worker(monkeypatch, t
     assert _read_on_worker(extra_env, ["LITE_EVAL_FILE_CACHE"]) == {"LITE_EVAL_FILE_CACHE": "/cache"}
 
 
+def test_the_values_wildawm_task_env_templates_read_reach_the_worker(monkeypatch):
+    monkeypatch.syspath_prepend(_EXAMPLES / "experimental/harbor")
+    monkeypatch.setenv("WILDAWM_VISION_LLM_ENDPOINT", "http://vision:8000/v1")
+
+    extra_env = _worker_call_env("harbor_agent_function")
+
+    monkeypatch.delenv("WILDAWM_VISION_LLM_ENDPOINT")
+    assert _read_on_worker(extra_env, ["WILDAWM_VISION_LLM_ENDPOINT"]) == {
+        "WILDAWM_VISION_LLM_ENDPOINT": "http://vision:8000/v1"
+    }
+
+
 def test_a_harbor_recipe_module_that_does_not_import_stops_the_rollout(monkeypatch):
     monkeypatch.syspath_prepend(_EXAMPLES / "experimental/harbor")
     monkeypatch.setenv("HARBOR_VERIFIER_IMPORT_PATH", "lin2804_missing_recipe:Verifier")

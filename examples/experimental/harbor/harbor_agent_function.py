@@ -118,7 +118,8 @@ from miles.utils.retry_utils import NonRetryableError
 
 logger = logging.getLogger(__name__)
 
-_OWN_WORKER_ENV = ("HARBOR_*", "AGENT_*")
+# WILDAWM_*: the values WildAWM task.toml env templates read, which Harbor resolves on the worker.
+_OWN_WORKER_ENV = ("HARBOR_*", "AGENT_*", "WILDAWM_*")
 _MODULE_IMPORT_PATH_VARS = ("HARBOR_AGENT_IMPORT_PATH", "HARBOR_VERIFIER_IMPORT_PATH")
 
 _DEFAULT_AGENT_TRIAL_TIMEOUT_S = 7200
