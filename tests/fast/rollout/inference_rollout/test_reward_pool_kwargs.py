@@ -100,7 +100,7 @@ def test_the_state_adds_the_reward_service_when_the_run_has_one(monkeypatch, tmp
     pool = dict(name="hpsv3", scorer_path="unused.Scorer", num_workers=1, uses_gpu=True, batch_size=4)
     (tmp_path / "pools.yaml").write_text(yaml.safe_dump([pool]))
     (tmp_path / "service.yaml").write_text(
-        yaml.safe_dump([dict(name="hps", pool="hpsv3", zero_on_failure=False, timeout_secs=60)])
+        yaml.safe_dump([dict(name="hps", backend="worker", target="hpsv3", zero_on_failure=False, timeout_secs=60)])
     )
     args = parse_fsdp_test_config(
         *(
