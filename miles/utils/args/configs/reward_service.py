@@ -1,3 +1,5 @@
+import enum
+
 import pydantic
 import yaml
 
@@ -9,17 +11,24 @@ from miles.utils.function_registry import load_function
 from miles.utils.pydantic_utils import FrozenStrictBaseModel
 
 
-class RewardScorerConfig(FrozenStrictBaseModel):
-    """One scorer a reward function names in `reward_service.score`: a reward `pool` or a text `model` judge with role: reward.
+class RewardBackend(str, enum.Enum):
+    WORKER = "worker"
+    SGLANG = "sglang"
 
-    An item that fails gets 0.0 with `zero_on_failure`, else None, which drops its group. A judge retries a failed
-    attempt `max_retries` times; a pool makes one attempt, so a pool scorer sets neither retry field. A judge scores the media it has a rubric for: a `JudgeRubric` at `image_rubric_path` or
-    `clip_rubric_path`.
+
+class RewardScorerConfig(FrozenStrictBaseModel):
+    """One scorer a reward function names in `reward_service.score`.
+
+    `backend: worker` scores on scorer workers, the reward pool in --reward-pool-config that `target` names; `backend:
+    sglang` asks the frozen model in --sglang-config that `target` names, a judge with role: reward. An item that fails
+    gets 0.0 with `zero_on_failure`, else None, which drops its group. An sglang scorer retries a failed attempt
+    `max_retries` times; a worker scorer makes one attempt, so it sets neither retry field. An sglang scorer scores the
+    media it has a rubric for: a `JudgeRubric` at `image_rubric_path` or `clip_rubric_path`.
     """
 
     name: str
-    pool: str | None = None
-    model: str | None = None
+    backend: RewardBackend
+    target: str
     image_rubric_path: str | None = None
     clip_rubric_path: str | None = None
     zero_on_failure: bool
@@ -56,17 +65,15 @@ def _broken_rules(args, scorers: list[RewardScorerConfig], *, sglang: SglangConf
     pool_names = {pool.name for pool in pools}
     models = {model.name: model for model in sglang.models}
     for scorer in scorers:
-        if (scorer.pool is None) == (scorer.model is None):
-            problems.append(f"scorer {scorer.name!r} must name exactly one of pool and model")
-        elif scorer.pool is not None:
-            if scorer.pool not in pool_names:
-                problems.append(f"scorer {scorer.name!r} names pool {scorer.pool!r}, not in --reward-pool-config")
+        if scorer.backend == RewardBackend.WORKER:
+            if scorer.target not in pool_names:
+                problems.append(f"scorer {scorer.name!r} names pool {scorer.target!r}, not in --reward-pool-config")
             if scorer.rubric_paths or scorer.max_concurrency is not None:
-                problems.append(f"pool scorer {scorer.name!r} sets judge-only rubric paths or max_concurrency")
+                problems.append(f"worker scorer {scorer.name!r} sets sglang-only rubric paths or max_concurrency")
             if retry_fields := sorted({"max_retries", "retry_initial_delay_secs"} & scorer.model_fields_set):
-                problems.append(f"pool scorer {scorer.name!r} sets {retry_fields}, but a pool makes one attempt")
+                problems.append(f"worker scorer {scorer.name!r} sets {retry_fields}, but a worker makes one attempt")
         else:
-            problems.extend(_judge_problems(scorer, models.get(scorer.model)))
+            problems.extend(_judge_problems(scorer, models.get(scorer.target)))
     if scorers and (use_legacy_rollout_v1() or _plain_rollout_functions(args)):
         # Only the v2 rollout's class-based functions build the keyword arguments the service rides in.
         problems.append("the service needs the v2 rollout and class-based rollout and eval functions")
@@ -78,13 +85,13 @@ def _judge_problems(scorer: RewardScorerConfig, model) -> list[str]:
     from miles.rollout.rm_hub.vlm_judge import JudgeRubric
 
     if model is None:
-        return [f"scorer {scorer.name!r} names model {scorer.model!r}, not in --sglang-config"]
+        return [f"scorer {scorer.name!r} names model {scorer.target!r}, not in --sglang-config"]
     problems = []
     if model.role != ModelRole.REWARD:
         problems.append(f"judge model {model.name!r} must have role: reward")
     if not scorer.rubric_paths:
-        problems.append(f"judge scorer {scorer.name!r} needs image_rubric_path or clip_rubric_path")
+        problems.append(f"sglang scorer {scorer.name!r} needs image_rubric_path or clip_rubric_path")
     for medium, path in scorer.rubric_paths.items():
         if not isinstance(load_function(path), JudgeRubric):
-            problems.append(f"judge scorer {scorer.name!r}'s {medium}_rubric_path {path!r} is not a JudgeRubric")
+            problems.append(f"sglang scorer {scorer.name!r}'s {medium}_rubric_path {path!r} is not a JudgeRubric")
     return problems
