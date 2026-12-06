@@ -445,7 +445,14 @@ def test_harbor_builds_computer_1_from_the_import_path_with_max_seq_len_set(task
     assert agent._enable_images is True
 
 
-def test_every_call_computer_1_makes_carries_miles_sampling(tasks_dir, tmp_path, monkeypatch, chat_server):
+@pytest.mark.parametrize("ambient_key", [None, "sk-from-the-worker-env"])
+def test_every_call_computer_1_makes_carries_miles_sampling(
+    tasks_dir, tmp_path, monkeypatch, chat_server, ambient_key
+):
+    if ambient_key is None:
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("OPENAI_API_KEY", ambient_key)
     base_url, requests = chat_server
     agent = _computer_1(f"{base_url}/sessions/s1/v1", tmp_path, monkeypatch)
     agent._chat = chat = Computer1Chat(agent._llm)
@@ -473,7 +480,11 @@ def test_the_pass_through_environment_types_exist(env_type):
     assert EnvironmentType(env_type).value == env_type
 
 
-@pytest.mark.parametrize("agent_name", sorted(haf.HARNESS_BINDINGS))
+# loaded by import path; test_webharbor_compat.py checks these names against the classes
+_WEBHARBOR_AGENTS = {"openwebrl", "browseruse-webharbor"}
+
+
+@pytest.mark.parametrize("agent_name", sorted(set(haf.HARNESS_BINDINGS) - _WEBHARBOR_AGENTS))
 def test_every_binding_names_a_real_harbor_agent(agent_name):
     assert AgentName(agent_name).value == agent_name
 
