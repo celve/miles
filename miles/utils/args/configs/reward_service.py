@@ -12,8 +12,8 @@ from miles.utils.pydantic_utils import FrozenStrictBaseModel
 class RewardScorerConfig(FrozenStrictBaseModel):
     """One scorer a reward function names in `reward_service.score`: a reward `pool` or a detached text `model` judge.
 
-    After `max_retries` retries of a failed attempt, each item gets 0.0 with `zero_on_failure`, else None, which drops
-    its group. A judge scores the media it has a rubric for: a `JudgeRubric` at `image_rubric_path` or
+    An item that fails gets 0.0 with `zero_on_failure`, else None, which drops its group. A judge retries a failed
+    attempt `max_retries` times; a pool makes one attempt, so a pool scorer sets neither retry field. A judge scores the media it has a rubric for: a `JudgeRubric` at `image_rubric_path` or
     `clip_rubric_path`.
     """
 
@@ -63,6 +63,8 @@ def _broken_rules(args, scorers: list[RewardScorerConfig], *, sglang: SglangConf
                 problems.append(f"scorer {scorer.name!r} names pool {scorer.pool!r}, not in --reward-pool-config")
             if scorer.rubric_paths or scorer.max_concurrency is not None:
                 problems.append(f"pool scorer {scorer.name!r} sets judge-only rubric paths or max_concurrency")
+            if retry_fields := sorted({"max_retries", "retry_initial_delay_secs"} & scorer.model_fields_set):
+                problems.append(f"pool scorer {scorer.name!r} sets {retry_fields}, but a pool makes one attempt")
         else:
             problems.extend(_judge_problems(scorer, models.get(scorer.model)))
     if scorers and (use_legacy_rollout_v1() or _plain_rollout_functions(args)):

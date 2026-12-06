@@ -83,14 +83,18 @@ class JudgeVerdict:
 
 
 class JudgeAttemptFailed(Exception):
-    """What another attempt may fix: a timeout, no connection, a 5xx, or an answer cut off or rejected."""
+    """What another attempt may fix: a timeout, no connection, a 5xx, a 408 or 429, or an answer cut off or rejected."""
+
+
+class JudgeRefused(NonRetryableError):
+    """The judge refused this request with a 4xx other than 408 or 429, such as for media it cannot read or that
+    exceeds its context; another attempt would get the same answer."""
 
 
 class VlmJudgeClient:
     """Scores one image or clip per call with the judge behind ``base_url``, in one attempt.
 
-    A failure a retry may fix raises ``JudgeAttemptFailed``. Any other refusal, such as a 400 for media the engine
-    cannot read, raises ``NonRetryableError``, which stops the rollout.
+    A failure a retry may fix raises ``JudgeAttemptFailed``, and the judge's refusal of the request ``JudgeRefused``.
     """
 
     def __init__(self, base_url: str, *, timeout_secs: float, max_concurrency: int | None = None) -> None:
@@ -130,12 +134,10 @@ class VlmJudgeClient:
             raise JudgeAttemptFailed(f"no answer within {self._timeout_secs}s") from e
         except httpx.TransportError as e:
             raise JudgeAttemptFailed(repr(e)) from e
-        if response.status_code >= 500:
+        if response.status_code >= 500 or response.status_code in (408, 429):
             raise JudgeAttemptFailed(f"HTTP {response.status_code}: {response.text[:2000]}")
         if response.status_code != 200:
-            raise NonRetryableError(
-                f"{self.url} refused the request with {response.status_code}: {response.text[:2000]}"
-            )
+            raise JudgeRefused(f"{self.url} refused the request with {response.status_code}: {response.text[:2000]}")
         return _message_content(response)
 
 

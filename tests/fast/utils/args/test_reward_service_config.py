@@ -75,6 +75,10 @@ def test_a_run_without_the_flag_has_no_scorers():
             [_HPSV3 | dict(clip_rubric_path=f"{__name__}.RUBRIC")], None, "judge-only", id="pool-with-a-rubric"
         ),
         pytest.param([_HPSV3 | dict(max_concurrency=4)], None, "judge-only", id="pool-with-max-concurrency"),
+        pytest.param([_HPSV3 | dict(max_retries=0)], None, "a pool makes one attempt", id="pool-with-max-retries"),
+        pytest.param(
+            [_HPSV3 | dict(retry_initial_delay_secs=1.0)], None, "a pool makes one attempt", id="pool-with-retry-delay"
+        ),
         pytest.param(
             [_JUDGE | dict(model="jugde")], None, "model 'jugde', not in --sglang-config", id="unknown-model"
         ),

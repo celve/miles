@@ -1,9 +1,10 @@
 """One interface to a run's scorers, named in ``--reward-service-config``: small models such as HPSv3 in reward pools,
 and frozen VLM judges this run serves. A reward function gets it as its ``reward_service`` keyword argument.
 
-Every scorer has the same failure rule: an attempt that times out, gets a server error or a malformed result is
-retried, and an item every attempt failed on, or one the scorer cannot score, gets 0.0 or None as the scorer's
-``zero_on_failure`` says. None drops the sample's group.
+Every scorer has the same failure rule for an item: one every attempt failed on, or one the scorer cannot score (an
+image HPSv3 cannot decode, media a judge refuses), gets 0.0 or None as the scorer's ``zero_on_failure`` says. None
+drops the sample's group. A judge's attempt that times out, gets a server error or a malformed answer is retried; a
+pool makes one attempt, since its client already restarts a dead worker and a batch that timed out keeps running.
 """
 
 import asyncio
@@ -13,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from miles.rollout.rm_hub.vlm_judge import JudgeAttemptFailed, JudgeRubric, vlm_judge_client
+from miles.rollout.rm_hub.vlm_judge import JudgeAttemptFailed, JudgeRefused, JudgeRubric, vlm_judge_client
 from miles.utils.args.configs.reward_service import RewardScorerConfig
 from miles.utils.function_registry import load_function
 from miles.utils.retry_utils import NonRetryableError, retry
@@ -46,6 +47,7 @@ class _PoolScorer:
     """A reward pool: one attempt scores the whole list in the pool's batches; it takes images, as bytes."""
 
     batches = True
+    retries = False
     media = (ImageMedia,)
 
     def __init__(self, pool, *, timeout_secs: float) -> None:
@@ -66,6 +68,7 @@ class _JudgeScorer:
     """A frozen VLM judge: one attempt is one chat request for one item, with the rubric for its medium."""
 
     batches = False
+    retries = True
 
     def __init__(self, *, args, model: str, rubrics: Mapping[type, JudgeRubric], timeout_secs: float, max_concurrency):
         self.media = tuple(rubrics)
@@ -86,6 +89,9 @@ class _JudgeScorer:
                 verdict = await self._client.score_clip(video_path=item.path, text=text, rubric=rubric)
         except JudgeAttemptFailed as e:
             raise _AttemptFailed(str(e)) from e
+        except JudgeRefused as e:
+            logger.warning(f"judge {self._model!r} refused an item: {e}")
+            return [None]
         except NonRetryableError:
             raise
         except Exception as e:
@@ -138,13 +144,14 @@ class RewardService:
         scorer, config = self._scorers[name]
         failed = 0.0 if config.zero_on_failure else None
         try:
+            max_attempts = config.max_retries + 1 if scorer.retries else 1
             rewards = await retry(
                 lambda _attempt: self._attempt(scorer, media, texts),
                 initial_delay=config.retry_initial_delay_secs,
-                max_attempts=config.max_retries + 1,
+                max_attempts=max_attempts,
             )
         except _AttemptFailed as e:
-            logger.warning(f"scorer {name!r}: {config.max_retries + 1} attempts failed, last: {e}")
+            logger.warning(f"scorer {name!r}: {max_attempts} attempt{'s' * (max_attempts > 1)} failed, last: {e}")
             return [failed] * len(media)
         if unscored := rewards.count(None):
             logger.warning(f"scorer {name!r} could not score {unscored} of {len(media)} items")
