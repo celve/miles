@@ -21,14 +21,14 @@ reward hook (`generate.py` from the agent-server example).
 ## 1. Install Harbor in the rollout environment
 
 Harbor now runs where the rollout workers run, so it goes into the Miles
-image / environment. Use the `harbor-miles-v0.20.0` branch of
-`harbor-framework/harbor` — the terminus-2 truncation policy it carries is
-required for TITO (see the agent function's header for the full list) —
-with the extra for your backend:
+image / environment. Use the `harbor-miles-v0.28.0` branch of
+`celve/harbor`, upstream v0.28.0 with Miles's fork merged in — the terminus-2
+truncation policy it carries is required for TITO (see the agent function's
+header for the full list) — with the extra for your backend:
 
 ```bash
 # uv, not pip: the branch carries a uv-workspace dependency pip cannot resolve
-uv pip install "harbor[e2b] @ git+https://github.com/harbor-framework/harbor@harbor-miles-v0.20.0"
+uv pip install "harbor[e2b] @ git+https://github.com/celve/harbor@harbor-miles-v0.28.0"
 # or harbor[daytona], harbor[modal], harbor[novita], ...
 ```
 
@@ -49,7 +49,8 @@ with `HARBOR_ENV_TYPE=agentenv` instead of `e2b` when task Dockerfiles `COPY`
 or `ADD` files or have several `FROM`s: `e2b` cannot build those there, and
 `agentenv` builds them with AgentENV's `aenv` CLI. It takes the same
 `harbor[e2b]` install, E2B endpoint and key, and needs `aenv` 0.2.3 or later
-on the `PATH` of every rollout worker:
+on the `PATH` of every rollout worker. Pin `e2b<2.67` alongside: 2.67 cannot parse AgentENV's
+sandbox info and retries each sandbox for about 4 s.
 
 ```bash
 curl -fsSL https://github.com/kvcache-ai/AgentENV/releases/latest/download/install-cli.sh | bash
@@ -145,6 +146,83 @@ On B300, also pass `--sglang-mm-feature-transport cuda_ipc`. SGLang picks it by 
 without it every call's pixels are copied through host memory on the engine's tokenizer event loop, the loop
 that also answers `/health`; under desktop load the Miles router can then stop routing to the engine. For the
 same reason, run desktop trials in worker mode (section 5) so the harness's CPU load stays off the GPU host.
+
+## WebHarbor and WildAWM tasks
+
+[WebHarbor](https://github.com/aiming-lab/WebHarbor) (`ChilleD/WebHarbor-Tasks` on Hugging Face) and
+WildAWM (`ChilleD/WildAWM`) publish Harbor task dirs. Both are for research use only: WebHarbor has
+no top-level license and marks 14 sites noncommercial, and WildAWM has none.
+
+Their images start the site, browser and services in their ENTRYPOINT, which the E2B and AgentENV
+backends run only when asked to: each template then boots the world at build, waits for the task's
+healthcheck and snapshots it, so every sandbox resumes with the world up. Set, for WildAWM,
+`HARBOR_ENV_KWARGS='{"run_entrypoint": true}'`, and for WebHarbor
+`HARBOR_ENV_KWARGS='{"run_entrypoint": true, "entrypoint_env": ["WH_SITE", "WH_PORT", "WH_DB_NAME"]}'`,
+which keeps one template per site rather than one per task. `prepare_web_tasks.py` copies the task dirs into one
+`HARBOR_TASKS_DIR` and writes the prompt rows. For WebHarbor it moves the task question,
+`WH_TASK_QUES`, from the sandbox env to the verifier's, since the sandbox service refuses to create
+a sandbox whose env holds `<...>`, and stops the verifier copying the site DB (up to 98 MB) into
+the logs Harbor downloads. It skips the WildAWM tasks whose world never restores its seed
+(`WILDAWM_UNRESTORABLE`):
+
+```bash
+hf download ChilleD/WebHarbor-Tasks --repo-type dataset --include 'tasks/4shared--0/*' --local-dir wh
+python examples/experimental/harbor/prepare_web_tasks.py --kind webharbor --agent-name openwebrl \
+    --out /data/harbor_tasks --rows /data/webharbor.jsonl wh/tasks/4shared--0
+
+hf download ChilleD/WildAWM --repo-type dataset --include 'dataset/train-rl-208-set/*' \
+    --include 'tools/contracts/*' --local-dir wa
+python examples/experimental/harbor/prepare_web_tasks.py --kind wildawm --agent-name opencode \
+    --contract wa/tools/contracts/completion_contract.md \
+    --out /data/harbor_tasks --rows /data/wildawm.jsonl wa/dataset/train-rl-208-set/*
+```
+
+**WebHarbor's agents** run inside the task container, so the sandboxes must reach the session
+servers (see Network above). They were written for Harbor 0.24; `webharbor_compat.py` loads them,
+unchanged, from a WebHarbor checkout:
+
+```bash
+git clone https://github.com/aiming-lab/WebHarbor && export WEBHARBOR_DIR=$PWD/WebHarbor
+export PYTHONPATH=$PWD/examples/experimental/harbor:$PYTHONPATH
+export HARBOR_AGENT_IMPORT_PATH=webharbor_compat:OpenWebRLWebHarbor   # rows' agent_name: openwebrl
+export HARBOR_AGENT_KWARGS='{"checkpoint": "/path/to/the/policy/hf/checkpoint"}'
+```
+
+`OpenWebRLWebHarbor` (rows' `agent_name` `openwebrl`) and `BrowserUseWebHarbor`
+(`browseruse-webharbor`) have bindings. OpenWebRL takes the request's temperature, top-p, top-k and
+max tokens, and `max_seq_len` as its context limit. It reads the policy's chat template to decide
+its `<think>` prefill, so pass the checkpoint, or `"assistant_prefill": "none"`. `OpenCodeWebHarbor`
+loads but has no binding: it names the provider `openai`, which OpenCode serves through the
+Responses API that the session server does not answer (see the `opencode` binding).
+WebHarbor tasks name a prebuilt image, so `HARBOR_ENV_TYPE=e2b` builds them; the anonymous Docker
+Hub pull limit (about 100 per 6 hours per IP) applies to the first build of each site's image.
+
+WebHarbor does not train through the session server yet, so a Miles launch cannot run it. The
+default session server (v1) rejects OpenWebRL's screenshots with HTTP 400. Beyond that, OpenWebRL
+keeps only its latest screenshot, so each turn rewrites its first user message; `linear_trajectory`
+rolls such a request back past the rewrite, discarding the turns before it, and how a WebHarbor
+trajectory should become training samples is a recipe choice not made here.
+Handed a plain OpenAI-compatible endpoint as its session URL, the agent function runs WebHarbor
+tasks end to end, for evaluation or smoke runs.
+
+**WildAWM** runs through the `opencode` binding with the OpenCode version its tasks were validated
+with, on `HARBOR_ENV_TYPE=agentenv`, since its Dockerfiles `COPY`:
+
+```bash
+unset HARBOR_AGENT_IMPORT_PATH   # native OpenCode, not a WebHarbor agent
+export HARBOR_ENV_TYPE=agentenv HARBOR_ENV_KWARGS='{"run_entrypoint": true}' HARBOR_AGENT_KWARGS='{"version": "1.17.7"}'
+# the describe_image tool's model, read by each task's environment.env
+export WILDAWM_VISION_LLM_ENDPOINT=http://vision-server:8000/v1 WILDAWM_VISION_LLM_MODEL_NAME=vision-model
+```
+
+The launcher forwards `WEBHARBOR_DIR` and every `WILDAWM_*` variable to the rollout processes, and
+the agent function forwards `WILDAWM_*` (and `webharbor_compat` `WEBHARBOR_*`) to an agent worker,
+where Harbor resolves the task env; a worker host needs its own WebHarbor checkout at that path.
+
+Each task builds its own template on the 3.46 GB runtime image. The training reward is the binary
+`reward` its verifier writes; the per-check results in `reward.json` reach the sample's
+`eval_report`. A world or verifier defect writes no reward file, which Harbor reports as an error
+and this function scores 0.
 
 ## 5. Optional: run the trials on a CPU box
 

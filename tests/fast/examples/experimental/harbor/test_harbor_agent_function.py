@@ -322,6 +322,41 @@ def test_opencode_binding_remaps_the_openai_provider(tasks_dir, monkeypatch):
     assert "max_turns" not in cfg.agent.kwargs
 
 
+def test_openwebrl_binding_samples_and_caps_as_the_request_says(tasks_dir, monkeypatch):
+    monkeypatch.setenv("HARBOR_AGENT_MAX_ITERATIONS", "20")
+    cfg = haf.build_trial_config(
+        {"instance_id": "task-1", "agent_name": "openwebrl", "max_seq_len": 32768},
+        "http://s/v1",
+        {"temperature": 1.0, "top_p": 0.9, "top_k": -1, "max_tokens": 1024},
+    )
+    assert cfg.agent.env == {"OPENAI_BASE_URL": "http://s/v1", "OPENAI_API_KEY": "dummy"}
+    assert cfg.agent.kwargs == {
+        "temperature": 1.0,
+        "top_p": 0.9,
+        "top_k": -1,
+        "max_response_len": 1024,
+        "max_context": 32768,
+        "max_steps": 20,
+        "model_info": cfg.agent.kwargs["model_info"],
+    }
+
+
+def test_openwebrl_binding_leaves_unset_sampling_to_the_agent(tasks_dir, monkeypatch):
+    monkeypatch.delenv("HARBOR_AGENT_MAX_ITERATIONS", raising=False)
+    cfg = haf.build_trial_config({"instance_id": "task-1", "agent_name": "openwebrl"}, "http://s/v1", {})
+    assert set(cfg.agent.kwargs) == {"model_info"}
+
+
+def test_browseruse_webharbor_binding_hands_the_session_through_openai_env(tasks_dir, monkeypatch):
+    monkeypatch.setenv("HARBOR_AGENT_MAX_ITERATIONS", "7")
+    cfg = haf.build_trial_config(
+        {"instance_id": "task-1", "agent_name": "browseruse-webharbor", "max_seq_len": 4096}, "http://s/v1", {}
+    )
+    assert cfg.agent.env == {"OPENAI_BASE_URL": "http://s/v1", "OPENAI_API_KEY": "dummy"}
+    assert cfg.agent.kwargs["max_steps"] == 7
+    assert "max_seq_len" not in cfg.agent.kwargs
+
+
 _SESSION_SAMPLING = {"temperature": 1.0, "top_p": 1.0, "top_k": -1, "max_tokens": 512, "stop_token_ids": [151645]}
 
 
@@ -336,7 +371,7 @@ def test_computer_1_calls_the_session_from_the_worker(tasks_dir):
 
     assert cfg.agent.kwargs["api_base"] == "http://s/sessions/s1/v1"
     assert cfg.agent.kwargs["llm_kwargs"]["api_key"] == "dummy"
-    assert cfg.agent.env == {}
+    assert cfg.agent.env == {"OPENAI_API_KEY": "dummy"}
 
 
 def test_computer_1_sends_miles_sampling_on_every_call(tasks_dir):
