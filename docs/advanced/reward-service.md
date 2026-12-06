@@ -42,7 +42,7 @@ rollout. So a scorer's refusal of an item, below, is about the item itself.
   zero_on_failure: false
   timeout_secs: 120
 - name: judge
-  model: judge                # a detached text model in --sglang-config
+  model: judge                # a text model with role: reward in --sglang-config
   image_rubric_path: my_recipe.rubrics.IMAGE_RUBRIC
   clip_rubric_path: my_recipe.rubrics.CLIP_RUBRIC
   zero_on_failure: false
@@ -53,7 +53,7 @@ rollout. So a scorer's refusal of an item, below, is about the item itself.
 - `name` is what a reward function passes. Names are unique across the list.
 - A pool scorer takes images, sent as bytes to the pool's `score_batch`.
 - A judge scorer names a later model with `update_weights: false` and
-  `detached: true`. It takes the media it has a rubric for: a `JudgeRubric` at
+  `role: reward`. It takes the media it has a rubric for: a `JudgeRubric` at
   `image_rubric_path` or `clip_rubric_path`, which sets the instructions, the
   numbers the answer must hold and their weights. The reward is their weighted
   sum. `max_concurrency` caps the requests in flight from one rollout's service.
@@ -65,7 +65,7 @@ rollout. So a scorer's refusal of an item, below, is about the item itself.
 
 Startup refuses a repeated name, an entry naming both or neither of `pool` and
 `model`, a pool or model the run doesn't have, a judge model that isn't a
-detached frozen text model, a missing or wrong rubric, and a run whose rollout
+frozen text model with `role: reward`, a missing or wrong rubric, and a run whose rollout
 functions don't pass the service on: the v1 rollout, or plain rollout
 functions.
 
