@@ -188,8 +188,6 @@ def _cut_to_length(
     end = next((i + 1 for i in range(max_seq_len - 1, -1, -1) if mask[i]), 0)
     if end == 0:
         raise ValueError(f"the episode's first trained reply starts past --max-seq-len {max_seq_len}")
-    if mask[max_seq_len - 1]:
-        end = max_seq_len
     if media:
         kept = {kind: paths[: sum(e <= end for e in media_ends[kind])] for kind, paths in media.items()}
         media = {kind: paths for kind, paths in kept.items() if paths} or None
