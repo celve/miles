@@ -26,8 +26,8 @@ async def reward(args, samples, *, reward_service, **kwargs):
 
 `score(name, media, texts)` returns one `float | None` per item, in order. An
 `ImageMedia` holds encoded bytes, such as a PNG. A `ClipMedia` holds a path in
-a directory every judge engine's node mounts. A name the config doesn't list,
-a medium the scorer doesn't take, a different number of media and texts, a
+a directory every judge engine's node mounts. `name` must be a `str`, and `media` and `texts` lists or tuples. A name the
+config doesn't list, a medium the scorer doesn't take, a different number of media and texts, a
 text that isn't a `str`, an image that isn't non-empty `bytes`, or a clip path
 that isn't absolute raises `NonRetryableError` before any call, which stops the
 rollout. So a scorer's refusal of an item, below, is about the item itself.
