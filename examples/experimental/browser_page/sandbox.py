@@ -5,7 +5,7 @@ cancellation included. A create that fails or a server that never turns healthy 
 
 - ``e2b``: a sandbox from ``spec.template`` (``template/build_template.py`` builds it, or a recipe's derived one),
   created under a rollout-wide limit of ``spec.create_concurrency``, its starts at least ``spec.create_interval_s``
-  apart across the rollout, with ownership metadata and a TTL that a keepalive re-arms until close, so a sandbox
+  apart across the rollout, at most ``spec.max_live`` alive at once across the rollout, with ownership metadata and a TTL that a keepalive re-arms until close, so a sandbox
   whose kill fails or whose process dies expires within ``ttl_s``. Endpoint and key as ``template/build_template.py``
   documents.
 - ``local``: ``server/page_server.py`` in a child process on a free port, which needs Playwright's Chromium on this
@@ -59,6 +59,8 @@ class SandboxSpec:
     # AgentENV fails some readiness checks when many creates land in the same second; 0.5 s apart held 160
     create_interval_s: float = 0.5
     create_timeout_s: float = 60.0
+    # sandboxes alive at once across the rollout, from create to kill; None leaves them unbounded
+    max_live: int | None = None
     scheme: str = "http"
     metadata: Mapping[str, str] = field(default_factory=dict)
 
@@ -88,6 +90,21 @@ def sandbox_metadata(spec: SandboxSpec) -> dict[str, str]:
 async def _open_e2b(spec: SandboxSpec) -> AsyncIterator[PageClient]:
     if not spec.template:
         raise ValueError("an e2b browser-page sandbox needs spec.template")
+    async with _live_slot(spec.max_live), _e2b_page(spec) as client:
+        yield client
+
+
+@contextlib.asynccontextmanager
+async def _live_slot(max_live: int | None) -> AsyncIterator[None]:
+    if max_live is None:
+        yield
+        return
+    async with rollout_semaphore("browser-page-e2b-live", max_live):
+        yield
+
+
+@contextlib.asynccontextmanager
+async def _e2b_page(spec: SandboxSpec) -> AsyncIterator[PageClient]:
     sandbox = await _create_e2b(spec)
     keepalive = asyncio.create_task(_keepalive(sandbox, spec.ttl_s))
     try:

@@ -51,6 +51,8 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     n_samples_per_prompt: int = 8
     save_interval: int = 10
     session_server_workers: int = 16
+    # sandboxes alive at once, however many episodes over-sampling submits; AgentENV held 128 as headroom
+    max_sandboxes: int = 96
     e2b_api_key_file: str = field(default_factory=lambda: os.environ.get("E2B_API_KEY_FILE", ""))
     # empty: the alias mobilegym_template.py builds from this checkout
     template: str = field(default_factory=lambda: os.environ.get("MOBILEGYM_TEMPLATE", ""))
@@ -182,7 +184,7 @@ def execute(args: ScriptArgs):
 
 def _sandbox_env(args: ScriptArgs) -> dict[str, str]:
     """The agent processes' AgentENV access (the key by file path) and the labels a cleanup selects by."""
-    env = {"BROWSER_PAGE_RUN_ID": args.run_id}
+    env = {"BROWSER_PAGE_RUN_ID": args.run_id, "MOBILEGYM_MAX_SANDBOXES": str(args.max_sandboxes)}
     if args.template:
         env["MOBILEGYM_TEMPLATE"] = args.template
     provision_provider(env, PROVIDER_CREDENTIALS["e2b"], arg_path=args.e2b_api_key_file)

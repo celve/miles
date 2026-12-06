@@ -380,3 +380,10 @@ async def test_an_endpoint_refusing_the_caller_is_a_failed_model_call(page, e2b,
     error = await _abort([status])
 
     assert error.exit_status == "ModelCallFailed" and e2b.created[0].killed
+
+
+@pytest.mark.parametrize("status", [400, 413, 422])
+async def test_a_refused_first_turn_is_a_failed_model_call(page, e2b, status):
+    error = await _abort([status])
+
+    assert error.exit_status == "ModelCallFailed" and page.reward_calls == 0 and e2b.created[0].killed

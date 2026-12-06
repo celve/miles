@@ -198,9 +198,8 @@ async def _steps(
 ) -> None:
     for step in range(recipe.max_steps):
         messages.append(recipe.observation_message(observation))
-        reply = await _chat(
-            policy, trim_images(messages, recipe.keep_images, recipe.omitted_image_text), request_kwargs
-        )
+        request = trim_images(messages, recipe.keep_images, recipe.omitted_image_text)
+        reply = await _chat(policy, request, request_kwargs, first=step == 0)
         if reply is None:
             log.end = "model_refused"
             return
@@ -231,17 +230,18 @@ async def _observe(page: PageClient, *, step: int, info: dict) -> Observation:
     return Observation(step=step, screenshot=screenshot, url=info.get("url", ""), title=info.get("title", ""))
 
 
-async def _chat(policy: httpx.AsyncClient, messages: list[dict], request_kwargs: dict) -> dict | None:
+async def _chat(policy: httpx.AsyncClient, messages: list[dict], request_kwargs: dict, *, first: bool) -> dict | None:
     """The assistant message, or None when the session refused the request, which is the policy's outcome.
 
-    A refusal is a 4xx other than ``_ENDPOINT_REFUSALS``, which like a 5xx abort the episode."""
+    A refusal is a 4xx after the episode's first turn other than ``_ENDPOINT_REFUSALS``: before the policy has written
+    anything, or about the caller, a 4xx aborts the episode like a 5xx."""
     try:
         response = await policy.post(
             "/v1/chat/completions", json={"model": "default", "messages": messages, **request_kwargs}
         )
     except httpx.HTTPError as e:
         raise InfraAbort("ModelCallFailed", f"chat request: {e!r}") from e
-    if 400 <= response.status_code < 500 and response.status_code not in _ENDPOINT_REFUSALS:
+    if 400 <= response.status_code < 500 and not first and response.status_code not in _ENDPOINT_REFUSALS:
         logger.info(f"session refused a turn with {response.status_code}: {response.text[:300]}")
         return None
     if response.status_code != 200:

@@ -11,7 +11,8 @@ prompt of ``[{"role": "system", "content": SYSTEM_PROMPT}]`` (``dataset_row``) a
 - the episode stops on COMPLETE or ABORT (an unreadable reply is an ABORT), FORMAT_ERROR, the same action 8 times
   running (REPETITIVE_LOOP, not executed) or the task's step limit (MAX_STEPS), and ``/task/reward`` scores it.
 
-``MOBILEGYM_TEMPLATE`` names the sandbox template (default: ``mobilegym_template.alias()``).
+``MOBILEGYM_TEMPLATE`` names the sandbox template (default: ``mobilegym_template.alias()``), and
+``MOBILEGYM_MAX_SANDBOXES`` caps the sandboxes alive at once across the rollout (default 96), over-sampling included.
 """
 
 import argparse
@@ -54,13 +55,16 @@ from PIL import Image
 from miles.rollout.agentic.credentials import resolve_provider_api_key
 
 TEMPLATE_ENV = "MOBILEGYM_TEMPLATE"
+MAX_SANDBOXES_ENV = "MOBILEGYM_MAX_SANDBOXES"
+# MobileGym's env_pool_size; AgentENV held 128 browser-page sandboxes as headroom
+DEFAULT_MAX_SANDBOXES = 96
 TASKS_DIR = Path(__file__).resolve().parent / "tasks"
 # the cookbook's RuntimeConfig.delay_after_action, jittered by MobileGymEnv.step
 DELAY_AFTER_ACTION_S = 0.8
 JPEG_QUALITY = 80
 OPEN_APP_TIMEOUT_MS = 60_000
 # WORKER_ENV: what an agent worker forwards to this module's calls
-WORKER_ENV = (TEMPLATE_ENV, "BROWSER_PAGE_*")
+WORKER_ENV = (TEMPLATE_ENV, MAX_SANDBOXES_ENV, "BROWSER_PAGE_*")
 
 # MobileGymEnv's page scripts at the pinned commit; the parity test compares them whitespace-insensitively
 TAP_JS = "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }"
@@ -311,7 +315,9 @@ def dataset_row(record: dict) -> dict:
 
 def sandbox_spec() -> SandboxSpec:
     return SandboxSpec(
-        template=os.environ.get(TEMPLATE_ENV) or mobilegym_template.alias(), metadata={"recipe": "mobilegym"}
+        template=os.environ.get(TEMPLATE_ENV) or mobilegym_template.alias(),
+        max_live=int(os.environ.get(MAX_SANDBOXES_ENV) or DEFAULT_MAX_SANDBOXES),
+        metadata={"recipe": "mobilegym"},
     )
 
 

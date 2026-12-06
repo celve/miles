@@ -311,3 +311,16 @@ async def test_evaluation_scores_an_episode_and_shares_the_rollout_limits(monkey
 
     assert code == 0 and rows[0]["reward"] == 0.25 and rows[0]["stop_reason"] == "ABORT"
     assert os.environ[rollout_limits.SCOPE_ENV_VAR] == "browser-page-eval-7"
+
+
+async def test_evaluation_fails_when_the_endpoint_refuses_every_first_request(monkeypatch, tmp_path):
+    code, rows = await _evaluate(monkeypatch, tmp_path, [400])
+
+    assert code == 1 and rows[0]["aborted"] == "ModelCallFailed"
+
+
+def test_mobilegym_sandboxes_are_capped_at_96_live(monkeypatch):
+    monkeypatch.delenv("MOBILEGYM_MAX_SANDBOXES", raising=False)
+    assert mobilegym_agent.sandbox_spec().max_live == 96
+    monkeypatch.setenv("MOBILEGYM_MAX_SANDBOXES", "128")
+    assert mobilegym_agent.sandbox_spec().max_live == 128

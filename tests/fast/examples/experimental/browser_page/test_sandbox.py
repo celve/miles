@@ -93,3 +93,21 @@ async def test_kill_run_kills_every_sandbox_labelled_with_the_run(monkeypatch):
 
     assert await sandbox.kill_run("run-7") == ["a", "b", "c"]
     assert listed == [{"browser-page-run": "run-7"}] and killed == ["a", "b", "c"]
+
+
+async def test_live_sandboxes_never_exceed_max_live(page, monkeypatch, tmp_path):
+    monkeypatch.setenv("MILES_ROLLOUT_LIMITS_SCOPE", f"live-{tmp_path.name}")
+    e2b = install_fake_e2b(monkeypatch, page.host)
+    live = peak = 0
+
+    async def one():
+        nonlocal live, peak
+        async with open_sandbox(SandboxSpec(template="t", create_interval_s=0, max_live=2)):
+            live += 1
+            peak = max(peak, live)
+            await asyncio.sleep(0.1)
+            live -= 1
+
+    await asyncio.gather(*(one() for _ in range(5)))
+
+    assert len(e2b.created) == 5 and peak == 2 and all(s.killed for s in e2b.created)
