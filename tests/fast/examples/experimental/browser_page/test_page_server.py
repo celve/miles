@@ -34,6 +34,8 @@ async def browser():
         try:
             browser = await playwright.chromium.launch(headless=True)
         except PlaywrightError as e:
+            if "Executable doesn't exist" not in str(e):
+                raise
             pytest.skip(f"Playwright's Chromium is not installed: {e}")
         yield browser
         await browser.close()
@@ -132,14 +134,21 @@ async def test_actions_the_page_cannot_take_are_invalid(client):
     assert response.status == 400
 
 
-async def test_navigate_back_and_scroll(client):
+async def test_navigate_and_back(client):
     await _post(client, "/reset", {"url": _url("counter.html")})
     moved = await _post(client, "/action", {"type": "navigate", "url": _url("cjk.html")})
     assert moved["title"] == "CJK fixture"
     back = await _post(client, "/action", {"type": "back"})
     assert back["url"].endswith("counter.html")
-    await _post(client, "/action", {"type": "scroll", "x": 10, "y": 10, "dy": 100})
-    await _post(client, "/action", {"type": "wait", "ms": 10})
+
+
+async def test_scroll_and_double_click_reach_the_page(client):
+    await _post(client, "/reset", {"url": _url("counter.html")})
+    await _post(client, "/action", {"type": "double_click", "x": 100, "y": 50})
+    assert (await _state(client))["doubleClicks"] == 1
+    await _post(client, "/action", {"type": "scroll", "x": 10, "y": 300, "dy": 400})
+    await _post(client, "/action", {"type": "wait", "ms": 300})
+    assert (await _post(client, "/evaluate", {"expression": "window.scrollY"}))["result"] > 0
 
 
 async def test_evaluate_reports_page_errors_and_timeouts(client):
@@ -164,6 +173,34 @@ async def test_a_crashed_page_is_a_browser_error_until_reset(client):
     assert (await _post(client, "/evaluate", {"expression": "1"}, 503))["error"]["kind"] == "browser_error"
     await _post(client, "/reset", {"url": _url("counter.html")})
     assert (await _state(client))["count"] == 0
+
+
+async def test_a_failed_reset_leaves_no_context_behind(browser, client):
+    await _post(client, "/reset", {"url": _url("counter.html")})
+    assert len(browser.contexts) == 1
+    await _post(client, "/reset", {"url": _url("counter.html"), "timezone_id": "Bogus/Timezone"}, 422)
+    assert len(browser.contexts) == 0
+    assert (await _post(client, "/evaluate", {"expression": "1"}, 409))["error"]["kind"] == "not_ready"
+    await _post(client, "/reset", {"url": "http://127.0.0.1:9/", "timeout_ms": 5000}, 422)
+    assert len(browser.contexts) == 0
+    await _post(client, "/reset", {"url": _url("counter.html")})
+    assert len(browser.contexts) == 1
+
+
+@pytest.mark.parametrize(
+    "expression",
+    ["0 / 0", "1 / 0", "(() => { const a = {}; a.self = a; return a; })()", "new Date(0)"],
+)
+async def test_evaluate_results_json_cannot_carry_are_page_errors(client, expression):
+    await _post(client, "/reset", {"url": _url("counter.html")})
+    error = await _post(client, "/evaluate", {"expression": expression}, 422)
+    assert error["error"]["kind"] == "page_error"
+
+
+async def test_evaluate_returns_nested_json(client):
+    await _post(client, "/reset", {"url": _url("counter.html")})
+    nested = {"a": [1, {"b": None, "c": "中"}], "d": 1.5}
+    assert (await _post(client, "/evaluate", {"expression": "(v) => v", "arg": nested}))["result"] == nested
 
 
 async def test_failed_navigation_is_a_page_error(client):
@@ -191,6 +228,49 @@ async def test_adapter_resets_and_rewards_the_task(browser):
         assert broken["error"]["kind"] == "adapter_error" and "KeyError" in broken["error"]["message"]
     finally:
         await client.close()
+
+
+async def _hook_failure(browser, *, reset_task=None, reward=None, hook="reset"):
+    async def unused(page, task):
+        return {"reward": 0.0}
+
+    adapter = page_server.Adapter(name="probe", reset_task=reset_task or unused, reward=reward or unused)
+    client = await _client(browser, adapter)
+    try:
+        await _post(client, "/reset", {"url": _url("counter.html")})
+        response = await client.post(f"/task/{hook}", json={"task": {}})
+        return response.status, (await response.json())["error"]["kind"]
+    finally:
+        await client.close()
+
+
+async def test_a_hook_whose_page_call_fails_is_an_adapter_error(browser):
+    async def reset_task(page, task):
+        return await page.evaluate("window.__missing.read()")
+
+    assert await _hook_failure(browser, reset_task=reset_task) == (500, "adapter_error")
+
+
+async def test_a_hook_that_times_out_is_a_timeout(browser):
+    async def reset_task(page, task):
+        await page.wait_for_selector("#absent", timeout=50)
+
+    assert await _hook_failure(browser, reset_task=reset_task) == (504, "timeout")
+
+
+@pytest.mark.parametrize("result", [{"reward": float("nan")}, {"reward": float("inf")}, {"reward": 1.0, "seen": {1}}])
+async def test_a_reward_json_cannot_carry_is_an_adapter_error(browser, result):
+    async def reward(page, task):
+        return result
+
+    assert await _hook_failure(browser, reward=reward, hook="reward") == (500, "adapter_error")
+
+
+async def test_a_task_reset_json_cannot_carry_is_an_adapter_error(browser):
+    async def reset_task(page, task):
+        return {"count": float("nan")}
+
+    assert await _hook_failure(browser, reset_task=reset_task) == (500, "adapter_error")
 
 
 def test_an_adapter_without_its_hooks_is_refused():

@@ -53,7 +53,7 @@ Closes the current browser context and opens a fresh one, so cookies, storage an
 | `wait_until` | `"load"` | `load`, `domcontentloaded`, `networkidle` or `commit` |
 | `timeout_ms` | 30000 | also bounds `navigate` and `back` until the next reset |
 
-`200 {"url": "...", "title": "..."}`. An unknown field is a 400 `bad_request`.
+`200 {"url": "...", "title": "..."}`. An unknown field is a 400 `bad_request`. A reset that fails, such as a navigation error or a timezone Chromium rejects, closes the context it opened and leaves no page: later requests answer 409 `not_ready` until a reset succeeds.
 
 ### `GET /screenshot`
 
@@ -79,11 +79,11 @@ Closes the current browser context and opens a fresh one, so cookies, storage an
 
 ### `POST /evaluate`
 
-`{"expression": "...", "arg": <JSON>, "timeout_ms": 30000}` runs JavaScript in the page and answers `200 {"result": <JSON>}`. An expression that evaluates to a function is called with `arg`; a promise is awaited. Use it for state reads such as `window.__ENV__.getState()` and for in-page tool calls such as OpenMobile-2's `window.__MOBILE_GYM_TOOLS__`. A value JSON cannot carry comes back as `null` or `{}`.
+`{"expression": "...", "arg": <JSON>, "timeout_ms": 30000}` runs JavaScript in the page and answers `200 {"result": <JSON>}`. An expression that evaluates to a function is called with `arg`; a promise is awaited. Use it for state reads such as `window.__ENV__.getState()` and for in-page tool calls such as OpenMobile-2's `window.__MOBILE_GYM_TOOLS__`. A result with no JSON form (`NaN`, an infinity, a cycle, a `Date`) is a 422 `page_error`; a function or `undefined` comes back as `null`, and a DOM node as the string `"ref: <Node>"`.
 
 ### `POST /task/reset` and `POST /task/reward`
 
-`{"task": <JSON>}`, passed to the adapter's `reset_task` or `reward`, whose returned object is the response. A reward response always carries a numeric `"reward"`. Without an adapter both answer 501 `no_adapter`.
+`{"task": <JSON>}`, passed to the adapter's `reset_task` or `reward`, whose returned object is the response. A reward response always carries a finite numeric `"reward"`. Without an adapter both answer 501 `no_adapter`. A hook that raises, including a Playwright call of its own that fails, or returns something other than a JSON object, answers 500 `adapter_error`, except that a Playwright timeout stays 504 `timeout` and a crashed page 503 `browser_error`.
 
 ### Errors
 
@@ -94,8 +94,8 @@ Every failure is `{"error": {"kind": "...", "message": "..."}}` with the status 
 | `bad_request` | 400 | malformed body, unknown field or action type: a client bug |
 | `not_ready` | 409 | no page yet: reset first |
 | `invalid_action` | 422 | well formed, but the page cannot take it: outside the viewport, `tap` without touch, an unknown key |
-| `page_error` | 422 | the page failed it: navigation to an unreachable URL, a script that threw |
-| `adapter_error` | 500 | the adapter raised, or returned no dict or no numeric reward |
+| `page_error` | 422 | the page failed it: navigation to an unreachable URL, a script that threw, an `evaluate` result with no JSON form |
+| `adapter_error` | 500 | the adapter raised, returned no JSON object, or returned no finite numeric reward |
 | `internal` | 500 | a server bug |
 | `no_adapter` | 501 | a task endpoint on a server with no adapter |
 | `browser_error` | 503 | the browser disconnected or the page crashed; reset opens a new page if the browser lives |
@@ -106,6 +106,8 @@ Every failure is `{"error": {"kind": "...", "message": "..."}}` with the status 
 A recipe adds its app and an adapter module on top of this template:
 
 ```python
+from pathlib import Path
+
 import build_template  # examples/experimental/browser_page/template on sys.path
 
 commands = [

@@ -173,7 +173,7 @@ def parse_reset(body: Any) -> ResetOptions:
 def parse_action(body: Any) -> Action:
     body = _require_object(body, "action")
     kind = body.get("type")
-    if kind not in _ACTION_FIELDS:
+    if not isinstance(kind, str) or kind not in _ACTION_FIELDS:
         raise ApiError("bad_request", f"action type must be one of {', '.join(ACTION_TYPES)}, got {kind!r}")
     spec = _ACTION_FIELDS[kind]
     _reject_unknown({k: v for k, v in body.items() if k != "type"}, spec, f"{kind} action")

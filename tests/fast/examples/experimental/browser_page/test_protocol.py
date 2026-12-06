@@ -71,6 +71,8 @@ def test_action_fills_defaults():
     "body",
     [
         {"type": "fly"},
+        {"type": []},
+        {"type": {}},
         {"x": 1, "y": 2},
         {"type": "click", "x": 1},
         {"type": "click", "x": "1", "y": 2},

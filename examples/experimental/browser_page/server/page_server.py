@@ -11,6 +11,7 @@ import asyncio
 import importlib
 import json
 import logging
+import math
 import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -94,14 +95,24 @@ class PageServer:
             old, self._session = self._session, None
             await old.context.close()
         context = await self._browser.new_context(**options.context_kwargs())
+        try:
+            session = await self._open_page(context, options)
+        except BaseException:
+            await _close_quietly(context)
+            raise
+        self._session = session
+        return await self._page_info(session.page)
+
+    @staticmethod
+    async def _open_page(context: BrowserContext, options: ResetOptions) -> _Session:
         for script in options.init_scripts:
             await context.add_init_script(script)
         page = await context.new_page()
         cdp = await context.new_cdp_session(page)
-        session = self._session = _Session(context=context, page=page, cdp=cdp, options=options)
+        session = _Session(context=context, page=page, cdp=cdp, options=options)
         page.on("crash", lambda _: setattr(session, "crashed", True))
         await page.goto(options.url, wait_until=options.wait_until, timeout=options.timeout_ms)
-        return await self._page_info(page)
+        return session
 
     async def screenshot(self) -> bytes:
         return await self._require_session().page.screenshot(type="png")
@@ -135,8 +146,10 @@ class PageServer:
         try:
             hook_fn = self._adapter.reward if hook == "reward" else self._adapter.reset_task
             result = await hook_fn(page, task)
-        except (ApiError, PlaywrightError):
+        except ApiError:
             raise
+        except PlaywrightError as e:
+            raise _classify(self, e, default_kind="adapter_error") from e
         except Exception as e:
             logger.exception("adapter %s failed", hook)
             raise ApiError("adapter_error", f"{self._adapter.name}.{hook} raised {type(e).__name__}: {e}") from e
@@ -145,7 +158,7 @@ class PageServer:
                 "adapter_error", f"{self._adapter.name}.{hook} returned {type(result).__name__}, not a dict"
             )
         if hook == "reward" and not _is_number(result.get("reward")):
-            raise ApiError("adapter_error", f"{self._adapter.name}.reward returned no numeric reward")
+            raise ApiError("adapter_error", f"{self._adapter.name}.reward returned no finite numeric reward")
         return result
 
     async def close(self) -> None:
@@ -158,10 +171,17 @@ class PageServer:
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, int | float) and not isinstance(value, bool)
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
-def _classify(server: PageServer, error: PlaywrightError) -> ApiError:
+async def _close_quietly(context: BrowserContext) -> None:
+    try:
+        await context.close()
+    except PlaywrightError:
+        logger.exception("closing a context after a failed reset")
+
+
+def _classify(server: PageServer, error: PlaywrightError, *, default_kind: str) -> ApiError:
     if isinstance(error, PlaywrightTimeoutError):
         return ApiError("timeout", str(error))
     try:
@@ -169,7 +189,7 @@ def _classify(server: PageServer, error: PlaywrightError) -> ApiError:
     except ApiError as gone:
         if gone.kind == "browser_error":
             return gone
-    return ApiError("page_error", str(error))
+    return ApiError(default_kind, str(error))
 
 
 async def _json_body(request: web.Request) -> Any:
@@ -179,8 +199,16 @@ async def _json_body(request: web.Request) -> Any:
         raise ApiError("bad_request", f"body is not JSON: {e}") from e
 
 
+def _strict_json(result: Any, kind: str) -> str:
+    try:
+        return json.dumps(result, allow_nan=False)
+    except (TypeError, ValueError) as e:
+        raise ApiError(kind, f"the result has no JSON form: {e}") from e
+
+
 def build_app(server: PageServer) -> web.Application:
-    def endpoint(handler, *, takes_body: bool = True):
+    # unencodable_kind names whose fault a result JSON cannot carry is: the page's, or the adapter's
+    def endpoint(handler, *, takes_body: bool = True, unencodable_kind: str = "internal"):
         async def wrapped(request: web.Request) -> web.StreamResponse:
             try:
                 body = await _json_body(request) if takes_body else None
@@ -188,16 +216,17 @@ def build_app(server: PageServer) -> web.Application:
                     try:
                         result = await (handler(body) if takes_body else handler())
                     except PlaywrightError as e:
-                        raise _classify(server, e) from e
+                        raise _classify(server, e, default_kind="page_error") from e
+                    if isinstance(result, bytes):
+                        return web.Response(body=result, content_type="image/png")
+                    payload = _strict_json(result, unencodable_kind)
             except ApiError as e:
                 return web.json_response(e.body(), status=e.status)
             except Exception as e:
                 logger.exception("internal error on %s", request.path)
                 error = ApiError("internal", f"{type(e).__name__}: {e}")
                 return web.json_response(error.body(), status=error.status)
-            if isinstance(result, bytes):
-                return web.Response(body=result, content_type="image/png")
-            return web.json_response(result)
+            return web.Response(text=payload, content_type="application/json")
 
         return wrapped
 
@@ -206,9 +235,13 @@ def build_app(server: PageServer) -> web.Application:
     app.router.add_post("/reset", endpoint(lambda body: server.reset(parse_reset(body))))
     app.router.add_get("/screenshot", endpoint(server.screenshot, takes_body=False))
     app.router.add_post("/action", endpoint(server.action))
-    app.router.add_post("/evaluate", endpoint(server.evaluate))
-    app.router.add_post("/task/reset", endpoint(lambda body: server.task("reset_task", body)))
-    app.router.add_post("/task/reward", endpoint(lambda body: server.task("reward", body)))
+    app.router.add_post("/evaluate", endpoint(server.evaluate, unencodable_kind="page_error"))
+    app.router.add_post(
+        "/task/reset", endpoint(lambda body: server.task("reset_task", body), unencodable_kind="adapter_error")
+    )
+    app.router.add_post(
+        "/task/reward", endpoint(lambda body: server.task("reward", body), unencodable_kind="adapter_error")
+    )
     return app
 
 

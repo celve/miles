@@ -8,19 +8,22 @@
   body { margin: 0; font-family: sans-serif; }
   #inc { position: absolute; left: 0; top: 0; width: 200px; height: 100px; font-size: 32px; }
   #name { position: absolute; left: 0; top: 120px; width: 200px; height: 40px; }
+  #tall { height: 3000px; }
 </style>
 </head>
 <body>
 <button id="inc">+1</button>
 <input id="name" type="text">
+<div id="tall"></div>
 <script>
   // localStorage persists the count across reloads, so only a fresh browser context restores 0
   window.__ENV__ = {
-    state: { count: Number(localStorage.getItem("count") || 0), submitted: null },
+    state: { count: Number(localStorage.getItem("count") || 0), submitted: null, doubleClicks: 0 },
     getState() { return { ...this.state, name: document.getElementById("name").value }; },
     setCount(n) { this.state.count = n; localStorage.setItem("count", String(n)); },
   };
   document.getElementById("inc").addEventListener("click", () => window.__ENV__.setCount(window.__ENV__.state.count + 1));
+  document.getElementById("inc").addEventListener("dblclick", () => { window.__ENV__.state.doubleClicks += 1; });
   document.getElementById("name").addEventListener("keydown", (e) => {
     if (e.key === "Enter") window.__ENV__.state.submitted = e.target.value;
   });
