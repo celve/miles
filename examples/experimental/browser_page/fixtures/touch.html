@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Touch fixture</title>
+<style>html, body { margin: 0; height: 100%; touch-action: none; }</style>
+</head>
+<body>
+<script>
+  // classifies each touch sequence the way a mobile app would: tap, long press or swipe
+  window.__ENV__ = { state: { taps: 0, longPresses: 0, swipes: [], clicks: 0, touchStarts: 0 } };
+  window.__ENV__.getState = () => window.__ENV__.state;
+  let start = null;
+  document.addEventListener("touchstart", (e) => {
+    const t = e.touches[0];
+    start = { x: t.clientX, y: t.clientY, time: performance.now() };
+    window.__ENV__.state.touchStarts += 1;
+  });
+  document.addEventListener("touchend", (e) => {
+    const t = e.changedTouches[0];
+    const dx = t.clientX - start.x, dy = t.clientY - start.y;
+    const held = performance.now() - start.time;
+    if (Math.hypot(dx, dy) > 30) window.__ENV__.state.swipes.push({ dx: Math.round(dx), dy: Math.round(dy) });
+    else if (held >= 500) window.__ENV__.state.longPresses += 1;
+    else window.__ENV__.state.taps += 1;
+  });
+  document.addEventListener("click", () => { window.__ENV__.state.clicks += 1; });
+</script>
+</body>
+</html>

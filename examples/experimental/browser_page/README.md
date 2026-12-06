@@ -1,0 +1,128 @@
+# Browser-page sandbox: headless Chromium on AgentENV
+
+The sandbox every browser-page CUA recipe drives: an [AgentENV](../agentenv/README.md) template (no KVM) that runs headless Chromium under Playwright, and a small HTTP page server inside it. A recipe's episode loop resets a page, takes screenshots, sends actions and reads page state over HTTP; a recipe's own task reset and reward run inside the sandbox through an adapter it adds in a derived template.
+
+| Path | What it is |
+|---|---|
+| `server/page_server.py` | the page server (aiohttp + Playwright), one browser context per sandbox |
+| `server/protocol.py` | the request contract and error kinds below, with no Playwright import |
+| `server/actions.py` | the action vocabulary over a Playwright page |
+| `template/Dockerfile` | the image: Python 3.12, Playwright's Chromium, Node 22, nginx, Noto CJK and colour-emoji fonts |
+| `template/build_template.py` | builds the template on AgentENV and derives recipe templates |
+| `fixtures/` | CJK, counter and touch pages, a glyph check, and `counter_adapter.py`, a minimal adapter |
+| `smoke_agentenv.py` | the AgentENV smoke: template, screenshot size, CJK glyphs, state, reset, latencies, memory |
+
+Tests: `tests/fast/examples/experimental/browser_page/`. `test_protocol.py` needs nothing beyond Miles; `test_page_server.py` runs the server against a local Chromium and skips without one (`pip install playwright && playwright install chromium-headless-shell`).
+
+## Build the template
+
+Point the E2B SDK at AgentENV as the [sandbox-service setup](../agentenv/README.md#2-point-the-e2b-sdk-at-it) says, then:
+
+```bash
+pip install 'e2b>=2.12'
+python examples/experimental/browser_page/template/build_template.py   # prints the alias, browser-page-<digest>
+python examples/experimental/browser_page/smoke_agentenv.py             # C1 smoke; exit 0 = pass
+```
+
+The alias carries a digest of the Dockerfile, the server source, the start command and the build resources, so an edit builds a new template and an unchanged tree reuses the built one. The build runs on the cluster; AgentENV builds cannot `COPY`, so the server source goes in through a `RUN` layer. The template's start command starts nginx and the page server on port 8000, and the snapshot keeps them running: a sandbox created from it answers `/health` without launching a browser. The server's URL is the sandbox's gateway host for port 8000, `http://{sandbox.get_host(8000)}` on AgentENV, and every request through that gateway carries the header `e2b-traffic-access-token: {sandbox.traffic_access_token}`; without it the gateway answers 401.
+
+On macOS, e2b releases from 2.40 resolve names with their own DNS client, which cannot see the tailnet's MagicDNS names; use `e2b>=2.12,<2.40` there, or run from a Linux host on the tailnet.
+
+## HTTP contract
+
+Bodies are JSON. Coordinates are CSS pixels; screenshots are device pixels, so a 360x800 viewport at `device_scale_factor` 3 screenshots at 1080x2400. Requests are served one at a time.
+
+### `GET /health`
+
+`200 {"status": "ok", "browser_version": "...", "adapter": "<module>" | null, "page": {"url": "..."} | null}`. `page` is null until the first reset. A disconnected browser answers 503 `browser_error`.
+
+### `POST /reset`
+
+Closes the current browser context and opens a fresh one, so cookies, storage and page state start empty, then loads `url`.
+
+| Field | Default | |
+|---|---|---|
+| `url` | required | |
+| `viewport` | `{"width": 1280, "height": 720}` | CSS pixels |
+| `device_scale_factor` | 1 | |
+| `is_mobile`, `has_touch` | false | `has_touch` turns on touch events and the touch gestures below |
+| `locale` | `"en-US"` | |
+| `timezone_id` | `"UTC"` | |
+| `user_agent` | Chromium's | |
+| `init_scripts` | `[]` | JavaScript sources run before each document's own scripts |
+| `wait_until` | `"load"` | `load`, `domcontentloaded`, `networkidle` or `commit` |
+| `timeout_ms` | 30000 | also bounds `navigate` and `back` until the next reset |
+
+`200 {"url": "...", "title": "..."}`. An unknown field is a 400 `bad_request`.
+
+### `GET /screenshot`
+
+`200`, `image/png`: the viewport at device pixels.
+
+### `POST /action`
+
+`{"type": "<type>", ...fields}`, answered `200 {"url": "...", "title": "..."}` once the input has been dispatched; the server does not wait for the page to settle afterwards, which is what `wait` is for.
+
+| `type` | Fields | |
+|---|---|---|
+| `click` | `x`, `y`, `button` (`left`) | mouse |
+| `double_click` | `x`, `y` | mouse |
+| `tap` | `x`, `y` | touch; needs `has_touch` |
+| `long_press` | `x`, `y`, `duration_ms` (800) | touch with `has_touch`, else mouse down and up |
+| `type` | `text` | inserts text into the focused element, CJK included |
+| `key` | `key` | a Playwright key name or chord: `Enter`, `Backspace`, `Control+A` |
+| `scroll` | `x`, `y`, `dx` (0), `dy` (0) | mouse wheel at `(x, y)` |
+| `swipe` | `x1`, `y1`, `x2`, `y2`, `duration_ms` (300) | touch with `has_touch`, else a mouse drag |
+| `navigate` | `url` | |
+| `back` | | history back; a no-op when there is none |
+| `wait` | `ms` | at most 60000 |
+
+### `POST /evaluate`
+
+`{"expression": "...", "arg": <JSON>, "timeout_ms": 30000}` runs JavaScript in the page and answers `200 {"result": <JSON>}`. An expression that evaluates to a function is called with `arg`; a promise is awaited. Use it for state reads such as `window.__ENV__.getState()` and for in-page tool calls such as OpenMobile-2's `window.__MOBILE_GYM_TOOLS__`. A value JSON cannot carry comes back as `null` or `{}`.
+
+### `POST /task/reset` and `POST /task/reward`
+
+`{"task": <JSON>}`, passed to the adapter's `reset_task` or `reward`, whose returned object is the response. A reward response always carries a numeric `"reward"`. Without an adapter both answer 501 `no_adapter`.
+
+### Errors
+
+Every failure is `{"error": {"kind": "...", "message": "..."}}` with the status below; a task's own outcome, such as a zero reward or an unchanged page, is a 200. A 4xx came from the request, the page or the agent's action; a 5xx means the sandbox or the recipe's adapter failed, and a training client should abort the episode as an infrastructure failure rather than score it.
+
+| `kind` | Status | Meaning |
+|---|---|---|
+| `bad_request` | 400 | malformed body, unknown field or action type: a client bug |
+| `not_ready` | 409 | no page yet: reset first |
+| `invalid_action` | 422 | well formed, but the page cannot take it: outside the viewport, `tap` without touch, an unknown key |
+| `page_error` | 422 | the page failed it: navigation to an unreachable URL, a script that threw |
+| `adapter_error` | 500 | the adapter raised, or returned no dict or no numeric reward |
+| `internal` | 500 | a server bug |
+| `no_adapter` | 501 | a task endpoint on a server with no adapter |
+| `browser_error` | 503 | the browser disconnected or the page crashed; reset opens a new page if the browser lives |
+| `timeout` | 504 | navigation or `evaluate` ran past its timeout |
+
+## Derive a recipe template
+
+A recipe adds its app and an adapter module on top of this template:
+
+```python
+import build_template  # examples/experimental/browser_page/template on sys.path
+
+commands = [
+    "git clone --depth 1 https://github.com/<org>/<app> /opt/app && cd /opt/app && npm ci && npm run build",
+    "ln -sfn /opt/app/dist /var/www/html/app",  # nginx serves /var/www/html on port 80
+    build_template.file_layer_command(Path("my_recipe/adapter.py")),  # lands in /opt/browser_page/adapters
+]
+alias = build_template.ensure_template("my-recipe", commands, {"BROWSER_PAGE_ADAPTER": "adapter"})
+```
+
+An adapter is a module, importable from `/opt/browser_page/adapters` (on `PYTHONPATH`), with two coroutines that take the live Playwright `Page` and the request's `task`:
+
+```python
+async def reset_task(page, task) -> dict: ...  # put the app in the task's initial state
+async def reward(page, task) -> dict: ...      # {"reward": float, ...anything else to report}
+```
+
+`fixtures/counter_adapter.py` is a complete one. The server imports the adapter at startup and refuses to start when either hook is missing. An exception from a hook answers 500 `adapter_error`, so a hook should return a zero reward, not raise, for a task the agent failed.
+
+The usual episode: `POST /reset` with the app's URL and the recipe's device, `POST /task/reset`, then screenshot and action steps, then `POST /task/reward`.
