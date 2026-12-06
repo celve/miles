@@ -41,7 +41,7 @@ The episode fields are what only the agent loop knows, named as bench_env's `Con
 
 `steps` counts the agent's actions, the terminal one included, and `answer` is the text of its last ANSWER action, if any. bench_env's `ERROR` (the model or browser failed) is not a reward: abort the episode as an infrastructure failure instead.
 
-The reward is the cookbook's `mobilegym_evaluator`: the progress over the task's goal checks, times 0.8 when the goal was reached with side effects, 0.5 when the agent aborted after reaching it, 0.5 when it reached it but never declared completion, and 0.8 when it declared completion without reaching it. A judge that crashes scores 0 with `error` set, as the cookbook does. A reward request whose record or episode is malformed, or that comes without a reset of that task on the same page, answers 500 `adapter_error`.
+The reward is the cookbook's `mobilegym_evaluator`: the progress over the task's goal checks, times 0.8 when the goal was reached with side effects, 0.5 when it was reached but the agent never declared completion, and 0.8 when the agent declared completion without reaching it. The evaluator also means to halve the reward of an agent that aborts after reaching the goal, but it compares `str(stop_reason)` with `"ABORT"`, and bench_env's stop reason there is an `ActionType` member, whose `str()` on Python 3.11 and later is `"ActionType.ABORT"`: in MobileGym's own runner that penalty never applies, and the adapter keeps its reward. A judge that crashes scores 0 with `error` set, as the cookbook does. A reward request whose record or episode is malformed, or that comes without a reset of that task on the same page, answers 500 `adapter_error`.
 
 ## Task records
 

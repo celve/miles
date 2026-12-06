@@ -210,10 +210,13 @@ async def reward(page, task) -> dict:
     if episode is None or episode.page is not page or episode.record["task_id"] != record["task_id"]:
         raise RuntimeError(f"no reset of {record['task_id']} on this page: POST /task/reset first")
     flow, evaluator = _mobilegym()
-    from bench_env.env.base import Observation
+    from bench_env.env.base import ActionType, Observation
     from bench_env.runner.base import EpisodeResult, Evaluator, ExecutionResult
 
     env, bench_task = episode.env, episode.task
+    # MobileGymEnv.step reports these two as ActionType members, which on Python 3.11+ the cookbook's
+    # str(stop_reason) == "ABORT" never matches, so its abort penalty never applies; keep that reward.
+    stop_reason = ActionType(facts.stop_reason) if facts.stop_reason in ("COMPLETE", "ABORT") else facts.stop_reason
 
     exec_result = ExecutionResult(
         steps=facts.steps,
@@ -221,7 +224,7 @@ async def reward(page, task) -> dict:
         runtime_s=0.0,
         finished=facts.finished,
         truncated=facts.truncated,
-        stop_reason=facts.stop_reason,
+        stop_reason=stop_reason,
         agent_answer=facts.answer,
     )
     # Controller.run re-fetches the final state of the task's apps for the judge
