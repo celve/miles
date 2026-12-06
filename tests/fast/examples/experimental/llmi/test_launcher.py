@@ -137,7 +137,9 @@ def test_prepare_converts_the_data_and_builds_the_code_venv(monkeypatch):
     assert (conversion["hf_checkpoint"], conversion["num_gpus_per_node"]) == ("/m/Qwen3-4B-Instruct-2507", 2)
     assert "hf download Qwen/Qwen-Image-Edit --local-dir /m/Qwen-Image-Edit" in commands
     assert any("make_data /d/llmi/train/test.parquet /d/llmi/test.jsonl" in c for c in commands)
-    assert any("pip install -q matplotlib pandas seaborn numpy pillow" in c for c in commands)
+    assert any(
+        "pip install -q 'matplotlib<3.11' 'pandas<3' 'seaborn==0.13.2' 'numpy<2' scipy pillow" in c for c in commands
+    )
 
 
 def test_the_search_key_reaches_the_job_only_when_set(monkeypatch):

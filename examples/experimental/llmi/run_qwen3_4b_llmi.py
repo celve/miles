@@ -45,7 +45,9 @@ GPUS_PER_NODE = 8
 JUDGE_CONTEXT_LENGTH = 32768
 # One epoch of LLM-I's 2,166 training prompts at 32 a step, the steps veRL spreads its lr schedule over.
 EPOCH_STEPS = 2166 // 32
-CODE_LIBRARIES = "matplotlib pandas seaborn numpy pillow"
+# LLM-I ran model code in its trainer's interpreter: numpy<2 as its requirements.txt pins, the pandas and matplotlib of
+# its release (pandas 3 rejects the "M" and "Y" frequencies policy code uses), and scipy, which vLLM installs there.
+CODE_LIBRARIES = "'matplotlib<3.11' 'pandas<3' 'seaborn==0.13.2' 'numpy<2' scipy pillow"
 
 _SGLANG_CONFIG = """\
 sglang:
@@ -163,8 +165,8 @@ def prepare(args: ScriptArgs):
             f"--tokenizer {args.model_path(POLICY)}"
         )
     U.exec_command_cpu(
-        f"[ -x {args.code_python} ] || (python3 -m venv {args.recipe_data_dir}/code-venv && "
-        f"{args.code_python} -m pip install -q {CODE_LIBRARIES})"
+        f"([ -x {args.code_python} ] || python3 -m venv {args.recipe_data_dir}/code-venv) && "
+        f"{args.code_python} -m pip install -q {CODE_LIBRARIES}"
     )
     U.convert_checkpoint(
         model_name=POLICY.split("/")[1],
