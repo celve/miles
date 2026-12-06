@@ -244,7 +244,11 @@ def _state(args) -> _State:
 def _save_images(image_dir: str | None, images: list[Image.Image]) -> list[str]:
     if image_dir is None or not images:
         return []
-    os.makedirs(image_dir, exist_ok=True)
+    try:
+        os.makedirs(image_dir, exist_ok=True)
+    except OSError as e:
+        logger.warning(f"could not make the image directory {image_dir}: {e!r}")
+        return []
     stem = uuid.uuid4().hex
     paths = []
     for i, image in enumerate(images):

@@ -123,6 +123,14 @@ class TestReward:
         (path,) = sample.metadata[REWARD_KEY]["image_paths"]
         assert path.startswith(str(tmp_path)) and path.endswith(".png")
 
+    def test_an_image_directory_that_cannot_be_made_still_scores(self, engine, http_factory, tmp_path):
+        (tmp_path / "taken").write_text("a file where the directory should be")
+        sample = _sample(f"A cat {_TAG}.")
+
+        (score,) = _score(_args(engine, _judge_server(http_factory), llmi_image_dir=str(tmp_path / "taken")), sample)
+
+        assert score > 0 and sample.metadata[REWARD_KEY]["image_paths"] == []
+
     def test_tool_concurrency_is_capped(self, http_factory):
         engine = MockImageEngine()
         try:
