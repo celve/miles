@@ -63,8 +63,11 @@ class PageClient:
     async def action(self, action: dict) -> dict:
         return await self._json("POST", "/action", action)
 
-    async def evaluate(self, expression: str, arg: Any = None) -> Any:
-        return (await self._json("POST", "/evaluate", {"expression": expression, "arg": arg}))["result"]
+    async def evaluate(self, expression: str, arg: Any = None, *, timeout_ms: int | None = None) -> Any:
+        body = {"expression": expression, "arg": arg}
+        if timeout_ms is not None:
+            body["timeout_ms"] = timeout_ms
+        return (await self._json("POST", "/evaluate", body))["result"]
 
     async def task_reset(self, task: Any) -> dict:
         return await self._json("POST", "/task/reset", {"task": task})

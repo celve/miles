@@ -113,6 +113,7 @@ class ScriptedSession:
     def __init__(self, script):
         self.script = list(script)
         self.requests: list[dict] = []
+        self.headers: list = []
         self.server: TestServer | None = None
 
     @property
@@ -130,6 +131,7 @@ class ScriptedSession:
 
     async def _chat(self, request):
         self.requests.append(await request.json())
+        self.headers.append(dict(request.headers))
         step = self.script.pop(0) if self.script else "done"
         if callable(step):
             step = await step()

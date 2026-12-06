@@ -1,0 +1,175 @@
+{
+ "replies": [
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [500, 500]}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"DOUBLE_TAP\", \"point\": [120, 880]}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"LONGPRESS\", \"point\": [333, 667]}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"TYPE\", \"value\": \"你好 world\"}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"TYPE\", \"value\": \"abc\", \"point\": [500, 90], \"clear\": true}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"SWIPE\", \"point1\": [500, 800], \"point2\": [500, 200]}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"DRAG\", \"point1\": [100, 100], \"point2\": [900, 900]}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"BACK\"}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"HOME\"}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"RECENT\"}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ENTER\"}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 2}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"AWAKE\", \"value\": \"设置\"}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"AWAKE\", \"value\": \"WeChat\"}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"AWAKE\", \"value\": \"alipay\"}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"AWAKE\", \"value\": \"不存在的应用\"}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ANSWER\", \"value\": \"42\"}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"COMPLETE\", \"return\": \"已完成\"}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ABORT\", \"value\": \"无法完成\"}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"tap\", \"point\": [10, 20]}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action_type\": \"click\", \"point\": [10, 20]}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"SLIDE\", \"start\": [1, 2], \"end\": [3, 4]}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"LAUNCH\", \"app\": \"Calendar\"}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"FINISH\", \"message\": \"done\"}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"TYPE\", \"text\": \"via text\"}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"duration\": 0.5}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\"}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ABORT\", \"reason\": \"why\"}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"DOUBLETAP\", \"point\": [5, 5]}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"LONG_PRESS\", \"point\": [5, 5]}\n</ANSWER>",
+  "",
+  "   ",
+  "no json here",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\nnot json at all\n</ANSWER>",
+  "{\"action\": \"BACK\"}",
+  "<think>x</think>{\"action\": \"HOME\"} trailing",
+  "<think>x</think><answer>{\"action\": \"CLICK\", \"point\": [1, 2]}</answer>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"TYPE\", \"value\": \"has } brace and \\\" quote\"} trailing text\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n// comment\n{\"action\": \"CLICK\", \"point\": [7, 8]}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"UNKNOWN_THING\", \"point\": [1, 1]}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"\"}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"point\": [1, 1]}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n[1, 2, 3]\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\"}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": null}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [1200, -50]}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [\"300\", \"400\"]}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [\"a\", \"b\"]}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [1]}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": \"500,500\"}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [[1], 2]}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [NaN, Infinity]}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [500.5, 999.9, 3]}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"SWIPE\", \"point1\": [500, 800]}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"TYPE\", \"value\": 123, \"clear\": 1}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"TYPE\", \"value\": \"x\", \"point\": []}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": \"abc\"}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": null}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": -3}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"AWAKE\", \"value\": \"  Settings  \"}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"AWAKE\", \"value\": 7}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ANSWER\", \"value\": 3.5}\n</ANSWER>",
+  "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"COMPLETE\"}\n</ANSWER>",
+  "<THINK>a</THINK><ANSWER>{\"action\": \"CLICK\", \"point\": [1, 1]}</ANSWER><ANSWER>{\"action\": \"BACK\"}</ANSWER>",
+  "<ANSWER></ANSWER>{\"action\": \"BACK\"}"
+ ],
+ "episodes": [
+  {
+   "name": "complete_with_answer",
+   "max_steps": 10,
+   "replies": [
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [500, 500]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"TYPE\", \"value\": \"上海\"}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ANSWER\", \"value\": \"first\"}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ANSWER\", \"value\": \"second\"}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"COMPLETE\", \"return\": \"ok\"}\n</ANSWER>"
+   ]
+  },
+  {
+   "name": "unreadable_reply_aborts",
+   "max_steps": 10,
+   "replies": [
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [1, 2]}\n</ANSWER>",
+    "garbage"
+   ]
+  },
+  {
+   "name": "explicit_abort",
+   "max_steps": 10,
+   "replies": [
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ABORT\", \"value\": \"stuck\"}\n</ANSWER>"
+   ]
+  },
+  {
+   "name": "repetitive_loop",
+   "max_steps": 20,
+   "replies": [
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+   ]
+  },
+  {
+   "name": "wait_loop_ignores_duration",
+   "max_steps": 20,
+   "replies": [
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 0}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 1}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 2}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 3}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 4}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 5}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 6}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 7}\n</ANSWER>"
+   ]
+  },
+  {
+   "name": "almost_loop_then_cap",
+   "max_steps": 10,
+   "replies": [
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [6, 6]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+   ]
+  },
+  {
+   "name": "format_error",
+   "max_steps": 10,
+   "replies": [
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [\"x\", \"y\"]}\n</ANSWER>"
+   ]
+  },
+  {
+   "name": "max_steps",
+   "max_steps": 3,
+   "replies": [
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"SWIPE\", \"point1\": [500, 800], \"point2\": [500, 200]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"BACK\"}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"HOME\"}\n</ANSWER>"
+   ]
+  },
+  {
+   "name": "complete_on_last_step",
+   "max_steps": 2,
+   "replies": [
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"UNKNOWN\"}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"COMPLETE\"}\n</ANSWER>"
+   ]
+  },
+  {
+   "name": "noop_and_awake",
+   "max_steps": 5,
+   "replies": [
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"AWAKE\", \"value\": \"微信\"}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"nothing\"}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"FINISH\"}\n</ANSWER>"
+   ]
+  }
+ ]
+}
