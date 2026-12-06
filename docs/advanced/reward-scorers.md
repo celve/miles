@@ -4,7 +4,7 @@ description: Score images and clips with scorers a reward function gets as keywo
 ---
 A reward function can score an image or a video clip against a text, such as
 the request it was generated for, with a scorer from
-`--reward-service-config`. A scorer's `backend` is either `worker`, a small
+`--scorer-config`. A scorer's `backend` is either `worker`, a small
 model such as HPSv3 on scorer workers (a
 [reward pool](/advanced/prompt-enhancement#reward-pools)), or `sglang`, a
 frozen VLM judge served as one more model in `--sglang-config`. Both follow the
@@ -35,7 +35,7 @@ rollout. So a scorer's refusal of an item, below, is about the item itself.
 
 ## Config
 
-`--reward-service-config` is a YAML list of scorers:
+`--scorer-config` is a YAML list of scorers:
 
 ```yaml
 - name: hpsv3

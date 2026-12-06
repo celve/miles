@@ -16,7 +16,7 @@ import pytest
 from miles.rollout.filter_hub.common_filters import apply_missing_reward_filter
 from miles.rollout.rm_hub.scorers import ClipMedia, SGLangScorer
 from miles.rollout.rm_hub.vlm_judge import JudgeRefused, JudgeRubric, ScoreField, VlmJudgeClient, vlm_judge_client
-from miles.utils.args.configs.reward_service import RewardScorerConfig
+from miles.utils.args.configs.scorer import RewardScorerConfig
 from miles.utils.retry_utils import NonRetryableError
 from miles.utils.types import Sample
 

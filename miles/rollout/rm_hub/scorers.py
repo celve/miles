@@ -1,4 +1,4 @@
-"""A run's reward scorers, named in ``--reward-service-config``: small models such as HPSv3 on scorer workers (reward
+"""A run's reward scorers, named in ``--scorer-config``: small models such as HPSv3 on scorer workers (reward
 pools), and frozen VLM judges this run serves through SGLang. A reward function gets each scorer as the keyword argument
 its config names, and calls ``await scorer.score(media, texts)``.
 
@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from miles.rollout.rm_hub.vlm_judge import JudgeAttemptFailed, JudgeRefused, JudgeRubric, vlm_judge_client
-from miles.utils.args.configs.reward_service import RewardBackend, RewardScorerConfig
+from miles.utils.args.configs.scorer import RewardBackend, RewardScorerConfig
 from miles.utils.function_registry import load_function
 from miles.utils.retry_utils import NonRetryableError, retry
 
@@ -208,12 +208,12 @@ class SGLangScorer(Scorer):
 
 
 def build_scorers(args, *, pools: Mapping[str, object]) -> dict[str, Scorer]:
-    """Each scorer in ``--reward-service-config``, by name, on the run's reward pools and routers."""
+    """Each scorer in ``--scorer-config``, by name, on the run's reward pools and routers."""
     return {
         config.name: (
             WorkerScorer(config, pool=pools[config.target])
             if config.backend == RewardBackend.WORKER
             else SGLangScorer(config, args=args)
         )
-        for config in args.reward_service
+        for config in args.scorers
     }
