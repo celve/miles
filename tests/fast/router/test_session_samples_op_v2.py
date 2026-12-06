@@ -277,7 +277,7 @@ async def test_session_rollout_metrics_carry_the_tree_without_spec_info_when_spe
     assert sample.spec_info == Sample.SpecInfo()
     assert reply.session_metadata[SESSION_ROLLOUT_METRICS_KEY] == {
         "session_id": sid,
-        "metrics": {"tree": {"roots": 1, "leaves": 1, "turns": 1}},
+        "metrics": {"tree": {"roots": 1, "leaves": 1, "turns": 1}, "num_branches_dropped_by_max_seq_len": 0},
     }
 
 
@@ -336,14 +336,15 @@ async def test_truncation_golden(core):
 
 async def test_session_metadata_matches_get_session(core):
     """The samples reply and the records GET must expose the same metadata dict
-    (both are built by the extracted _session_metadata helper)."""
+    (both are built by the extracted _session_metadata helper); only the reply
+    adds the rollout metrics."""
     sid = await _make_session(core, _two_turn_records(), _ACCUMULATED)
     _, payload = await _collect_via_op(core, sid)
     reply = decode_samples_and_merge_input_sample(payload, Sample(), fields=COMPUTED_FIELDS_V2)
 
     response = await core.get_session(sid)
     assert response.status_code == 200
-    reply.session_metadata.pop(SESSION_ROLLOUT_METRICS_KEY)
+    assert reply.session_metadata.pop(SESSION_ROLLOUT_METRICS_KEY)["session_id"] == sid
     assert reply.session_metadata == json.loads(response.body)["metadata"]
     assert reply.session_metadata["accumulated_token_ids"] == _ACCUMULATED
 
@@ -732,6 +733,7 @@ async def test_session_rollout_metrics_count_every_tree_node_once(spec_core):
         "session_id": sid,
         "metrics": {
             "tree": {"roots": 1, "leaves": 3, "turns": 5},
+            "num_branches_dropped_by_max_seq_len": 0,
             "spec_info": {
                 "spec_num_correct_drafts": 109,
                 "spec_num_proposed_drafts": 130,
@@ -1080,7 +1082,11 @@ async def test_custom_postprocessor_cannot_replace_session_rollout_metrics():
         reply = decode_samples_and_merge_input_sample(payload, Sample(), fields=COMPUTED_FIELDS_V2)
         assert reply.session_metadata[SESSION_ROLLOUT_METRICS_KEY] == {
             "session_id": sid,
-            "metrics": {"tree": {"roots": 1, "leaves": 2, "turns": 3}, "spec_info": Sample.SpecInfo().to_dict()},
+            "metrics": {
+                "tree": {"roots": 1, "leaves": 2, "turns": 3},
+                "num_branches_dropped_by_max_seq_len": 0,
+                "spec_info": Sample.SpecInfo().to_dict(),
+            },
         }
 
 

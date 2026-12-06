@@ -348,7 +348,11 @@ is the harness's decision. A request the session cannot serve, such as one that 
 `metadata["max_seq_len"]` and truncates each collected trajectory to it after the episode,
 so samples fit training memory. It does not stop the agent: a harness that reads the value
 can end the episode there, and one that does not runs on past it. The agentic generator
-logs a warning once when the limit is set.
+logs a warning once when the limit is set. Under v2, a branch whose first prompt already
+reaches the limit gives no sample, while the session's other branches still train.
+`rollout/num_branches_dropped_by_max_seq_len` counts these branches, before the sample picker
+runs, over the sessions with a sample in the logged batch (the samples `truncated_ratio`
+covers, after batch trimming). The rollout logs a warning when there are any.
 
 ### Pick your `--tito-model`
 

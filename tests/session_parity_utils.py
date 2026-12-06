@@ -284,6 +284,7 @@ def _training_metadata_projection(metadata: dict[str, Any]) -> dict[str, Any]:
     projected.pop("leaf", None)
     projected.pop("max_trim_tokens", None)
     projected.pop("last_model_call_failed", None)
+    projected.pop(SESSION_ROLLOUT_METRICS_KEY, None)
     # each path opens its own session, so the ids differ by construction
     if "session_id" in projected:
         projected["session_id"] = "<session>"
