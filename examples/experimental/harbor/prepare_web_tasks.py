@@ -6,79 +6,73 @@
 Task dirs come from Hugging Face: ``ChilleD/WebHarbor-Tasks`` (``tasks/<id>``) and
 ``ChilleD/WildAWM`` (``dataset/<split>/<id>``). Each is copied as ``<out>/<id>``, with:
 
-- its healthcheck first starting the image's entrypoint, once per sandbox. E2B and
-  AgentENV sandboxes never run an image's ENTRYPOINT, and these tasks start their
-  site, browser and services there, which their healthcheck waits for;
+- for WebHarbor, the task question moved from the sandbox env to the verifier's: the
+  sandbox service refuses to create a sandbox whose env holds ``<...>`` ("xss detected"),
+  and only the verifier reads it;
+- for WebHarbor, the site DB no longer copied into ``/logs/verifier``, which Harbor
+  downloads after every trial at about 1 MB/s from the sandbox service;
 - for WildAWM, the completion contract its ``run.example.yaml`` adds to every
   instruction, appended to ``instruction.md`` (pass ``--contract``).
 
+WildAWM tasks whose world never restores its seed are skipped, by name.
 Each row is ``{"prompt": <instruction>, "metadata": {"instance_id", "agent_name"}}``.
 """
 
 import argparse
 import json
 import re
-import shlex
 import shutil
 from pathlib import Path
 
 import tomllib
 
-# The ENTRYPOINT of every wildawm/webharbor:<site>-v1 image; the task dir names only the image.
-WEBHARBOR_ENTRYPOINT = "/opt/webharbor-harness/site_entrypoint.sh"
-_STARTED_MARKER = "/tmp/miles-entrypoint"
-_HEALTHCHECK_COMMAND = re.compile(r"^command\s*=.*$", re.MULTILINE)
+WILDAWM_UNRESTORABLE = {
+    "f0e4c7-d6-h2": "its arxiv world's seed restore never matches",
+    "712c0c-d13-h1": "its github world's seed restore never matches",
+}
+TASK_QUESTION_ENV = "WH_TASK_QUES"
+_SITE_DB_TO_LOGS = 'cp "$RUN_DIR/after.db" /logs/verifier/after.db 2>/dev/null || true\n'
 
 
-def dockerfile_entrypoint(dockerfile: Path) -> str:
-    """The exec-form ENTRYPOINT of a Dockerfile, as one shell command."""
-    lines = [line for line in dockerfile.read_text().splitlines() if line.strip().upper().startswith("ENTRYPOINT")]
-    if len(lines) != 1:
-        raise ValueError(f"{dockerfile} has {len(lines)} ENTRYPOINT lines; expected one")
-    argv = json.loads(lines[0].strip()[len("ENTRYPOINT") :])
-    return shlex.join(argv)
+def _env_line(name: str) -> re.Pattern:
+    return re.compile(rf"^{re.escape(name)}\s*=.*\n", re.MULTILINE)
 
 
-def start_once(entrypoint: str, healthcheck: str) -> str:
-    """A healthcheck that starts ``entrypoint`` detached on its first run, then checks as before."""
-    log = f"{_STARTED_MARKER}/entrypoint.log"
-    start = f"setsid {entrypoint} > {log} 2>&1 < /dev/null &"
-    return f"if mkdir {_STARTED_MARKER} 2>/dev/null; then {start} fi; {healthcheck}"
-
-
-def _with_healthcheck(task_toml: str, command: str) -> str:
-    start = task_toml.index("[environment.healthcheck]")
-    next_table = task_toml.find("\n[", start + 1)
-    end = len(task_toml) if next_table == -1 else next_table
-    section, count = _HEALTHCHECK_COMMAND.subn(f"command = {json.dumps(command)}", task_toml[start:end])
+def move_question_to_verifier_env(task_toml: str) -> str:
+    """``task_toml`` with WH_TASK_QUES under ``[verifier.env]`` instead of ``[environment.env]``."""
+    original = tomllib.loads(task_toml)
+    if "env" in original.get("verifier", {}):
+        raise ValueError("task.toml already has a [verifier.env] table")
+    question = original["environment"]["env"].pop(TASK_QUESTION_ENV)
+    moved, count = _env_line(TASK_QUESTION_ENV).subn("", task_toml)
     if count != 1:
-        raise ValueError(f"[environment.healthcheck] has {count} command lines; expected one")
-    return task_toml[:start] + section + task_toml[end:]
+        raise ValueError(f"task.toml has {count} {TASK_QUESTION_ENV} lines; expected one")
+    moved = moved.rstrip("\n") + f"\n\n[verifier.env]\n{TASK_QUESTION_ENV} = {json.dumps(question)}\n"
+    original.setdefault("verifier", {})["env"] = {TASK_QUESTION_ENV: question}
+    if tomllib.loads(moved) != original:
+        raise ValueError(f"moving {TASK_QUESTION_ENV} changed more of task.toml than that key")
+    return moved
 
 
-def prepare_task(src: Path, out: Path, *, entrypoint: str, contract: str | None) -> Path:
+def without_site_db_in_logs(test_sh: str) -> str:
+    if test_sh.count(_SITE_DB_TO_LOGS) != 1:
+        raise ValueError("tests/test.sh does not copy after.db to /logs/verifier exactly once")
+    return test_sh.replace(_SITE_DB_TO_LOGS, "")
+
+
+def prepare_task(src: Path, out: Path, *, kind: str, contract: str | None) -> Path:
     dst = out / src.name
     if dst.exists():
         raise FileExistsError(f"{dst} exists: two task dirs share the id {src.name}")
     shutil.copytree(src, dst)
-    toml_path = dst / "task.toml"
-    original = tomllib.loads(toml_path.read_text())
-    healthcheck = original["environment"]["healthcheck"]["command"]
-    toml_path.write_text(_with_healthcheck(toml_path.read_text(), start_once(entrypoint, healthcheck)))
-    rewritten = tomllib.loads(toml_path.read_text())
-    original["environment"]["healthcheck"]["command"] = rewritten["environment"]["healthcheck"]["command"]
-    if rewritten != original:
-        raise ValueError(f"rewriting {toml_path} changed more than its healthcheck command")
+    if kind == "webharbor":
+        toml_path, test_sh = dst / "task.toml", dst / "tests" / "test.sh"
+        toml_path.write_text(move_question_to_verifier_env(toml_path.read_text()))
+        test_sh.write_text(without_site_db_in_logs(test_sh.read_text()))
     if contract:
         instruction = dst / "instruction.md"
         instruction.write_text(instruction.read_text().rstrip("\n") + "\n\n" + contract.strip() + "\n")
     return dst
-
-
-def _entrypoint(kind: str, task: Path) -> str:
-    if kind == "webharbor":
-        return WEBHARBOR_ENTRYPOINT
-    return dockerfile_entrypoint(task / "environment" / "Dockerfile")
 
 
 def main() -> None:
@@ -93,15 +87,20 @@ def main() -> None:
 
     contract = args.contract.read_text() if args.contract else None
     args.out.mkdir(parents=True, exist_ok=True)
+    written = 0
     with args.rows.open("w") as rows:
         for task in args.tasks:
-            dst = prepare_task(task, args.out, entrypoint=_entrypoint(args.kind, task), contract=contract)
+            if args.kind == "wildawm" and (reason := WILDAWM_UNRESTORABLE.get(task.name)):
+                print(f"skipping {task.name}: {reason}")
+                continue
+            dst = prepare_task(task, args.out, kind=args.kind, contract=contract)
             row = {
                 "prompt": (dst / "instruction.md").read_text(),
                 "metadata": {"instance_id": dst.name, "agent_name": args.agent_name},
             }
             rows.write(json.dumps(row) + "\n")
-    print(f"{len(args.tasks)} tasks in {args.out}, rows in {args.rows}")
+            written += 1
+    print(f"{written} tasks in {args.out}, rows in {args.rows}")
 
 
 if __name__ == "__main__":

@@ -152,9 +152,13 @@ same reason, run desktop trials in worker mode (section 5) so the harness's CPU 
 WildAWM (`ChilleD/WildAWM`) publish Harbor task dirs. Both are for research use only: WebHarbor has
 no top-level license and marks 14 sites noncommercial, and WildAWM has none.
 
-Their images start the site, browser and services in their ENTRYPOINT, which E2B and AgentENV
-sandboxes never run. `prepare_web_tasks.py` copies the task dirs into one `HARBOR_TASKS_DIR`, makes
-each healthcheck start that entrypoint once, and writes the prompt rows:
+Their images start the site, browser and services in their ENTRYPOINT, which the Harbor installed
+above runs on E2B and AgentENV sandboxes too. `prepare_web_tasks.py` copies the task dirs into one
+`HARBOR_TASKS_DIR` and writes the prompt rows. For WebHarbor it moves the task question,
+`WH_TASK_QUES`, from the sandbox env to the verifier's, since the sandbox service refuses to create
+a sandbox whose env holds `<...>`, and stops the verifier copying the site DB (up to 98 MB) into
+the logs Harbor downloads. It skips the WildAWM tasks whose world never restores its seed
+(`WILDAWM_UNRESTORABLE`):
 
 ```bash
 hf download ChilleD/WebHarbor-Tasks --repo-type dataset --include 'tasks/4shared--0/*' --local-dir wh

@@ -1,13 +1,12 @@
 import json
-import shutil
-import subprocess
 import sys
 
 import prepare_web_tasks as prep
 import pytest
 import tomllib
 
-_WEBHARBOR_TOML = """\
+_QUESTION = "Find the <b>nature ambience</b> track lasting 10:45."
+_WEBHARBOR_TOML = f"""\
 version = "1.0"
 
 [task]
@@ -19,6 +18,8 @@ cpus = 2
 
 [environment.env]
 WH_SITE = "4shared"
+WH_TASK_QUES = {json.dumps(_QUESTION)}
+WH_START_URL = "http://localhost:40056/"
 
 [environment.healthcheck]
 command = "curl -fsS http://localhost:40056/ >/dev/null"
@@ -27,18 +28,35 @@ retries = 40
 
 [agent]
 user = "ubuntu"
+
+[verifier]
+environment_mode = "shared"
+timeout_sec = 300.0
+"""
+_WEBHARBOR_TEST_SH = """\
+#!/bin/bash
+cp /var/lib/webharbor/initial.db "$RUN_DIR/initial.db"
+mkdir -p /logs/verifier
+cp "$RUN_DIR/after.db" /logs/verifier/after.db 2>/dev/null || true
+cp /var/log/site_access.jsonl /logs/verifier/site_access.jsonl 2>/dev/null || true
+"""
+_WILDAWM_TOML = """\
+version = "1.0"
+
+[environment.env]
+FAKETIME = "@2026-06-13 10:00:00"
+
+[environment.healthcheck]
+command = "bash /opt/wildawm-harbor/healthcheck.sh"
 """
 
 
-def _task(root, name, toml=_WEBHARBOR_TOML, dockerfile=None):
+def _task(root, name, toml=_WEBHARBOR_TOML, test_sh=_WEBHARBOR_TEST_SH):
     task = root / name
     (task / "tests").mkdir(parents=True)
     (task / "task.toml").write_text(toml)
     (task / "instruction.md").write_text("Find the track.\n")
-    (task / "tests" / "test.sh").write_text("exit 0\n")
-    if dockerfile is not None:
-        (task / "environment").mkdir()
-        (task / "environment" / "Dockerfile").write_text(dockerfile)
+    (task / "tests" / "test.sh").write_text(test_sh)
     return task
 
 
@@ -47,30 +65,29 @@ def _run(monkeypatch, *argv):
     prep.main()
 
 
-def test_webharbor_tasks_start_the_site_image_entrypoint_once_then_check_as_before(tmp_path, monkeypatch):
+def test_webharbor_tasks_keep_the_question_out_of_the_sandbox_env_and_the_site_db_out_of_the_logs(
+    tmp_path, monkeypatch
+):
     src = _task(tmp_path / "src", "4shared--0")
     out, rows = tmp_path / "tasks", tmp_path / "rows.jsonl"
 
     _run(monkeypatch, "--kind", "webharbor", "--agent-name", "openwebrl", "--out", out, "--rows", rows, src)
 
     written = tomllib.loads((out / "4shared--0" / "task.toml").read_text())
-    original = tomllib.loads(_WEBHARBOR_TOML)
-    command = written["environment"]["healthcheck"].pop("command")
-    original["environment"]["healthcheck"].pop("command")
-    assert written == original
-    assert command == prep.start_once(prep.WEBHARBOR_ENTRYPOINT, "curl -fsS http://localhost:40056/ >/dev/null")
-    assert (out / "4shared--0" / "tests" / "test.sh").read_text() == "exit 0\n"
+    expected = tomllib.loads(_WEBHARBOR_TOML)
+    del expected["environment"]["env"]["WH_TASK_QUES"]
+    expected["verifier"]["env"] = {"WH_TASK_QUES": _QUESTION}
+    assert written == expected
+    test_sh = (out / "4shared--0" / "tests" / "test.sh").read_text()
+    assert "after.db /logs/verifier" not in test_sh
+    assert "site_access.jsonl /logs/verifier" in test_sh
     assert [json.loads(line) for line in rows.read_text().splitlines()] == [
         {"prompt": "Find the track.\n", "metadata": {"instance_id": "4shared--0", "agent_name": "openwebrl"}}
     ]
 
 
-def test_wildawm_tasks_start_their_dockerfile_entrypoint_and_carry_the_contract(tmp_path, monkeypatch):
-    toml = _WEBHARBOR_TOML.replace(
-        "curl -fsS http://localhost:40056/ >/dev/null", "bash /opt/wildawm-harbor/healthcheck.sh"
-    )
-    dockerfile = 'FROM base\nCOPY runtime/ /opt/\nENTRYPOINT ["/bin/bash", "/opt/wildawm-harbor/entrypoint.sh"]\n'
-    src = _task(tmp_path / "src", "08951d-d11-h1", toml=toml, dockerfile=dockerfile)
+def test_wildawm_tasks_carry_the_contract_and_skip_the_unrestorable_worlds(tmp_path, monkeypatch):
+    srcs = [_task(tmp_path / "src", name, toml=_WILDAWM_TOML) for name in ("08951d-d11-h1", "f0e4c7-d6-h2")]
     contract = tmp_path / "contract.md"
     contract.write_text("Completion protocol:\n- write /workspace/.wildawm-completion.md\n")
     out, rows = tmp_path / "tasks", tmp_path / "rows.jsonl"
@@ -87,17 +104,15 @@ def test_wildawm_tasks_start_their_dockerfile_entrypoint_and_carry_the_contract(
         out,
         "--rows",
         rows,
-        src,
+        *srcs,
     )
 
     task = out / "08951d-d11-h1"
-    command = tomllib.loads((task / "task.toml").read_text())["environment"]["healthcheck"]["command"]
-    assert command == prep.start_once(
-        "/bin/bash /opt/wildawm-harbor/entrypoint.sh", "bash /opt/wildawm-harbor/healthcheck.sh"
-    )
+    assert (task / "task.toml").read_text() == _WILDAWM_TOML
     instruction = (task / "instruction.md").read_text()
     assert instruction == "Find the track.\n\nCompletion protocol:\n- write /workspace/.wildawm-completion.md\n"
-    assert json.loads(rows.read_text())["prompt"] == instruction
+    assert [json.loads(line)["metadata"]["instance_id"] for line in rows.read_text().splitlines()] == [task.name]
+    assert not (out / "f0e4c7-d6-h2").exists()
 
 
 def test_two_tasks_with_one_id_are_refused(tmp_path, monkeypatch):
@@ -119,34 +134,14 @@ def test_two_tasks_with_one_id_are_refused(tmp_path, monkeypatch):
         )
 
 
-def test_a_dockerfile_without_one_entrypoint_is_refused(tmp_path):
-    dockerfile = tmp_path / "Dockerfile"
-    dockerfile.write_text("FROM base\n")
-
-    with pytest.raises(ValueError, match="0 ENTRYPOINT"):
-        prep.dockerfile_entrypoint(dockerfile)
-
-
-@pytest.mark.skipif(shutil.which("setsid") is None, reason="the sandbox images' setsid is util-linux's")
-def test_the_healthcheck_starts_the_entrypoint_once_and_passes_once_it_is_up(tmp_path):
-    marker = tmp_path / "up"
-    entrypoint = tmp_path / "entrypoint.sh"
-    entrypoint.write_text(f"#!/bin/sh\necho started >> {tmp_path}/starts\nsleep 1\ntouch {marker}\nexec sleep 30\n")
-    entrypoint.chmod(0o755)
-    command = prep.start_once(str(entrypoint), f"test -e {marker}").replace(prep._STARTED_MARKER, str(tmp_path / "m"))
-
-    results = []
-    for _ in range(6):
-        results.append(subprocess.run(["bash", "-c", command], timeout=10).returncode)
-        if results[-1] == 0:
-            break
-        subprocess.run(["sleep", "0.5"])
-
-    assert results[0] != 0 and results[-1] == 0
-    assert (tmp_path / "starts").read_text() == "started\n"
+def test_a_task_whose_verifier_layout_changed_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="after.db"):
+        prep.without_site_db_in_logs("cp /tmp/after.db /logs/verifier/\n")
+    with pytest.raises(ValueError, match="verifier.env"):
+        prep.move_question_to_verifier_env(_WEBHARBOR_TOML + '\n[verifier.env]\nX = "1"\n')
 
 
-def test_the_written_task_is_one_harbor_loads(tmp_path, monkeypatch):
+def test_the_written_task_is_one_harbor_loads_with_the_question_for_the_verifier_only(tmp_path, monkeypatch):
     task_config = pytest.importorskip("harbor.models.task.config")
     src = _task(tmp_path / "src", "4shared--0")
     _run(
@@ -164,5 +159,5 @@ def test_the_written_task_is_one_harbor_loads(tmp_path, monkeypatch):
 
     config = task_config.TaskConfig.model_validate_toml((tmp_path / "out" / "4shared--0" / "task.toml").read_text())
 
-    assert config.environment.healthcheck.command.endswith("curl -fsS http://localhost:40056/ >/dev/null")
-    assert config.environment.healthcheck.command.startswith("if mkdir ")
+    assert "WH_TASK_QUES" not in config.environment.env
+    assert config.verifier.env == {"WH_TASK_QUES": _QUESTION}
