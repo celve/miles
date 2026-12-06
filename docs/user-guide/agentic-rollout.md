@@ -23,10 +23,18 @@ TITO renders one placeholder per item. Each turn sends the stored turns as the
 expanded IDs SGLang returned for them, sets `mm_token_expansion_start_len` to their length, and SGLang expands the
 placeholders after it. The collected sample carries the expanded tokens and the media paths
 (`multimodal_inputs`); the trainer rebuilds the processor inputs from them. Without the flag, a request with
-media is refused with a 400. With `--tito-model qwen3_vl` or `qwen35`, the server counts each new image's and clip's
-tokens and refuses a turn whose expanded prompt differs from its own expansion. The retry picker compares the prompts'
-media as well as their tokens. Needs an SGLang whose chat endpoint keeps the message media of an `input_ids`
+media is refused with a 400. With `--tito-model qwen3_vl`, the server counts each new image's tokens and refuses a
+turn whose expanded prompt differs from its own expansion. The retry picker compares the prompts' media as well as
+their tokens. Needs an SGLang whose chat endpoint keeps the message media of an `input_ids`
 request at `mm_token_expansion_start_len` 0.
+
+**Clips.** A clip is a `video_url` part, which the Qwen TITO tokenizers render as SGLang's chat route does. The
+session server decodes no clip: a turn carrying one is checked only for keeping the expanded prefix it was sent. What
+proves engine and trainer agree on a clip is the trainer's rebuild, which samples it again under the run's caps and
+refuses a sample whose placeholder count differs (`placeholder tokens in input_ids`). Such an error therefore stops
+the run at the training step, not at the turn, and a clip expanded with the right count but other timestamp tokens is
+not caught. A direct rollout renders a dataset prompt with the chat template itself, which matches only `video`
+parts: write a clip there as `{"type": "video", "video": <path>}`, as an image is `{"type": "image", ...}`.
 
 **Runs that mix images and clips.** SGLang resizes a request's images on `--sglang-mm-process-config`'s
 `video_preprocessing_device` when the request holds a clip, and on the fast image processor's device otherwise. Each

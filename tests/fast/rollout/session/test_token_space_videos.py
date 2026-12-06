@@ -1,7 +1,8 @@
 """Clips through the session server with --multimodal-token-space-processing, on Qwen3.5 and Qwen3-VL.
 
 The stub engine (test_token_space_images.py's TokenSpaceEngine) expands media with SGLang's token-space processor on
-CPU, decoding real MP4s; the session server's counted check samples each new clip itself under the run's caps.
+CPU, decoding real MP4s. The session server decodes no clip: a clip turn takes the prefix check, and the trainer's
+rebuild, which samples every clip again under the run's caps, is what refuses an engine that expanded one otherwise.
 """
 
 from __future__ import annotations
@@ -31,7 +32,6 @@ from miles.backends.training_utils.data.token_space_media_process import (
     resolved_mrope_position_ids,
     resolved_multimodal_train_inputs,
 )
-from miles.rollout.session.errors import UpstreamResponseError
 from miles.rollout.session.image_expansion import build_image_token_counter
 from miles.rollout.session.samples.codec import COMPUTED_FIELDS_V2, decode_samples_and_merge_input_sample
 from miles.utils.chat_template_utils.tito_tokenizer import TEMPLATE_DIR, TITOTokenizerType
@@ -179,11 +179,24 @@ def _core(model, engine, media_dir, *, version: str = "v2"):
         media_dir,
         model=model.checkpoint,
         tito_model=model.tito_model,
-        rollout_engine_processor_args=model.args,
+        image_process_config=CAPS["image"],
     )
     core.image_token_counter = build_image_token_counter(core.config, model.tokenizer)
-    assert core.image_token_counter is not None, f"{model.tito_model} turns run the counted check"
     return core, registry
+
+
+def _rebuild(processor, sample: Sample) -> dict:
+    """The sample's training inputs as the trainer builds them."""
+    built = compute_multimodal_train_inputs(
+        processor,
+        [sample.multimodal_inputs],
+        [torch.tensor(sample.tokens)],
+        mm_processor_worker_num=1,
+        with_sglang_placement=True,
+        device=torch.device("cpu"),
+    )
+    (train_inputs,) = resolved_multimodal_train_inputs(built.multimodal_train_inputs)
+    return train_inputs
 
 
 def _episode(image: str, clips) -> list[list[dict]]:
@@ -271,7 +284,7 @@ def test_images_and_clips_in_tool_replies_reach_the_trainer_as_the_engine_saw_th
     [{**CAPS["video"], "max_frames": 8}, {**CAPS["video"], "max_pixels": 32768}],
     ids=["frames", "pixels"],
 )
-def test_an_engine_sampling_a_clip_under_other_caps_fails_the_counted_check(model, engine_caps, clips, tmp_path):
+def test_an_engine_sampling_a_clip_under_other_caps_fails_the_trainers_rebuild(model, engine_caps, clips, tmp_path):
     other = build_trainer_processor(
         _with_caps(model.args, {**CAPS, "video": engine_caps}),
         mm_processor_worker_num=1,
@@ -280,79 +293,17 @@ def test_an_engine_sampling_a_clip_under_other_caps_fails_the_counted_check(mode
     )
     engine = ToolCallingEngine(other.core, model.tokenizer)
     core, registry = _core(model, engine, tmp_path)
-    session_id = registry.create_session()
-    first = [{"role": "user", "content": [{"type": "text", "text": "make a clip"}]}]
-    assert asyncio.run(_chat(core, session_id, first)).status_code == 200
-    second = first + [
-        {"role": "assistant", "content": "ok", "tool_calls": _tool_call(1)},
-        {"role": "tool", "tool_call_id": "call-1", "content": [_clip(clips.long)]},
+    turns = [
+        [{"role": "user", "content": [{"type": "text", "text": "make a clip"}]}],
+        [
+            {"role": "assistant", "content": "ok", "tool_calls": _tool_call(1)},
+            {"role": "tool", "tool_call_id": "call-1", "content": [_clip(clips.long)]},
+        ],
     ]
-    with pytest.raises(UpstreamResponseError, match="expanded prompt differs"):
-        asyncio.run(_chat(core, session_id, second))
-    (sample,) = _samples(core, session_id, "v2")
-    assert sample.tokens == engine.prompts[0] + engine.output_ids, "the clip turn was not committed"
-
-
-# do_rescale changes pixels, not tokens, and is outside the settings the HF count reads.
-UNCOUNTED_IMAGE = {**CAPS, "image": {**CAPS["image"], "do_rescale": False}}
-
-
-def _as_on_a_cuda_host(monkeypatch):
-    # SGLang names the engine's GPU by index there; this host's platform gives the fast processor no device at all.
-    from sglang.srt.multimodal import serving_preprocessing
-
-    def cuda_device(processor, *, base_gpu_id, rl_on_policy_target, true_on_policy_enabled):
-        return f"cuda:{base_gpu_id}"
-
-    monkeypatch.setattr(serving_preprocessing, "fast_image_processor_device", cuda_device)
-
-
-@pytest.mark.parametrize("backend", ["pil", "torchvision"])
-@pytest.mark.parametrize(
-    ("engine_caps", "refused"),
-    [
-        ({}, False),
-        ({"video": {**CAPS["video"], "max_frames": 8}}, True),
-        ({"image": {**UNCOUNTED_IMAGE["image"], "max_pixels": 32768}}, True),
-    ],
-    ids=["same", "clip-frames", "image-pixels"],
-)
-def test_an_image_setting_the_hf_count_does_not_read_keeps_the_counted_check(
-    model, backend, engine_caps, refused, clips, image, tmp_path, monkeypatch
-):
-    """Images then go through SGLang's processor, and clips are checked whatever the image settings."""
-    _as_on_a_cuda_host(monkeypatch)
-    run_args = replace(_with_caps(model.args, UNCOUNTED_IMAGE), image_processor_backend=backend)
-    other = build_trainer_processor(
-        replace(_with_caps(model.args, {**UNCOUNTED_IMAGE, **engine_caps}), image_processor_backend=backend),
-        mm_processor_worker_num=1,
-        mm_io_worker_num=1,
-        device=torch.device("cpu"),
-    )
-    engine = ToolCallingEngine(other.core, model.tokenizer)
-    core, registry = _make_core(
-        "v2",
-        model.tokenizer,
-        engine,
-        tmp_path,
-        model=model.checkpoint,
-        tito_model=model.tito_model,
-        rollout_engine_processor_args=run_args,
-    )
-    core.image_token_counter = build_image_token_counter(core.config, model.tokenizer)
-    session_id = registry.create_session()
-    first = [{"role": "user", "content": [{"type": "text", "text": "make a clip"}]}]
-    assert asyncio.run(_chat(core, session_id, first)).status_code == 200
-    second = first + [
-        {"role": "assistant", "content": "ok", "tool_calls": _tool_call(1)},
-        {"role": "tool", "tool_call_id": "call-1", "content": [_picture(image), _clip(clips.long)]},
-    ]
-    if refused:
-        with pytest.raises(UpstreamResponseError, match="expanded prompt differs"):
-            asyncio.run(_chat(core, session_id, second))
-    else:
-        assert asyncio.run(_chat(core, session_id, second)).status_code == 200
-        assert not core.image_token_counter.counts_images
+    (sample,) = _samples(core, _run(core, registry, turns), "v2")
+    assert sample.tokens == engine.prompts[-1] + engine.output_ids
+    with pytest.raises(ValueError, match="placeholder tokens"):
+        _rebuild(model.trainer_processor, sample)
 
 
 def test_a_trainer_sampling_a_clip_under_other_caps_refuses_the_sample(model, clips, image, tmp_path):
@@ -365,16 +316,8 @@ def test_a_trainer_sampling_a_clip_under_other_caps_refuses_the_sample(model, cl
         mm_io_worker_num=1,
         device=torch.device("cpu"),
     )
-    built = compute_multimodal_train_inputs(
-        other,
-        [sample.multimodal_inputs],
-        [torch.tensor(sample.tokens)],
-        mm_processor_worker_num=1,
-        with_sglang_placement=True,
-        device=torch.device("cpu"),
-    )
     with pytest.raises(ValueError, match="placeholder tokens"):
-        resolved_multimodal_train_inputs(built.multimodal_train_inputs)
+        _rebuild(other, sample)
 
 
 def _clip_frames(prompt: list[int], tokenizer) -> list[list[tuple[int, int]]]:
@@ -432,19 +375,23 @@ def _other_timestamp(tokenizer):
 
 
 @pytest.mark.parametrize(
-    "make_rewrite",
-    [_unexpanded, _frame_dropped, _one_token_short, _other_timestamp],
+    ("make_rewrite", "caught"),
+    [(_unexpanded, True), (_frame_dropped, True), (_one_token_short, True), (_other_timestamp, False)],
     ids=["unexpanded", "frame-dropped", "token-short", "timestamp"],
 )
-def test_a_clip_expanded_out_of_shape_fails_the_counted_check(make_rewrite, model, clips, tmp_path):
+def test_the_trainers_rebuild_refuses_a_clip_expanded_out_of_shape(make_rewrite, caught, model, clips, tmp_path):
+    """It compares placeholder counts, so a frame with the right count but another timestamp passes."""
     engine = ToolCallingEngine(
         model.trainer_processor.core, model.tokenizer, rewrite_prompt=make_rewrite(model.tokenizer)
     )
     core, registry = _core(model, engine, tmp_path)
-    session_id = registry.create_session()
     turn = [{"role": "user", "content": [{"type": "text", "text": "look"}, _clip(clips.short)]}]
-    with pytest.raises(UpstreamResponseError, match="expanded prompt differs"):
-        asyncio.run(_chat(core, session_id, turn))
+    (sample,) = _samples(core, _run(core, registry, [turn]), "v2")
+    if caught:
+        with pytest.raises(ValueError, match="placeholder tokens"):
+            _rebuild(model.trainer_processor, sample)
+    else:
+        _rebuild(model.trainer_processor, sample)
 
 
 @pytest.mark.parametrize("cut", ["reply", "turn"])
@@ -462,15 +409,7 @@ def test_a_turn_cut_by_the_length_limit_right_after_a_clip_keeps_every_clip_whol
     assert sample.status == Sample.Status.TRUNCATED
     kept = engine.bodies[-1] if cut == "reply" else engine.bodies[-2]
     assert sample.multimodal_inputs == collect_media_refs(kept["messages"], None)
-    built = compute_multimodal_train_inputs(
-        model.trainer_processor,
-        [sample.multimodal_inputs],
-        [torch.tensor(sample.tokens)],
-        mm_processor_worker_num=1,
-        with_sglang_placement=True,
-        device=torch.device("cpu"),
-    )
-    (train_inputs,) = resolved_multimodal_train_inputs(built.multimodal_train_inputs)
+    train_inputs = _rebuild(model.trainer_processor, sample)
     assert train_inputs["video_grid_thw"].shape[0] == len(sample.multimodal_inputs["videos"])
 
 

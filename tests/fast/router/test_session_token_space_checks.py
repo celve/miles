@@ -10,13 +10,12 @@ from typing import Any
 
 import pytest
 import requests
-import torch
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from PIL import Image
 from tests.ci.ci_register import register_cpu_ci
 from tests.fast.fixtures.args_fixtures import sglang_router_args
-from tests.fast.fixtures.sglang_config_fixtures import make_parsed_sglang_config
+from tests.fast.fixtures.sglang_config_fixtures import make_sglang_config
 from tests.fast.router.test_sessions import _create_session, _post_chat
 
 from miles.backends.megatron_utils.megatron_config import MegatronConfig
@@ -177,7 +176,7 @@ def server_args(shared_media_dir: Path, **extra) -> dict[str, Any]:
         "use_output_store": False,
         "rollout_top_logprobs_num": 0,
         "rollout_sampling_logprobs_mode": "selected",
-        "sglang": make_parsed_sglang_config(speculative_algorithm=None, mm_process_config=None),
+        "sglang": make_sglang_config(speculative_algorithm=None, mm_process_config=None),
         "num_layers": None,
         "raw_megatron": MegatronConfig(trainers=[], base_args={}),
         "save_debug_trajectory_data": None,
@@ -317,14 +316,7 @@ class TestEngineExpansionCheck:
         assert ran == expected
 
     @pytest.mark.parametrize("use_session_server", ["v1", "v2"])
-    @pytest.mark.parametrize(("pads", "status"), [(VIDEO_TOKENS, 200), (VIDEO_TOKENS - 1, 502)], ids=["same", "other"])
-    def test_a_video_turn_runs_the_counted_check(self, vlm, tmp_path, monkeypatch, use_session_server, pads, status):
-        """The clip's expansion stands in for SGLang's; test_token_space_videos.py decodes real clips."""
-
-        async def expand_videos(self, paths):
-            return [[vlm.video_pad_id] * pads for _ in paths]
-
-        monkeypatch.setattr(image_expansion.ImageTokenCounter, "expand_videos", expand_videos)
+    def test_a_video_turn_the_engine_expanded_keeps_the_prefix_check(self, vlm, tmp_path, use_session_server):
         with session_server(vlm, tmp_path, use_session_server=use_session_server) as env:
             session_id = _create_session(env.url)
             first = [user_turn(SHOT1, "one")]
@@ -332,7 +324,7 @@ class TestEngineExpansionCheck:
             assert response.status_code == 200, response.content
             second = first + [response.json()["choices"][0]["message"], video_turn("two")]
             response = chat(env, session_id, second)
-            assert response.status_code == status, response.content
+            assert response.status_code == 200, response.content
             assert env.backend.calls[-1]["input_ids"].count(vlm.video_pad_id) == 1
 
     @pytest.mark.parametrize(
@@ -345,7 +337,7 @@ class TestEngineExpansionCheck:
         shot.write_bytes(SHOT2)
         engine = TokenSpaceChatBackend(vlm, image_kwargs=image)
         assert engine._count(str(shot), 0) != TokenSpaceChatBackend(vlm)._count(str(shot), 0)
-        sglang = make_parsed_sglang_config(speculative_algorithm=None, mm_process_config={"image": image})
+        sglang = make_sglang_config(speculative_algorithm=None, mm_process_config={"image": image})
         with session_server(vlm, tmp_path, engine_image_kwargs=image, sglang=sglang) as env:
             session_id = _create_session(env.url)
             first = [user_turn(SHOT1, "one")]
@@ -355,31 +347,18 @@ class TestEngineExpansionCheck:
             response = chat(env, session_id, second)
             assert response.status_code == 200, response.content
 
-    @pytest.mark.parametrize(
-        ("processor_kwargs", "status"), [({"do_resize": False}, 200), ({}, 502)], ids=["same", "other"]
-    )
-    def test_image_settings_the_count_cannot_follow_are_expanded_by_sglangs_processor(
-        self, vlm, tmp_path, monkeypatch, processor_kwargs, status
-    ):
-        """The stub engine's count stands in for SGLang's processor; test_token_space_videos.py runs the real one."""
+    def test_image_settings_the_count_cannot_follow_keep_the_prefix_check(self, vlm, tmp_path):
         image = {"do_resize": False}
         square = png(224, 224, (90, 30, 10))
         shot = tmp_path / "square.png"
         shot.write_bytes(square)
         engine = TokenSpaceChatBackend(vlm, image_kwargs=image)
         assert engine._count(str(shot), 0) != TokenSpaceChatBackend(vlm)._count(str(shot), 0)
-        stand_in = TokenSpaceChatBackend(vlm, image_kwargs=processor_kwargs)
-
-        async def process(*, image_data, input_ids, image_device):
-            return {"input_ids": torch.tensor([input_ids * stand_in._count(image_data[0], 0)])}
-
-        processor = SimpleNamespace(core=SimpleNamespace(process=process), image_device=None)
-        monkeypatch.setattr(image_expansion, "_build_token_space_processor", lambda processor_args: processor)
-        sglang = make_parsed_sglang_config(speculative_algorithm=None, mm_process_config={"image": image})
+        sglang = make_sglang_config(speculative_algorithm=None, mm_process_config={"image": image})
         with session_server(vlm, tmp_path, engine_image_kwargs=image, sglang=sglang) as env:
             session_id = _create_session(env.url)
             response = chat(env, session_id, [user_turn(square, "one")])
-            assert response.status_code == status, response.content
+            assert response.status_code == 200, response.content
 
     def test_an_engine_that_returns_no_prompt_fails_the_counted_check(self, vlm, tmp_path):
         with session_server(vlm, tmp_path, return_prompt=False) as env:

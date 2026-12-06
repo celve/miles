@@ -13,7 +13,6 @@ import msgspec
 import pytest
 from pydantic import ValidationError
 
-from miles.backends.training_utils.data.token_space_media_process import RolloutEngineProcessorArgs
 from miles.rollout.session.config import SessionServerConfig
 from miles.router.config import MilesRouterConfig
 from miles.utils.pydantic_utils import FrozenStrictBaseModel
@@ -150,19 +149,7 @@ class TestConfigToArgv:
             output_store_backend_config={"master_server_address": "10.0.0.1:50051", "local_hostname": None},
             multimodal_token_space_processing=True,
             run_media_dir="/shared/media",
-            rollout_engine_processor_args=RolloutEngineProcessorArgs(
-                model_path="/models/qwen",
-                tokenizer_path="/models/qwen",
-                tokenizer_mode="auto",
-                tokenizer_backend="huggingface",
-                revision=None,
-                model_config_parser="auto",
-                model_override_args_json="{}",
-                image_processor_backend="pil",
-                disable_fast_image_processor=False,
-                mm_process_config_json='{"video": {"max_frames": 12, "max_pixels": 65536}}',
-                token_space_preprocess_cache_dir=None,
-            ),
+            image_process_config={"max_pixels": 1003520},
         )
         assert parse_config_argv(SessionServerConfig, config_to_argv(session_config)) == session_config
 
