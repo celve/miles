@@ -47,7 +47,7 @@ class VideoJobRoutes:
         app.get("/v1/videos/{job_id}")(self.poll)
         app.get("/v1/videos/{job_id}/content")(self.download)
         app.delete("/v1/videos/{job_id}")(self.delete)
-        app.get("/video_jobs")(self.stats)
+        app.get("/list_video_jobs")(self.stats)
 
     async def submit(self, request: Request) -> Response:
         self._expire_idle()
