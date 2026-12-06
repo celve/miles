@@ -174,17 +174,25 @@ class TestGenerateVideo:
         assert asyncio.get_running_loop().time() - start < 2.0
         assert engine.deleted_ids == engine.accepted_ids
 
-    async def test_a_clip_outside_the_clip_dir_is_refused(self, make_env, tmp_path):
-        env = make_env(clip_dir_override=str(tmp_path / "elsewhere"))
-        os.makedirs(tmp_path / "elsewhere")
+    @pytest.mark.parametrize("where", ["missing", "outside"])
+    async def test_a_clip_not_visible_here_is_fetched_through_the_router(self, make_env, tmp_path, where):
+        engine_kwargs = {"write_clips": False} if where == "missing" else {"clip_dir_override": str(tmp_path / "away")}
+        os.makedirs(tmp_path / "away")
+        env = make_env(**engine_kwargs)
 
-        with pytest.raises(NonRetryableError, match="not a file in"):
-            await env.client(tmp_path / "clips").generate_video(_REQUEST)
+        path = await env.client(tmp_path / "clips").generate_video(_REQUEST)
 
-    async def test_a_clip_missing_from_the_shared_mount_is_resubmitted_then_unavailable(self, make_env, tmp_path):
-        env = make_env(write_clips=False)
+        (engine,) = env.engines
+        (job_id,) = engine.accepted_ids
+        assert path == str(tmp_path / "clips" / f"{job_id}.mp4")
+        with open(path, "rb") as f:
+            assert f.read() == engine.clip_bytes
+        assert engine.deleted_ids == [job_id]
 
-        with pytest.raises(VideoGenerationUnavailable, match="not on the shared mount"):
+    async def test_a_clip_that_cannot_be_fetched_is_resubmitted_then_unavailable(self, make_env, tmp_path):
+        env = make_env(write_clips=False, serve_content=False)
+
+        with pytest.raises(VideoGenerationUnavailable, match="not a file here, and fetching it answered HTTP 500"):
             await env.client(tmp_path, max_retries=1).generate_video(_REQUEST)
 
         (engine,) = env.engines

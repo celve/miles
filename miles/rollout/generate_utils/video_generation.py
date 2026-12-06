@@ -15,6 +15,7 @@ from typing import Any
 
 import httpx
 
+from miles.utils.file_utils import atomic_write_bytes
 from miles.utils.http_utils import GeneralHttpClientProvider
 from miles.utils.retry_utils import NonRetryableError, retry
 
@@ -126,11 +127,11 @@ class VideoGenerationClient:
         job_id = await self._submit(payload, deadline=deadline)
         try:
             job = await self._wait(job_id, deadline=deadline)
+            if job["status"] == "failed":
+                raise _TransientError(f"job {job_id} failed: {job.get('error')!r}")
+            return await self._clip_path(job_id, job, deadline=deadline)
         finally:
             await self._delete(job_id, deadline=deadline)
-        if job["status"] == "failed":
-            raise _TransientError(f"job {job_id} failed: {job.get('error')!r}")
-        return self._clip_path(job_id, job)
 
     async def _submit(self, payload: dict, *, deadline: float) -> str:
         response = await self._request("POST", self.url, deadline=deadline, json=payload)
@@ -204,15 +205,21 @@ class VideoGenerationClient:
         except httpx.TransportError as e:
             raise _TransientError(f"{method} {url}: {e!r}") from e
 
-    def _clip_path(self, job_id: str, job: dict) -> str:
+    async def _clip_path(self, job_id: str, job: dict, *, deadline: float) -> str:
         path = job.get("file_path")
-        # The engine writes where the request's output_path says; a path elsewhere is one other nodes may not see.
-        if not (isinstance(path, str) and os.path.isabs(path) and _is_within(path, self.clip_dir)):
-            raise NonRetryableError(f"job {job_id} completed with file_path {path!r}, not a file in {self.clip_dir}")
-        # An engine whose output directory is not the shared mount completes a job no other node can read.
-        if not os.path.isfile(path):
-            raise _TransientError(f"job {job_id} completed, but its clip {path} is not on the shared mount")
-        return path
+        if isinstance(path, str) and os.path.isabs(path) and _is_within(path, self.clip_dir) and os.path.isfile(path):
+            return path
+        # The engine's file is not on this node, as when its node does not mount clip_dir: fetch it, before the delete.
+        response = await self._request("GET", f"{self.url}/{job_id}/content", deadline=deadline)
+        if response.status_code != 200:
+            raise _TransientError(
+                f"job {job_id} completed with its clip at {path!r}, not a file here, and fetching it answered "
+                f"HTTP {response.status_code}: {response.text[:200]}"
+            )
+        suffix = os.path.splitext(path)[1] if isinstance(path, str) else ""
+        fetched = os.path.join(self.clip_dir, f"{job_id}{suffix or '.mp4'}")
+        await asyncio.to_thread(_write_clip, fetched, response.content)
+        return fetched
 
 
 def video_generation_client(args: Namespace, model_name: str, **kwargs) -> VideoGenerationClient:
@@ -269,6 +276,11 @@ def _conditions(request: VideoRequest) -> list[dict]:
     ]
     references = [{"type": "image", "role": "reference", "uri": f"file://{path}"} for path in request.reference_images]
     return keyframes + references
+
+
+def _write_clip(path: str, data: bytes) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    atomic_write_bytes(path, data)
 
 
 def _is_within(path: str, directory: str) -> bool:

@@ -38,6 +38,8 @@ class MockVideoEngine:
     clip_bytes: bytes = CLIP_BYTES
     # off: reports clips it never wrote, as an engine whose output directory is not the shared mount would
     write_clips: bool = True
+    # off: answers a finished job's content with a 500
+    serve_content: bool = True
     host: str = "127.0.0.1"
     port: int = field(default_factory=lambda: find_available_port(31000))
     submissions: list[dict] = field(default_factory=list)
@@ -102,6 +104,8 @@ class MockVideoEngine:
         if time.monotonic() < self._jobs[job_id].done_at:
             # SGLang answers 404 for a job's content until the job ends.
             return JSONResponse(status_code=404, content={"detail": "Generation is still in-progress"})
+        if not self.serve_content:
+            return JSONResponse(status_code=500, content={"detail": "the clip is unavailable"})
         return Response(content=self.clip_bytes, media_type="video/mp4")
 
     async def _delete(self, job_id: str):

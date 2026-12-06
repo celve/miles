@@ -53,8 +53,12 @@ path = await client.generate_video(
 
 The client submits the job through the model's router with `output_path` set
 to `clip_dir`, polls it every `poll_interval_secs`, deletes it, and returns the
-clip's path, checked to lie in `clip_dir`. `clip_dir` must be a directory that
-every node mounts, since only paths travel.
+clip's path in `clip_dir`. Where the engine's node mounts `clip_dir`, that is
+the file the engine wrote. Otherwise, before deleting the job, the client
+fetches the clip through the router's `GET /v1/videos/{id}/content` and writes
+it to `clip_dir` as `<job id>.mp4`, so a diffusion node needs the shared mount
+only to read reference images. `clip_dir` must be a directory that every other
+node mounts, since only paths travel.
 
 - **Media.** Reference images and the first and last frames go as SGLang's
   `conditions` list, the form its MiniMax-H3 pipeline reads (keyframes at
@@ -74,9 +78,9 @@ every node mounts, since only paths travel.
 - **Errors.** A 4xx at submission raises `VideoGenerationRefused`, a
   `NonRetryableError`, and is not retried. A 5xx, a broken connection, a
   timeout, a `failed` job, a job the router no longer knows, a completed job
-  whose clip is not a file in `clip_dir` on this node (an engine writing
-  outside the shared mount), or more than `max_poll_failures` failed polls in
-  a row fails the attempt, and the client
+  whose clip is neither a file in `clip_dir` here nor fetched through
+  `/content`, or more than `max_poll_failures` failed polls in a row fails the
+  attempt, and the client
   deletes that attempt's job. After `max_retries` retries, or once
   `deadline_secs` has passed since the call began, the client raises
   `VideoGenerationUnavailable`, which a reward function can turn into a `None`
@@ -92,5 +96,7 @@ every node mounts, since only paths travel.
   longer than it actually runs.
 - A submission that times out may have made a job nobody polls; the router
   stops counting it after ten minutes.
+- A clip fetched from an engine without the shared mount stays on that node's
+  disk as well: SGLang's delete does not remove the file.
 - The client does not map a model's own prompt conventions, such as H3's
   `<Subject k>` reference lines; the caller writes the prompt.
