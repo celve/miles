@@ -171,15 +171,29 @@ async def _expand_media(
     return expanded_tokens, expanded_mask, ends
 
 
-def _truncation_end(mask: list[int], max_seq_len: int) -> int:
-    """How many tokens a cut at ``max_seq_len`` keeps: all of them inside a trained reply, else through the last
-    trained reply before it, as ``truncate_samples_by_total_tokens`` strips a turn's output or drops the turn."""
-    if mask[max_seq_len - 1]:
-        return max_seq_len
+def _cut_to_length(
+    tokens: list[int],
+    mask: list[int],
+    media: dict[str, list[str]] | None,
+    media_ends: Mapping[str, list[int]],
+    max_seq_len: int,
+) -> tuple[list[int], list[int], dict[str, list[str]] | None]:
+    """The episode within ``max_seq_len`` tokens: cut inside the trained reply the limit falls in, else through the last
+    trained reply before it, as ``truncate_samples_by_total_tokens`` strips a turn's output or drops the turn; the media
+    whose tokens the cut keeps stay."""
+    if max_seq_len < 1:
+        raise ValueError(f"--max-seq-len must be positive, got {max_seq_len}")
+    if len(tokens) <= max_seq_len:
+        return tokens, mask, media
     end = next((i + 1 for i in range(max_seq_len - 1, -1, -1) if mask[i]), 0)
     if end == 0:
         raise ValueError(f"the episode's first trained reply starts past --max-seq-len {max_seq_len}")
-    return end
+    if mask[max_seq_len - 1]:
+        end = max_seq_len
+    if media:
+        kept = {kind: paths[: sum(e <= end for e in media_ends[kind])] for kind, paths in media.items()}
+        media = {kind: paths for kind, paths in kept.items() if paths} or None
+    return tokens[:end], mask[:end], media
 
 
 def _is_turn(message: Mapping[str, Any]) -> bool:
@@ -247,12 +261,8 @@ class MultimodalSftRollout(BaseRolloutFn):
         if media:
             tokens, mask, media_ends = await _expand_media(self._counter_for(media), tokens, mask, media)
         max_seq_len = lower_limit(self.args.max_seq_len, sample.max_seq_len)
-        if max_seq_len is not None and len(tokens) > max_seq_len:
-            end = _truncation_end(mask, max_seq_len)
-            tokens, mask = tokens[:end], mask[:end]
-            if media:
-                kept = {kind: paths[: sum(e <= end for e in media_ends[kind])] for kind, paths in media.items()}
-                media = {kind: paths for kind, paths in kept.items() if paths} or None
+        if max_seq_len is not None:
+            tokens, mask, media = _cut_to_length(tokens, mask, media, media_ends, max_seq_len)
         trained_from = mask.index(1) if 1 in mask else len(mask) - 1
         sample.tokens = tokens
         sample.response_length = len(tokens) - trained_from
