@@ -43,6 +43,8 @@ RECIPE = "examples.experimental.llmi"
 GPUS_PER_NODE = 8
 # LLM-I's vLLM judges ran with --max-model-len 32768, so a longer request fails there and scores 1s.
 JUDGE_CONTEXT_LENGTH = 32768
+# One epoch of LLM-I's 2,166 training prompts at 32 a step, the steps veRL spreads its lr schedule over.
+EPOCH_STEPS = 2166 // 32
 CODE_LIBRARIES = "matplotlib pandas seaborn numpy pillow"
 
 _SGLANG_CONFIG = """\
@@ -246,6 +248,8 @@ def _train_args(args: ScriptArgs) -> str:
 
     optimizer_args = (
         "--optimizer adam --lr 1e-6 --lr-decay-style cosine --min-lr 1e-8 --lr-warmup-iters 5 "
+        # Pinned so a run cut short by --num-rollout keeps the epoch's schedule instead of compressing it.
+        f"--lr-decay-iters {EPOCH_STEPS} "
         "--weight-decay 0.1 --adam-beta1 0.9 --adam-beta2 0.999 --adam-eps 1e-8 --clip-grad 1.0 "
     )
 

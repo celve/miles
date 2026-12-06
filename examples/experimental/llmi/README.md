@@ -67,7 +67,7 @@ Every setting of LLM-I's recipe, tools and judges, and what this recipe runs. Ro
 | system prompt replaced by `llmi.txt`, chat template with a generation prompt | `make_data.py` writes it as the system message; `--input-key prompt --apply-chat-template` |
 | sampling temperature 1, top-p 1, top-k −1 | the same, explicit |
 | AdamW lr 1e-6, β (0.9, 0.999), ε 1e-8, weight decay 0.1, grad clip 1 | `--optimizer adam --lr 1e-6 --adam-beta1 0.9 --adam-beta2 0.999 --adam-eps 1e-8 --weight-decay 0.1 --clip-grad 1.0`. **Differs:** Megatron decays no bias or norm weight; veRL's AdamW decays all. |
-| 5 warmup steps from 0, cosine (0.5 cycles) to `min_lr_ratio=0.01` over the 67 steps | `--lr-warmup-iters 5 --lr-decay-style cosine --min-lr 1e-8`, decaying over the run's 67 steps: the same lr at every step, 0 on the first |
+| 5 warmup steps from 0, cosine (0.5 cycles) to `min_lr_ratio=0.01` over the 67 steps | `--lr-warmup-iters 5 --lr-decay-style cosine --min-lr 1e-8 --lr-decay-iters 67`: the same lr at every step, 0 on the first, also in a run `--num-rollout` stops early |
 | validation before training and every 10 steps, n = 1, greedy | `--eval-prompt-data llmi_test test.jsonl --eval-interval 10 --n-samples-per-eval-prompt 1 --eval-temperature 0`; Miles evaluates before training by default and after the last step |
 | checkpoint every 10 steps | `--save-interval 10` |
 | veRL FSDP, Ulysses SP 2, 16 GPUs, gradient checkpointing, micro-batch 4 | **Differs:** Miles' Megatron trainer on 2 GPUs (TP 1), token-budget micro-batches of 32k, full recompute |
