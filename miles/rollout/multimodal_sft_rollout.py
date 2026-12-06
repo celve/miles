@@ -149,9 +149,22 @@ class MediaExpander:
 
     def __init__(self, processor_args: RolloutEngineProcessorArgs) -> None:
         self.processor = _build_cpu_processor(processor_args)
-        params = self.processor.core.strategy.mm_token_expansion_params
-        self.image_token_id: int = params["image_token_id"]
-        self.video_token_id: int = params["video_token_id"]
+        self._params = self.processor.core.strategy.mm_token_expansion_params
+
+    @property
+    def image_token_id(self) -> int:
+        return self._token_id("image")
+
+    @property
+    def video_token_id(self) -> int:
+        return self._token_id("video")
+
+    def _token_id(self, modality: str) -> int:
+        # A model's SGLang strategy names only the modalities it takes (GLM-5.3's has no video).
+        token_id = self._params.get(f"{modality}_token_id")
+        if token_id is None:
+            raise ValueError(f"the model's SGLang processor takes no {modality} media")
+        return token_id
 
     async def expand_images(self, paths: Sequence[str]) -> list[list[int]]:
         return await _expand_each(
@@ -212,11 +225,14 @@ async def _expand_media(
     expander: MediaExpander, tokens: list[int], mask: list[int], media: Mapping[str, list[str]]
 ) -> tuple[list[int], list[int], dict[str, list[int]]]:
     """``expand_media``'s tokens and mask, and where each media's tokens end, by kind, in order."""
-    kinds = {expander.image_token_id: "images", expander.video_token_id: "videos"}
-    expansions = {
-        expander.image_token_id: await expander.expand_images(media.get("images", [])),
-        expander.video_token_id: await expander.expand_videos(media.get("videos", [])),
-    }
+    kinds: dict[int, str] = {}
+    expansions: dict[int, list[list[int]]] = {}
+    if images := media.get("images"):
+        kinds[expander.image_token_id] = "images"
+        expansions[expander.image_token_id] = await expander.expand_images(images)
+    if videos := media.get("videos"):
+        kinds[expander.video_token_id] = "videos"
+        expansions[expander.video_token_id] = await expander.expand_videos(videos)
     expanded_tokens = _expand_input_ids(tokens, expansions)
     expanded_mask: list[int] = []
     ends: dict[str, list[int]] = {kind: [] for kind in kinds.values()}
@@ -284,11 +300,13 @@ class MultimodalSftRollout(BaseRolloutFn):
         self.tito = get_tito_tokenizer(
             tokenizer, tokenizer_type=args.tito_model, chat_template_kwargs=args.apply_chat_template_kwargs
         )
-        self.expander = (
-            MediaExpander(RolloutEngineProcessorArgs.from_sglang_config(args.sglang, hf_checkpoint=args.hf_checkpoint))
+        self.processor_args = (
+            RolloutEngineProcessorArgs.from_sglang_config(args.sglang, hf_checkpoint=args.hf_checkpoint)
             if args.multimodal_token_space_processing
             else None
         )
+        # Built at the first episode with media, so a text run never loads the processor.
+        self.expander: MediaExpander | None = None
 
     async def __call__(self, input: RolloutFnInput) -> RolloutFnTrainOutput:
         assert not input.evaluation, "an SFT run on recorded episodes has no evaluation"
@@ -324,8 +342,10 @@ class MultimodalSftRollout(BaseRolloutFn):
         sample.reward = 0
 
     def _expander_for(self, media: Mapping[str, list[str]]) -> MediaExpander:
-        if self.expander is None:
+        if self.processor_args is None:
             raise ValueError("an episode with media needs --multimodal-token-space-processing")
         if other := set(media) - {"images", "videos"}:
             raise ValueError(f"multimodal SFT takes images and clips only, not {sorted(other)}")
+        if self.expander is None:
+            self.expander = MediaExpander(self.processor_args)
         return self.expander
