@@ -4,12 +4,15 @@ import shlex
 from types import SimpleNamespace
 
 import pytest
+import torch
 from examples.experimental.llmi.reward import LlmiLogConfig, LlmiRewardConfig
 from examples.experimental.llmi.run_qwen3_4b_llmi import ScriptArgs, _train_args, prepare
 from tests.fast.fixtures.args_fixtures import parse_megatron_test_config
 from transformers import Qwen3Config
 
+from miles.backends.megatron_utils.model import get_optimizer_param_scheduler
 from miles.backends.sglang_utils.sglang_config import EngineKind, ModelRole
+from miles.utils.args.trainer_utils import compute_trainer_config
 
 
 def _parse(tmp_path, monkeypatch, **script_args):
@@ -110,6 +113,17 @@ def test_a_short_run_and_saved_images_reach_the_run(monkeypatch, tmp_path):
 
     assert config.num_rollout == 2
     assert config.custom_rm_path.config.llmi_image_dir == "/root/shared_data/test/images"
+
+
+def test_a_short_run_keeps_the_epochs_lr_schedule(monkeypatch, tmp_path):
+    config = _parse(tmp_path, monkeypatch, num_rollout=2)
+    args = compute_trainer_config(config, config.raw_megatron.trainers[0])
+    optimizer = torch.optim.SGD([torch.nn.Parameter(torch.ones(1))], lr=1e-6)
+
+    scheduler = get_optimizer_param_scheduler(args=args, optimizer=optimizer)
+
+    assert scheduler.lr_decay_steps == 67 * 256 and scheduler.lr_warmup_steps == 5 * 256
+    assert optimizer.param_groups[0]["lr"] == 0.0
 
 
 def test_prepare_converts_the_data_and_builds_the_code_venv(monkeypatch):
