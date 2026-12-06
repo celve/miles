@@ -15,24 +15,22 @@ import os
 import threading
 import uuid
 from dataclasses import replace
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import torch
 from tests.fast.fixtures.session_fixtures import make_session_server_config
 
-from miles.rollout.session import image_expansion
 from miles.rollout.session.core import SessionCore
 from miles.rollout.session.errors import MessageValidationError, TokenizationError, UpstreamResponseError
-from miles.rollout.session.image_expansion import ImageTokenCounter, build_image_token_counter, expected_engine_prompt
+from miles.rollout.session.image_expansion import build_image_token_counter
 from miles.rollout.session.linear_trajectory import SessionRegistry
 from miles.rollout.session.samples.codec import (
     COMPUTED_FIELDS,
     COMPUTED_FIELDS_V2,
     decode_samples_and_merge_input_sample,
 )
-from miles.rollout.session.token_space import MM_TOKEN_EXPANSION_START_LEN, engine_input_ids
+from miles.rollout.session.token_space import engine_input_ids
 from miles.rollout.session.v2.core import SessionCoreV2
 from miles.rollout.session.v2.session_state import SessionRegistryV2
 from miles.utils.chat_template_utils import get_tito_tokenizer
@@ -86,46 +84,6 @@ class TestEngineInputIds:
             engine_input_ids(
                 [1, 4], checkpoint_token_ids=[1, 9, 2], checkpoint_engine_ids=[1, 9, 9, 2], checkpoint_completion_len=0
             )
-
-
-async def _doubled(input_ids, **media):
-    return {"input_ids": torch.tensor([input_ids * 2])}
-
-
-class TestTokenSpaceProcessorBuild:
-    BUILT = SimpleNamespace(image_device="cpu", core=SimpleNamespace(process=_doubled))
-
-    def _counter(self, monkeypatch, build) -> ImageTokenCounter:
-        monkeypatch.setattr(image_expansion, "_build_token_space_processor", build)
-        # An image setting the HF count cannot read sends images through SGLang's processor too.
-        args = SimpleNamespace(mm_process_config_json=json.dumps({"image": {"do_rescale": False}}))
-        return ImageTokenCounter(processor=None, placeholder_id=7, video_placeholder_id=8, processor_args=args)
-
-    @pytest.mark.parametrize("media,placeholder", [("images", 7), ("videos", 8)])
-    async def test_sessions_reaching_their_first_media_together_build_one_processor(
-        self, media, placeholder, monkeypatch
-    ):
-        builds = []
-        counter = self._counter(monkeypatch, lambda args: builds.append(args) or self.BUILT)
-        expand = getattr(counter, f"expand_{media}")
-        outputs = await asyncio.gather(*(expand([f"/media/{index}"]) for index in range(8)))
-        assert len(builds) == 1
-        assert outputs == [[[placeholder, placeholder]]] * 8
-
-    async def test_a_failed_build_is_tried_again_by_the_next_call(self, monkeypatch):
-        builds = []
-
-        def build(args):
-            builds.append(args)
-            if len(builds) == 1:
-                raise RuntimeError("processor files unreadable")
-            return self.BUILT
-
-        counter = self._counter(monkeypatch, build)
-        with pytest.raises(RuntimeError, match="unreadable"):
-            await counter.expand_videos(["/media/0"])
-        assert await counter.expand_videos(["/media/0"]) == [[8, 8]]
-        assert len(builds) == 2
 
 
 def _skip_off_ci(reason: str):
@@ -702,11 +660,10 @@ def small_images(request, engine_args):
     return request.param, core
 
 
-def test_the_image_count_follows_the_engines_image_settings(tokenizer, engine_args, small_images, tmp_path):
+def test_the_image_count_follows_the_engines_image_settings(tokenizer, small_images, tmp_path):
     image, processor_core = small_images
     engine = TokenSpaceEngine(processor_core, tokenizer)
-    processor_args = replace(engine_args, mm_process_config_json=json.dumps({"image": image}))
-    core, registry = _make_core("v2", tokenizer, engine, tmp_path, rollout_engine_processor_args=processor_args)
+    core, registry = _make_core("v2", tokenizer, engine, tmp_path, image_process_config=image)
     counter = build_image_token_counter(core.config, tokenizer)
     core.image_token_counter = counter
     session_id = registry.create_session()
@@ -722,33 +679,10 @@ def test_the_image_count_follows_the_engines_image_settings(tokenizer, engine_ar
     )
 
 
-def test_a_first_turn_expands_every_image_it_carries(tokenizer, engine_args, processor_core, tmp_path):
-    """At mm_token_expansion_start_len 0 SGLang expands every media of the request; later, only the trailing ones."""
-    from PIL import Image
-
-    engine = TokenSpaceEngine(processor_core, tokenizer)
-    core, _ = _make_core("v2", tokenizer, engine, tmp_path, rollout_engine_processor_args=engine_args)
-    counter = build_image_token_counter(core.config, tokenizer)
-    paths = []
-    for index, size in enumerate(((64, 64), (96, 64))):
-        paths.append(str(tmp_path / f"{index}.png"))
-        Image.new("RGB", size, (index, 40, 90)).save(paths[-1])
-    pad_id = tokenizer.convert_tokens_to_ids(IMAGE_PAD)
-    content = [{"type": "image_url", "image_url": {"url": path}} for path in paths]
-    body = {"input_ids": [1, pad_id, 2], "messages": [{"role": "user", "content": content}]}
-
-    with pytest.raises(UpstreamResponseError, match="expands 1 image placeholder"):
-        asyncio.run(expected_engine_prompt({**body, MM_TOKEN_EXPANSION_START_LEN: 0}, counter))
-    later = asyncio.run(expected_engine_prompt({**body, MM_TOKEN_EXPANSION_START_LEN: 1}, counter))
-    assert later == [1] + [pad_id] * counter.count(paths[1]) + [2]
-
-
 @pytest.mark.parametrize("version", ["v1", "v2"])
-def test_the_session_servers_image_count_matches_the_engines_expansion(
-    version, tokenizer, engine_args, processor_core, tmp_path
-):
+def test_the_session_servers_image_count_matches_the_engines_expansion(version, tokenizer, processor_core, tmp_path):
     engine = TokenSpaceEngine(processor_core, tokenizer)
-    core, registry = _make_core(version, tokenizer, engine, tmp_path, rollout_engine_processor_args=engine_args)
+    core, registry = _make_core(version, tokenizer, engine, tmp_path)
     counter = build_image_token_counter(core.config, tokenizer)
     core.image_token_counter = counter
     session_id = registry.create_session()
