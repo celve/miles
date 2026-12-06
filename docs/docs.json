@@ -260,7 +260,7 @@
        "advanced/prompt-enhancement",
        "advanced/video-generation",
        "advanced/diffusion-tools",
-       "advanced/reward-service"
+       "advanced/reward-scorers"
       ]
      },
      {
