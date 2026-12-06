@@ -77,6 +77,8 @@ def execute(args: ScriptArgs):
         "--megatron-to-hf-mode bridge "
         f"--save {args.output_dir}/{args.run_id}/checkpoints "
         f"--save-interval {args.save_interval} "
+        # HF snapshots, which evaluate.py scores once SGLang serves one
+        f"--save-hf {args.output_dir}/{args.run_id}/hf/iter_{{rollout_id}} "
     )
 
     # one update per rollout batch, as the cookbook's mini batch (12 tasks) equals its train batch

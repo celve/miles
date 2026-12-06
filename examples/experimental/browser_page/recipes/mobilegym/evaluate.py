@@ -2,13 +2,14 @@
 
 The policy is any OpenAI-compatible chat endpoint; for a Miles checkpoint, serve it with SGLang first::
 
-    python -m sglang.launch_server --model-path <hf-checkpoint> --port 30000
-    python examples/experimental/browser_page/recipes/mobilegym/evaluate.py \\
-        --base-url http://<host>:30000 --out /tmp/mobilegym-test.jsonl
+    python -m sglang.launch_server --model-path <run>/hf/iter_<n> --port 30000
+    python -m examples.experimental.browser_page.recipes.mobilegym.evaluate \\
+        --base-url http://127.0.0.1:30000 --out /tmp/mobilegym-test.jsonl
 
 Sampling is MobileGym's evaluation setting (temperature 0.1, top-p 0.95). Each line of ``--out`` is one episode; the
 summary prints the mean reward and success rate, an episode the infrastructure aborted counting 0 as Miles' evaluation
-counts it, and per-suite and per-difficulty rows. Run from the repository root, from a host near AgentENV (us-west).
+counts it, and per-suite and per-difficulty rows. Run from the repository root, from a host near AgentENV (us-west),
+with the e2b SDK and the AgentENV endpoint variables the launcher needs.
 """
 
 import argparse
@@ -73,7 +74,7 @@ async def score(record: dict, args: argparse.Namespace, headers: dict) -> dict:
         "is_correct": bool(report.get("is_correct", False)),
         "exit_status": result["exit_status"],
         "stop_reason": (report.get("episode") or {}).get("stop_reason"),
-        "steps": result["browser_page"]["steps"],
+        **{k: v for k, v in result["browser_page"].items() if k != "reward_report"},
         "report": report,
     }
 

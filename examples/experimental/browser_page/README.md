@@ -15,6 +15,7 @@ The sandbox every browser-page CUA recipe drives: an [AgentENV](../agentenv/READ
 | `sandbox.py` | where an episode's server runs: an AgentENV sandbox, or a local process |
 | `episode.py` | the generic episode loop and the recipe interface |
 | `fixtures/counter_recipe.py` | a model-free recipe on the counter fixture, for the tests and the C3 run |
+| `recipes/mobilegym/` | MobileGym: its template, adapter, agent function, launcher and evaluation |
 | `scripted_episode.py` | C3: scripted episodes through the agent function on AgentENV |
 
 Tests: `tests/fast/examples/experimental/browser_page/`. `test_protocol.py` needs nothing beyond Miles; `test_page_server.py` and `test_episode_local.py` run the server against a local Chromium and skip without one (`pip install playwright && playwright install chromium-headless-shell`); `test_episode.py` drives the loop against a fake page server, session and e2b SDK.
@@ -159,16 +160,21 @@ The loop resets the page with `reset_request`, sends `task(metadata)` (by defaul
 |---|---|---|
 | `reset_request(metadata)` | none | the `POST /reset` body |
 | `task(metadata)` | `metadata["task"]` | sent to the adapter's `reset_task` and `reward` |
+| `start(task_info)` | nothing | called once the page and task are reset, with `/task/reset`'s answer (None without a task) |
 | `observation_message(observation)` | screenshot + text | the user turn for an `Observation` (step, screenshot, url, title, previous `Step`, rejected actions) |
 | `parse(reply)` | none | a `Step`: actions, `done`, or a parse `error`; it never raises for a reply it cannot read, and an action it emits with no JSON form (a NaN coordinate) is rejected like a `bad_request` |
+| `execute(page, action)` | `POST /action` | sends one of a `Step`'s actions and returns the page's `{"url", "title"}`; a `PageError` it raises goes back to the recipe like a rejected action |
 | `reward(page, task, log)` | `/task/reward` | `{"reward": float, ...}` |
 | `max_steps` | 20 | |
 | `keep_images` | 1 | screenshots sent per request: the last N, earlier ones replaced by a text part; None keeps all |
+| `omitted_image_text` | `(earlier screenshot omitted)` | that text part; None drops the screenshot with nothing in its place |
 | `step_budget_s` | 1800 | wall clock for the steps |
 
 Any `keep_images` but None rewrites earlier turns, which a v1 session rejects as divergence: run those recipes on a v2 session, where each rewrite branches, or keep every image.
 
-`SandboxSpec` picks the sandbox: `provider="e2b"` creates one from `template` on the service the SDK points at, with `browser-page-owner` (`BROWSER_PAGE_OWNER`, else the user), `browser-page-run` (`BROWSER_PAGE_RUN_ID`) and the spec's own `metadata`, at most `create_concurrency` creates at once per rollout, and a TTL of `ttl_s` that a keepalive re-arms until the episode closes it; `provider="local"` runs `server/page_server.py` on this host with `adapter` from `adapter_dir`. Every exit path closes the sandbox, cancellation included.
+`run_browser_episode(..., headers=...)` adds headers to every chat request, such as an endpoint's `Authorization` when an evaluation drives a policy outside Miles; a Miles session needs none.
+
+`SandboxSpec` picks the sandbox: `provider="e2b"` creates one from `template` on the service the SDK points at, with `browser-page-owner` (`BROWSER_PAGE_OWNER`, else the user), `browser-page-run` (`BROWSER_PAGE_RUN_ID`) and the spec's own `metadata`, at most `create_concurrency` creates at once per rollout, their starts at least `create_interval_s` apart across the rollout (0.5 s by default: AgentENV failed some readiness checks when 160 creates landed in the same second, and 0.5 s apart held 160), each given `create_timeout_s` (60 s), and a TTL of `ttl_s` that a keepalive re-arms until the episode closes it; `provider="local"` runs `server/page_server.py` on this host with `adapter` from `adapter_dir`. Every exit path closes the sandbox, cancellation included. A process that is killed closes nothing, so a run stopped by hand leaves its in-flight sandboxes running until their TTL; `python -m examples.experimental.browser_page.sandbox --kill-run <BROWSER_PAGE_RUN_ID>` kills every sandbox carrying that `browser-page-run` label.
 
 What ends an episode, and who it is charged to:
 
