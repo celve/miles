@@ -1,4 +1,4 @@
-"""One interface to a run's scorers, named in ``--reward-service-config``: small models such as HPSv3 in reward pools,
+"""One interface to a run's scorers, named in ``--reward-service-config``: small models such as HPSv3 on scorer workers (reward pools),
 and frozen VLM judges this run serves. A reward function gets it as its ``reward_service`` keyword argument.
 
 Every scorer has the same failure rule for an item: one every attempt failed on, or one the scorer cannot score (an
@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from miles.rollout.rm_hub.vlm_judge import JudgeAttemptFailed, JudgeRefused, JudgeRubric, vlm_judge_client
-from miles.utils.args.configs.reward_service import RewardScorerConfig
+from miles.utils.args.configs.reward_service import RewardBackend, RewardScorerConfig
 from miles.utils.function_registry import load_function
 from miles.utils.retry_utils import NonRetryableError, retry
 
@@ -43,8 +43,8 @@ class _AttemptFailed(Exception):
     pass
 
 
-class _PoolScorer:
-    """A reward pool: one attempt scores the whole list in the pool's batches; it takes images, as bytes."""
+class WorkerScorer:
+    """Scorer workers (a reward pool): one attempt scores the whole list in the pool's batches; it takes images, as bytes."""
 
     batches = True
     retries = False
@@ -64,8 +64,8 @@ class _PoolScorer:
             raise _AttemptFailed(repr(e)) from e
 
 
-class _JudgeScorer:
-    """A frozen VLM judge: one attempt is one chat request for one item, with the rubric for its medium."""
+class SGLangScorer:
+    """A frozen VLM judge the run serves through SGLang: one attempt is one chat request for one item, with the rubric for its medium."""
 
     batches = False
     retries = True
@@ -108,14 +108,14 @@ class RewardService:
     def from_args(cls, args, *, pools: Mapping[str, object]) -> "RewardService":
         scorers = {}
         for config in args.reward_service:
-            if config.pool is not None:
-                scorer = _PoolScorer(pools[config.pool], timeout_secs=config.timeout_secs)
+            if config.backend == RewardBackend.WORKER:
+                scorer = WorkerScorer(pools[config.target], timeout_secs=config.timeout_secs)
             else:
                 media = {"image": ImageMedia, "clip": ClipMedia}
                 rubrics = {media[medium]: load_function(path) for medium, path in config.rubric_paths.items()}
-                scorer = _JudgeScorer(
+                scorer = SGLangScorer(
                     args=args,
-                    model=config.model,
+                    model=config.target,
                     rubrics=rubrics,
                     timeout_secs=config.timeout_secs,
                     max_concurrency=config.max_concurrency,
