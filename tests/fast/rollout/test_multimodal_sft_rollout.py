@@ -44,7 +44,12 @@ from miles.backends.training_utils.data.token_space_media_process import Rollout
 from miles.rollout.base_types import RolloutFnConstructorInput, RolloutFnEvalInput, RolloutFnTrainInput
 from miles.rollout.data_source import RolloutDataSource
 from miles.rollout.inference_rollout.compatibility import load_rollout_function
-from miles.rollout.multimodal_sft_rollout import COMPLETION_TOKEN_IDS, sft_row_from_session
+from miles.rollout.multimodal_sft_rollout import (
+    COMPLETION_TOKEN_IDS,
+    _cut_to_length,
+    _expand_media,
+    sft_row_from_session,
+)
 from miles.rollout.session.samples.codec import COMPUTED_FIELDS_V2, decode_samples_and_merge_input_sample
 from miles.utils.async_utils import maybe_await
 from miles.utils.chat_template_utils import apply_chat_template, resolve_fixed_chat_template
@@ -441,6 +446,49 @@ def test_an_episode_whose_first_reply_starts_past_the_length_limit_is_refused(im
         _sft_samples(args, [_recorded_row(core, session_id)], tmp_path)
 
 
+class _CountingCounter:
+    """Expands an image to 3 tokens and a clip to 5, so cuts land at known places without a video decoder."""
+
+    placeholder_id, video_placeholder_id = 7, 8
+
+    async def expand_images(self, paths):
+        return [[70] * 3 for _ in paths]
+
+    async def expand_videos(self, paths):
+        return [[80] * 5 for _ in paths]
+
+
+@pytest.mark.parametrize(
+    ("max_seq_len", "end", "kept"),
+    [
+        (23, 23, {"images": ["/i1", "/i2"], "videos": ["/v1", "/v2"]}),
+        (22, 22, {"images": ["/i1", "/i2"], "videos": ["/v1", "/v2"]}),
+        (16, 12, {"images": ["/i1"], "videos": ["/v1"]}),
+        (20, 12, {"images": ["/i1"], "videos": ["/v1"]}),
+        (11, 11, {"images": ["/i1"], "videos": ["/v1"]}),
+        (10, 10, {"images": ["/i1"], "videos": ["/v1"]}),
+    ],
+    ids=["fits", "in-the-last-reply", "in-the-later-clip", "in-the-later-image", "in-the-first-reply", "first-token"],
+)
+def test_a_cut_keeps_the_images_and_clips_before_it(max_seq_len, end, kept):
+    # A user turn with an image and a clip, a reply, then a tool turn with a clip and an image, and a reply.
+    tokens = [1, 7, 8, 2, 2, 2, 3, 8, 7, 4, 4]
+    mask = [0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1]
+    media = {"images": ["/i1", "/i2"], "videos": ["/v1", "/v2"]}
+    expanded, expanded_mask, ends = asyncio.run(_expand_media(_CountingCounter(), tokens, mask, media))
+    assert len(expanded) == 23 and ends == {"images": [4, 21], "videos": [9, 18]}
+
+    cut_tokens, cut_mask, cut_media = _cut_to_length(expanded, expanded_mask, media, ends, max_seq_len)
+
+    assert cut_tokens == expanded[:end] and cut_mask == expanded_mask[:end] and cut_media == kept
+
+
+@pytest.mark.parametrize("max_seq_len", [0, -1, 7])
+def test_a_limit_before_the_first_reply_is_refused(max_seq_len):
+    with pytest.raises(ValueError, match="must be positive|first trained reply starts past"):
+        _cut_to_length([1, 2, 3, 4, 4, 4, 4, 9, 9], [0, 0, 0, 0, 0, 0, 0, 1, 1], None, {}, max_seq_len)
+
+
 class _Rows:
     """The rows as samples: off token space the dataset loader's processor path cannot read an ``image_url`` part."""
 
@@ -512,6 +560,16 @@ def test_only_a_turn_the_length_limit_cut_and_a_later_turn_continued_makes_no_ro
     else:
         (sample,) = _sft_samples(_launch_args(image_model, ""), [sft_row_from_session(records)], tmp_path)
         assert sample.tokens == served.tokens and sample.loss_mask == served.loss_mask
+
+
+def test_a_zero_length_limit_is_refused(image_model, tmp_path):
+    engine = CanonicalEngine(image_model.trainer_processor.core, image_model.tokenizer)
+    core, registry = _core(image_model, engine, tmp_path / "media", version="v2")
+    args = _launch_args(image_model, "", token_space=False)
+    args.max_seq_len = 0
+
+    with pytest.raises(ValueError, match="--max-seq-len must be positive, got 0"):
+        _sft_samples(args, [_recorded_row(core, _play_text(core, registry))], tmp_path)
 
 
 def test_an_sft_rollout_has_no_evaluation(image_model, tmp_path):
