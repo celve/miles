@@ -16,11 +16,11 @@ _JUDGE = dict(
 _POLICY = "  - name: policy\n    server_groups:\n      - {worker_type: regular, num_gpus: 1}\n"
 
 
-def _model(*, name: str = "judge", detached: bool = True, kind: str = "text") -> str:
+def _model(*, name: str = "judge", role: str | None = "reward", kind: str = "text") -> str:
     return (
         f"  - name: {name}\n    model_path: /models/{name}\n    update_weights: false\n"
-        f"    detached: {str(detached).lower()}\n"
-        f"    server_groups:\n      - {{worker_type: regular, num_gpus: 1, engine_kind: {kind}}}\n"
+        + (f"    role: {role}\n" if role is not None else "")
+        + f"    server_groups:\n      - {{worker_type: regular, num_gpus: 1, engine_kind: {kind}}}\n"
     )
 
 
@@ -82,7 +82,7 @@ def test_a_run_without_the_flag_has_no_scorers():
         pytest.param(
             [_JUDGE | dict(model="jugde")], None, "model 'jugde', not in --sglang-config", id="unknown-model"
         ),
-        pytest.param([_JUDGE], _model(detached=False), "must be detached", id="not-detached"),
+        pytest.param([_JUDGE], _model(role=None), "must have role: reward", id="not-a-reward-model"),
         pytest.param([_JUDGE | dict(clip_rubric_path=None)], None, "needs image_rubric_path", id="no-rubric"),
         pytest.param(
             [_JUDGE | dict(image_rubric_path=f"{__name__}.NOT_A_RUBRIC")],
@@ -98,8 +98,8 @@ def test_each_broken_rule_is_named(tmp_path, scorers, models, rule):
 
 
 def test_a_diffusion_model_is_no_judge(tmp_path):
-    models = _model(name="generator", kind="diffusion")
-    with pytest.raises(ValueError, match="judge model 'generator' must be a text model"):
+    models = _model(name="generator", role=None, kind="diffusion")
+    with pytest.raises(ValueError, match="judge model 'generator' must have role: reward"):
         _parse(tmp_path, [_JUDGE | dict(model="generator")], models=models, argv=("--router", "miles"))
 
 

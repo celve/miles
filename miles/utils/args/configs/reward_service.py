@@ -1,7 +1,7 @@
 import pydantic
 import yaml
 
-from miles.backends.sglang_utils.sglang_config import EngineKind, SglangConfig
+from miles.backends.sglang_utils.sglang_config import ModelRole, SglangConfig
 from miles.utils.args.configs.reward_pool import RewardPoolConfig, _plain_rollout_functions
 from miles.utils.environ import use_legacy_rollout_v1
 from miles.utils.file_arg_utils import resolve_file_arg
@@ -10,7 +10,7 @@ from miles.utils.pydantic_utils import FrozenStrictBaseModel
 
 
 class RewardScorerConfig(FrozenStrictBaseModel):
-    """One scorer a reward function names in `reward_service.score`: a reward `pool` or a detached text `model` judge.
+    """One scorer a reward function names in `reward_service.score`: a reward `pool` or a text `model` judge with role: reward.
 
     An item that fails gets 0.0 with `zero_on_failure`, else None, which drops its group. A judge retries a failed
     attempt `max_retries` times; a pool makes one attempt, so a pool scorer sets neither retry field. A judge scores the media it has a rubric for: a `JudgeRubric` at `image_rubric_path` or
@@ -80,10 +80,8 @@ def _judge_problems(scorer: RewardScorerConfig, model) -> list[str]:
     if model is None:
         return [f"scorer {scorer.name!r} names model {scorer.model!r}, not in --sglang-config"]
     problems = []
-    if not model.detached or model.update_weights:
-        problems.append(f"judge model {model.name!r} must be detached with update_weights: false")
-    if any(group.engine_kind != EngineKind.TEXT for group in model.server_groups):
-        problems.append(f"judge model {model.name!r} must be a text model")
+    if model.role != ModelRole.REWARD:
+        problems.append(f"judge model {model.name!r} must have role: reward")
     if not scorer.rubric_paths:
         problems.append(f"judge scorer {scorer.name!r} needs image_rubric_path or clip_rubric_path")
     for medium, path in scorer.rubric_paths.items():
