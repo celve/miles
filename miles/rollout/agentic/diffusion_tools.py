@@ -3,14 +3,15 @@
 The policy calls ``generate_image`` or ``generate_video``. The reply is a tool message whose media part holds the path
 of a file in the shared media directory, which every engine and trainer rank mounts, and whose text gives that path so
 a later call can name the image as a reference. A call the policy can fix (a bad argument, a request the engine
-refuses) comes back as a tool error it reads; an engine that stays unavailable ends the episode with
-``InfraAbort("DiffusionUnavailable")``, so its group is dropped.
+refuses) comes back as a tool error it reads and is listed in ``DiffusionTools.errors``; an engine that stays
+unavailable ends the episode with ``InfraAbort("DiffusionUnavailable")``, so its group is dropped.
 
 Each frozen model is found by name through the router URLs the rollout executor exports, so this works in an agent
 function's own process, which has no ``args``. Jobs per model are limited across all of a rollout's agent processes.
 """
 
 import json
+import logging
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -33,6 +34,8 @@ from miles.rollout.generate_utils.video_generation import (
 )
 from miles.utils.media_refs import agent_shared_media_dir, materialize_media_ref
 from miles.utils.retry_utils import NonRetryableError
+
+logger = logging.getLogger(__name__)
 
 IMAGE_TOOL = "generate_image"
 VIDEO_TOOL = "generate_video"
@@ -90,8 +93,23 @@ class GeneratedMedia:
     tool_call_id: str
 
 
+@dataclass(frozen=True)
+class ToolError:
+    """A call answered with an error: ``refused`` by the engine (a 4xx, which a run-fixed setting can cause as well as
+    the policy), or ``arguments`` the policy sent that the tool rejected before any request."""
+
+    tool: str | None
+    cause: str  # "refused" or "arguments"
+    message: str
+    tool_call_id: str
+
+
 class _ToolCallError(Exception):
     """A call the policy can correct; its message is the tool's reply."""
+
+
+class _EngineRefused(_ToolCallError):
+    pass
 
 
 class DiffusionTools:
@@ -116,6 +134,7 @@ class DiffusionTools:
             raise ValueError(f"the media directory must be an absolute path every node mounts, got {media_dir!r}")
         self.media_dir = os.path.normpath(media_dir)
         self.media: list[GeneratedMedia] = []
+        self.errors: list[ToolError] = []
         self._seed = seed
         self._requests_sent = 0
         self._image = image
@@ -152,6 +171,10 @@ class DiffusionTools:
                 tools = [spec["function"]["name"] for spec in self.specs]
                 raise _ToolCallError(f"unknown tool {name!r}; the tools are {tools}")
         except _ToolCallError as e:
+            cause = "refused" if isinstance(e, _EngineRefused) else "arguments"
+            if cause == "refused":
+                logger.warning(f"{name} call {tool_call_id}: {e}")
+            self.errors.append(ToolError(tool=name, cause=cause, message=str(e), tool_call_id=tool_call_id))
             return {"role": "tool", "tool_call_id": tool_call_id, "content": f"Error: {e}"}
         self.media.append(GeneratedMedia(kind=kind, path=path, seed=seed, tool_call_id=tool_call_id))
         media_part = {"type": f"{kind}_url", f"{kind}_url": {"url": path}}
@@ -224,7 +247,7 @@ async def _generate(generation, *, refused: type[NonRetryableError]):
     try:
         return await generation
     except refused as e:
-        raise _ToolCallError(f"the engine refused the request: {e}") from e
+        raise _EngineRefused(f"the engine refused the request: {e}") from e
     except (ImageGenerationUnavailable, VideoGenerationUnavailable, NonRetryableError) as e:
         raise InfraAbort("DiffusionUnavailable", f"diffusion tool failed: {e}") from e
 

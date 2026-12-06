@@ -208,6 +208,9 @@ class VideoGenerationClient:
         # The engine writes where the request's output_path says; a path elsewhere is one other nodes may not see.
         if not (isinstance(path, str) and os.path.isabs(path) and _is_within(path, self.clip_dir)):
             raise NonRetryableError(f"job {job_id} completed with file_path {path!r}, not a file in {self.clip_dir}")
+        # An engine whose output directory is not the shared mount completes a job no other node can read.
+        if not os.path.isfile(path):
+            raise _TransientError(f"job {job_id} completed, but its clip {path} is not on the shared mount")
         return path
 
 

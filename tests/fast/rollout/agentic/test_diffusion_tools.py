@@ -15,8 +15,14 @@ from tests.ci.ci_register import register_cpu_ci
 from tests.fast.rollout.generate_utils import test_video_generation
 
 from miles.rollout.agentic.agent_function import call_agent_function
+from miles.rollout.agentic.diffusion_tools import (
+    DiffusionTools,
+    GeneratedMedia,
+    ImageToolConfig,
+    ToolError,
+    VideoToolConfig,
+)
 from miles.rollout.agentic.errors import InfraAbort
-from miles.rollout.agentic.diffusion_tools import DiffusionTools, GeneratedMedia, ImageToolConfig, VideoToolConfig
 from miles.rollout.generate_utils.model_routers import MODEL_ROUTERS_ENV_VAR, export_model_routers
 from miles.utils.media_refs import collect_media_refs
 from miles.utils.retry_utils import NonRetryableError
@@ -186,28 +192,31 @@ async def test_a_call_the_policy_can_fix_comes_back_as_a_tool_error(
     assert error in reply["content"]
     assert engine.requests == [] and env.engines[0].submissions == []
     assert tools.media == []
+    assert [(e.cause, e.tool_call_id) for e in tools.errors] == [("arguments", "call-1")]
 
 
-async def test_an_image_the_engine_refuses_comes_back_as_a_tool_error(tmp_path, image_engine, routers):
+async def test_an_image_the_engine_refuses_comes_back_as_a_tool_error(tmp_path, image_engine, routers, caplog):
     engine = image_engine(ScriptedReply(status=400))
     routers(painter=engine.url)
+    tools = DiffusionTools(seed=0, image=_IMAGE, media_dir=str(tmp_path))
 
-    reply = await DiffusionTools(seed=0, image=_IMAGE, media_dir=str(tmp_path)).call(
-        _call("generate_image", {"prompt": "x"})
-    )
+    reply = await tools.call(_call("generate_image", {"prompt": "x"}))
 
     assert reply["content"].startswith("Error: the engine refused the request") and "400" in reply["content"]
+    assert tools.errors == [ToolError("generate_image", "refused", reply["content"][len("Error: ") :], "call-1")]
+    assert "generate_image call call-1: the engine refused the request" in caplog.text
 
 
-async def test_a_clip_the_engine_refuses_comes_back_as_a_tool_error(tmp_path, video_env, routers):
+async def test_a_clip_the_engine_refuses_comes_back_as_a_tool_error(tmp_path, video_env, routers, caplog):
     env = video_env(refuse_status=422)
     routers(director=env.server.url)
+    tools = DiffusionTools(seed=0, video=_VIDEO, media_dir=str(tmp_path))
 
-    reply = await DiffusionTools(seed=0, video=_VIDEO, media_dir=str(tmp_path)).call(
-        _call("generate_video", {"prompt": "x"})
-    )
+    reply = await tools.call(_call("generate_video", {"prompt": "x"}))
 
     assert reply["content"].startswith("Error: the engine refused the request") and "422" in reply["content"]
+    assert tools.errors == [ToolError("generate_video", "refused", reply["content"][len("Error: ") :], "call-1")]
+    assert "generate_video call call-1: the engine refused the request" in caplog.text
 
 
 @pytest.mark.parametrize(
