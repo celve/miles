@@ -41,11 +41,13 @@ from tests.fast.rollout.session.test_token_space_videos import (
 )
 
 from miles.backends.training_utils.data.token_space_media_process import RolloutEngineProcessorArgs
+from miles.rollout import multimodal_sft_rollout
 from miles.rollout.base_types import RolloutFnConstructorInput, RolloutFnEvalInput, RolloutFnTrainInput
 from miles.rollout.data_source import RolloutDataSource
 from miles.rollout.inference_rollout.compatibility import load_rollout_function
 from miles.rollout.multimodal_sft_rollout import (
     COMPLETION_TOKEN_IDS,
+    MediaExpander,
     _cut_to_length,
     _expand_media,
     sft_row_from_session,
@@ -560,6 +562,26 @@ def test_a_text_episode_trains_without_token_space(image_model, tmp_path):
 
     assert sample.tokens == served.tokens and sample.loss_mask == served.loss_mask
     assert sample.multimodal_inputs is None
+
+
+# As GLM-5.3's SGLang strategy, which takes images only.
+_IMAGES_ONLY = SimpleNamespace(
+    core=SimpleNamespace(strategy=SimpleNamespace(mm_token_expansion_params={"image_token_id": 7}))
+)
+
+
+def test_a_token_space_run_on_a_model_without_clips_trains_text_and_refuses_a_clip(image_model, tmp_path, monkeypatch):
+    monkeypatch.setattr(multimodal_sft_rollout, "_build_cpu_processor", lambda processor_args: _IMAGES_ONLY)
+    engine = CanonicalEngine(image_model.trainer_processor.core, image_model.tokenizer)
+    core, registry = _core(image_model, engine, tmp_path / "media", version="v2")
+    session_id = _play_text(core, registry)
+    (served,) = _samples(core, session_id, "v2")
+
+    (sample,) = _sft_samples(_launch_args(image_model, ""), [_recorded_row(core, session_id)], tmp_path)
+
+    assert sample.tokens == served.tokens and sample.loss_mask == served.loss_mask
+    with pytest.raises(ValueError, match="takes no video media"):
+        asyncio.run(_expand_media(MediaExpander(None), [1, 8, 2], [0, 0, 1], {"videos": ["/v1"]}))
 
 
 @pytest.mark.parametrize(("cut", "refused"), [(2, False), (1, True)], ids=["last-turn", "continued"])
