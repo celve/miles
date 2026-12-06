@@ -49,7 +49,8 @@ with `HARBOR_ENV_TYPE=agentenv` instead of `e2b` when task Dockerfiles `COPY`
 or `ADD` files or have several `FROM`s: `e2b` cannot build those there, and
 `agentenv` builds them with AgentENV's `aenv` CLI. It takes the same
 `harbor[e2b]` install, E2B endpoint and key, and needs `aenv` 0.2.3 or later
-on the `PATH` of every rollout worker:
+on the `PATH` of every rollout worker. Pin `e2b<2.67` alongside: 2.67 cannot parse AgentENV's
+sandbox info and retries each sandbox for about 4 s.
 
 ```bash
 curl -fsSL https://github.com/kvcache-ai/AgentENV/releases/latest/download/install-cli.sh | bash
@@ -152,8 +153,12 @@ same reason, run desktop trials in worker mode (section 5) so the harness's CPU 
 WildAWM (`ChilleD/WildAWM`) publish Harbor task dirs. Both are for research use only: WebHarbor has
 no top-level license and marks 14 sites noncommercial, and WildAWM has none.
 
-Their images start the site, browser and services in their ENTRYPOINT, which the Harbor installed
-above runs on E2B and AgentENV sandboxes too. `prepare_web_tasks.py` copies the task dirs into one
+Their images start the site, browser and services in their ENTRYPOINT, which the E2B and AgentENV
+backends run only when asked to: each template then boots the world at build, waits for the task's
+healthcheck and snapshots it, so every sandbox resumes with the world up. Set, for WildAWM,
+`HARBOR_ENV_KWARGS='{"run_entrypoint": true}'`, and for WebHarbor
+`HARBOR_ENV_KWARGS='{"run_entrypoint": true, "entrypoint_env": ["WH_SITE", "WH_PORT", "WH_DB_NAME"]}'`,
+which keeps one template per site rather than one per task. `prepare_web_tasks.py` copies the task dirs into one
 `HARBOR_TASKS_DIR` and writes the prompt rows. For WebHarbor it moves the task question,
 `WH_TASK_QUES`, from the sandbox env to the verifier's, since the sandbox service refuses to create
 a sandbox whose env holds `<...>`, and stops the verifier copying the site DB (up to 98 MB) into
