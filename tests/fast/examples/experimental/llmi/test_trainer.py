@@ -98,6 +98,8 @@ def test_the_launchers_loss_weighs_each_token_as_verl_does(monkeypatch, tmp_path
     [
         (["--calculate-per-token-loss"], "--calculate-per-token-loss bypasses"),
         (["--global-batch-size", "128"], "one optimizer step"),
+        (["--loss-token-mean-group-size", "-4"], "must be positive"),
+        (["--rollout-batch-size", "4", "--global-batch-size", "32"], "do not cut into 16 equal partitions"),
     ],
 )
 def test_groups_the_loss_cannot_weigh_are_refused(monkeypatch, tmp_path, extra, refusal):

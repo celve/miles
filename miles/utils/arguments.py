@@ -2250,6 +2250,14 @@ def validate_loss_token_mean_groups(args) -> None:
             "--loss-token-mean-group-size cuts its groups over a whole rollout, so it needs one optimizer step "
             f"for its {samples_per_rollout} samples; got --global-batch-size {args.global_batch_size}"
         )
+    group_size, partitions = args.loss_token_mean_group_size, args.loss_token_mean_partitions
+    if group_size < 1 or partitions < 1:
+        raise ValueError("--loss-token-mean-group-size and --loss-token-mean-partitions must be positive")
+    if samples_per_rollout % (group_size * partitions):
+        raise ValueError(
+            f"a rollout's {samples_per_rollout} samples do not cut into {partitions} equal partitions "
+            f"of groups of {group_size}"
+        )
 
 
 def validate_compile_warmup(args) -> None:
