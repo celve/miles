@@ -16,8 +16,8 @@ whose README holds its settings and commands.
 ## A frozen diffusion model in `--sglang-config`
 
 A model whose server groups set `engine_kind: diffusion` is served by
-`sglang.multimodal_gen` instead of a text engine. The policy comes first, since
-the first model's router is the run's default:
+`sglang.multimodal_gen` instead of a text engine. The run's default router is
+the first policy model's, and the policy is listed first here:
 
 ```yaml
 sglang:
