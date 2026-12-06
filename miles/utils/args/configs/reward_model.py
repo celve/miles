@@ -51,8 +51,8 @@ class RewardModelRolloutOnlyConfig(BaseConfig):
         str | None,
         Arg(
             help=(
-                "YAML list of scorers a reward function reaches as its `reward_service` keyword argument, "
-                "`await reward_service.score(name, media, texts)`: each sets a `name`, a `backend` and its `target`: "
+                "YAML list of scorers, each of which a reward function gets as the keyword argument its `name` "
+                "gives and calls as `await scorer.score(media, texts)`: each sets a `name`, a `backend` and its `target`: "
                 "`worker` scores on the scorer workers of the --reward-pool-config pool `target` names, `sglang` asks "
                 "the --sglang-config model `target` names (a text model with role: reward) with `image_rubric_path` "
                 "and/or `clip_rubric_path`; and `zero_on_failure`, `timeout_secs`, `max_retries`, "
