@@ -10,6 +10,7 @@ import enum
 import json
 import os
 import sys
+import time
 import types
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -340,6 +341,21 @@ def test_opencode_config_from_the_env_cannot_replace_the_session_provider(tasks_
     monkeypatch.setenv("HARBOR_OPENCODE_CONFIG", json.dumps({"provider": {"openai-compatible": {}}}))
     with pytest.raises(ValueError, match="binding owns"):
         haf.build_trial_config({"instance_id": "task-1", "agent_name": "opencode"}, "http://s/v1", {})
+
+
+def test_trial_starts_are_spaced_by_the_interval(tmp_path, monkeypatch):
+    monkeypatch.setenv("HARBOR_TRIALS_DIR", str(tmp_path))
+    monkeypatch.setenv("HARBOR_TRIAL_START_INTERVAL_SEC", "0.2")
+
+    async def three_starts():
+        stamps = []
+        for _ in range(3):
+            await haf._pace_trial_start()
+            stamps.append(time.monotonic())
+        return stamps
+
+    stamps = asyncio.run(three_starts())
+    assert all(b - a >= 0.19 for a, b in zip(stamps, stamps[1:]))
 
 
 def test_openwebrl_binding_samples_and_caps_as_the_request_says(tasks_dir, monkeypatch):
