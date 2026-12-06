@@ -60,15 +60,22 @@ def _pool(worker: _Worker) -> RewardPoolClient:
 def _service(*, pools=None, judge_port: int = 1, **settings) -> RewardService:
     settings = dict(zero_on_failure=False, timeout_secs=5.0, max_retries=2, retry_initial_delay_secs=0.01) | settings
     scorers = [
-        RewardScorerConfig(name="hpsv3", pool="hpsv3", **settings),
+        RewardScorerConfig(name="hpsv3", backend="worker", target="hpsv3", **settings),
         RewardScorerConfig(
             name="judge",
-            model="judge",
+            backend="sglang",
+            target="judge",
             image_rubric_path=f"{__name__}._IMAGE_RUBRIC",
             clip_rubric_path=f"{__name__}._CLIP_RUBRIC",
             **settings,
         ),
-        RewardScorerConfig(name="clip_judge", model="judge", clip_rubric_path=f"{__name__}._CLIP_RUBRIC", **settings),
+        RewardScorerConfig(
+            name="clip_judge",
+            backend="sglang",
+            target="judge",
+            clip_rubric_path=f"{__name__}._CLIP_RUBRIC",
+            **settings,
+        ),
     ]
     args = SimpleNamespace(reward_service=scorers, sglang_model_routers={"judge": ("127.0.0.1", judge_port)})
     return RewardService.from_args(args, pools=pools or {"hpsv3": _pool(_Worker())})

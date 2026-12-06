@@ -9,9 +9,14 @@ from miles.rollout.rm_hub.vlm_judge import JudgeRubric, ScoreField
 RUBRIC = JudgeRubric(instructions="Rate it.", fields={"adherence": ScoreField(1, 10)})
 NOT_A_RUBRIC = "Rate it."
 _POOL = dict(name="hpsv3", scorer_path="unused.Scorer", num_workers=1, uses_gpu=True, batch_size=4)
-_HPSV3 = dict(name="hpsv3", pool="hpsv3", zero_on_failure=False, timeout_secs=60)
+_HPSV3 = dict(name="hpsv3", backend="worker", target="hpsv3", zero_on_failure=False, timeout_secs=60)
 _JUDGE = dict(
-    name="judge", model="judge", clip_rubric_path=f"{__name__}.RUBRIC", zero_on_failure=True, timeout_secs=300
+    name="judge",
+    backend="sglang",
+    target="judge",
+    clip_rubric_path=f"{__name__}.RUBRIC",
+    zero_on_failure=True,
+    timeout_secs=300,
 )
 _POLICY = "  - name: policy\n    server_groups:\n      - {worker_type: regular, num_gpus: 1}\n"
 
@@ -46,14 +51,19 @@ def _parse(tmp_path, scorers: list[dict], *, models: str | None = None, pools: b
 def test_a_pool_and_a_judge_share_one_list_of_names(tmp_path):
     hpsv3, judge = _parse(tmp_path, [_HPSV3, _JUDGE]).reward_service
 
-    assert (hpsv3.name, hpsv3.pool, hpsv3.model, hpsv3.zero_on_failure, hpsv3.max_retries) == (
+    assert (hpsv3.name, hpsv3.backend, hpsv3.target, hpsv3.zero_on_failure, hpsv3.max_retries) == (
         "hpsv3",
+        "worker",
         "hpsv3",
-        None,
         False,
         3,
     )
-    assert (judge.model, judge.rubric_paths, judge.timeout_secs) == ("judge", {"clip": f"{__name__}.RUBRIC"}, 300)
+    assert (judge.backend, judge.target, judge.rubric_paths, judge.timeout_secs) == (
+        "sglang",
+        "judge",
+        {"clip": f"{__name__}.RUBRIC"},
+        300,
+    )
 
 
 def test_a_run_without_the_flag_has_no_scorers():
@@ -66,21 +76,28 @@ def test_a_run_without_the_flag_has_no_scorers():
         pytest.param(
             [_HPSV3, _JUDGE | dict(name="hpsv3")], None, r"unique, but \['hpsv3'\] repeat", id="repeated-name"
         ),
-        pytest.param([_HPSV3 | dict(model="judge")], None, "exactly one of pool and model", id="pool-and-model"),
-        pytest.param([dict(_HPSV3, pool=None)], None, "exactly one of pool and model", id="neither"),
         pytest.param(
-            [_HPSV3 | dict(pool="pick")], None, "pool 'pick', not in --reward-pool-config", id="unknown-pool"
+            [_HPSV3 | dict(target="pick")], None, "pool 'pick', not in --reward-pool-config", id="unknown-pool"
         ),
         pytest.param(
-            [_HPSV3 | dict(clip_rubric_path=f"{__name__}.RUBRIC")], None, "judge-only", id="pool-with-a-rubric"
+            [_HPSV3 | dict(clip_rubric_path=f"{__name__}.RUBRIC")], None, "sglang-only", id="worker-with-a-rubric"
         ),
-        pytest.param([_HPSV3 | dict(max_concurrency=4)], None, "judge-only", id="pool-with-max-concurrency"),
-        pytest.param([_HPSV3 | dict(max_retries=0)], None, "a pool makes one attempt", id="pool-with-max-retries"),
+        pytest.param([_HPSV3 | dict(max_concurrency=4)], None, "sglang-only", id="worker-with-max-concurrency"),
+        pytest.param([_HPSV3 | dict(max_retries=0)], None, "a worker makes one attempt", id="worker-with-max-retries"),
         pytest.param(
-            [_HPSV3 | dict(retry_initial_delay_secs=1.0)], None, "a pool makes one attempt", id="pool-with-retry-delay"
+            [_HPSV3 | dict(retry_initial_delay_secs=1.0)],
+            None,
+            "a worker makes one attempt",
+            id="worker-with-retry-delay",
         ),
         pytest.param(
-            [_JUDGE | dict(model="jugde")], None, "model 'jugde', not in --sglang-config", id="unknown-model"
+            [_JUDGE | dict(target="jugde")], None, "model 'jugde', not in --sglang-config", id="unknown-model"
+        ),
+        pytest.param(
+            [_JUDGE | dict(backend="worker", target="judge")],
+            None,
+            "pool 'judge', not in --reward-pool-config",
+            id="a-model-is-no-worker",
         ),
         pytest.param([_JUDGE], _model(role=None), "must have role: reward", id="not-a-reward-model"),
         pytest.param([_JUDGE | dict(clip_rubric_path=None)], None, "needs image_rubric_path", id="no-rubric"),
@@ -97,10 +114,23 @@ def test_each_broken_rule_is_named(tmp_path, scorers, models, rule):
         _parse(tmp_path, scorers, models=models)
 
 
+@pytest.mark.parametrize(
+    "entry",
+    [
+        pytest.param(dict(_HPSV3, backend="pool"), id="unknown-backend"),
+        pytest.param({key: value for key, value in _HPSV3.items() if key != "target"}, id="no-target"),
+        pytest.param(_HPSV3 | dict(pool="hpsv3"), id="the-old-pool-field"),
+    ],
+)
+def test_an_entry_without_a_known_backend_and_a_target_is_refused(tmp_path, entry):
+    with pytest.raises(ValueError, match="RewardScorerConfig"):
+        _parse(tmp_path, [entry])
+
+
 def test_a_diffusion_model_is_no_judge(tmp_path):
     models = _model(name="generator", role=None, kind="diffusion")
     with pytest.raises(ValueError, match="judge model 'generator' must have role: reward"):
-        _parse(tmp_path, [_JUDGE | dict(model="generator")], models=models, argv=("--router", "miles"))
+        _parse(tmp_path, [_JUDGE | dict(target="generator")], models=models, argv=("--router", "miles"))
 
 
 def test_the_v1_rollout_cannot_reach_the_service(tmp_path, monkeypatch):

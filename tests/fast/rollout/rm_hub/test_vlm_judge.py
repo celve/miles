@@ -179,7 +179,8 @@ def _service_score(port: int, *, zero_on_failure: bool, timeout_secs: float = 5.
     """The clip's reward through the reward service, which owns the retries and the failure setting."""
     scorer = RewardScorerConfig(
         name="judge",
-        model="judge",
+        backend="sglang",
+        target="judge",
         clip_rubric_path=f"{__name__}._RUBRIC",
         zero_on_failure=zero_on_failure,
         timeout_secs=timeout_secs,

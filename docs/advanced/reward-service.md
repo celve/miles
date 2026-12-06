@@ -1,11 +1,12 @@
 ---
-title: Reward Service for Pools and VLM Judges
-description: Score images and clips through one call, by name, on a small model in a reward pool or on a frozen VLM judge the run serves, with one failure rule for both.
+title: Reward Service for Scorer Workers and VLM Judges
+description: Score images and clips through one call, by name, on a small model on scorer workers or on a frozen VLM judge the run serves through SGLang, with one failure rule for both.
 ---
 A reward function can score an image or a video clip against a text, such as
 the request it was generated for, through one call. It names a scorer from
-`--reward-service-config`. A scorer is either a small model in a
-[reward pool](/advanced/prompt-enhancement#reward-pools), such as HPSv3, or a
+`--reward-service-config`. A scorer's `backend` is either `worker`, a small
+model such as HPSv3 on scorer workers (a
+[reward pool](/advanced/prompt-enhancement#reward-pools)), or `sglang`, a
 frozen VLM judge served as one more model in `--sglang-config`. Both follow the
 same failure rule.
 
@@ -38,11 +39,13 @@ rollout. So a scorer's refusal of an item, below, is about the item itself.
 
 ```yaml
 - name: hpsv3
-  pool: hpsv3                 # a pool in --reward-pool-config
+  backend: worker
+  target: hpsv3               # a pool of scorer workers in --reward-pool-config
   zero_on_failure: false
   timeout_secs: 120
 - name: judge
-  model: judge                # a text model with role: reward in --sglang-config
+  backend: sglang
+  target: judge               # a text model with role: reward in --sglang-config
   image_rubric_path: my_recipe.rubrics.IMAGE_RUBRIC
   clip_rubric_path: my_recipe.rubrics.CLIP_RUBRIC
   zero_on_failure: false
@@ -51,8 +54,9 @@ rollout. So a scorer's refusal of an item, below, is about the item itself.
 ```
 
 - `name` is what a reward function passes. Names are unique across the list.
-- A pool scorer takes images, sent as bytes to the pool's `score_batch`.
-- A judge scorer names a later model with `update_weights: false` and
+- `target` names what scores: a pool for `worker`, a model for `sglang`.
+- A worker scorer takes images, sent as bytes to the pool's `score_batch`.
+- An sglang scorer, a judge, names a later model with `update_weights: false` and
   `role: reward`. It takes the media it has a rubric for: a `JudgeRubric` at
   `image_rubric_path` or `clip_rubric_path`, which sets the instructions, the
   numbers the answer must hold and their weights. The reward is their weighted
@@ -60,18 +64,18 @@ rollout. So a scorer's refusal of an item, below, is about the item itself.
   An eval on its own engines (`--eval-num-gpus`) builds another service, so an
   eval that overlaps training can add as many again.
 - `zero_on_failure` and `timeout_secs` have no default. A judge's
-  `max_retries` is 3 and `retry_initial_delay_secs` 1.0 unless set; a pool
-  scorer sets neither, since a pool makes one attempt.
+  `max_retries` is 3 and `retry_initial_delay_secs` 1.0 unless set; a worker
+  scorer sets neither, since its workers make one attempt.
 
-Startup refuses a repeated name, an entry naming both or neither of `pool` and
-`model`, a pool or model the run doesn't have, a judge model that isn't a
+Startup refuses a repeated name, an entry without a `backend` of `worker` or
+`sglang` and a `target`, a pool or model the run doesn't have, a judge model that isn't a
 frozen text model with `role: reward`, a missing or wrong rubric, and a run whose rollout
 functions don't pass the service on: the v1 rollout, or plain rollout
 functions.
 
 ## Failure rule
 
-Each attempt has `timeout_secs`. A pool scores the whole list in one attempt,
+Each attempt has `timeout_secs`. A worker scorer scores the whole list in one attempt,
 and a judge each item in its own. An item gets 0.0 with `zero_on_failure`,
 else None, which drops the sample's group, when:
 
@@ -82,7 +86,7 @@ else None, which drops the sample's group, when:
 - **a judge refuses the item** with any other 4xx, such as for a clip it
   can't decode or media past its context. That answer would repeat, so it
   isn't retried; the refusal is logged with the judge's answer.
-- **a pool's attempt fails**: it times out, its worker errors after the
+- **a worker scorer's attempt fails**: it times out, its worker errors after the
   pool's own restarts, or its reply is malformed (not a list or tuple of one
   number or None per item, a bool, or a non-finite number). It isn't retried:
   the pool already restarts a dead worker, and a batch that timed out keeps
@@ -97,7 +101,7 @@ stops the rollout.
 
 ## Limits
 
-- Pools take images only, so there's no small video scorer yet.
+- Scorer workers take images only, so there's no small video scorer yet.
 - `score` returns rewards only, not a judge's per-field scores or its answer.
 - A pool batch that timed out keeps running on its worker.
 - A judge setting the engine refuses, such as a bad sampling value in the
