@@ -11,6 +11,9 @@ policy sampled for it (else it is trained as the template writes it); ``template
 turn was rendered with (else the launch's, as the session server resolves a new trajectory's); and ``step_loss_mask``
 0, which leaves it untrained. Untrained and without its tokens, it is prompt, as the session server renders an
 assistant message the client wrote. Every other token is untrained.
+
+An episode longer than ``--max-seq-len`` is cut as RL truncates a session's trajectory: inside the trained reply the
+limit falls in, or else at the end of the last trained reply before it, dropping later turns and their media.
 """
 
 import logging
@@ -30,6 +33,7 @@ from miles.utils.chat_template_utils import TITOTokenizer, get_tito_tokenizer
 from miles.utils.chat_template_utils.tito_tokenizer import extract_template_args
 from miles.utils.media_refs import collect_media_refs
 from miles.utils.processing_utils import load_tokenizer
+from miles.utils.rollout_data_config import lower_limit
 from miles.utils.types import Sample
 
 __all__ = [
@@ -139,22 +143,43 @@ async def expand_media(
     counter: ImageTokenCounter, tokens: list[int], mask: list[int], media: Mapping[str, list[str]]
 ) -> tuple[list[int], list[int]]:
     """Each media placeholder replaced by the media's tokens, as the engines expand it, untrained."""
+    expanded_tokens, expanded_mask, _ = await _expand_media(counter, tokens, mask, media)
+    return expanded_tokens, expanded_mask
+
+
+async def _expand_media(
+    counter: ImageTokenCounter, tokens: list[int], mask: list[int], media: Mapping[str, list[str]]
+) -> tuple[list[int], list[int], dict[str, list[int]]]:
+    """``expand_media``'s tokens and mask, and where each media's tokens end, by kind, in order."""
+    kinds = {counter.placeholder_id: "images", counter.video_placeholder_id: "videos"}
     expansions = {
         counter.placeholder_id: await counter.expand_images(media.get("images", [])),
         counter.video_placeholder_id: await counter.expand_videos(media.get("videos", [])),
     }
     expanded_tokens = expand_input_ids(tokens, expansions)
     expanded_mask: list[int] = []
-    taken = dict.fromkeys(expansions, 0)
+    ends: dict[str, list[int]] = {kind: [] for kind in kinds.values()}
     for token_id, trained in zip(tokens, mask, strict=True):
         if token_id not in expansions:
             expanded_mask.append(trained)
             continue
         if trained:
             raise ValueError("a media placeholder sits in a trained assistant turn")
-        expanded_mask += [0] * len(expansions[token_id][taken[token_id]])
-        taken[token_id] += 1
-    return expanded_tokens, expanded_mask
+        ends_of_kind = ends[kinds[token_id]]
+        expanded_mask += [0] * len(expansions[token_id][len(ends_of_kind)])
+        ends_of_kind.append(len(expanded_mask))
+    return expanded_tokens, expanded_mask, ends
+
+
+def _truncation_end(mask: list[int], max_seq_len: int) -> int:
+    """How many tokens a cut at ``max_seq_len`` keeps: all of them inside a trained reply, else through the last
+    trained reply before it, as ``truncate_samples_by_total_tokens`` strips a turn's output or drops the turn."""
+    if mask[max_seq_len - 1]:
+        return max_seq_len
+    end = next((i + 1 for i in range(max_seq_len - 1, -1, -1) if mask[i]), 0)
+    if end == 0:
+        raise ValueError(f"the episode's first trained reply starts past --max-seq-len {max_seq_len}")
+    return end
 
 
 def _is_turn(message: Mapping[str, Any]) -> bool:
@@ -218,8 +243,16 @@ class MultimodalSftRollout(BaseRolloutFn):
         request = self.tito.resolve_request_args({"tools": (sample.metadata or {}).get("tools")}, turn_args=None)
         tokens, mask = render_episode(self.tito, messages, template_args=extract_template_args(request))
         media = collect_media_refs(messages, None)
+        media_ends: dict[str, list[int]] = {}
         if media:
-            tokens, mask = await expand_media(self._counter_for(media), tokens, mask, media)
+            tokens, mask, media_ends = await _expand_media(self._counter_for(media), tokens, mask, media)
+        max_seq_len = lower_limit(self.args.max_seq_len, sample.max_seq_len)
+        if max_seq_len is not None and len(tokens) > max_seq_len:
+            end = _truncation_end(mask, max_seq_len)
+            tokens, mask = tokens[:end], mask[:end]
+            if media:
+                kept = {kind: paths[: sum(e <= end for e in media_ends[kind])] for kind, paths in media.items()}
+                media = {kind: paths for kind, paths in kept.items() if paths} or None
         trained_from = mask.index(1) if 1 in mask else len(mask) - 1
         sample.tokens = tokens
         sample.response_length = len(tokens) - trained_from
