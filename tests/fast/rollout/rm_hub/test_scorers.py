@@ -1,4 +1,4 @@
-"""Small-model pools and VLM judges behind one `score`, with one failure rule; the judge's own failure cases are in
+"""Worker scorers and VLM judges behind one `Scorer.score`, with one failure rule; the judge's own failure cases are in
 test_vlm_judge.py."""
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from tests.fast.fixtures.capability_fixtures import FakeBackendCapability
 from tests.fast.rollout.rm_hub.test_vlm_judge import _FakeJudge, _Reply
 
 from miles.ray.rollout.reward_pool import RewardPoolClient
-from miles.rollout.rm_hub.reward_service import ClipMedia, ImageMedia, RewardService
+from miles.rollout.rm_hub.scorers import ClipMedia, ImageMedia, Scorer, build_scorers
 from miles.rollout.rm_hub.vlm_judge import JudgeRubric, ScoreField
 from miles.utils.args.configs.reward_pool import RewardPoolConfig
 from miles.utils.args.configs.reward_service import RewardScorerConfig
@@ -57,7 +57,7 @@ def _pool(worker: _Worker) -> RewardPoolClient:
     return RewardPoolClient(config=config, capability=FakeBackendCapability(static_provider=worker))
 
 
-def _service(*, pools=None, judge_port: int = 1, **settings) -> RewardService:
+def _scorers(*, pools=None, judge_port: int = 1, **settings) -> dict[str, Scorer]:
     settings = dict(zero_on_failure=False, timeout_secs=5.0, max_retries=2, retry_initial_delay_secs=0.01) | settings
     scorers = [
         RewardScorerConfig(name="hpsv3", backend="worker", target="hpsv3", **settings),
@@ -78,7 +78,7 @@ def _service(*, pools=None, judge_port: int = 1, **settings) -> RewardService:
         ),
     ]
     args = SimpleNamespace(reward_service=scorers, sglang_model_routers={"judge": ("127.0.0.1", judge_port)})
-    return RewardService.from_args(args, pools=pools or {"hpsv3": _pool(_Worker())})
+    return build_scorers(args, pools=pools or {"hpsv3": _pool(_Worker())})
 
 
 @pytest.fixture
@@ -91,12 +91,12 @@ def judge():
 class TestScoring:
     async def test_a_pool_gets_each_image_s_bytes_and_text_in_one_batch(self):
         worker = _Worker()
-        assert await _service(pools={"hpsv3": _pool(worker)}).score("hpsv3", _IMAGES, _TEXTS) == [5.0, 6.0]
+        assert await _scorers(pools={"hpsv3": _pool(worker)})["hpsv3"].score(_IMAGES, _TEXTS) == [5.0, 6.0]
         assert worker.batches == [([b"png-1", b"png-22"], _TEXTS)]
 
     async def test_a_judge_scores_an_image_and_a_clip_each_with_its_medium_s_rubric(self, judge):
         media = [ImageMedia(data=b"\x89PNG\r\n\x1a\n"), ClipMedia(path="/shared/a.mp4")]
-        rewards = await _service(judge_port=judge.port).score("judge", media, _TEXTS)
+        rewards = await _scorers(judge_port=judge.port)["judge"].score(media, _TEXTS)
         assert rewards == pytest.approx([0.7, 0.07])
         image_request, clip_request = sorted(judge.requests, key=lambda r: r["messages"][1]["content"][0]["type"])
         assert image_request["messages"][0]["content"] == "Rate the image."
@@ -110,7 +110,7 @@ class TestScoring:
         )
         try:
             media = [ClipMedia(path="/shared/a.mp4"), ClipMedia(path="/shared/b.mp4")]
-            rewards = await _service(judge_port=judge.port).score("clip_judge", media, _TEXTS)
+            rewards = await _scorers(judge_port=judge.port)["clip_judge"].score(media, _TEXTS)
         finally:
             judge.close()
         assert sorted(rewards, key=lambda reward: reward is None) == [pytest.approx(0.07), None]
@@ -118,7 +118,7 @@ class TestScoring:
 
     async def test_nothing_to_score_makes_no_call(self):
         worker = _Worker()
-        assert await _service(pools={"hpsv3": _pool(worker)}).score("hpsv3", [], []) == []
+        assert await _scorers(pools={"hpsv3": _pool(worker)})["hpsv3"].score([], []) == []
         assert worker.batches == []
 
 
@@ -170,9 +170,9 @@ class TestPoolFailures:
     ):
         """The pool restarts a dead worker itself, and a batch that timed out keeps running, so a retry only adds load."""
         worker = _Worker(reply, _by_length)
-        service = _service(pools={"hpsv3": _pool(worker)}, zero_on_failure=zero_on_failure, timeout_secs=timeout_secs)
-        with caplog.at_level(logging.WARNING, logger="miles.rollout.rm_hub.reward_service"):
-            rewards = await asyncio.wait_for(service.score("hpsv3", _IMAGES, _TEXTS), 3)
+        scorers = _scorers(pools={"hpsv3": _pool(worker)}, zero_on_failure=zero_on_failure, timeout_secs=timeout_secs)
+        with caplog.at_level(logging.WARNING, logger="miles.rollout.rm_hub.scorers"):
+            rewards = await asyncio.wait_for(scorers["hpsv3"].score(_IMAGES, _TEXTS), 3)
         assert rewards == [0.0 if zero_on_failure else None] * 2
         assert error in caplog.text and "1 attempt failed" in caplog.text
         assert len(worker.batches) == 1
@@ -182,31 +182,27 @@ class TestPoolFailures:
             return [1.0, None]
 
         worker = _Worker(second_unscorable)
-        service = _service(pools={"hpsv3": _pool(worker)}, zero_on_failure=zero_on_failure)
-        assert await service.score("hpsv3", _IMAGES, _TEXTS) == [1.0, 0.0 if zero_on_failure else None]
+        scorers = _scorers(pools={"hpsv3": _pool(worker)}, zero_on_failure=zero_on_failure)
+        assert await scorers["hpsv3"].score(_IMAGES, _TEXTS) == [1.0, 0.0 if zero_on_failure else None]
         assert len(worker.batches) == 1
 
 
 class TestRefusals:
-    async def test_an_unknown_name_is_an_error_that_names_the_scorers(self):
-        with pytest.raises(NonRetryableError, match=r"'hpsv'.*\['clip_judge', 'hpsv3', 'judge'\]"):
-            await _service().score("hpsv", _IMAGES, _TEXTS)
-
     async def test_a_clip_to_a_pool_is_refused_before_any_call(self):
         worker = _Worker()
         with pytest.raises(NonRetryableError, match=r"'hpsv3' takes \['ImageMedia'\], not \['ClipMedia'\]"):
-            await _service(pools={"hpsv3": _pool(worker)}).score("hpsv3", [ClipMedia(path="/a.mp4")], ["t"])
+            await _scorers(pools={"hpsv3": _pool(worker)})["hpsv3"].score([ClipMedia(path="/a.mp4")], ["t"])
         assert worker.batches == []
 
     async def test_an_image_to_a_judge_with_only_a_clip_rubric_is_refused_before_any_call(self, judge):
         with pytest.raises(NonRetryableError, match=r"'clip_judge' takes \['ClipMedia'\], not \['ImageMedia'\]"):
-            await _service(judge_port=judge.port).score("clip_judge", _IMAGES[:1], ["t"])
+            await _scorers(judge_port=judge.port)["clip_judge"].score(_IMAGES[:1], ["t"])
         assert judge.requests == []
 
     async def test_more_media_than_texts_is_refused_before_any_call(self):
         worker = _Worker()
         with pytest.raises(NonRetryableError, match="2 media for 1 texts"):
-            await _service(pools={"hpsv3": _pool(worker)}).score("hpsv3", _IMAGES, _TEXTS[:1])
+            await _scorers(pools={"hpsv3": _pool(worker)})["hpsv3"].score(_IMAGES, _TEXTS[:1])
         assert worker.batches == []
 
     @pytest.mark.parametrize(
@@ -218,7 +214,6 @@ class TestRefusals:
             pytest.param("judge", [ClipMedia(path=None)], ["t"], "not an absolute path", id="no-clip-path"),
             pytest.param("hpsv3", [ImageMedia(data=b"")], ["t"], "not encoded bytes", id="empty-image"),
             pytest.param("judge", [ImageMedia(data="png")], ["t"], "not encoded bytes", id="image-as-text"),
-            pytest.param(["judge"], [ClipMedia(path="/a.mp4")], ["t"], "name is a list", id="name-as-list"),
             pytest.param("judge", None, ["t"], "media is a NoneType", id="no-media"),
             pytest.param("hpsv3", _IMAGES, None, "texts is a NoneType", id="no-texts"),
             pytest.param("hpsv3", _IMAGES, {"a": "x", "b": "y"}, "texts is a dict", id="texts-as-mapping"),
@@ -231,7 +226,7 @@ class TestRefusals:
         self, judge, name, media, texts, error
     ):
         worker = _Worker()
-        service = _service(pools={"hpsv3": _pool(worker)}, judge_port=judge.port)
+        scorers = _scorers(pools={"hpsv3": _pool(worker)}, judge_port=judge.port)
         with pytest.raises(NonRetryableError, match=error):
-            await service.score(name, media, texts)
+            await scorers[name].score(media, texts)
         assert judge.requests == [] and worker.batches == []

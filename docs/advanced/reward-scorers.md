@@ -1,9 +1,9 @@
 ---
-title: Reward Service for Scorer Workers and VLM Judges
-description: Score images and clips through one call, by name, on a small model on scorer workers or on a frozen VLM judge the run serves through SGLang, with one failure rule for both.
+title: Reward Scorers on Scorer Workers and VLM Judges
+description: Score images and clips with scorers a reward function gets as keyword arguments, on a small model on scorer workers or on a frozen VLM judge the run serves through SGLang, with one failure rule for both.
 ---
 A reward function can score an image or a video clip against a text, such as
-the request it was generated for, through one call. It names a scorer from
+the request it was generated for, with a scorer from
 `--reward-service-config`. A scorer's `backend` is either `worker`, a small
 model such as HPSv3 on scorer workers (a
 [reward pool](/advanced/prompt-enhancement#reward-pools)), or `sglang`, a
@@ -12,23 +12,23 @@ same failure rule.
 
 ## Calling it
 
-The reward function receives the service as its `reward_service` keyword
-argument, in training and in eval, beside any `<name>_pool` ones:
+The reward function receives each scorer as the keyword argument its `name`
+gives, in training and in eval, beside any `<name>_pool` ones:
 
 ```python
-from miles.rollout.rm_hub.reward_service import ClipMedia, ImageMedia
+from miles.rollout.rm_hub.scorers import ClipMedia, ImageMedia
 
 
-async def reward(args, samples, *, reward_service, **kwargs):
+async def reward(args, samples, *, hpsv3, judge, **kwargs):
     images = [ImageMedia(data=png) for png in pngs]
-    image_rewards = await reward_service.score("hpsv3", images, prompts)
-    clip_rewards = await reward_service.score("judge", [ClipMedia(path=p) for p in clips], prompts)
+    image_rewards = await hpsv3.score(images, prompts)
+    clip_rewards = await judge.score([ClipMedia(path=p) for p in clips], prompts)
 ```
 
-`score(name, media, texts)` returns one `float | None` per item, in order. An
+`score(media, texts)` returns one `float | None` per item, in order. An
 `ImageMedia` holds encoded bytes, such as a PNG. A `ClipMedia` holds a path in
-a directory every judge engine's node mounts. `name` must be a `str`, and `media` and `texts` lists or tuples. A name the
-config doesn't list, a medium the scorer doesn't take, a different number of media and texts, a
+a directory every judge engine's node mounts. `media` and `texts` must be lists
+or tuples. A medium the scorer doesn't take, a different number of media and texts, a
 text that isn't a `str`, an image that isn't non-empty `bytes`, or a clip path
 that isn't absolute raises `NonRetryableError` before any call, which stops the
 rollout. So a scorer's refusal of an item, below, is about the item itself.
@@ -53,24 +53,27 @@ rollout. So a scorer's refusal of an item, below, is about the item itself.
   max_concurrency: 32
 ```
 
-- `name` is what a reward function passes. Names are unique across the list.
+- `name` is the reward function's keyword argument for the scorer. Names are
+  unique across the list, and each must be a Python identifier that is not a
+  keyword, `args`, `sample`, `samples`, `inplace_set_reward_field` or a pool's
+  `<name>_pool`.
 - `target` names what scores: a pool for `worker`, a model for `sglang`.
 - A worker scorer takes images, sent as bytes to the pool's `score_batch`.
 - An sglang scorer, a judge, names a later model with `update_weights: false` and
   `role: reward`. It takes the media it has a rubric for: a `JudgeRubric` at
   `image_rubric_path` or `clip_rubric_path`, which sets the instructions, the
   numbers the answer must hold and their weights. The reward is their weighted
-  sum. `max_concurrency` caps the requests in flight from one rollout's service.
-  An eval on its own engines (`--eval-num-gpus`) builds another service, so an
+  sum. `max_concurrency` caps the requests in flight from one rollout's scorer.
+  An eval on its own engines (`--eval-num-gpus`) builds its own scorers, so an
   eval that overlaps training can add as many again.
 - `zero_on_failure` and `timeout_secs` have no default. A judge's
   `max_retries` is 3 and `retry_initial_delay_secs` 1.0 unless set; a worker
   scorer sets neither, since its workers make one attempt.
 
-Startup refuses a repeated name, an entry without a `backend` of `worker` or
+Startup refuses a repeated name or one that can't be a keyword argument, an entry without a `backend` of `worker` or
 `sglang` and a `target`, a pool or model the run doesn't have, a judge model that isn't a
 frozen text model with `role: reward`, a missing or wrong rubric, and a run whose rollout
-functions don't pass the service on: the v1 rollout, or plain rollout
+functions don't pass the scorers on: the v1 rollout, or plain rollout
 functions.
 
 ## Failure rule

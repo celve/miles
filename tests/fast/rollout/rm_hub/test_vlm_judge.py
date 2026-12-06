@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from miles.rollout.filter_hub.common_filters import apply_missing_reward_filter
-from miles.rollout.rm_hub.reward_service import ClipMedia, RewardService
+from miles.rollout.rm_hub.scorers import ClipMedia, SGLangScorer
 from miles.rollout.rm_hub.vlm_judge import JudgeRefused, JudgeRubric, ScoreField, VlmJudgeClient, vlm_judge_client
 from miles.utils.args.configs.reward_service import RewardScorerConfig
 from miles.utils.retry_utils import NonRetryableError
@@ -175,8 +175,8 @@ def _score(client: VlmJudgeClient, *, rubric: JudgeRubric = _RUBRIC):
     return asyncio.run(client.score_clip(video_path="/shared/clips/a b#1.mp4", text="A panda.", rubric=rubric))
 
 
-def _service_score(port: int, *, zero_on_failure: bool, timeout_secs: float = 5.0) -> float | None:
-    """The clip's reward through the reward service, which owns the retries and the failure setting."""
+def _scorer_score(port: int, *, zero_on_failure: bool, timeout_secs: float = 5.0) -> float | None:
+    """The clip's reward through its scorer, which owns the retries and the failure setting."""
     scorer = RewardScorerConfig(
         name="judge",
         backend="sglang",
@@ -187,9 +187,8 @@ def _service_score(port: int, *, zero_on_failure: bool, timeout_secs: float = 5.
         max_retries=2,
         retry_initial_delay_secs=0.01,
     )
-    args = SimpleNamespace(**vars(_args(policy=1, judge=port)), reward_service=[scorer])
-    service = RewardService.from_args(args, pools={})
-    (reward,) = asyncio.run(service.score("judge", [ClipMedia(path="/shared/clips/a b#1.mp4")], ["A panda."]))
+    judge = SGLangScorer(scorer, args=_args(policy=1, judge=port))
+    (reward,) = asyncio.run(judge.score([ClipMedia(path="/shared/clips/a b#1.mp4")], ["A panda."]))
     return reward
 
 
@@ -197,7 +196,7 @@ def _service_score(port: int, *, zero_on_failure: bool, timeout_secs: float = 5.
 class TestUnderBothFailureSettings:
     def test_a_good_answer_is_the_weighted_sum_of_its_scores(self, judge_factory, zero_on_failure):
         judge = judge_factory()
-        assert _service_score(judge.port, zero_on_failure=zero_on_failure) == pytest.approx(0.06 * 9 + 0.04 * 4)
+        assert _scorer_score(judge.port, zero_on_failure=zero_on_failure) == pytest.approx(0.06 * 9 + 0.04 * 4)
         verdict = _score(_client(judge.port))
         assert (verdict.scores, verdict.answer) == ({"adherence": 9.0, "motion": 4.0}, _GOOD)
         assert len(judge.requests) == 2
@@ -236,8 +235,8 @@ class TestUnderBothFailureSettings:
         self, judge_factory, caplog, zero_on_failure, reply, timeout_secs, error
     ):
         judge = judge_factory(reply)
-        with caplog.at_level(logging.WARNING, logger="miles.rollout.rm_hub.reward_service"):
-            reward = _service_score(judge.port, zero_on_failure=zero_on_failure, timeout_secs=timeout_secs)
+        with caplog.at_level(logging.WARNING, logger="miles.rollout.rm_hub.scorers"):
+            reward = _scorer_score(judge.port, zero_on_failure=zero_on_failure, timeout_secs=timeout_secs)
         assert reward == (0.0 if zero_on_failure else None)
         assert error in caplog.text
         assert len(judge.requests) == 3
@@ -246,22 +245,22 @@ class TestUnderBothFailureSettings:
         assert apply_missing_reward_filter(SimpleNamespace(reward_key=None), group).keep is zero_on_failure
 
     def test_a_judge_nobody_listens_for_is_a_failure(self, caplog, zero_on_failure):
-        with socket.socket() as unused, caplog.at_level(logging.WARNING, logger="miles.rollout.rm_hub.reward_service"):
+        with socket.socket() as unused, caplog.at_level(logging.WARNING, logger="miles.rollout.rm_hub.scorers"):
             unused.bind(("127.0.0.1", 0))
-            reward = _service_score(unused.getsockname()[1], zero_on_failure=zero_on_failure)
+            reward = _scorer_score(unused.getsockname()[1], zero_on_failure=zero_on_failure)
         assert reward == (0.0 if zero_on_failure else None)
         assert "ConnectError" in caplog.text
 
     def test_a_later_good_answer_replaces_the_failures_before_it(self, judge_factory, zero_on_failure):
         judge = judge_factory(_Reply(status=503, body=b""), _Reply(content="no idea"), _Reply())
-        assert _service_score(judge.port, zero_on_failure=zero_on_failure) == pytest.approx(0.7)
+        assert _scorer_score(judge.port, zero_on_failure=zero_on_failure) == pytest.approx(0.7)
         assert len(judge.requests) == 3
 
     def test_a_refused_item_fails_alone_without_a_retry(self, judge_factory, caplog, zero_on_failure):
         """A 400 fails the same way every time: the item fails, and the rollout goes on."""
         judge = judge_factory(_Reply(status=400, body=b"Could not decode video"))
-        with caplog.at_level(logging.WARNING, logger="miles.rollout.rm_hub.reward_service"):
-            reward = _service_score(judge.port, zero_on_failure=zero_on_failure)
+        with caplog.at_level(logging.WARNING, logger="miles.rollout.rm_hub.scorers"):
+            reward = _scorer_score(judge.port, zero_on_failure=zero_on_failure)
         assert reward == (0.0 if zero_on_failure else None)
         assert "refused the request with 400: Could not decode video" in caplog.text
         assert len(judge.requests) == 1
@@ -271,7 +270,7 @@ class TestUnderBothFailureSettings:
     def test_an_unexpected_status_stops_the_rollout(self, judge_factory, zero_on_failure):
         judge = judge_factory(_Reply(status=307, body=b"elsewhere"))
         with pytest.raises(NonRetryableError, match="307") as raised:
-            _service_score(judge.port, zero_on_failure=zero_on_failure)
+            _scorer_score(judge.port, zero_on_failure=zero_on_failure)
         assert not isinstance(raised.value, JudgeRefused) and len(judge.requests) == 1
 
     def test_an_unknown_model_name_is_an_error(self, zero_on_failure):

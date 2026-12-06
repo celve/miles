@@ -48,7 +48,7 @@ def _parse(tmp_path, scorers: list[dict], *, models: str | None = None, pools: b
     )
 
 
-def test_a_pool_and_a_judge_share_one_list_of_names(tmp_path):
+def test_a_worker_and_an_sglang_scorer_share_one_list_of_names(tmp_path):
     hpsv3, judge = _parse(tmp_path, [_HPSV3, _JUDGE]).reward_service
 
     assert (hpsv3.name, hpsv3.backend, hpsv3.target, hpsv3.zero_on_failure, hpsv3.max_retries) == (
@@ -79,6 +79,12 @@ def test_a_run_without_the_flag_has_no_scorers():
         pytest.param(
             [_HPSV3 | dict(target="pick")], None, "pool 'pick', not in --reward-pool-config", id="unknown-pool"
         ),
+        pytest.param([_HPSV3 | dict(name="hpsv3_pool")], None, r"names \['hpsv3_pool'\] must be", id="a-pool-s-name"),
+        pytest.param([_JUDGE | dict(name="samples")], None, r"names \['samples'\] must be", id="an-argument-s-name"),
+        pytest.param(
+            [_JUDGE | dict(name="clip-judge")], None, r"names \['clip-judge'\] must be", id="not-an-identifier"
+        ),
+        pytest.param([_JUDGE | dict(name="lambda")], None, r"names \['lambda'\] must be", id="a-keyword"),
         pytest.param(
             [_HPSV3 | dict(clip_rubric_path=f"{__name__}.RUBRIC")], None, "sglang-only", id="worker-with-a-rubric"
         ),
@@ -133,15 +139,15 @@ def test_a_diffusion_model_is_no_judge(tmp_path):
         _parse(tmp_path, [_JUDGE | dict(target="generator")], models=models, argv=("--router", "miles"))
 
 
-def test_the_v1_rollout_cannot_reach_the_service(tmp_path, monkeypatch):
+def test_the_v1_rollout_cannot_reach_the_scorers(tmp_path, monkeypatch):
     monkeypatch.setenv("MILES_USE_LEGACY_ROLLOUT_V1", "1")
     class_based = "miles.rollout.inference_rollout.inference_rollout_common.InferenceRolloutFn"
     argv = ("--rollout-function-path", class_based, "--eval-function-path", class_based)
-    with pytest.raises(ValueError, match="needs the v2 rollout"):
+    with pytest.raises(ValueError, match="need the v2 rollout"):
         _parse(tmp_path, [_JUDGE], pools=False, argv=argv)
 
 
 @pytest.mark.parametrize("flag", ["--rollout-function-path", "--eval-function-path"])
-def test_a_plain_rollout_function_cannot_reach_the_service(tmp_path, flag):
+def test_a_plain_rollout_function_cannot_reach_the_scorers(tmp_path, flag):
     with pytest.raises(ValueError, match="class-based rollout and eval functions"):
         _parse(tmp_path, [_JUDGE], pools=False, argv=(flag, "miles.rollout.sglang_rollout.generate_rollout"))
