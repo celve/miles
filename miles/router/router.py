@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from starlette.responses import Response
 
 from miles.router.config import MilesRouterConfig
-from miles.router.video_jobs import VideoJobRoutes
+from miles.router.video import VideoJobRoutes
 from miles.utils.logging_utils import configure_logger_raw
 from miles.utils.workers.argv_utils import parse_config_argv
 
