@@ -355,7 +355,7 @@ def test_trial_starts_are_spaced_by_the_interval(tmp_path, monkeypatch):
         return stamps
 
     stamps = asyncio.run(three_starts())
-    assert all(b - a >= 0.19 for a, b in zip(stamps, stamps[1:]))
+    assert all(b - a >= 0.19 for a, b in zip(stamps, stamps[1:], strict=False))
 
 
 def test_openwebrl_binding_samples_and_caps_as_the_request_says(tasks_dir, monkeypatch):

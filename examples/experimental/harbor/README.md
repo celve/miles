@@ -219,6 +219,29 @@ The launcher forwards `WEBHARBOR_DIR` and every `WILDAWM_*` variable to the roll
 the agent function forwards `WILDAWM_*` (and `webharbor_compat` `WEBHARBOR_*`) to an agent worker,
 where Harbor resolves the task env; a worker host needs its own WebHarbor checkout at that path.
 
+To train through the session server, keep OpenCode's side conversations off the session URL. OpenCode
+sends its title, summary and compaction agents and its subagents to the same endpoint as the agent, and
+each of those requests rewrites the session's history, so collection finds no trajectory. Send them to
+another served model with `HARBOR_OPENCODE_CONFIG`, which the binding merges into its OpenCode config,
+turn compaction off, and launch with `--session-message-matcher loose_tool_call`, since OpenCode
+re-serializes tool-call arguments:
+
+```bash
+export HARBOR_OPENCODE_CONFIG='{"provider": {"aux": {"npm": "@ai-sdk/openai-compatible",
+    "options": {"baseURL": "http://vision-server:8000/v1", "apiKey": "dummy"}, "models": {"vision-model": {}}}},
+  "agent": {"title": {"model": "aux/vision-model"}, "summary": {"model": "aux/vision-model"},
+            "compaction": {"model": "aux/vision-model"}, "explore": {"disable": true}, "general": {"disable": true}},
+  "permission": {"task": "deny"}, "compaction": {"auto": false, "prune": false}}'
+```
+
+With compaction off a trajectory runs until the agent stops, times out or the engine refuses its context.
+WildAWM turns carry 30k-40k prompt tokens, so give the run a `--max-seq-len` of at least 65536.
+
+A round starts every free slot at once. On AgentENV, 160 creates in the same second left some
+sandboxes failing `WaitReady` ("timed out waiting for envd"); `HARBOR_TRIAL_START_INTERVAL_SEC=0.5`,
+which spaces trial starts across every process sharing `HARBOR_TRIALS_DIR`, held 160 concurrent
+WildAWM environments with no sandbox-start failure over 1,024 trials.
+
 Each task builds its own template on the 3.46 GB runtime image. The training reward is the binary
 `reward` its verifier writes; the per-check results in `reward.json` reach the sample's
 `eval_report`. A world or verifier defect writes no reward file, which Harbor reports as an error
