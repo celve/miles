@@ -18,7 +18,6 @@ from typing import Any
 
 import httpx
 
-from miles.rollout.generate_utils.model_routers import model_router_url
 from miles.utils.http_utils import GeneralHttpClientProvider
 from miles.utils.retry_utils import NonRetryableError
 
@@ -146,8 +145,11 @@ class VlmJudgeClient:
 
 
 def vlm_judge_client(args: Namespace, model_name: str, **kwargs) -> VlmJudgeClient:
-    """Build a client for the named model's router; ``kwargs`` go to ``VlmJudgeClient``."""
-    return VlmJudgeClient(model_router_url(args, model_name), **kwargs)
+    """Build a client for the named model's router; ``kwargs`` go to ``VlmJudgeClient``; an unknown name raises."""
+    # Imported here: sglang_rollout imports rm_hub, which imports this module.
+    from miles.rollout.sglang_rollout import get_model_url
+
+    return VlmJudgeClient(get_model_url(args, model_name, "", strict=True), **kwargs)
 
 
 def _payload(*, media: dict, text: str, rubric: JudgeRubric) -> dict:
