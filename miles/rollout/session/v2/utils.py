@@ -71,7 +71,7 @@ def build_leaf_material(
     already computed for its path, so that path is not re-rendered and re-tokenized.
     """
     material: list[Sample] = []
-    num_truncation_emptied = 0
+    num_branches_dropped_by_max_seq_len = 0
     for leaf in state.tree.leaves():
         path = leaf.path_nodes()
         records = [node.record for node in path]
@@ -87,7 +87,7 @@ def build_leaf_material(
         if max_seq_len is not None:
             turns = truncate_samples_by_total_tokens(turns, max_seq_len, registry.tokenizer)
         if not turns:
-            num_truncation_emptied += 1
+            num_branches_dropped_by_max_seq_len += 1
             continue
         if use_addition_r3:
             sample = merge_samples_with_addition_r3(args, turns, records, registry.tokenizer)
@@ -121,4 +121,4 @@ def build_leaf_material(
             flat["tito_session_mismatch"] = mismatch
         sample.metadata = {**(sample.metadata or {}), **flat}
         material.append(sample)
-    return material, num_truncation_emptied
+    return material, num_branches_dropped_by_max_seq_len

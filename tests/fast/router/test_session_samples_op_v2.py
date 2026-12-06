@@ -277,7 +277,7 @@ async def test_session_rollout_metrics_carry_the_tree_without_spec_info_when_spe
     assert sample.spec_info == Sample.SpecInfo()
     assert reply.session_metadata[SESSION_ROLLOUT_METRICS_KEY] == {
         "session_id": sid,
-        "metrics": {"tree": {"roots": 1, "leaves": 1, "turns": 1}, "num_truncation_emptied_branches": 0},
+        "metrics": {"tree": {"roots": 1, "leaves": 1, "turns": 1}, "num_branches_dropped_by_max_seq_len": 0},
     }
 
 
@@ -733,7 +733,7 @@ async def test_session_rollout_metrics_count_every_tree_node_once(spec_core):
         "session_id": sid,
         "metrics": {
             "tree": {"roots": 1, "leaves": 3, "turns": 5},
-            "num_truncation_emptied_branches": 0,
+            "num_branches_dropped_by_max_seq_len": 0,
             "spec_info": {
                 "spec_num_correct_drafts": 109,
                 "spec_num_proposed_drafts": 130,
@@ -1084,7 +1084,7 @@ async def test_custom_postprocessor_cannot_replace_session_rollout_metrics():
             "session_id": sid,
             "metrics": {
                 "tree": {"roots": 1, "leaves": 2, "turns": 3},
-                "num_truncation_emptied_branches": 0,
+                "num_branches_dropped_by_max_seq_len": 0,
                 "spec_info": Sample.SpecInfo().to_dict(),
             },
         }

@@ -381,13 +381,13 @@ def test_session_tree_warns_once_when_most_multi_turn_sessions_split(caplog):
     assert caplog.text.count("2/3 multi-turn sessions opened a new root on every turn") == 1
 
 
-class TestTruncationEmptiedBranchMetrics:
+class TestBranchesDroppedByMaxSeqLenMetrics:
     @staticmethod
     def _member(session_id, count):
         sample = make_sample(index=0)
         sample.metadata[SESSION_ROLLOUT_METRICS_KEY] = {
             "session_id": session_id,
-            "metrics": {"tree": {"roots": 1, "leaves": 1, "turns": 1}, "num_truncation_emptied_branches": count},
+            "metrics": {"tree": {"roots": 1, "leaves": 1, "turns": 1}, "num_branches_dropped_by_max_seq_len": count},
         }
         return sample
 
@@ -397,14 +397,14 @@ class TestTruncationEmptiedBranchMetrics:
 
         out = _compute_metrics_from_samples(make_args(advantage_estimator="ppo"), samples)
 
-        assert out["num_truncation_emptied_branches"] == 3
-        assert caplog.text.count("truncation emptied 3 session branches in 2/3 sessions") == 1
+        assert out["num_branches_dropped_by_max_seq_len"] == 3
+        assert caplog.text.count("max_seq_len dropped 3 session branches in 2/3 sessions") == 1
 
     def test_reports_zero_without_a_warning(self, caplog):
         out = _compute_metrics_from_samples(make_args(advantage_estimator="ppo"), [self._member("sid-1", 0)])
 
-        assert out["num_truncation_emptied_branches"] == 0
-        assert "truncation emptied" not in caplog.text
+        assert out["num_branches_dropped_by_max_seq_len"] == 0
+        assert "max_seq_len dropped" not in caplog.text
 
     @pytest.mark.parametrize("count", [0, 2])
     def test_restored_samples_without_the_count_keep_their_spec_metrics(self, count):
@@ -424,8 +424,8 @@ class TestTruncationEmptiedBranchMetrics:
         mixed = _compute_metrics_from_samples(args, [restored, fresh])
         only_restored = _compute_metrics_from_samples(args, [restored])
 
-        assert mixed["num_truncation_emptied_branches"] == count
-        assert "num_truncation_emptied_branches" not in only_restored
+        assert mixed["num_branches_dropped_by_max_seq_len"] == count
+        assert "num_branches_dropped_by_max_seq_len" not in only_restored
         assert mixed["spec_accept_rate"] == only_restored["spec_accept_rate"] == pytest.approx(2 / 4)
 
     def test_restored_samples_without_spec_info_do_not_break_spec_metrics(self):
@@ -434,13 +434,13 @@ class TestTruncationEmptiedBranchMetrics:
 
         out = _compute_metrics_from_samples(args, [restored])
 
-        assert out["num_truncation_emptied_branches"] == 1
+        assert out["num_branches_dropped_by_max_seq_len"] == 1
         assert out["spec_accept_rate"] == 0.0
 
     def test_is_absent_without_v2_sessions(self):
         out = _compute_metrics_from_samples(make_args(advantage_estimator="ppo"), [make_sample(index=0)])
 
-        assert "num_truncation_emptied_branches" not in out
+        assert "num_branches_dropped_by_max_seq_len" not in out
 
 
 class TestTitoMismatchMetrics:

@@ -93,7 +93,7 @@ def _session_metadata(spec_info=None):
         SESSION_ROLLOUT_METRICS_KEY: {
             "session_id": "sid-1",
             "metrics": {
-                "num_truncation_emptied_branches": 0,
+                "num_branches_dropped_by_max_seq_len": 0,
                 "spec_info": spec_info or Sample.SpecInfo().to_dict(),
             },
         }
@@ -600,7 +600,7 @@ async def _three_conversations_agent(*, base_url, **kwargs):
 
 
 @pytest.mark.asyncio
-async def test_an_emptied_branch_is_reported_once_and_the_others_still_train(caplog):
+async def test_a_branch_dropped_by_max_seq_len_is_reported_once_and_the_others_still_train(caplog):
     """Real session server, tracer and generate: of three conversations, only the long one exceeds max_seq_len."""
     model = "Qwen/Qwen3-0.6B"
     with (
@@ -634,9 +634,9 @@ async def test_an_emptied_branch_is_reported_once_and_the_others_still_train(cap
     metrics = _compute_metrics_from_samples(
         make_args(advantage_estimator="ppo", use_session_server="v2"), output.samples
     )
-    assert metrics["num_truncation_emptied_branches"] == 1
+    assert metrics["num_branches_dropped_by_max_seq_len"] == 1
     assert metrics["truncated_ratio"] == 0
-    assert "truncation emptied 1 session branches in 1/1 sessions" in caplog.text
+    assert "max_seq_len dropped 1 session branches in 1/1 sessions" in caplog.text
 
 
 def _empty_tracer() -> _Tracer:
