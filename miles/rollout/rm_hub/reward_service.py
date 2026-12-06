@@ -126,24 +126,38 @@ class RewardService:
     async def score(self, name: str, media: Sequence[Media], texts: Sequence[str]) -> list[float | None]:
         """One reward per item, in order: 0.0 or None for an item that failed, as the scorer's zero_on_failure says.
 
-        A call the reward function got wrong raises ``NonRetryableError``, which stops the rollout: any other error
-        only drops the group, and the same call would drop every refill.
+        A call the reward function got wrong raises ``NonRetryableError``, which stops the rollout: anything it passes
+        is checked here, so a scorer's refusal of an item can only be about the item itself.
         """
-        if len(media) != len(texts):
-            raise NonRetryableError(f"{len(media)} media for {len(texts)} texts")
-        if name not in self._scorers:
-            raise NonRetryableError(
-                f"no scorer {name!r} in --reward-service-config; the run's scorers are {sorted(self._scorers)}"
-            )
+        self._check_call(name, media, texts)
         scorer, config = self._scorers[name]
-        if wrong := sorted({type(m).__name__ for m in media if not isinstance(m, scorer.media)}):
-            taken = [kind.__name__ for kind in scorer.media]
-            raise NonRetryableError(f"scorer {name!r} takes {taken}, not {wrong}")
         groups = [list(range(len(media)))] if scorer.batches else [[i] for i in range(len(media))]
         results = await asyncio.gather(
             *(self._score_group(name, [media[i] for i in g], [texts[i] for i in g]) for g in groups if g)
         )
         return [reward for group in results for reward in group]
+
+    def _check_call(self, name: str, media: Sequence[Media], texts: Sequence[str]) -> None:
+        # Any other error only drops the group, and the same call would drop every refill.
+        if name not in self._scorers:
+            raise NonRetryableError(
+                f"no scorer {name!r} in --reward-service-config; the run's scorers are {sorted(self._scorers)}"
+            )
+        scorer, _ = self._scorers[name]
+        if len(media) != len(texts):
+            raise NonRetryableError(f"{len(media)} media for {len(texts)} texts")
+        if wrong := sorted({type(m).__name__ for m in media if not isinstance(m, scorer.media)}):
+            taken = [kind.__name__ for kind in scorer.media]
+            raise NonRetryableError(f"scorer {name!r} takes {taken}, not {wrong}")
+        for index, (item, text) in enumerate(zip(media, texts, strict=True)):
+            if not isinstance(text, str):
+                raise NonRetryableError(f"text {index} for scorer {name!r} is a {type(text).__name__}, not a str")
+            if isinstance(item, ImageMedia) and not (isinstance(item.data, bytes) and item.data):
+                raise NonRetryableError(f"image {index} for scorer {name!r} is not encoded bytes: {item.data!r:.100}")
+            if isinstance(item, ClipMedia) and not (
+                isinstance(item.path, str | Path) and Path(item.path).is_absolute()
+            ):
+                raise NonRetryableError(f"clip {index} for scorer {name!r} is not an absolute path: {item.path!r}")
 
     async def _score_group(self, name: str, media: list[Media], texts: list[str]) -> list[float | None]:
         scorer, config = self._scorers[name]

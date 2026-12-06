@@ -202,7 +202,22 @@ class TestRefusals:
             await _service(pools={"hpsv3": _pool(worker)}).score("hpsv3", _IMAGES, _TEXTS[:1])
         assert worker.batches == []
 
-    async def test_a_clip_path_the_client_cannot_send_stops_the_rollout_without_a_retry(self, judge):
-        with pytest.raises(NonRetryableError, match="could not call judge 'judge'.*relative path"):
-            await _service(judge_port=judge.port).score("judge", [ClipMedia(path="clips/a.mp4")], ["t"])
-        assert judge.requests == []
+    @pytest.mark.parametrize(
+        ("name", "media", "texts", "error"),
+        [
+            pytest.param("judge", [ClipMedia(path="/a.mp4")], [None], "text 0 .* is a NoneType", id="judge-null-text"),
+            pytest.param("hpsv3", _IMAGES, ["t", 3], "text 1 .* is a int", id="pool-int-text"),
+            pytest.param("judge", [ClipMedia(path="clips/a.mp4")], ["t"], "not an absolute path", id="relative-clip"),
+            pytest.param("judge", [ClipMedia(path=None)], ["t"], "not an absolute path", id="no-clip-path"),
+            pytest.param("hpsv3", [ImageMedia(data=b"")], ["t"], "not encoded bytes", id="empty-image"),
+            pytest.param("judge", [ImageMedia(data="png")], ["t"], "not encoded bytes", id="image-as-text"),
+        ],
+    )
+    async def test_an_input_outside_the_contract_stops_the_rollout_before_any_call(
+        self, judge, name, media, texts, error
+    ):
+        worker = _Worker()
+        service = _service(pools={"hpsv3": _pool(worker)}, judge_port=judge.port)
+        with pytest.raises(NonRetryableError, match=error):
+            await service.score(name, media, texts)
+        assert judge.requests == [] and worker.batches == []

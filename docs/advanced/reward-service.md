@@ -27,8 +27,10 @@ async def reward(args, samples, *, reward_service, **kwargs):
 `score(name, media, texts)` returns one `float | None` per item, in order. An
 `ImageMedia` holds encoded bytes, such as a PNG. A `ClipMedia` holds a path in
 a directory every judge engine's node mounts. A name the config doesn't list,
-a medium the scorer doesn't take, or a different number of media and texts
-raises `NonRetryableError` before any call, which stops the rollout.
+a medium the scorer doesn't take, a different number of media and texts, a
+text that isn't a `str`, an image that isn't non-empty `bytes`, or a clip path
+that isn't absolute raises `NonRetryableError` before any call, which stops the
+rollout. So a scorer's refusal of an item, below, is about the item itself.
 
 ## Config
 
@@ -89,9 +91,9 @@ else None, which drops the sample's group, when:
   worker and any restart, so set it to cover those.
 - **the scorer can't score the item**, such as an image HPSv3 can't decode.
 
-An error calling the judge that isn't the judge's own, such as a clip path
-that isn't absolute, or a judge answer outside 2xx, 4xx and 5xx, raises
-`NonRetryableError` and stops the rollout.
+Any other error calling the judge that isn't the judge's own, or a judge
+answer that is neither 200 nor a 4xx or 5xx, raises `NonRetryableError` and
+stops the rollout.
 
 ## Limits
 
