@@ -36,6 +36,8 @@ class MockVideoEngine:
     # answers every submission with this status, as an engine refusing the request would
     refuse_status: int | None = None
     clip_bytes: bytes = CLIP_BYTES
+    # off: reports clips it never wrote, as an engine whose output directory is not the shared mount would
+    write_clips: bool = True
     host: str = "127.0.0.1"
     port: int = field(default_factory=lambda: find_available_port(31000))
     submissions: list[dict] = field(default_factory=list)
@@ -129,7 +131,7 @@ class MockVideoEngine:
         if self.fail_jobs:
             error = {"message": "CUDA out of memory"}
             return {"id": job_id, "object": "video", "status": "failed", "file_path": None, "error": error}
-        if job.file_path is not None and not os.path.exists(job.file_path):
+        if self.write_clips and job.file_path is not None and not os.path.exists(job.file_path):
             with open(job.file_path, "wb") as f:
                 f.write(self.clip_bytes)
         return {"id": job_id, "object": "video", "status": "completed", "file_path": job.file_path}

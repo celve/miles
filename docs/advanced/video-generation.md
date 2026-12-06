@@ -67,8 +67,10 @@ every node mounts, since only paths travel.
   body, seed included.
 - **Errors.** A 4xx at submission raises `VideoGenerationRefused`, a
   `NonRetryableError`, and is not retried. A 5xx, a broken connection, a
-  timeout, a `failed` job, a job the router no longer knows, or more than
-  `max_poll_failures` failed polls in a row fails the attempt, and the client
+  timeout, a `failed` job, a job the router no longer knows, a completed job
+  whose clip is not a file in `clip_dir` on this node (an engine writing
+  outside the shared mount), or more than `max_poll_failures` failed polls in
+  a row fails the attempt, and the client
   deletes that attempt's job. After `max_retries` retries, or once
   `deadline_secs` has passed since the call began, the client raises
   `VideoGenerationUnavailable`, which a reward function can turn into a `None`

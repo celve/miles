@@ -85,6 +85,7 @@ async def agent(base_url, prompt, request_kwargs, metadata, **kwargs):
   them the same media.
 - **Record.** `tools.media` lists each file the episode made, with its kind,
   seed and tool call id, for the agent to hand to its reward function.
+  `tools.errors` lists each call answered with an error, below.
 
 ## Errors
 
@@ -92,7 +93,13 @@ async def agent(base_url, prompt, request_kwargs, metadata, **kwargs):
   that are not a JSON object, a missing, unexpected or invalid argument, a
   reference image that is not a file in the shared media directory, and a
   request the engine refuses (a 4xx). The reply is a text `tool` message
-  starting with `Error:`.
+  starting with `Error:`, and `tools.errors` gets a `ToolError` with the tool,
+  the cause (`arguments`, or `refused` by the engine) and the message.
+- **A refusal may be the run's, not the policy's.** The engine refuses a
+  setting the run fixes, such as the image size or a `request_fields` value,
+  the same way it refuses a bad prompt, and every call then fails. Each
+  refusal is logged as a warning with the engine's answer; count
+  `tools.errors` in the agent's metadata or reward to see it in a run.
 - **The episode ends:** when an engine stays unavailable through its retries or
   deadline, or answers with something that is not the media asked for, the call
   raises `AgentEpisodeAborted`. Let it propagate: the generate function marks

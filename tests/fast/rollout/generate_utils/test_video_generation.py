@@ -179,6 +179,15 @@ class TestGenerateVideo:
         with pytest.raises(NonRetryableError, match="not a file in"):
             await env.client(tmp_path / "clips").generate_video(_REQUEST)
 
+    async def test_a_clip_missing_from_the_shared_mount_is_resubmitted_then_unavailable(self, make_env, tmp_path):
+        env = make_env(write_clips=False)
+
+        with pytest.raises(VideoGenerationUnavailable, match="not on the shared mount"):
+            await env.client(tmp_path, max_retries=1).generate_video(_REQUEST)
+
+        (engine,) = env.engines
+        assert len(engine.submissions) == 2 and sorted(engine.deleted_ids) == sorted(engine.accepted_ids)
+
     @pytest.mark.parametrize(
         "request_, match",
         [
