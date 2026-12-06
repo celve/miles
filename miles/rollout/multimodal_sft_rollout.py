@@ -159,9 +159,12 @@ class MediaExpander:
     def video_token_id(self) -> int:
         return self._token_id("video")
 
-    def _token_id(self, modality: str) -> int:
+    def known_token_id(self, modality: str) -> int | None:
         # A model's SGLang strategy names only the modalities it takes (GLM-5.3's has no video).
-        token_id = self._params.get(f"{modality}_token_id")
+        return self._params.get(f"{modality}_token_id")
+
+    def _token_id(self, modality: str) -> int:
+        token_id = self.known_token_id(modality)
         if token_id is None:
             raise ValueError(f"the model's SGLang processor takes no {modality} media")
         return token_id
@@ -227,12 +230,16 @@ async def _expand_media(
     """``expand_media``'s tokens and mask, and where each media's tokens end, by kind, in order."""
     kinds: dict[int, str] = {}
     expansions: dict[int, list[list[int]]] = {}
-    if images := media.get("images"):
-        kinds[expander.image_token_id] = "images"
-        expansions[expander.image_token_id] = await expander.expand_images(images)
-    if videos := media.get("videos"):
-        kinds[expander.video_token_id] = "videos"
-        expansions[expander.video_token_id] = await expander.expand_videos(videos)
+    for kind, modality, expand in (
+        ("images", "image", expander.expand_images),
+        ("videos", "video", expander.expand_videos),
+    ):
+        paths = media.get(kind)
+        # A modality the model takes stays in the count check with no media, so a stray placeholder is refused.
+        token_id = getattr(expander, f"{modality}_token_id") if paths else expander.known_token_id(modality)
+        if token_id is not None:
+            kinds[token_id] = kind
+            expansions[token_id] = await expand(paths) if paths else []
     expanded_tokens = _expand_input_ids(tokens, expansions)
     expanded_mask: list[int] = []
     ends: dict[str, list[int]] = {kind: [] for kind in kinds.values()}

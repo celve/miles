@@ -470,6 +470,9 @@ class _CountingExpander:
 
     image_token_id, video_token_id = 7, 8
 
+    def known_token_id(self, modality):
+        return {"image": 7, "video": 8}[modality]
+
     async def expand_images(self, paths):
         return [[70] * 3 for _ in paths]
 
@@ -500,6 +503,11 @@ def test_a_cut_keeps_the_images_and_clips_before_it(max_seq_len, end, kept):
     cut_tokens, cut_mask, cut_media = _cut_to_length(expanded, expanded_mask, media, ends, max_seq_len)
 
     assert cut_tokens == expanded[:end] and cut_mask == expanded_mask[:end] and cut_media == kept
+
+
+def test_a_placeholder_of_a_modality_the_episode_carries_no_media_of_is_refused():
+    with pytest.raises(ValueError, match=r"1 placeholder token\(s\) 8 but 0 media"):
+        asyncio.run(_expand_media(_CountingExpander(), [1, 7, 8, 2], [0, 0, 0, 1], {"images": ["/i1"]}))
 
 
 @pytest.mark.parametrize("max_seq_len", [0, -1, 7])
