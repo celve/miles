@@ -71,6 +71,8 @@ def prepare(args: ScriptArgs):
 
 
 def execute(args: ScriptArgs):
+    if args.max_sandboxes < 1:
+        raise ValueError(f"--max-sandboxes must be at least 1, got {args.max_sandboxes}")
     U = args.create_backend()
 
     ckpt_args = (

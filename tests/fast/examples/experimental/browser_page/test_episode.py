@@ -127,14 +127,24 @@ async def test_session_refusal_ends_the_episode_with_reward_zero(page, e2b):
 
 
 async def test_step_budget_ends_the_episode_with_reward_zero(page, e2b):
+    page.faults["/action"] = "hang"
+    recipe = CounterRecipe()
+    recipe.step_budget_s = 0.3
+    result, _ = await _run(["tap 100 50"], recipe=recipe)
+
+    assert result["exit_status"] == "timeout" and result["reward"] == 0.0 and page.reward_calls == 0
+
+
+@pytest.mark.parametrize("script", [[], ["tap 100 50"]], ids=["first_turn", "later_turn"])
+async def test_a_model_call_that_outlasts_the_step_budget_is_a_failed_model_call(page, e2b, script):
     async def stall():
         await asyncio.sleep(10)
 
     recipe = CounterRecipe()
     recipe.step_budget_s = 0.3
-    result, _ = await _run([stall], recipe=recipe)
+    error = await _abort([*script, stall], recipe=recipe)
 
-    assert result["exit_status"] == "timeout" and result["reward"] == 0.0 and page.reward_calls == 0
+    assert error.exit_status == "ModelCallFailed" and page.reward_calls == 0
 
 
 @pytest.mark.parametrize(
@@ -387,3 +397,18 @@ async def test_a_refused_first_turn_is_a_failed_model_call(page, e2b, status):
     error = await _abort([status])
 
     assert error.exit_status == "ModelCallFailed" and page.reward_calls == 0 and e2b.created[0].killed
+
+
+@pytest.mark.parametrize("status", [402, 405, 410, 415, 422])
+async def test_a_later_turn_refused_for_the_caller_is_a_failed_model_call(page, e2b, status):
+    error = await _abort(["tap 100 50", status])
+
+    assert error.exit_status == "ModelCallFailed" and page.reward_calls == 0
+
+
+@pytest.mark.parametrize("status", [409, 413])
+async def test_a_later_turn_refused_for_its_length_is_the_policys(page, e2b, status):
+    result, _ = await _run(["tap 100 50", status])
+
+    assert result["exit_status"] == "model_refused" and result["reward"] == 0.0
+

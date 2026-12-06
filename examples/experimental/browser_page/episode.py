@@ -30,8 +30,9 @@ from miles.rollout.agentic.errors import InfraAbort
 logger = logging.getLogger(__name__)
 
 OMITTED_IMAGE_TEXT = "(earlier screenshot omitted)"
-# 4xx answers about the caller, never the request: an endpoint's auth, a wrong path, a timeout, a rate limit
-_ENDPOINT_REFUSALS = (401, 403, 404, 408, 429)
+# the 4xx a request's length earns (context, body size, a truncated turn the family cannot continue); any other is the
+# endpoint's, about its configuration, auth, credit or rate, which the policy cannot cause
+_LENGTH_REFUSALS = (400, 409, 413)
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,7 @@ class EpisodeLog:
     action_errors: int = 0
     parse_errors: int = 0
     end: str = "max_steps"
+    awaiting_model: bool = False
     timings: dict[str, float] = field(default_factory=dict)
 
 
@@ -169,7 +171,10 @@ async def run_browser_episode(
         try:
             async with asyncio.timeout(recipe.step_budget_s):
                 await _steps(recipe, page, policy, list(_messages(prompt)), request_kwargs or {}, first, log)
-        except TimeoutError:
+        except TimeoutError as e:
+            # a reply is bounded by max_tokens, so a model call the budget outlasts is the endpoint stalling
+            if log.awaiting_model:
+                raise InfraAbort("ModelCallFailed", f"no reply within the {recipe.step_budget_s} s step budget") from e
             log.end = "timeout"
         log.timings["steps_s"] = round(time.monotonic() - start, 3)
         if log.end in ("timeout", "model_refused"):
@@ -199,7 +204,9 @@ async def _steps(
     for step in range(recipe.max_steps):
         messages.append(recipe.observation_message(observation))
         request = trim_images(messages, recipe.keep_images, recipe.omitted_image_text)
+        log.awaiting_model = True
         reply = await _chat(policy, request, request_kwargs, first=step == 0)
+        log.awaiting_model = False
         if reply is None:
             log.end = "model_refused"
             return
@@ -233,15 +240,15 @@ async def _observe(page: PageClient, *, step: int, info: dict) -> Observation:
 async def _chat(policy: httpx.AsyncClient, messages: list[dict], request_kwargs: dict, *, first: bool) -> dict | None:
     """The assistant message, or None when the session refused the request, which is the policy's outcome.
 
-    A refusal is a 4xx after the episode's first turn other than ``_ENDPOINT_REFUSALS``: before the policy has written
-    anything, or about the caller, a 4xx aborts the episode like a 5xx."""
+    A refusal is one of ``_LENGTH_REFUSALS`` after the episode's first turn; any other 4xx, or any 4xx before the policy
+    has written anything, aborts the episode like a 5xx."""
     try:
         response = await policy.post(
             "/v1/chat/completions", json={"model": "default", "messages": messages, **request_kwargs}
         )
     except httpx.HTTPError as e:
         raise InfraAbort("ModelCallFailed", f"chat request: {e!r}") from e
-    if 400 <= response.status_code < 500 and not first and response.status_code not in _ENDPOINT_REFUSALS:
+    if response.status_code in _LENGTH_REFUSALS and not first:
         logger.info(f"session refused a turn with {response.status_code}: {response.text[:300]}")
         return None
     if response.status_code != 200:

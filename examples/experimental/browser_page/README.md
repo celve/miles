@@ -174,7 +174,7 @@ Any `keep_images` but None rewrites earlier turns, which a v1 session rejects as
 
 `run_browser_episode(..., headers=...)` adds headers to every chat request, such as an endpoint's `Authorization` when an evaluation drives a policy outside Miles; a Miles session needs none.
 
-`SandboxSpec` picks the sandbox: `provider="e2b"` creates one from `template` on the service the SDK points at, with `browser-page-owner` (`BROWSER_PAGE_OWNER`, else the user), `browser-page-run` (`BROWSER_PAGE_RUN_ID`) and the spec's own `metadata`, at most `create_concurrency` creates at once per rollout, their starts at least `create_interval_s` apart across the rollout (0.5 s by default: AgentENV failed some readiness checks when 160 creates landed in the same second, and 0.5 s apart held 160), each given `create_timeout_s` (60 s), at most `max_live` alive at once across the rollout when it is set (from create to kill, so episodes Miles' over-sampling submits wait for a slot), and a TTL of `ttl_s` that a keepalive re-arms until the episode closes it; `provider="local"` runs `server/page_server.py` on this host with `adapter` from `adapter_dir`. Every exit path closes the sandbox, cancellation included. A process that is killed closes nothing, so a run stopped by hand leaves its in-flight sandboxes running until their TTL; `python -m examples.experimental.browser_page.sandbox --kill-run <BROWSER_PAGE_RUN_ID>` kills every sandbox carrying that `browser-page-run` label.
+`SandboxSpec` picks the sandbox: `provider="e2b"` creates one from `template` on the service the SDK points at, with `browser-page-owner` (`BROWSER_PAGE_OWNER`, else the user), `browser-page-run` (`BROWSER_PAGE_RUN_ID`) and the spec's own `metadata`, at most `create_concurrency` creates at once per rollout, their starts at least `create_interval_s` apart across the rollout (0.5 s by default: AgentENV failed some readiness checks when 160 creates landed in the same second, and 0.5 s apart held 160), each given `create_timeout_s` (60 s), at most `max_live` episode slots at once across the rollout when it is set (held from before the create until the kill returns, so episodes Miles' over-sampling submits wait for a slot; a create or kill the service never confirmed can leave a sandbox running past its slot until its TTL, and `--kill-run` below finds it), and a TTL of `ttl_s` that a keepalive re-arms until the episode closes it; `provider="local"` runs `server/page_server.py` on this host with `adapter` from `adapter_dir`. Every exit path closes the sandbox, cancellation included. A process that is killed closes nothing, so a run stopped by hand leaves its in-flight sandboxes running until their TTL; `python -m examples.experimental.browser_page.sandbox --kill-run <BROWSER_PAGE_RUN_ID>` kills every sandbox carrying that `browser-page-run` label.
 
 What ends an episode, and who it is charged to:
 
@@ -184,10 +184,11 @@ What ends an episode, and who it is charged to:
 | an action answered 4xx (`invalid_action`, `page_error`, `bad_request`) | none: the error goes back to the recipe in the next observation |
 | a reply `parse` cannot read | none: the recipe's `Step.error` goes back in the next observation, and the reward scores the page |
 | the session answers 200 without a chat message | `InfraAbort("ModelCallFailed")` |
-| the session answers a later turn 4xx (context length, a refused request) | `reward` 0, `exit_status` `model_refused` |
+| the session answers a later turn 400, 409 or 413 (context length, a turn it cannot continue, a body too large) | `reward` 0, `exit_status` `model_refused` |
 | the session answers the episode's first turn 4xx: the policy has written nothing yet | `InfraAbort("ModelCallFailed")` |
-| the endpoint answers 401, 403, 404, 408 or 429 (authentication, a wrong path, a timeout, a rate limit) | `InfraAbort("ModelCallFailed")` |
-| `step_budget_s` runs out | `reward` 0, `exit_status` `timeout` |
+| the endpoint answers any other 4xx (authentication, credit, a wrong path, a rate limit, a malformed request) | `InfraAbort("ModelCallFailed")` |
+| `step_budget_s` runs out while an action or the page is in flight | `reward` 0, `exit_status` `timeout` |
+| `step_budget_s` runs out while a model request is in flight (a reply is bounded by `max_tokens`) | `InfraAbort("ModelCallFailed")` |
 | the create fails, or the local server exits | `InfraAbort("BrowserSandboxCreateFailed")` |
 | `/health` not 200 within `ready_timeout_s` | `InfraAbort("BrowserSandboxNotReady")` |
 | any 5xx from the server (`adapter_error`, `internal`, `no_adapter`, `browser_error`, `timeout`) | `InfraAbort("BrowserPageServerError")` |

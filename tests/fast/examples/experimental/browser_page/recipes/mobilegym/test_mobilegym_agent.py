@@ -324,3 +324,12 @@ def test_mobilegym_sandboxes_are_capped_at_96_live(monkeypatch):
     assert mobilegym_agent.sandbox_spec().max_live == 96
     monkeypatch.setenv("MOBILEGYM_MAX_SANDBOXES", "128")
     assert mobilegym_agent.sandbox_spec().max_live == 128
+
+
+@pytest.mark.parametrize("value", ["0", "-3", "many"])
+async def test_preflight_refuses_a_sandbox_cap_below_one(monkeypatch, value):
+    install_fake_e2b(monkeypatch, "127.0.0.1:1")
+    monkeypatch.setenv("MOBILEGYM_MAX_SANDBOXES", value)
+    with pytest.raises(ValueError, match="MOBILEGYM_MAX_SANDBOXES"):
+        await mobilegym_agent.preflight(None)
+

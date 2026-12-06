@@ -316,9 +316,19 @@ def dataset_row(record: dict) -> dict:
 def sandbox_spec() -> SandboxSpec:
     return SandboxSpec(
         template=os.environ.get(TEMPLATE_ENV) or mobilegym_template.alias(),
-        max_live=int(os.environ.get(MAX_SANDBOXES_ENV) or DEFAULT_MAX_SANDBOXES),
+        max_live=max_sandboxes(os.environ.get(MAX_SANDBOXES_ENV) or str(DEFAULT_MAX_SANDBOXES)),
         metadata={"recipe": "mobilegym"},
     )
+
+
+def max_sandboxes(value: str) -> int:
+    try:
+        limit = int(value)
+    except ValueError:
+        limit = 0
+    if limit < 1:
+        raise ValueError(f"{MAX_SANDBOXES_ENV} must be a positive integer, got {value!r}")
+    return limit
 
 
 async def run(base_url, prompt, request_kwargs, metadata, headers: dict | None = None, **kwargs) -> dict:
@@ -336,6 +346,7 @@ async def reward_func(args, samples, **kwargs):
 
 async def preflight(args) -> None:
     """Fail the launch, not every sample, when this host cannot open a MobileGym sandbox."""
+    spec = sandbox_spec()
     try:
         version("e2b")
     except PackageNotFoundError as e:
@@ -345,7 +356,7 @@ async def preflight(args) -> None:
     from e2b import AsyncTemplate
 
     api_opts = {"api_key": resolve_provider_api_key("E2B_API_KEY", "E2B_API_KEY_FILE", "~/.config/e2b/api_key")}
-    template = sandbox_spec().template
+    template = spec.template
     if not await AsyncTemplate.alias_exists(template, **api_opts):
         raise RuntimeError(
             f"no sandbox template {template!r} on {os.environ.get('E2B_API_URL', 'E2B')}: build it with "

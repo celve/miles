@@ -102,7 +102,7 @@ python examples/experimental/browser_page/recipes/mobilegym/run_mobilegym_qwen3_
 python -m examples.experimental.browser_page.sandbox --kill-run <run id>
 ```
 
-kills them. At most 96 sandboxes are alive at once (`--max-sandboxes`, `MOBILEGYM_MAX_SANDBOXES`), held from create to kill across the rollout's agent processes: when Miles drops a group and over-samples, the extra episodes wait for a slot. How the cookbook's settings map:
+kills them. At most 96 episodes hold a sandbox slot at once (`--max-sandboxes`, `MOBILEGYM_MAX_SANDBOXES`), held from before the create until the kill returns across the rollout's agent processes: when Miles drops a group and over-samples, the extra episodes wait for a slot. A create or kill AgentENV never confirmed can leave a sandbox running past its slot until its 15-minute TTL; `--kill-run` finds it by the run id. How the cookbook's settings map:
 
 | MobileGym RL cookbook (`train_qwen3_vl_4b_verl.sh`) | Here |
 |---|---|
@@ -124,7 +124,7 @@ python -m sglang.launch_server --model-path <run>/hf/iter_<n> --port 30000
 python -m examples.experimental.browser_page.recipes.mobilegym.evaluate --base-url http://127.0.0.1:30000 --out test.jsonl
 ```
 
-It runs the 256 test tasks through `mobilegym_agent.run` at MobileGym's evaluation sampling (temperature 0.1, top-p 0.95), 96 at a time over 4 processes that share one sandbox-create limit and its 0.5 s pacing, writes one line per episode and prints the mean reward and success rate, overall and per suite and difficulty. An episode the infrastructure aborted counts 0 and is counted apart, and a run in which every episode aborted exits 1. That includes an endpoint's 401, 403, 404, 408 or 429 on any turn, and any 4xx on an episode's first turn, such as a text-only model refusing the screenshot: an endpoint that accepted an episode's first request is taken to accept its later ones apart from their length, so a later 4xx is the policy's (the context ran out) and is counted as refused. `--api-key-file` and `--model` point it at an authenticated endpoint.
+It runs the 256 test tasks through `mobilegym_agent.run` at MobileGym's evaluation sampling (temperature 0.1, top-p 0.95), 96 at a time over 4 processes that share one sandbox-create limit and its 0.5 s pacing, writes one line per episode and prints the mean reward and success rate, overall and per suite and difficulty. An episode the infrastructure aborted counts 0 and is counted apart, and a run in which every episode aborted exits 1. That includes any 4xx on an episode's first turn (a text-only model refusing the screenshot), any 4xx but 400, 409 and 413 on a later one (auth, credit, rate limits), and a model request the 1,800 s step budget outlasts. A 400, 409 or 413 after the policy has replied is taken to be its context running out, counted as refused: an endpoint that accepted an episode's first request is assumed to accept the later ones apart from their length. `--api-key-file` and `--model` point it at an authenticated endpoint.
 
 ## Screenshot size
 
