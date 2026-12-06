@@ -333,3 +333,15 @@ async def test_preflight_refuses_a_sandbox_cap_below_one(monkeypatch, value):
     with pytest.raises(ValueError, match="MOBILEGYM_MAX_SANDBOXES"):
         await mobilegym_agent.preflight(None)
 
+
+@pytest.mark.parametrize(
+    "concurrency, processes, tasks, expected",
+    [(1, 4, 256, [1]), (10, 4, 256, [3, 3, 2, 2]), (96, 4, 256, [24] * 4), (96, 4, 2, [48, 48]), (3, 1, 256, [3])],
+)
+def test_evaluation_splits_exactly_the_requested_concurrency(concurrency, processes, tasks, expected):
+    assert evaluate.split_concurrency(concurrency, processes, tasks) == expected
+
+
+def test_evaluation_refuses_a_concurrency_below_one():
+    with pytest.raises(SystemExit):
+        evaluate.parse_args(["--base-url", "http://127.0.0.1:1", "--out", "x.jsonl", "--concurrency", "0"])

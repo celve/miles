@@ -38,15 +38,28 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--api-key-file", help="a file holding a bearer token for the endpoint")
     parser.add_argument("--split", default="test", choices=("train", "test"))
     parser.add_argument("--limit", type=int, help="score only the first N tasks")
-    parser.add_argument("--concurrency", type=int, default=96, help="episodes at once, over all processes")
+    parser.add_argument("--concurrency", type=_positive, default=96, help="episodes at once, over all processes")
     parser.add_argument(
-        "--processes", type=int, default=4, help="driver processes; one saturates a core near 128 pages"
+        "--processes", type=_positive, default=4, help="driver processes; one saturates a core near 128 pages"
     )
     parser.add_argument("--temperature", type=float, default=0.1)
     parser.add_argument("--top-p", type=float, default=0.95)
     parser.add_argument("--max-tokens", type=int, default=1024)
     parser.add_argument("--out", required=True, help="JSONL, one line per episode")
     return parser.parse_args(argv)
+
+
+def _positive(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {number}")
+    return number
+
+
+def split_concurrency(concurrency: int, processes: int, tasks: int) -> list[int]:
+    """Each driver process's share of *concurrency*, summing to it, with no process given none."""
+    processes = max(1, min(processes, tasks, concurrency))
+    return [concurrency // processes + (i < concurrency % processes) for i in range(processes)]
 
 
 def load_tasks(split: str, limit: int | None) -> list[dict]:
@@ -123,18 +136,14 @@ def main(argv=None) -> None:
     # the driver processes share one create limit and one pacing slot, as a rollout's agent processes do
     os.environ[SCOPE_ENV_VAR] = f"browser-page-{run_id}"
     records = load_tasks(args.split, args.limit)
-    processes = max(1, min(args.processes, len(records)))
+    shares = split_concurrency(args.concurrency, args.processes, len(records))
+    processes = len(shares)
     chunks = [records[i::processes] for i in range(processes)]
-    per_process = max(1, args.concurrency // processes)
     if processes == 1:
-        rows = _score_chunk(records, args, per_process)
+        rows = _score_chunk(records, args, shares[0])
     else:
         with ProcessPoolExecutor(processes) as pool:
-            rows = [
-                row
-                for chunk in pool.map(_score_chunk, chunks, [args] * processes, [per_process] * processes)
-                for row in chunk
-            ]
+            rows = [row for chunk in pool.map(_score_chunk, chunks, [args] * processes, shares) for row in chunk]
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     with open(args.out, "w") as f:
         f.writelines(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
