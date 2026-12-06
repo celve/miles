@@ -1,4 +1,5 @@
-"""Client that asks a frozen SGLang Diffusion model for one PNG through its router's OpenAI image endpoint."""
+"""Client that asks a frozen SGLang Diffusion model for one PNG, made from a prompt or edited from one input image,
+through its router's OpenAI image endpoints."""
 
 import asyncio
 import base64
@@ -18,6 +19,8 @@ from miles.utils.retry_utils import NonRetryableError, retry
 logger = logging.getLogger(__name__)
 
 _ENDPOINT = "/v1/images/generations"
+# SGLang Diffusion takes edits as multipart form fields only, and one input image per edit.
+_EDIT_ENDPOINT = "/v1/images/edits"
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # Request fields the client sets itself, which request defaults may not set.
 _CLIENT_FIELDS = frozenset({"prompt", "seed", "n", "response_format", "output_format"})
@@ -33,6 +36,23 @@ class ImageRequest:
     seed: int
     width: int | None = None
     height: int | None = None
+    num_inference_steps: int | None = None
+    guidance_scale: float | None = None
+    negative_prompt: str | None = None
+
+
+@dataclass(frozen=True)
+class ImageEditRequest:
+    """One edit of one input image; every field but ``image`` is an SGLang edit-form field, sent only when set.
+
+    Edits take a ``size`` such as ``"1024x768"`` and no width or height; unset, the engine picks the size from the
+    input image."""
+
+    prompt: str
+    seed: int
+    image: bytes
+    image_content_type: str = "image/png"
+    size: str | None = None
     num_inference_steps: int | None = None
     guidance_scale: float | None = None
     negative_prompt: str | None = None
@@ -65,6 +85,7 @@ class ImageGenerationClient:
         if clashes := sorted(_CLIENT_FIELDS & (request_defaults or {}).keys()):
             raise ValueError(f"request defaults may not set what the client sets: {clashes}")
         self.url = base_url.rstrip("/") + _ENDPOINT
+        self.edit_url = base_url.rstrip("/") + _EDIT_ENDPOINT
         self._request_defaults = dict(request_defaults or {})
         self._timeout_secs = timeout_secs
         self._max_attempts = max_retries + 1
@@ -82,29 +103,42 @@ class ImageGenerationClient:
     async def generate_image(self, request: ImageRequest) -> bytes:
         """Return the PNG bytes of one image, checked to have the width and height the request sent, if it sent them."""
         payload = _payload(request, request_defaults=self._request_defaults)
-        try:
-            body = await retry(
-                lambda _attempt: self._post_once(payload),
-                initial_delay=self._retry_initial_delay_secs,
-                max_attempts=self._max_attempts,
-            )
-        except _TransientError as e:
-            raise ImageGenerationUnavailable(f"{self.url}: {self._max_attempts} attempts failed, last: {e}") from e
-        png = _decode_png(body)
+        png = await self._request_png(self.url, json=payload)
         if "width" in payload and "height" in payload:
             _check_size(png, width=payload["width"], height=payload["height"])
         return png
 
-    async def _post_once(self, payload: dict) -> dict:
-        if self._semaphore is None:
-            return await self._post(payload)
-        async with self._semaphore:
-            return await self._post(payload)
+    async def edit_image(self, request: ImageEditRequest) -> bytes:
+        """Return the PNG bytes of one edit of ``request.image``, checked to have the ``size`` it sent, if it sent one."""
+        form = _edit_form(request, request_defaults=self._request_defaults)
+        files = {"image": ("image", request.image, request.image_content_type)}
+        png = await self._request_png(self.edit_url, data=form, files=files)
+        if "size" in form:
+            width, height = _parse_size(form["size"])
+            _check_size(png, width=width, height=height)
+        return png
 
-    async def _post(self, payload: dict) -> dict:
+    async def _request_png(self, url: str, **post_kwargs) -> bytes:
+        try:
+            body = await retry(
+                lambda _attempt: self._post_once(url, post_kwargs),
+                initial_delay=self._retry_initial_delay_secs,
+                max_attempts=self._max_attempts,
+            )
+        except _TransientError as e:
+            raise ImageGenerationUnavailable(f"{url}: {self._max_attempts} attempts failed, last: {e}") from e
+        return _decode_png(body)
+
+    async def _post_once(self, url: str, post_kwargs: dict) -> dict:
+        if self._semaphore is None:
+            return await self._post(url, post_kwargs)
+        async with self._semaphore:
+            return await self._post(url, post_kwargs)
+
+    async def _post(self, url: str, post_kwargs: dict) -> dict:
         client = GeneralHttpClientProvider.client()
         try:
-            response = await asyncio.wait_for(client.post(self.url, json=payload), timeout=self._timeout_secs)
+            response = await asyncio.wait_for(client.post(url, **post_kwargs), timeout=self._timeout_secs)
         except (TimeoutError, asyncio.TimeoutError) as e:
             raise _TransientError(f"no answer within {self._timeout_secs}s") from e
         except httpx.TransportError as e:
@@ -113,12 +147,12 @@ class ImageGenerationClient:
             raise _TransientError(f"HTTP {response.status_code}: {response.text[:2000]}")
         if response.status_code != 200:
             raise ImageGenerationRefused(
-                f"{self.url} refused the request with {response.status_code}: {response.text[:2000]}"
+                f"{url} refused the request with {response.status_code}: {response.text[:2000]}"
             )
         try:
             return response.json()
         except ValueError as e:
-            raise NonRetryableError(f"{self.url} answered 200 with a body that is not JSON") from e
+            raise NonRetryableError(f"{url} answered 200 with a body that is not JSON") from e
 
 
 def image_generation_client(args: Namespace, model_name: str, **kwargs) -> ImageGenerationClient:
@@ -146,6 +180,28 @@ def _payload(request: ImageRequest, *, request_defaults: Mapping[str, Any]) -> d
     # The call's own fields win over the model's request defaults.
     payload = {**request_defaults, **{name: value for name, value in fields.items() if value is not None}}
     return {**payload, "n": 1, "response_format": "b64_json", "output_format": "png"}
+
+
+def _edit_form(request: ImageEditRequest, *, request_defaults: Mapping[str, Any]) -> dict[str, str]:
+    fields = dict(
+        prompt=request.prompt,
+        seed=request.seed,
+        size=request.size,
+        num_inference_steps=request.num_inference_steps,
+        guidance_scale=request.guidance_scale,
+        negative_prompt=request.negative_prompt,
+    )
+    # The same merge as a generation's: the call's own fields win over the model's request defaults.
+    form = {**request_defaults, **{name: value for name, value in fields.items() if value is not None}}
+    form |= {"n": 1, "response_format": "b64_json", "output_format": "png"}
+    return {name: str(value) for name, value in form.items()}
+
+
+def _parse_size(size: str) -> tuple[int, int]:
+    width, sep, height = size.lower().partition("x")
+    if not (sep and width.isdigit() and height.isdigit()):
+        raise NonRetryableError(f"an edit size is WIDTHxHEIGHT, got {size!r}")
+    return int(width), int(height)
 
 
 def _decode_png(body: dict) -> bytes:

@@ -13,6 +13,7 @@ from tests.fast.fixtures.sglang_config_fixtures import make_sglang_config
 
 from miles.backends.sglang_utils.sglang_config import ModelConfig
 from miles.rollout.generate_utils.image_generation import (
+    ImageEditRequest,
     ImageGenerationClient,
     ImageGenerationUnavailable,
     ImageRequest,
@@ -200,6 +201,64 @@ class TestErrors:
         with pytest.raises(NonRetryableError, match=match):
             asyncio.run(_client(engine.url).generate_image(_REQUEST))
         assert len(engine.requests) == 1
+
+
+class TestEdit:
+    _SOURCE = _png(8, 8)
+
+    def test_posts_one_multipart_edit_and_returns_its_png(self, engine_factory):
+        engine = engine_factory()
+        request = ImageEditRequest(
+            prompt="make it blue", seed=7, image=self._SOURCE, num_inference_steps=50, guidance_scale=1.0
+        )
+
+        png = asyncio.run(_client(engine.url).edit_image(request))
+
+        assert png == _png(16, 16)
+        assert engine.requests == [
+            {
+                "prompt": "make it blue",
+                "seed": "7",
+                "num_inference_steps": "50",
+                "guidance_scale": "1.0",
+                "n": "1",
+                "response_format": "b64_json",
+                "output_format": "png",
+                "image": ("image", "image/png", self._SOURCE),
+            }
+        ]
+
+    def test_a_sent_size_is_checked(self, engine_factory):
+        engine = engine_factory(_Reply(size=(64, 64)))
+        request = ImageEditRequest(prompt="make it blue", seed=7, image=self._SOURCE, size="64x32")
+
+        with pytest.raises(NonRetryableError, match="asked for a 64x32 image, the engine made 64x64"):
+            asyncio.run(_client(engine.url).edit_image(request))
+
+    def test_request_defaults_apply_unless_the_call_sets_the_field(self, engine_factory):
+        engine = engine_factory()
+        request = ImageEditRequest(prompt="make it blue", seed=7, image=self._SOURCE, num_inference_steps=8)
+        defaults = {"num_inference_steps": 50, "guidance_scale": 1.0}
+
+        asyncio.run(_client(engine.url, request_defaults=defaults).edit_image(request))
+
+        assert (engine.requests[0]["num_inference_steps"], engine.requests[0]["guidance_scale"]) == ("8", "1.0")
+
+    def test_a_5xx_is_retried_and_a_4xx_is_not(self, engine_factory):
+        engine = engine_factory(_Reply(status=503), _Reply(status=422))
+        request = ImageEditRequest(prompt="make it blue", seed=7, image=self._SOURCE)
+
+        with pytest.raises(NonRetryableError, match="422"):
+            asyncio.run(_client(engine.url, max_retries=2).edit_image(request))
+        assert len(engine.requests) == 2
+
+    def test_the_named_models_router_serves_the_edit(self, engine_factory):
+        editor = engine_factory()
+        client = image_generation_client(_args({"editor": _host_port(editor.url)}), "editor", timeout_secs=5.0)
+
+        asyncio.run(client.edit_image(ImageEditRequest(prompt="make it blue", seed=1, image=self._SOURCE)))
+
+        assert client.edit_url == f"{editor.url}/v1/images/edits" and len(editor.requests) == 1
 
 
 class TestConcurrency:
