@@ -29,7 +29,7 @@ Miles router (`--router miles`) handles these routes itself:
 - A submission whose engine refuses the connection goes to the next engine,
   since no job was made.
 
-`GET /video_jobs` on the router lists, per engine, the jobs counted as its load,
+`GET /list_video_jobs` on the router lists, per engine, the jobs counted as its load,
 the jobs it tracks by id, the deleted ones still counted, and the jobs it has
 accepted since the router started.
 
