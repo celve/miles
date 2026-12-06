@@ -1,0 +1,83 @@
+# LLM-I: interleaved text and images with tools, trained with GRPO
+
+[LLM-I](https://arxiv.org/abs/2509.13642) ([code](https://github.com/ByteDance-BandAI/LLM-I), [data](https://huggingface.co/datasets/ByteDance-BandAI/LLM-I)) trains an LLM to write answers with `<imgen>{'source': ..., 'description': ..., 'params': {...}}</imgen>` tags where images belong. Its reward runs each tag's tool (search, diffusion, code or edit), puts the images in place, counts them against the prompt's requested number, and asks an LLM judge (text and tag quality) and an MLLM judge (image quality and relevance). This recipe ports LLM-I's reward, tools and `recipe/llmi/llmi_grpo.sh` (Qwen3-4B-Instruct-2507, the paper's LLM-I-4B) to Miles at LLM-I commit `a20e409`. It is experimental until a run lays its curves over the paper's.
+
+## Files
+
+| File | What it does |
+|---|---|
+| `make_data.py` | Turns LLM-I's `train.parquet` / `test.parquet` into Miles prompt data: LLM-I's training system prompt and the row's prompt as chat messages, and the row's `data_source` and `extra_info` as metadata. |
+| `reward.py` | `llmi_rm`, the reward; `log_rollout_data` and `log_eval_rollout_data`, the per-step metrics. |
+| `tags.py`, `scoring.py` | Tag parsing and validation, the image-count rules, r_tool, the judges' score parsers and the composed reward, line for line from LLM-I. |
+| `interleaved.py` | Runs a response's tags: edits after the images they edit, each tag replaced by `<image>` or `<fail_to_generate_image>`, per-tool counts. |
+| `tools.py`, `judges.py` | The four tools and the two judges. |
+| `system_prompts/` | LLM-I's `llmi.txt`, `llmjudge.txt` and `mllmjudge.txt`, unchanged. |
+| `run_qwen3_4b_llmi.py` | The launcher. |
+
+`tests/fast/examples/experimental/llmi/golden.json` holds what LLM-I's own code returns on the tests' fixtures (`make_golden.py` there regenerates it from an LLM-I checkout), and `test_golden.py` checks the port returns the same.
+
+## The reward
+
+For one response, as LLM-I's `LLMIRewardManager` scores it:
+
+1. Drop any `<think>...</think>` block, then run the tags' tools and replace the tags.
+2. Rule: the image count against `extra_info["image_num"]` (-1 none, 0 any, 99 at least one, n exactly n). Training rows (`split == "train"`) score `n_made / n` and lose 0.3 per image past n; test rows score 1 for the exact count, else 0.
+3. LLM judge on the raw response: text and tag scores, 1-5. MLLM judge on the text with its images: quality, task relevance and text-image relevance, 1-5; 5/5/5 without asking when the response has no image, 1/1/1 when it has more than 10.
+4. R = 0.2·rule + 0.5·llm + 0.3·mllm·rule, with llm = (1.4·text + 0.6·tag)/2 and mllm the mean of the three, each mapped by (x−1)/4.
+
+A judge call that fails scores 1s, a score missing from an answer scores 1, text that is empty once images are removed scores text 1, and a tool or scoring stage that raises scores the response 0. The reward is never `None`.
+
+### Logged metrics
+
+Per rollout under `rollout/llmi/`, per eval dataset under `eval/<name>/llmi/`:
+
+- `score/*`: LLM-I's training metrics, with its names: `img_num_score` (the rule, the paper's Fig. 7), `llm_score`, `llm_text_score`, `llm_image_score`, `r_tool`, `overall_score`, and `mllm_score`, `img_quality_score`, `ti_rel_score` (task relevance: image-question), `tq_rel_score` (text-image relevance) averaged only over responses with an image, as LLM-I averages them.
+- `val/*` (eval only): veRL's validation means of the same components, zeros included.
+- `stats/<tool>_total`, `_success`, `_success_rate`: tool calls and images back, summed over the batch.
+- `tool_f1`, `tool_precision`, `tool_recall`: tools the response attempted against the prompt's `extra_info["tools"]`. No released code computes the paper's Fig. 6 tool F1, so it is defined here per response as F1 = 2|attempted ∩ listed| / (|attempted| + |listed|), 1 when both are empty, averaged over responses; a tool counts as attempted when a valid tag named it, whether or not an image came back.
+- `failed_samples`, `llm_judge_failures`, `mllm_judge_failures`, `images`, `tags`, and tool and judge latencies.
+
+`--llmi-sample-log` writes every scored response with its components; `--llmi-image-dir` keeps every image a tool returned.
+
+## Run
+
+The launcher's default fills 3 nodes of 8 GPUs, in this order: 2 trainer GPUs, 2 policy engines, the MLLM judge (Qwen2.5-VL-72B-Instruct, TP 4), the LLM judge (Qwen3-235B-A22B-Instruct-2507, TP 8), 7 Qwen-Image engines and 1 Qwen-Image-Edit engine. Miles places GPUs by node address, so node 0 holds the trainer, policy and MLLM judge, node 1 the LLM judge and node 2 the image engines, and each node needs the models its engines load. With the Ray cluster joined across the nodes:
+
+```bash
+export SERP_API_KEY=...   # unset, every search tag fails
+python examples/experimental/llmi/run_qwen3_4b_llmi.py --num-nodes 3
+```
+
+`prepare` downloads the models and data, converts the data, converts the policy's checkpoint and builds a venv with matplotlib, pandas, seaborn and numpy for the code tool. The rollout process, which runs the tools, stays on the Ray head (`--pin-rollout-manager-to-head`), where that venv is.
+
+## Settings against `llmi_grpo.sh`
+
+Every setting of LLM-I's recipe, tools and judges, and what this recipe runs. Rows marked **differs** say why.
+
+| LLM-I | This recipe |
+|---|---|
+| GRPO, std-normalized advantages (`norm_adv_by_std_in_grpo`, ε 1e-6) | `--advantage-estimator grpo`, Miles' default std normalization (unbiased std, ε 1e-6) |
+| clip ratio 0.2 / 0.2, dual-clip `clip_ratio_c=10`, log-ratio clamped to ±20 | `--eps-clip 0.2` (high defaults to it), `--eps-clip-c 10`; Miles clamps at ±20 |
+| no KL in reward or loss, entropy coefficient 0 | no `--use-kl-loss`, `--kl-coef 0`, `--entropy-coef 0` |
+| `loss_agg_mode=token-mean` | `--calculate-per-token-loss`. **Differs:** veRL averages over the tokens of each micro-batch (4 sequences a GPU) and then over micro-batches and ranks; Miles averages over every token of the step. |
+| 32 prompts × 8 responses, mini-batch = batch, 1 PPO epoch; old log-probs recomputed by the actor | `--rollout-batch-size 32 --n-samples-per-prompt 8 --global-batch-size 256` (one optimizer step a rollout); Miles recomputes them by default |
+| prompts ≤ 8,192 tokens, `truncation=error`, no overlong filter | `make_data.py` refuses a longer prompt; no `--rollout-max-prompt-len` |
+| responses ≤ 24,576 tokens, in training and validation | `--rollout-max-response-len 24576 --eval-max-response-len 24576` |
+| shuffled, 1 epoch: 2,166 // 32 = 67 steps | `--rollout-shuffle --num-epoch 1`: 67 steps. **Differs:** the order (seed 42, not veRL's sampler seed). |
+| system prompt replaced by `llmi.txt`, chat template with a generation prompt | `make_data.py` writes it as the system message; `--input-key prompt --apply-chat-template` |
+| sampling temperature 1, top-p 1, top-k −1 | the same, explicit |
+| AdamW lr 1e-6, β (0.9, 0.999), ε 1e-8, weight decay 0.1, grad clip 1 | `--optimizer adam --lr 1e-6 --adam-beta1 0.9 --adam-beta2 0.999 --adam-eps 1e-8 --weight-decay 0.1 --clip-grad 1.0`. **Differs:** Megatron decays no bias or norm weight; veRL's AdamW decays all. |
+| 5 warmup steps from 0, cosine (0.5 cycles) to `min_lr_ratio=0.01` over the 67 steps | `--lr-warmup-iters 5 --lr-decay-style cosine --min-lr 1e-8`, decaying over the run's 67 steps: the same lr at every step, 0 on the first |
+| validation before training and every 10 steps, n = 1, greedy | `--eval-prompt-data llmi_test test.jsonl --eval-interval 10 --n-samples-per-eval-prompt 1 --eval-temperature 0`; Miles evaluates before training by default and after the last step |
+| checkpoint every 10 steps | `--save-interval 10` |
+| veRL FSDP, Ulysses SP 2, 16 GPUs, gradient checkpointing, micro-batch 4 | **Differs:** Miles' Megatron trainer on 2 GPUs (TP 1), token-budget micro-batches of 32k, full recompute |
+| vLLM rollout, TP 2, 0.8 memory | **Differs:** 2 SGLang engines (TP 1), `--sglang-mem-fraction-static 0.8` |
+| reward factors 1.4 / 0.6 / 1 / 1 / 1, 0.5 / 0.3 / 0.2 | `--llmi-*-factor` defaults |
+| diffusion: Seedream 3.0 (or Qwen-Image on its diffusers server: 1024×1024, 25 steps, no negative prompt, so no CFG, a fresh seed, one attempt with a 120 s timeout) | **Differs:** Qwen-Image as frozen SGLang Diffusion engines, sent 1024×1024, 25 steps, `guidance_scale=1` (SGLang otherwise runs CFG with a blank negative prompt) and a random seed (otherwise always 42); one attempt, 120 s; one request in flight per engine |
+| edit: SeedEdit 3.0 (or Qwen-Image-Edit: 50 steps, no CFG) | **Differs:** Qwen-Image-Edit on SGLang Diffusion: 50 steps, `guidance_scale=1`, the input's aspect ratio at about 1024×1024, one attempt, 120 s |
+| search: SerpAPI `google_images`, top 15, first image that downloads (2 s) with 400×400 to 5120×5120 pixels of area; 3 tries for an empty result | the same. **Differs:** the released client cannot run (`.ok()` on parsed JSON, `.result` on a list, a `"url"` key SerpAPI does not return); this one checks the HTTP status and downloads each result's `original` URL. |
+| code: model code between LLM-I's header and footer, `python -c` in a subprocess, 10 s, unsandboxed | the same, in a venv with matplotlib, pandas, seaborn and numpy. LLM-I runs it in its trainer's interpreter. |
+| 6 responses' tools at once, 8 tool calls each, 8 responses judged at once | `--llmi-max-tool-samples 6 --llmi-max-tool-calls 8 --llmi-max-judged-samples 8` |
+| LLM judge: Qwen3-235B-A22B-Instruct-2507 (vLLM, TP 8, 32k context), temperature 0.5 and a random seed sent; top-k 20 and top-p 0.8 from its generation config; `enable_thinking=False` in the body | **Differs:** on SGLang (TP 8, `context_length` 32768), sent all of them; `enable_thinking` is left out, since vLLM ignores the unknown field and the model does not think |
+| MLLM judge: Qwen2.5-VL-72B-Instruct (vLLM, TP 8, 32k context, ≤ 20 images), JPEG images; temperature 1e-6 and repetition penalty 1.05 from its generation config; `max_pixels` 28·28·1000 in each `image_url` | **Differs:** on SGLang (TP 4, `context_length` 32768), sent the sampling explicitly; images scaled to at most 28·28·1000 pixels before sending (`--llmi-mllm-max-pixels`), since SGLang has no such field. vLLM reads only `image_url.url`, so LLM-I's judge saw its processor's default limit (12,845,056 pixels); `--llmi-mllm-max-pixels 0` sends that. |
+| judge calls: OpenAI client, 3 attempts on connection errors, timeouts, 408, 409, 429 and 5xx; 100 s (LLM) and 150 s (MLLM) | the same |

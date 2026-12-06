@@ -47,6 +47,7 @@ Not fully verified — for experimental and development use.
 - **[eval](./experimental/eval)**: Documentation and setup for evaluation environments using NeMo-Skills.
 - **[eval_multi_task](./experimental/eval_multi_task)**: Example for supporting OOD evaluation tasks, e.g., GPQA, IFBench.
 - **[formal_math](./experimental/formal_math)**: Examples related to formal math reasoning tasks, including a single round demo.
+- **[llmi](./experimental/llmi)**: LLM-I's GRPO recipe: interleaved text and images from search, diffusion, code and edit tools, scored by an LLM and an MLLM judge.
 - **[multi_agent](./experimental/multi_agent)**: Example of running multi-agent RL with `miles`.
 - **[nemo-gym](./experimental/nemo-gym)**: SWE-agent training with NVIDIA NeMo Gym as the environment ecosystem.
 - **[openenv](./experimental/openenv)**: Rollouts against OpenEnv-hosted environments.
