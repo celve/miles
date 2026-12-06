@@ -106,7 +106,7 @@ def test_the_state_adds_each_scorer_under_its_name(monkeypatch, tmp_path):
         *(
             "--reward-pool-config",
             str(tmp_path / "pools.yaml"),
-            "--reward-service-config",
+            "--scorer-config",
             str(tmp_path / "service.yaml"),
         ),
         *("--rollout-num-gpus", "2", "--num-gpus-per-node", "4"),

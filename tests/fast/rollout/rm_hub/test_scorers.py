@@ -15,7 +15,7 @@ from miles.ray.rollout.reward_pool import RewardPoolClient
 from miles.rollout.rm_hub.scorers import ClipMedia, ImageMedia, Scorer, build_scorers
 from miles.rollout.rm_hub.vlm_judge import JudgeRubric, ScoreField
 from miles.utils.args.configs.reward_pool import RewardPoolConfig
-from miles.utils.args.configs.reward_service import RewardScorerConfig
+from miles.utils.args.configs.scorer import RewardScorerConfig
 from miles.utils.retry_utils import NonRetryableError
 
 _IMAGE_RUBRIC = JudgeRubric(instructions="Rate the image.", fields={"adherence": ScoreField(1, 10, weight=0.1)})
@@ -77,7 +77,7 @@ def _scorers(*, pools=None, judge_port: int = 1, **settings) -> dict[str, Scorer
             **settings,
         ),
     ]
-    args = SimpleNamespace(reward_service=scorers, sglang_model_routers={"judge": ("127.0.0.1", judge_port)})
+    args = SimpleNamespace(scorers=scorers, sglang_model_routers={"judge": ("127.0.0.1", judge_port)})
     return build_scorers(args, pools=pools or {"hpsv3": _pool(_Worker())})
 
 

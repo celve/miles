@@ -48,17 +48,17 @@ class RewardScorerConfig(FrozenStrictBaseModel):
         return {medium: path for medium, path in paths.items() if path is not None}
 
 
-def compute_reward_service(args, *, sglang: SglangConfig, pools: list[RewardPoolConfig]) -> list[RewardScorerConfig]:
-    """The run's scorers from `--reward-service-config`, each checked against the pools and models it names."""
-    if args.reward_service_config is None:
+def compute_scorers(args, *, sglang: SglangConfig, pools: list[RewardPoolConfig]) -> list[RewardScorerConfig]:
+    """The run's scorers from `--scorer-config`, each checked against the pools and models it names."""
+    if args.scorer_config is None:
         return []
-    entries = yaml.safe_load(resolve_file_arg(args.reward_service_config)) or []
+    entries = yaml.safe_load(resolve_file_arg(args.scorer_config)) or []
     assert isinstance(
         entries, list
-    ), f"--reward-service-config must hold a list of scorers, got {type(entries).__name__}"
+    ), f"--scorer-config must hold a list of scorers, got {type(entries).__name__}"
     scorers = [RewardScorerConfig(**entry) for entry in entries]
     if problems := _broken_rules(args, scorers, sglang=sglang, pools=pools):
-        raise ValueError(f"--reward-service-config breaks these rules: {'; '.join(problems)}")
+        raise ValueError(f"--scorer-config breaks these rules: {'; '.join(problems)}")
     return scorers
 
 

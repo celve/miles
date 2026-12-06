@@ -1,4 +1,4 @@
-"""--reward-service-config, read and checked at startup against the pools and models its scorers name."""
+"""--scorer-config, read and checked at startup against the pools and models its scorers name."""
 
 import pytest
 import yaml
@@ -35,7 +35,7 @@ def _parse(tmp_path, scorers: list[dict], *, models: str | None = None, pools: b
     (tmp_path / "sglang.yaml").write_text("sglang:\n" + _POLICY + (_model() if models is None else models))
     pool_argv = ("--reward-pool-config", str(tmp_path / "pools.yaml")) if pools else ()
     return parse_fsdp_test_config(
-        "--reward-service-config",
+        "--scorer-config",
         str(tmp_path / "service.yaml"),
         *pool_argv,
         "--sglang-config",
@@ -49,7 +49,7 @@ def _parse(tmp_path, scorers: list[dict], *, models: str | None = None, pools: b
 
 
 def test_a_worker_and_an_sglang_scorer_share_one_list_of_names(tmp_path):
-    hpsv3, judge = _parse(tmp_path, [_HPSV3, _JUDGE]).reward_service
+    hpsv3, judge = _parse(tmp_path, [_HPSV3, _JUDGE]).scorers
 
     assert (hpsv3.name, hpsv3.backend, hpsv3.target, hpsv3.zero_on_failure, hpsv3.max_retries) == (
         "hpsv3",
@@ -67,7 +67,7 @@ def test_a_worker_and_an_sglang_scorer_share_one_list_of_names(tmp_path):
 
 
 def test_a_run_without_the_flag_has_no_scorers():
-    assert parse_fsdp_test_config().reward_service == []
+    assert parse_fsdp_test_config().scorers == []
 
 
 @pytest.mark.parametrize(
@@ -116,7 +116,7 @@ def test_a_run_without_the_flag_has_no_scorers():
     ],
 )
 def test_each_broken_rule_is_named(tmp_path, scorers, models, rule):
-    with pytest.raises(ValueError, match=f"--reward-service-config breaks these rules: .*{rule}"):
+    with pytest.raises(ValueError, match=f"--scorer-config breaks these rules: .*{rule}"):
         _parse(tmp_path, scorers, models=models)
 
 
