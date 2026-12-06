@@ -186,11 +186,13 @@ class SGLangScorer(Scorer):
     async def _attempt(self, client, media: list[Media], texts: list[str]) -> list[float | None]:
         (item,), (text,) = media, texts
         model = self.config.target
-        rubric = self._rubrics[type(item)]
         try:
+            # By medium, as _check_call validates it, so a subclass of ImageMedia or ClipMedia gets its rubric.
             if isinstance(item, ImageMedia):
+                rubric = self._rubrics[ImageMedia]
                 verdict = await client.score_image(image=item.data, text=text, rubric=rubric)
             else:
+                rubric = self._rubrics[ClipMedia]
                 verdict = await client.score_clip(video_path=item.path, text=text, rubric=rubric)
         except JudgeAttemptFailed as e:
             raise _AttemptFailed(str(e)) from e
