@@ -39,7 +39,6 @@ before any call.
   pool: hpsv3                 # a pool in --reward-pool-config
   zero_on_failure: false
   timeout_secs: 120
-  max_retries: 2
 - name: judge
   model: judge                # a detached text model in --sglang-config
   image_rubric_path: my_recipe.rubrics.IMAGE_RUBRIC
@@ -58,8 +57,9 @@ before any call.
   sum. `max_concurrency` caps the requests in flight from one rollout's service.
   An eval on its own engines (`--eval-num-gpus`) builds another service, so an
   eval that overlaps training can add as many again.
-- `zero_on_failure` and `timeout_secs` have no default. `max_retries` is 3 and
-  `retry_initial_delay_secs` 1.0 unless set.
+- `zero_on_failure` and `timeout_secs` have no default. A judge's
+  `max_retries` is 3 and `retry_initial_delay_secs` 1.0 unless set; a pool
+  scorer sets neither, since a pool makes one attempt.
 
 Startup refuses a repeated name, an entry naming both or neither of `pool` and
 `model`, a pool or model the run doesn't have, a judge model that isn't a
@@ -70,23 +70,33 @@ functions.
 ## Failure rule
 
 Each attempt has `timeout_secs`. A pool scores the whole list in one attempt,
-and a judge each item in its own. An attempt fails when it times out, when it
-gets a server error (a judge's 5xx or lost connection, or a pool worker's error
-after the pool's own restarts), or when its result is malformed (an answer the
-rubric rejects or one cut off, or a pool reply that isn't a list or tuple of
-one number or None per item, with a bool refused, or that holds a non-finite
-number). A failed attempt
-is retried up to `max_retries` times. An item every attempt failed on gets 0.0
-with `zero_on_failure`, else None, which drops the sample's group. So does an
-item the scorer itself can't score, such as an image HPSv3 can't decode,
-without a retry.
+and a judge each item in its own. An item gets 0.0 with `zero_on_failure`,
+else None, which drops the sample's group, when:
 
-A judge's 400, such as for media the engine can't read, raises
-`NonRetryableError` and stops the rollout. So does any other error calling the
-judge that isn't the judge's own, such as a clip path that isn't absolute.
+- **a judge's attempts all fail.** An attempt fails when it times out, loses
+  its connection, gets a 5xx, a 408 or a 429, or gets a malformed answer (one
+  the rubric rejects, or one cut off). A failed attempt is retried up to
+  `max_retries` times.
+- **a judge refuses the item** with any other 4xx, such as for a clip it
+  can't decode or media past its context. That answer would repeat, so it
+  isn't retried; the refusal is logged with the judge's answer.
+- **a pool's attempt fails**: it times out, its worker errors after the
+  pool's own restarts, or its reply is malformed (not a list or tuple of one
+  number or None per item, a bool, or a non-finite number). It isn't retried:
+  the pool already restarts a dead worker, and a batch that timed out keeps
+  running on its worker, so a retry would only add load. `timeout_secs`
+  covers the whole call, including the wait behind other batches on the
+  worker and any restart, so set it to cover those.
+- **the scorer can't score the item**, such as an image HPSv3 can't decode.
+
+An error calling the judge that isn't the judge's own, such as a clip path
+that isn't absolute, raises `NonRetryableError` and stops the rollout.
 
 ## Limits
 
 - Pools take images only, so there's no small video scorer yet.
 - `score` returns rewards only, not a judge's per-field scores or its answer.
-- A pool batch that timed out keeps running on its worker while the retry runs.
+- A pool batch that timed out keeps running on its worker.
+- A judge setting the engine refuses, such as a bad sampling value in the
+  rubric, fails every item the same way as a clip it can't read: every group
+  is dropped, and only the logged refusals show why.
