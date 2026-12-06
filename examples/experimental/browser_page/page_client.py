@@ -7,7 +7,7 @@ connection that fails, or a request that runs past ``timeout_s``.
 """
 
 import asyncio
-import time
+import json
 from typing import Any
 
 import httpx
@@ -38,42 +38,58 @@ class PageClient:
         await self._http.aclose()
 
     async def health(self) -> dict:
-        return (await self._request("GET", "/health")).json()
+        return await self._json("GET", "/health")
 
     async def wait_healthy(self, timeout_s: float) -> dict:
         """Poll ``/health`` until it answers 200; raise ``InfraAbort("BrowserSandboxNotReady")`` past *timeout_s*."""
-        deadline = time.monotonic() + timeout_s
-        while True:
-            try:
-                return await self.health()
-            except (InfraAbort, PageError) as e:
-                if time.monotonic() > deadline:
-                    raise InfraAbort(
-                        "BrowserSandboxNotReady", f"{self.base_url} not healthy in {timeout_s:.0f} s: {e}"
-                    ) from e
-            await asyncio.sleep(0.2)
+        last: Exception | None = None
+        try:
+            async with asyncio.timeout(timeout_s):
+                while True:
+                    try:
+                        return await self.health()
+                    except (InfraAbort, PageError) as e:
+                        last = e
+                    await asyncio.sleep(0.2)
+        except TimeoutError as e:
+            raise InfraAbort("BrowserSandboxNotReady", f"{self.base_url} not healthy in {timeout_s} s: {last}") from e
 
     async def reset(self, body: dict) -> dict:
-        return (await self._request("POST", "/reset", body)).json()
+        return await self._json("POST", "/reset", body)
 
     async def screenshot(self) -> bytes:
         return (await self._request("GET", "/screenshot")).content
 
     async def action(self, action: dict) -> dict:
-        return (await self._request("POST", "/action", action)).json()
+        return await self._json("POST", "/action", action)
 
     async def evaluate(self, expression: str, arg: Any = None) -> Any:
-        return (await self._request("POST", "/evaluate", {"expression": expression, "arg": arg})).json()["result"]
+        return (await self._json("POST", "/evaluate", {"expression": expression, "arg": arg}))["result"]
 
     async def task_reset(self, task: Any) -> dict:
-        return (await self._request("POST", "/task/reset", {"task": task})).json()
+        return await self._json("POST", "/task/reset", {"task": task})
 
     async def task_reward(self, task: Any) -> dict:
-        return (await self._request("POST", "/task/reward", {"task": task})).json()
+        return await self._json("POST", "/task/reward", {"task": task})
+
+    async def _json(self, method: str, path: str, body: Any = None) -> dict:
+        response = await self._request(method, path, body)
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = None
+        if not isinstance(payload, dict):
+            raise InfraAbort("BrowserPageUnreachable", f"{method} {path}: 200 that is not the page server's JSON")
+        return payload
 
     async def _request(self, method: str, path: str, body: Any = None) -> httpx.Response:
         try:
-            response = await self._http.request(method, path, json=body)
+            content = None if body is None else json.dumps(body, allow_nan=False)
+        except (TypeError, ValueError) as e:
+            raise PageError("bad_request", 400, f"not sent, the body has no JSON form: {e}") from e
+        headers = None if content is None else {"content-type": "application/json"}
+        try:
+            response = await self._http.request(method, path, content=content, headers=headers)
         except httpx.TimeoutException as e:
             raise InfraAbort("BrowserPageTimeout", f"{method} {path}: no answer from {self.base_url}: {e!r}") from e
         except httpx.HTTPError as e:

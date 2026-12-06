@@ -4,6 +4,8 @@ Its agent function takes the sandbox from ``metadata["sandbox"]`` (``SandboxSpec
 runs on the local provider in the tests and on AgentENV in ``scripted_episode.py``.
 """
 
+import math
+
 from examples.experimental.browser_page.episode import BrowserRecipe, Step, run_browser_episode
 from examples.experimental.browser_page.sandbox import SandboxSpec
 
@@ -25,9 +27,11 @@ class CounterRecipe(BrowserRecipe):
             return Step(done=True)
         if len(words) == 3 and words[0] == "tap":
             try:
-                return Step(actions=({"type": "tap", "x": float(words[1]), "y": float(words[2])},))
+                x, y = float(words[1]), float(words[2])
             except ValueError:
-                pass
+                x = y = math.nan
+            if math.isfinite(x) and math.isfinite(y):
+                return Step(actions=({"type": "tap", "x": x, "y": y},))
         return Step(error=f"expected 'tap X Y' or 'done', got {reply[:80]!r}")
 
 

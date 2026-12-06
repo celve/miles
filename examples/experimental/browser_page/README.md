@@ -24,7 +24,7 @@ Tests: `tests/fast/examples/experimental/browser_page/`. `test_protocol.py` need
 Point the E2B SDK at AgentENV as the [sandbox-service setup](../agentenv/README.md#2-point-the-e2b-sdk-at-it) says, then:
 
 ```bash
-pip install 'e2b>=2.12'
+pip install 'e2b>=2.12'   # on macOS: 'e2b==2.30.*' (below)
 python examples/experimental/browser_page/template/build_template.py   # prints the alias, browser-page-<digest>
 python examples/experimental/browser_page/smoke_agentenv.py             # C1 smoke; exit 0 = pass
 ```
@@ -160,7 +160,7 @@ The loop resets the page with `reset_request`, sends `task(metadata)` (by defaul
 | `reset_request(metadata)` | none | the `POST /reset` body |
 | `task(metadata)` | `metadata["task"]` | sent to the adapter's `reset_task` and `reward` |
 | `observation_message(observation)` | screenshot + text | the user turn for an `Observation` (step, screenshot, url, title, previous `Step`, rejected actions) |
-| `parse(reply)` | none | a `Step`: actions, `done`, or a parse `error` |
+| `parse(reply)` | none | a `Step`: actions, `done`, or a parse `error`; it never raises for a reply it cannot read, and an action it emits with no JSON form (a NaN coordinate) is rejected like a `bad_request` |
 | `reward(page, task, log)` | `/task/reward` | `{"reward": float, ...}` |
 | `max_steps` | 20 | |
 | `keep_images` | 1 | screenshots sent per request: the last N, earlier ones replaced by a text part; None keeps all |
@@ -177,12 +177,13 @@ What ends an episode, and who it is charged to:
 | `done`, or `max_steps` | the recipe's reward |
 | an action answered 4xx (`invalid_action`, `page_error`, `bad_request`) | none: the error goes back to the recipe in the next observation |
 | a reply `parse` cannot read | none: the recipe's `Step.error` goes back in the next observation, and the reward scores the page |
+| the session answers 200 without a chat message | `InfraAbort("ModelCallFailed")` |
 | the session answers a turn 4xx (context length, a refused request) | `reward` 0, `exit_status` `model_refused` |
 | `step_budget_s` runs out | `reward` 0, `exit_status` `timeout` |
 | the create fails, or the local server exits | `InfraAbort("BrowserSandboxCreateFailed")` |
 | `/health` not 200 within `ready_timeout_s` | `InfraAbort("BrowserSandboxNotReady")` |
 | any 5xx from the server (`adapter_error`, `internal`, `no_adapter`, `browser_error`, `timeout`) | `InfraAbort("BrowserPageServerError")` |
-| an answer that is not the server's (a gateway 401, 404 or 502: the sandbox is gone) or no connection | `InfraAbort("BrowserPageUnreachable")` |
+| an answer that is not the server's (a gateway 401, 404 or 502: the sandbox is gone; a 200 that is not its JSON) or no connection | `InfraAbort("BrowserPageUnreachable")` |
 | no answer within `request_timeout_s` | `InfraAbort("BrowserPageTimeout")` |
 | a 4xx on a request the loop or recipe makes, not an action (reset, task reset, screenshot, reward) | `InfraAbort("BrowserPageRejected")` |
 | the session answers 5xx or cannot be reached | `InfraAbort("ModelCallFailed")` |

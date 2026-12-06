@@ -195,6 +195,8 @@ async def _steps(
         if parsed.done:
             log.end = "done"
             return
+        if step + 1 == recipe.max_steps:
+            return
         observation = await _observe(page, step=step + 1, info=info)
         observation = replace(observation, previous=parsed, action_errors=tuple(errors))
 
@@ -218,8 +220,11 @@ async def _chat(policy: httpx.AsyncClient, messages: list[dict], request_kwargs:
         return None
     if response.status_code != 200:
         raise InfraAbort("ModelCallFailed", f"chat request: {response.status_code} {response.text[:300]}")
-    message = response.json()["choices"][0]["message"]
-    return {k: v for k, v in message.items() if v is not None}
+    try:
+        message = response.json()["choices"][0]["message"]
+        return {k: v for k, v in message.items() if v is not None}
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
+        raise InfraAbort("ModelCallFailed", f"chat reply has no message: {response.text[:300]}") from e
 
 
 async def _outside_policy(what: str, call):

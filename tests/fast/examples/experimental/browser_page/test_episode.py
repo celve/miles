@@ -6,7 +6,7 @@ import copy
 import pytest
 from aiohttp import web
 from examples.experimental.browser_page import episode
-from examples.experimental.browser_page.episode import OMITTED_IMAGE_TEXT, run_browser_episode, trim_images
+from examples.experimental.browser_page.episode import OMITTED_IMAGE_TEXT, Step, run_browser_episode, trim_images
 from examples.experimental.browser_page.fixtures.counter_recipe import CounterRecipe
 from examples.experimental.browser_page.sandbox import SandboxSpec, open_sandbox, sandbox_metadata
 
@@ -264,3 +264,60 @@ def test_default_observation_message_carries_the_screenshot_first():
 
     assert message["role"] == "user" and message["content"][0]["type"] == "image_url"
     assert "Step 2" in message["content"][1]["text"]
+
+
+async def test_last_allowed_action_is_scored_without_another_screenshot(page, e2b):
+    recipe = CounterRecipe()
+    recipe.max_steps = 2
+
+    result, _ = await _run(["tap 100 50", "tap 100 50"], recipe=recipe)
+
+    assert result["exit_status"] == "max_steps" and result["reward"] == 1.0
+    assert page.screenshots == 2
+
+
+async def test_non_finite_coordinates_are_a_parse_error(page, e2b):
+    result, _ = await _run(["tap nan 50", "tap 100 inf", "tap 100 50", "tap 100 50", "done"])
+
+    assert result["reward"] == 1.0 and result["browser_page"]["parse_errors"] == 2
+
+
+async def test_action_with_no_json_form_goes_back_to_the_recipe(page, e2b):
+    class NoJsonRecipe(CounterRecipe):
+        def parse(self, reply):
+            if reply == "nan":
+                return Step(actions=({"type": "tap", "x": float("nan"), "y": 50},))
+            return super().parse(reply)
+
+    result, session = await _run(["nan", "tap 100 50", "tap 100 50", "done"], recipe=NoJsonRecipe())
+
+    assert result["reward"] == 1.0 and result["browser_page"]["action_errors"] == 1
+    assert "bad_request" in str(session.requests[1]["messages"][-1])
+
+
+async def test_health_answering_after_the_ready_deadline_is_not_ready(page, e2b):
+    async def slow_health():
+        await asyncio.sleep(0.5)
+        return web.json_response({"status": "ok", "page": None})
+
+    page.faults["/health"] = slow_health
+    spec = SandboxSpec(template="t", ready_timeout_s=0.1, request_timeout_s=5)
+
+    assert (await _abort(["done"], spec=spec)).exit_status == "BrowserSandboxNotReady"
+
+
+@pytest.mark.parametrize("path", ["/health", "/action", "/task/reward"])
+async def test_success_that_is_not_json_is_infrastructure(page, e2b, path):
+    page.faults[path] = web.Response(text="<html>proxy</html>", content_type="text/html")
+
+    error = await _abort(["tap 100 50", "done"])
+
+    assert error.exit_status == ("BrowserSandboxNotReady" if path == "/health" else "BrowserPageUnreachable")
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [web.json_response({"choices": []}), web.Response(text="<html>proxy</html>", content_type="text/html")],
+)
+async def test_session_success_without_a_message_is_a_failed_model_call(page, e2b, reply):
+    assert (await _abort([reply])).exit_status == "ModelCallFailed"

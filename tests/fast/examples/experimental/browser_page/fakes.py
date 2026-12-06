@@ -34,7 +34,7 @@ def contract_error(kind: str, status: int) -> web.Response:
 class FakePageServer:
     """The README's contract over a counter: a tap inside (0..200, 0..100) adds one, any other tap is a 422.
 
-    ``faults[path]`` replaces that route's answer: a ``web.Response``, or ``"hang"`` to never answer.
+    ``faults[path]`` replaces that route's answer: a ``web.Response``, an async callable making one, or ``"hang"`` to never answer.
     """
 
     def __init__(self, require_token: str | None = None):
@@ -73,6 +73,8 @@ class FakePageServer:
         fault = self.faults.get(request.path)
         if fault == "hang":
             await asyncio.sleep(3600)
+        if callable(fault):
+            return await fault()
         if fault is not None:
             return fault
         return await handler(request)
@@ -133,6 +135,8 @@ class ScriptedSession:
             step = await step()
         if isinstance(step, int):
             return web.Response(status=step, text=f"injected {step}")
+        if isinstance(step, web.Response):
+            return step
         message = {"role": "assistant", "content": step, "reasoning_content": None}
         return web.json_response({"choices": [{"message": message, "finish_reason": "stop"}]})
 
