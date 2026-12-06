@@ -35,6 +35,15 @@ class EngineKind(str, enum.Enum):
     DIFFUSION = "diffusion"
 
 
+class ModelRole(str, enum.Enum):
+    """What a model's engines serve; only ``policy`` engines count toward the policy's request cap."""
+
+    POLICY = "policy"
+    EVAL = "eval"
+    REWARD = "reward"
+    DIFFUSION = "diffusion"
+
+
 # A diffusion model's request settings, which its clients read from its model entry.
 REQUEST_SETTINGS = frozenset({"request_defaults", "request_timeout_secs", "max_concurrent_requests"})
 
@@ -80,10 +89,14 @@ class _RawModelConfig(FrozenStrictBaseModel):
                         automatically inferred in ``resolve()``: ``True`` if
                         model_path matches ``args.hf_checkpoint``, ``False``
                         otherwise.
-        detached: Set to ``True`` for a frozen model that serves requests of
-                  its own, such as a judge a reward function calls.  Its
-                  engines do not raise the policy's request limit.  A
-                  diffusion model is always detached.
+        role: What the model's engines serve: ``policy`` (the policy and
+              any model serving its requests, such as a reference model),
+              ``eval``, ``reward`` (a frozen model a reward function calls,
+              such as a judge) or ``diffusion``.  Only ``policy`` engines
+              count toward the policy's request cap, HTTP pool and
+              tokens-per-GPU metric.  When ``None`` (default): ``eval`` for
+              the model named ``eval``, ``diffusion`` for a diffusion model,
+              ``policy`` otherwise.
         request_defaults: Diffusion models only. Request fields every call to
                           this model sends unless the call sets the field
                           itself; empty leaves SGLang Diffusion's per-model
@@ -106,7 +119,7 @@ class _RawModelConfig(FrozenStrictBaseModel):
         validation_alias=pydantic.AliasChoices("server_groups", "engine_groups"),
     )
     update_weights: bool | None = None
-    detached: bool = False
+    role: ModelRole | None = None
     request_defaults: dict[str, Any] = pydantic.Field(default_factory=dict)
     request_timeout_secs: float | None = pydantic.Field(default=None, gt=0)
     max_concurrent_requests: int | None = pydantic.Field(default=None, ge=1)
@@ -155,8 +168,8 @@ class _RawSglangConfig(FrozenStrictBaseModel):
 
     Set ``update_weights: false`` for frozen models (reference, reward,
     etc.) that should not receive weight updates from training, and
-    ``detached: true`` as well for one that serves requests of its own
-    rather than the policy's.
+    ``role: reward`` as well for one a reward function calls rather than
+    the policy.
 
     .. note::
 
@@ -278,7 +291,7 @@ class ModelConfig(FrozenStrictBaseModel):
     model_path: str | None
     server_groups: list[ServerGroupConfig]
     update_weights: bool
-    detached: bool = False
+    role: ModelRole = ModelRole.POLICY
     request_defaults: dict[str, Any] = pydantic.Field(default_factory=dict)
     request_timeout_secs: float | None = None
     max_concurrent_requests: int | None = None
@@ -334,7 +347,7 @@ class ModelConfig(FrozenStrictBaseModel):
             model_path=raw.model_path,
             server_groups=server_groups,
             update_weights=update_weights,
-            detached=raw.detached or any(g.engine_kind == EngineKind.DIFFUSION for g in server_groups),
+            role=raw.role or _default_role(raw.name, server_groups),
             request_defaults=raw.request_defaults,
             request_timeout_secs=raw.request_timeout_secs,
             max_concurrent_requests=raw.max_concurrent_requests,
@@ -423,8 +436,9 @@ class SglangConfig(FrozenStrictBaseModel):
                 "num_gpus per group, and optional per-group 'overrides' dict of "
                 "ServerArgs field names that override the base --sglang-* CLI args. "
                 "Placeholder groups reserve GPU slots without creating engines. "
-                "A frozen model with 'detached: true', such as a judge, serves requests of its own, so its engines "
-                "do not raise the policy's request limit. "
+                "Each model has a role (policy, eval, reward or diffusion; by default eval for the model named eval, "
+                "diffusion for a diffusion model, policy otherwise), and only policy engines count toward the "
+                "policy's request cap; set 'role: reward' on a frozen model a reward function calls, such as a judge. "
                 "A group with 'engine_kind: diffusion' serves a frozen sglang.multimodal_gen image or video "
                 "generator, which must be a later, update_weights: false model whose engines each fit on one "
                 "node, with --router miles; its model entry may set request_defaults, request_timeout_secs and "
@@ -444,7 +458,7 @@ class SglangConfig(FrozenStrictBaseModel):
 
         assert offset_cursor.gpu == raw.total_num_gpus
         models = [config for config, _ in resolved]
-        _validate_detached_models(models)
+        _validate_roles(models)
         if args.sglang_pp_layer_partition is not None:
             _validate_pp_layer_partition(args.sglang_pp_layer_partition, models)
         return (
@@ -540,16 +554,26 @@ def _validate_diffusion_models(raw: _RawSglangConfig, args: Namespace) -> None:
             raise ValueError(f"Diffusion model '{model.name}' breaks these rules: " + "; ".join(broken))
 
 
-def _validate_detached_models(models: list[ModelConfig]) -> None:
+def _default_role(name: str, server_groups: list[ServerGroupConfig]) -> ModelRole:
+    if name == "eval":
+        return ModelRole.EVAL
+    if any(g.engine_kind == EngineKind.DIFFUSION for g in server_groups):
+        return ModelRole.DIFFUSION
+    return ModelRole.POLICY
+
+
+def _validate_roles(models: list[ModelConfig]) -> None:
     for index, model in enumerate(models):
-        if not model.detached:
-            continue
-        broken = [
-            rule
-            for rule, holds in [
+        is_diffusion = model.engine_kind == EngineKind.DIFFUSION
+        rules = [
+            # The eval fleet is still found by its name, so the name and the role must agree.
+            ("only the model named eval has role eval", (model.role == ModelRole.EVAL) == (model.name == "eval")),
+            ("role diffusion is for diffusion models only", (model.role == ModelRole.DIFFUSION) == is_diffusion),
+        ]
+        if model.role == ModelRole.REWARD:
+            rules += [
                 ("update_weights must be false", not model.update_weights),
                 ("it must not be the first model, whose router serves the policy", index > 0),
-                ("it must not be named eval, the name of the text eval fleet", model.name != "eval"),
                 # Offloaded engines drop their weights at startup, and only update_weights models get theirs back.
                 (
                     "its GPUs must not be offloaded for the trainer, which would lose its weights "
@@ -557,10 +581,11 @@ def _validate_detached_models(models: list[ModelConfig]) -> None:
                     not any(group.needs_offload for group in model.server_groups),
                 ),
             ]
-            if not holds
-        ]
+        broken = [rule for rule, holds in rules if not holds]
         if broken:
-            raise ValueError(f"Detached model '{model.name}' breaks these rules: " + "; ".join(broken))
+            raise ValueError(
+                f"Model '{model.name}' with role {model.role.value} breaks these rules: " + "; ".join(broken)
+            )
 
 
 def _extract_base_args(args: Namespace) -> dict[str, Any]:
