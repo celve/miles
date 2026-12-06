@@ -20,7 +20,7 @@ _YAML = (
     "      - {worker_type: regular, num_gpus: 1}\n"
     "  - name: generator\n    model_path: /models/Z-Image-Turbo\n    update_weights: false\n    server_groups:\n"
     "      - {worker_type: regular, engine_kind: diffusion, num_gpus: 2}\n"
-    "  - name: judge\n    model_path: /models/judge\n    update_weights: false\n    detached: true\n"
+    "  - name: judge\n    model_path: /models/judge\n    update_weights: false\n    role: reward\n"
     "    server_groups:\n      - {worker_type: regular, num_gpus: 2}\n"
 )
 
@@ -155,7 +155,7 @@ class TestGenerationControl:
         [("pause_generation", {"mode": "abort"}), ("continue_generation", {}), ("flush_cache", {}), ("abort_all", {})],
     )
     async def test_the_controller_reaches_every_engine_but_a_diffusion_engine(self, one_cell_per_model, op, kwargs):
-        """A diffusion engine has none of these routes; a detached judge takes them like any other text model."""
+        """A diffusion engine has none of these routes; a reward judge takes them like any other text model."""
         servers, lock, provider = one_cell_per_model
         controller = InferenceController.__new__(InferenceController)
         controller.servers = servers
@@ -171,7 +171,7 @@ class TestGenerationControl:
 
 class TestPolicyEngineCount:
     @pytest.mark.parametrize("gpus", [1, 2])
-    async def test_detached_engines_are_left_out_of_the_policy_count(self, tmp_path, gpus):
+    async def test_only_policy_engines_are_in_the_policy_count(self, tmp_path, gpus):
         """With them counted, one policy engine beside two generators and two judges is sent 5x its request cap."""
         servers, lock, provider = await _make_servers(
             tmp_path,
@@ -194,5 +194,5 @@ class TestPolicyEngineCount:
         finally:
             await _dispose(servers, lock, provider)
 
-        # The frozen text ref, which is not detached, still counts as it always has.
+        # The frozen text ref has the policy role by default, so it still counts as it always has.
         assert (state.engine_count, state.gpu_count, state.eval_engine_count) == (2, 2, 0)
