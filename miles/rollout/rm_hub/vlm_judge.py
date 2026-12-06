@@ -136,8 +136,12 @@ class VlmJudgeClient:
             raise JudgeAttemptFailed(repr(e)) from e
         if response.status_code >= 500 or response.status_code in (408, 429):
             raise JudgeAttemptFailed(f"HTTP {response.status_code}: {response.text[:2000]}")
-        if response.status_code != 200:
+        if 400 <= response.status_code < 500:
             raise JudgeRefused(f"{self.url} refused the request with {response.status_code}: {response.text[:2000]}")
+        if response.status_code != 200:
+            raise NonRetryableError(
+                f"{self.url} refused the request with {response.status_code}: {response.text[:2000]}"
+            )
         return _message_content(response)
 
 

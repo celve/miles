@@ -182,19 +182,25 @@ class TestPoolFailures:
 
 class TestRefusals:
     async def test_an_unknown_name_is_an_error_that_names_the_scorers(self):
-        with pytest.raises(KeyError, match=r"'hpsv'.*\['clip_judge', 'hpsv3', 'judge'\]"):
+        with pytest.raises(NonRetryableError, match=r"'hpsv'.*\['clip_judge', 'hpsv3', 'judge'\]"):
             await _service().score("hpsv", _IMAGES, _TEXTS)
 
     async def test_a_clip_to_a_pool_is_refused_before_any_call(self):
         worker = _Worker()
-        with pytest.raises(ValueError, match=r"'hpsv3' takes \['ImageMedia'\], not \['ClipMedia'\]"):
+        with pytest.raises(NonRetryableError, match=r"'hpsv3' takes \['ImageMedia'\], not \['ClipMedia'\]"):
             await _service(pools={"hpsv3": _pool(worker)}).score("hpsv3", [ClipMedia(path="/a.mp4")], ["t"])
         assert worker.batches == []
 
     async def test_an_image_to_a_judge_with_only_a_clip_rubric_is_refused_before_any_call(self, judge):
-        with pytest.raises(ValueError, match=r"'clip_judge' takes \['ClipMedia'\], not \['ImageMedia'\]"):
+        with pytest.raises(NonRetryableError, match=r"'clip_judge' takes \['ClipMedia'\], not \['ImageMedia'\]"):
             await _service(judge_port=judge.port).score("clip_judge", _IMAGES[:1], ["t"])
         assert judge.requests == []
+
+    async def test_more_media_than_texts_is_refused_before_any_call(self):
+        worker = _Worker()
+        with pytest.raises(NonRetryableError, match="2 media for 1 texts"):
+            await _service(pools={"hpsv3": _pool(worker)}).score("hpsv3", _IMAGES, _TEXTS[:1])
+        assert worker.batches == []
 
     async def test_a_clip_path_the_client_cannot_send_stops_the_rollout_without_a_retry(self, judge):
         with pytest.raises(NonRetryableError, match="could not call judge 'judge'.*relative path"):
