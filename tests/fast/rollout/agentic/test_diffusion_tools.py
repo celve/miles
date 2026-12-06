@@ -1,3 +1,4 @@
+import argparse
 import asyncio
 import json
 import os
@@ -7,6 +8,7 @@ import sys
 import imageio_ffmpeg
 import numpy as np
 import pytest
+from aiohttp.test_utils import TestServer
 from PIL import Image
 from pydantic import TypeAdapter
 from sglang.srt.entrypoints.openai.protocol import Tool
@@ -17,7 +19,10 @@ from miles.rollout.agentic import diffusion_tools
 from miles.rollout.agentic.agent_function import call_agent_function
 from miles.rollout.agentic.diffusion_tools import GeneratedMedia, ImageTool, ToolError, VideoTool
 from miles.rollout.agentic.errors import InfraAbort
-from miles.utils.media_refs import collect_media_refs
+from miles.rollout.agentic.worker import create_app
+from miles.rollout.generate_hub import agentic_tool_call
+from miles.utils.args.custom_function import CustomFunctionConfig
+from miles.utils.media_refs import SHARED_MEDIA_DIR_ENV_VAR, collect_media_refs
 from miles.utils.test_utils import diffusion_tool_agents as agents
 from miles.utils.test_utils.mock_image_engine import MockImageEngine, ScriptedReply, png_bytes
 from miles.utils.test_utils.mock_video_engine import CLIP_BYTES
@@ -27,7 +32,7 @@ register_cpu_ci(est_time=70, suite="stage-b-cpu", labels=["rollout"])
 # the video engines behind a real Miles router
 video_env = test_video_generation.make_env
 
-_H3_DEFAULTS = {"task": "ref2va"}
+_H3_DEFAULTS = {"task": "ref2va", "target": {"short_edge": 768, "aspect_ratio": "16:9"}}
 
 
 def _model(name: str, url: str, **settings) -> dict:
@@ -232,6 +237,45 @@ async def test_a_video_engine_whose_jobs_fail_aborts_the_episode(tmp_path, video
         await _video(env.server.url, tmp_path).call(_call("generate_video", {"prompt": "x"}))
 
 
+async def test_an_image_that_cannot_be_saved_aborts_the_episode(tmp_path, image_engine):
+    engine = image_engine(ScriptedReply())
+    (tmp_path / "file").write_text("")
+
+    with pytest.raises(InfraAbort, match="could not save the image"):
+        await _image(engine.url, tmp_path / "file" / "media").call(_call("generate_image", {"prompt": "x"}))
+
+
+async def test_a_fetched_clip_that_cannot_be_saved_aborts_the_episode(tmp_path, video_env):
+    env = video_env(write_clips=False)
+    (tmp_path / "file").write_text("")
+
+    with pytest.raises(InfraAbort, match="could not save job"):
+        await _video(env.server.url, tmp_path / "file" / "media").call(_call("generate_video", {"prompt": "x"}))
+
+    (engine,) = env.engines
+    assert len(engine.submissions) == 1 and engine.deleted_ids == engine.accepted_ids
+
+
+async def test_an_agent_on_a_remote_worker_saves_into_the_runs_media_directory(monkeypatch, tmp_path, image_engine):
+    engine = image_engine(ScriptedReply())
+    monkeypatch.setenv(SHARED_MEDIA_DIR_ENV_VAR, str(tmp_path))
+    async with TestServer(create_app()) as server:
+        args = argparse.Namespace(
+            custom_agent_function_mode="worker",
+            custom_agent_function_worker=str(server.make_url("")),
+            custom_agent_function_path=CustomFunctionConfig(path=f"{agents.__name__}.paint_and_report"),
+        )
+        options = agentic_tool_call._worker_options(args)
+        # The worker's own environment does not have it: only what the rollout forwards reaches the agent.
+        monkeypatch.delenv(SHARED_MEDIA_DIR_ENV_VAR)
+
+        (path,) = await call_agent_function(
+            agents.paint_and_report, mode="worker", **options, models={"painter": _painter(engine.url)}
+        )
+
+    assert os.path.commonpath([path, str(tmp_path)]) == str(tmp_path) and os.path.isfile(path)
+
+
 def test_calls_are_limited_across_agent_processes(tmp_path, image_engine):
     engine = image_engine(*[ScriptedReply(delay_secs=1.0)] * 6)
     model = _painter(engine.url, max_concurrent_requests=2)
@@ -332,7 +376,9 @@ async def test_an_h3_call_sends_a_request_the_ref2va_checkpoint_accepts(tmp_path
     reply = await _h3(env.server.url, tmp_path, seed=3).call(_call("generate_video", arguments))
 
     assert reply["content"][0]["type"] == "video_url"
-    assert h3_checkpoint(env.engines[0].submissions[0]) == {"seconds": float(seconds), "task": "ref2va"}
+    (submission,) = env.engines[0].submissions
+    assert h3_checkpoint(submission) == {"seconds": float(seconds), "task": "ref2va"}
+    assert submission["target"] == {**_H3_DEFAULTS["target"], "duration_seconds": float(seconds)}
 
 
 async def test_an_h3_call_without_a_reference_comes_back_as_a_tool_error(tmp_path, video_env):

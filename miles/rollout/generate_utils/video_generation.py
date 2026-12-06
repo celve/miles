@@ -72,6 +72,10 @@ class _PollFailed(Exception):
     pass
 
 
+class _ClipNotSaved(NonRetryableError):
+    pass
+
+
 class VideoGenerationClient:
     def __init__(
         self,
@@ -122,6 +126,8 @@ class VideoGenerationClient:
             )
         except (_TransientError, _DeadlinePassed) as e:
             raise VideoGenerationUnavailable(f"{self.url}: no clip after {self._max_attempts} attempts: {e}") from e
+        except _ClipNotSaved as e:
+            raise VideoGenerationUnavailable(f"{self.url}: {e}") from e
 
     async def _attempt(self, payload: dict, *, deadline: float) -> str:
         job_id = await self._submit(payload, deadline=deadline)
@@ -218,7 +224,11 @@ class VideoGenerationClient:
             )
         suffix = os.path.splitext(path)[1] if isinstance(path, str) else ""
         fetched = os.path.join(self.clip_dir, f"{job_id}{suffix or '.mp4'}")
-        await asyncio.to_thread(_write_clip, fetched, response.content)
+        try:
+            await asyncio.to_thread(_write_clip, fetched, response.content)
+        except OSError as e:
+            # Not retried: the next clip could not be saved here either.
+            raise _ClipNotSaved(f"could not save job {job_id}'s clip at {fetched}: {e!r}") from e
         return fetched
 
 

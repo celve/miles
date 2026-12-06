@@ -1,5 +1,6 @@
 """Agent functions that use the diffusion tools, module-level so that an agent process imports them as a real agent."""
 
+import functools
 from collections.abc import Mapping
 from typing import Any
 
@@ -8,9 +9,9 @@ import imageio_ffmpeg
 from miles.rollout.agentic.diffusion_tools import ImageTool, VideoTool
 
 
-def h3_fields(seconds: int, reference_images: tuple[str, ...]) -> dict:
-    """MiniMax-H3's per-call field: it reads the length only from ``target``."""
-    return {"target": {"short_edge": 768, "aspect_ratio": "16:9", "duration_seconds": float(seconds)}}
+def h3_fields(target: Mapping[str, Any], seconds: int, reference_images: tuple[str, ...]) -> dict:
+    """MiniMax-H3's per-call field: it reads the length only from ``target``, whose rest is the model entry's."""
+    return {"target": {**target, "duration_seconds": float(seconds)}}
 
 
 def h3_tool(model: Mapping[str, Any], *, seed: int = 0, media_dir: str | None = None) -> VideoTool:
@@ -20,7 +21,7 @@ def h3_tool(model: Mapping[str, Any], *, seed: int = 0, media_dir: str | None = 
         min_seconds=4,
         max_seconds=8,
         min_references=1,
-        request_fields=h3_fields,
+        request_fields=functools.partial(h3_fields, model["request_defaults"]["target"]),
         media_dir=media_dir,
     )
 
@@ -40,6 +41,13 @@ async def answer_and_decode_clip(*, model: dict, tool_call: dict, media_dir: str
 
 async def report_models(*, models: dict, **kwargs) -> dict:
     return {"models": models}
+
+
+async def paint_and_report(*, models: dict, **kwargs) -> list[str]:
+    """Asks the run's ``painter`` model for one image in the run's shared media directory and returns its path."""
+    tool = ImageTool(models["painter"], seed=0)
+    await tool.call({"id": "call-0", "function": {"name": "generate_image", "arguments": '{"prompt": "a red cube"}'}})
+    return [media.path for media in tool.media]
 
 
 async def paint_one_image(*, models: dict, **kwargs) -> None:

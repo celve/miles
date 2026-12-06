@@ -62,6 +62,7 @@ from miles.rollout.session.v2.metrics import SESSION_ROLLOUT_METRICS_KEY
 from miles.rollout.sglang_rollout import agent_models
 from miles.utils.function_registry import load_function
 from miles.utils.http_utils import PostStatusError
+from miles.utils.media_refs import SHARED_MEDIA_DIR_ENV_VAR
 from miles.utils.misc import load_agent_sibling
 from miles.utils.output_store.dropped import record_dropped_samples
 from miles.utils.retry_utils import NonRetryableError
@@ -258,6 +259,8 @@ def _worker_options(args) -> dict[str, Any]:
 def _worker_env_patterns(args) -> tuple[str, ...]:
     return (
         *provider_env_names(),
+        # The diffusion tools read --shared-media-dir from it; the worker's node must mount the same path.
+        SHARED_MEDIA_DIR_ENV_VAR,
         *(load_agent_sibling(args.custom_agent_function_path, "WORKER_ENV") or ()),
     )
 

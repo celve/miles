@@ -3,8 +3,8 @@
 The policy calls ``generate_image`` or ``generate_video``. The reply is a tool message whose media part holds the path
 of a file in the shared media directory, which every engine and trainer rank mounts, and whose text gives that path so
 a later call can name the image as a reference. A call the policy can fix (a bad argument, a request the engine
-refuses) comes back as a tool error it reads and is listed in the tool's ``errors``; an engine that stays unavailable
-ends the episode with ``InfraAbort("DiffusionUnavailable")``, so its group is dropped.
+refuses) comes back as a tool error it reads and is listed in the tool's ``errors``; an engine that stays unavailable,
+or media that cannot be saved, ends the episode with ``InfraAbort("DiffusionUnavailable")``, so its group is dropped.
 
 Each tool is built from one entry of the ``models`` an agent function is given: its model's router URL and the request
 settings of its ``--sglang-config`` entry, so this works in an agent function's own process, which has no ``args``.
@@ -95,7 +95,8 @@ class _DiffusionTool:
         """The tool message answering ``tool_call``, an OpenAI tool call or its dict.
 
         Raises:
-            InfraAbort: The engine stayed unavailable or answered with something that is not media.
+            InfraAbort: The engine stayed unavailable or answered with something that is not media, or the media could
+                not be saved.
         """
         tool_call_id, name, raw_arguments = _parse_call(tool_call)
         try:
@@ -148,7 +149,10 @@ class ImageTool(_DiffusionTool):
             seed=self._next_seed(),
         )
         png = await self._send(lambda: self._client.generate_image(request), refused=ImageGenerationRefused)
-        return materialize_media_ref(png, self.media_dir), request.seed
+        try:
+            return materialize_media_ref(png, self.media_dir), request.seed
+        except OSError as e:
+            raise InfraAbort("DiffusionUnavailable", f"could not save the image in {self.media_dir}: {e!r}") from e
 
 
 class VideoTool(_DiffusionTool):

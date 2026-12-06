@@ -189,6 +189,16 @@ class TestGenerateVideo:
             assert f.read() == engine.clip_bytes
         assert engine.deleted_ids == [job_id]
 
+    async def test_a_fetched_clip_that_cannot_be_saved_is_unavailable_without_a_resubmit(self, make_env, tmp_path):
+        env = make_env(write_clips=False)
+        (tmp_path / "file").write_text("")
+
+        with pytest.raises(VideoGenerationUnavailable, match="could not save job"):
+            await env.client(tmp_path / "file" / "clips", max_retries=1).generate_video(_REQUEST)
+
+        (engine,) = env.engines
+        assert len(engine.submissions) == 1 and engine.deleted_ids == engine.accepted_ids
+
     async def test_a_clip_that_cannot_be_fetched_is_resubmitted_then_unavailable(self, make_env, tmp_path):
         env = make_env(write_clips=False, serve_content=False)
 

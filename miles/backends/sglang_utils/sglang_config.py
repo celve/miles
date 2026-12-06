@@ -87,9 +87,11 @@ class _RawModelConfig(FrozenStrictBaseModel):
         request_timeout_secs: Diffusion models only. One image request's
                               timeout, or one clip's whole deadline; ``None``
                               keeps the client's default.
-        max_concurrent_requests: Diffusion models only. Calls in flight to
-                                 this model per host across a rollout's agent
-                                 processes; ``None`` means no cap.
+        max_concurrent_requests: Diffusion models only. Calls in flight from
+                                 the diffusion tools to this model per host
+                                 across a rollout's agent processes; ``None``
+                                 means no cap. Clients a reward function
+                                 builds are not capped by it.
     """
 
     name: str

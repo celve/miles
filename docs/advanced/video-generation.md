@@ -57,8 +57,11 @@ clip's path in `clip_dir`. Where the engine's node mounts `clip_dir`, that is
 the file the engine wrote. Otherwise, before deleting the job, the client
 fetches the clip through the router's `GET /v1/videos/{id}/content` and writes
 it to `clip_dir` as `<job id>.mp4`, so a diffusion node needs the shared mount
-only to read reference images. `clip_dir` must be a directory that every other
-node mounts, since only paths travel.
+only to read reference images. Without the mount the engine still writes the
+clip at the same path on its own disk, and SGLang makes that directory when it
+accepts the job, so the engine must be able to create `clip_dir` locally or
+every submission fails. `clip_dir` must be a directory that every other node
+mounts, since only paths travel.
 
 - **Media.** Reference images and the first and last frames go as SGLang's
   `conditions` list, the form its MiniMax-H3 pipeline reads (keyframes at
@@ -81,7 +84,8 @@ node mounts, since only paths travel.
   whose clip is neither a file in `clip_dir` here nor fetched through
   `/content`, or more than `max_poll_failures` failed polls in a row fails the
   attempt, and the client
-  deletes that attempt's job. After `max_retries` retries, or once
+  deletes that attempt's job. A fetched clip that cannot be written to
+  `clip_dir` raises `VideoGenerationUnavailable` at once, without resubmitting. After `max_retries` retries, or once
   `deadline_secs` has passed since the call began, the client raises
   `VideoGenerationUnavailable`, which a reward function can turn into a `None`
   reward. Retry backoff stays within the deadline; deleting the last job may

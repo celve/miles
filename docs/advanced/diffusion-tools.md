@@ -25,8 +25,10 @@ takes only text tool results.
     Diffusion's own defaults for the model apply.
   - `request_timeout_secs`: one image request's timeout, or one clip's whole
     deadline from submission to its file (300 and 1800 seconds when left out).
-  - `max_concurrent_requests`: calls in flight to the model across all of a
-    rollout's agent processes on one host; no cap when left out.
+  - `max_concurrent_requests`: the tools' calls in flight to the model across
+    all of a rollout's agent processes on one host; no cap when left out. It
+    caps only the tools: a client a reward function builds with
+    `image_generation_client` or `video_generation_client` is not counted.
   A text model refuses these fields.
 - Set `--shared-media-dir` to a directory every engine and every trainer rank
   mounts. Images are written there, named by content hash, and clips are
@@ -34,7 +36,8 @@ takes only text tool results.
 - An agent function gets `models`, every model of the run with a router, by
   name: its router URL and the settings above, as plain JSON. A tool is built
   from one entry, so it works in an agent function's own process, without
-  `args`, and on a remote agent worker.
+  `args`, and on a remote agent worker. The rollout forwards
+  `--shared-media-dir` to a worker, whose node must mount it at the same path.
 
 ```yaml
 sglang:
@@ -51,7 +54,7 @@ sglang:
   - name: h3
     model_path: /root/models/MiniMax-H3-ref2va
     update_weights: false
-    request_defaults: {task: ref2va}
+    request_defaults: {task: ref2va, target: {short_edge: 768, aspect_ratio: "16:9"}}
     request_timeout_secs: 1800
     max_concurrent_requests: 4
     server_groups:
@@ -61,21 +64,30 @@ sglang:
 ## In an agent function
 
 ```python
+import functools
 import secrets
 
 from miles.rollout.agentic.diffusion_tools import ImageTool, VideoTool
 from miles.utils.http_utils import post
 
 
-def h3_fields(seconds, reference_images):
-    # MiniMax-H3 reads the length only from target.
-    return {"target": {"short_edge": 768, "aspect_ratio": "16:9", "duration_seconds": float(seconds)}}
+def h3_fields(target, seconds, reference_images):
+    # MiniMax-H3 reads the length only from target; the rest of target is the entry's.
+    return {"target": {**target, "duration_seconds": float(seconds)}}
 
 
 async def agent(base_url, prompt, request_kwargs, metadata, models, **kwargs):
     seed = secrets.randbits(32)
+    h3 = models["h3"]
     image = ImageTool(models["z-image"], seed=seed)
-    video = VideoTool(models["h3"], seed=seed, min_seconds=4, max_seconds=8, min_references=1, request_fields=h3_fields)
+    video = VideoTool(
+        h3,
+        seed=seed,
+        min_seconds=4,
+        max_seconds=8,
+        min_references=1,
+        request_fields=functools.partial(h3_fields, h3["request_defaults"]["target"]),
+    )
     tools = {tool.name: tool for tool in (image, video)}
     messages = [{"role": "user", "content": prompt}]
     for _ in range(8):
@@ -103,13 +115,15 @@ async def agent(base_url, prompt, request_kwargs, metadata, models, **kwargs):
 - **Model fields.** `request_fields(seconds, reference_images)` returns a video
   model's own request fields for each call, from the length and references
   already checked against the tool's limits; they win over the entry's
-  `request_defaults`. The H3 example above is for the `ref2va` checkpoint that
+  `request_defaults`, a whole field at a time. So the H3 example copies the
+  entry's `target` and sets only its `duration_seconds`, and the size and
+  aspect ratio stay in the config. The H3 example above is for the `ref2va` checkpoint that
   [Video Clips from a Frozen Diffusion Model](/advanced/video-generation)
   launches: 4 to 15 seconds, taken only from `target.duration_seconds`, and at
   least one reference image, which an earlier `generate_image` reply can
   supply. Prompt-only clips (`t2va`) are served by H3's `fl2va` checkpoint, a
-  model of its own. Define the function at module level when the agent runs in
-  an agent process.
+  model of its own. Define the function at module level, or a
+  `functools.partial` of one, when the agent runs in an agent process.
 - **Replies.** A successful call returns a `tool` message whose content is an
   `image_url` or `video_url` part holding the file's absolute path, then a text
   part giving that path.
@@ -136,7 +150,8 @@ async def agent(base_url, prompt, request_kwargs, metadata, models, **kwargs):
   refusal is logged as a warning with the engine's answer; count the tools'
   `errors` in the agent's metadata or reward to see it in a run.
 - **The episode ends:** when an engine stays unavailable through its retries or
-  deadline, or answers with something that is not the media asked for, the call
+  deadline, answers with something that is not the media asked for, or the
+  media cannot be saved in the shared media directory, the call
   raises `InfraAbort` with exit status `DiffusionUnavailable`. Let it propagate:
   the generate function discards the episode's sample and the group is dropped,
   unscored by `--group-rm`. An ordinary exception an agent function raises
@@ -144,8 +159,11 @@ async def agent(base_url, prompt, request_kwargs, metadata, models, **kwargs):
 
 ## Limits
 
-- `max_concurrent_requests` bounds the calls in flight for each model across
-  all of a rollout's agent processes on one host, holding a slot for a whole
-  call, retries included.
+- `max_concurrent_requests` bounds the tools' calls in flight for each model
+  across all of a rollout's agent processes on one host, holding a slot for a
+  whole call, retries included. Agents on several worker hosts each get the
+  cap, and a per-call worker (one started for each call) refuses a model that
+  sets it; run such agents in `subproc` or `inline` mode, or on one long-lived
+  worker.
 - A turn that waits for a clip can take minutes; session and rollout timeouts
   must allow it.
