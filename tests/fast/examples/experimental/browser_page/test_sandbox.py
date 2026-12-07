@@ -1,13 +1,12 @@
-"""The e2b provider's create pacing and the cleanup of a stopped run's sandboxes, against fake e2b SDKs."""
+"""The e2b provider's create pacing and live-sandbox limit, against fake e2b SDKs."""
 
 import asyncio
-import sys
 import time
-import types
 
 import pytest
-from examples.experimental.browser_page import sandbox
 from examples.experimental.browser_page.sandbox import SandboxSpec, open_sandbox
+
+from miles.rollout.agentic.errors import InfraAbort
 
 from .fakes import FakePageServer, install_fake_e2b
 
@@ -57,42 +56,45 @@ async def test_no_interval_creates_at_once(page, monkeypatch, tmp_path):
     assert len(e2b.created) == 4 and time.monotonic() - start < 0.5
 
 
-async def test_kill_run_kills_every_sandbox_labelled_with_the_run(monkeypatch):
-    listed, killed = [], []
+async def test_a_create_cancelled_in_flight_kills_the_sandbox_it_made(page, monkeypatch, tmp_path):
+    monkeypatch.setenv("MILES_ROLLOUT_LIMITS_SCOPE", f"cancel-{tmp_path.name}")
+    e2b = install_fake_e2b(monkeypatch, page.host)
+    create = e2b.create.__func__
+    accepted = asyncio.Event()
 
-    class SandboxQuery:
-        def __init__(self, metadata):
-            self.metadata = metadata
+    async def slow(cls, **kwargs):
+        sandbox = await create(cls, **kwargs)
+        accepted.set()
+        await asyncio.sleep(0.2)  # the service made it but has not answered yet
+        return sandbox
 
-    class Paginator:
-        def __init__(self, pages):
-            self.pages = pages
+    monkeypatch.setattr(e2b, "create", classmethod(slow))
 
-        @property
-        def has_next(self):
-            return bool(self.pages)
+    async def episode():
+        async with open_sandbox(SandboxSpec(template="t", create_interval_s=0)):
+            pass
 
-        async def next_items(self):
-            return self.pages.pop(0)
+    task = asyncio.create_task(episode())
+    await accepted.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
-    class AsyncSandbox:
-        @staticmethod
-        def list(query, **opts):
-            listed.append(query.metadata)
-            info = lambda i: types.SimpleNamespace(sandbox_id=i)  # noqa: E731
-            return Paginator([[info("a"), info("b")], [info("c")]])
+    [sandbox] = e2b.created
+    assert sandbox.killed
 
-        @staticmethod
-        async def kill(sandbox_id, **opts):
-            killed.append(sandbox_id)
 
-    module = types.ModuleType("e2b")
-    module.AsyncSandbox, module.SandboxQuery = AsyncSandbox, SandboxQuery
-    monkeypatch.setitem(sys.modules, "e2b", module)
-    monkeypatch.setenv("E2B_API_KEY", "e2b_" + "0" * 40)
+async def test_a_create_whose_reply_failed_kills_the_sandbox_it_made_and_no_other(page, monkeypatch, tmp_path):
+    monkeypatch.setenv("MILES_ROLLOUT_LIMITS_SCOPE", f"noreply-{tmp_path.name}")
+    e2b = install_fake_e2b(monkeypatch, page.host)
 
-    assert await sandbox.kill_run("run-7") == ["a", "b", "c"]
-    assert listed == [{"browser-page-run": "run-7"}] and killed == ["a", "b", "c"]
+    async with open_sandbox(SandboxSpec(template="t", create_interval_s=0)):
+        e2b.reply_error = TimeoutError("request timed out")
+        with pytest.raises(InfraAbort):
+            async with open_sandbox(SandboxSpec(template="t", create_interval_s=0)):
+                pass
+        sibling, failed = e2b.created
+        assert failed.killed and not sibling.killed
 
 
 async def test_live_sandboxes_never_exceed_max_live(page, monkeypatch, tmp_path):

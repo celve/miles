@@ -10,8 +10,8 @@ saved every 10 rollouts.
 
 Needs: the ``mobilegym`` template built on AgentENV (``mobilegym_template.py``), the e2b SDK and the AgentENV endpoint
 variables (``E2B_API_URL``, ``E2B_SANDBOX_URL``, the key in ``E2B_API_KEY_FILE``), and a host near AgentENV (us-west).
-A run stopped by hand leaves its in-flight sandboxes until their TTL; kill them with
-``python -m examples.experimental.browser_page.sandbox --kill-run <run id>``.
+Each sandbox carries the run's ``--run-uuid``, which the rollout logs; once the run's driver has exited, however the
+run stopped, a sweeper it started kills the sandboxes the run left (see ``miles.rollout.agentic.sandbox_run``).
 
 Args:
     --num-gpus-per-node: GPUs on the node, shared by the trainer and the engines (colocated).
@@ -185,8 +185,8 @@ def execute(args: ScriptArgs):
 
 
 def _sandbox_env(args: ScriptArgs) -> dict[str, str]:
-    """The agent processes' AgentENV access (the key by file path) and the labels a cleanup selects by."""
-    env = {"BROWSER_PAGE_RUN_ID": args.run_id, "MOBILEGYM_MAX_SANDBOXES": str(args.max_sandboxes)}
+    """The agent processes' AgentENV access (the key by file path)."""
+    env = {"MOBILEGYM_MAX_SANDBOXES": str(args.max_sandboxes)}
     if args.template:
         env["MOBILEGYM_TEMPLATE"] = args.template
     provision_provider(env, PROVIDER_CREDENTIALS["e2b"], arg_path=args.e2b_api_key_file)

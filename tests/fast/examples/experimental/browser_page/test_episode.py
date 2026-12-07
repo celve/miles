@@ -8,7 +8,7 @@ from aiohttp import web
 from examples.experimental.browser_page import episode
 from examples.experimental.browser_page.episode import OMITTED_IMAGE_TEXT, Step, run_browser_episode, trim_images
 from examples.experimental.browser_page.fixtures.counter_recipe import CounterRecipe
-from examples.experimental.browser_page.sandbox import SandboxSpec, open_sandbox, sandbox_metadata
+from examples.experimental.browser_page.sandbox import CREATE_LABEL, SandboxSpec, open_sandbox, sandbox_metadata
 
 from miles.rollout.agentic.errors import InfraAbort
 
@@ -69,7 +69,11 @@ async def test_full_episode_returns_the_adapter_reward(page, e2b, monkeypatch):
     assert session.requests[0]["messages"][:2] == PROMPT
     (sandbox,) = e2b.created
     assert sandbox.kwargs["template"] == "browser-page-test" and sandbox.kwargs["timeout"] == SPEC.ttl_s
-    assert sandbox.kwargs["metadata"] == {"browser-page-owner": "tester", "recipe": "counter"}
+    assert sandbox.kwargs["metadata"] == {
+        "browser-page-owner": "tester",
+        "recipe": "counter",
+        CREATE_LABEL: sandbox.kwargs["metadata"][CREATE_LABEL],
+    }
     assert sandbox.killed
 
 
@@ -256,11 +260,11 @@ async def test_open_sandbox_refuses_an_unknown_provider():
 
 def test_sandbox_metadata_names_owner_and_run(monkeypatch):
     monkeypatch.setenv("BROWSER_PAGE_OWNER", "alice")
-    monkeypatch.setenv("BROWSER_PAGE_RUN_ID", "run-7")
+    monkeypatch.setenv("MILES_SANDBOX_RUN_ID", "run-7")
 
     assert sandbox_metadata(SandboxSpec(metadata={"task": "t1"})) == {
         "browser-page-owner": "alice",
-        "browser-page-run": "run-7",
+        "miles-run": "run-7",
         "task": "t1",
     }
 

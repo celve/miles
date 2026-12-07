@@ -5,6 +5,7 @@ import struct
 import sys
 import types
 import zlib
+from dataclasses import dataclass
 
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -152,12 +153,38 @@ def image_parts(request: dict) -> int:
     )
 
 
+@dataclass
+class SandboxQuery:
+    metadata: dict
+
+
+class _OnePage:
+    def __init__(self, items):
+        self.items, self.has_next = items, True
+
+    async def next_items(self):
+        self.has_next = False
+        return self.items
+
+
+class _instance_or_class:
+    """e2b's ``kill`` works on a sandbox and, given an id, on the class."""
+
+    def __init__(self, f):
+        self.f = f
+
+    def __get__(self, obj, owner):
+        return self.f.__get__(owner if obj is None else obj)
+
+
 def install_fake_e2b(monkeypatch, host: str, **behaviour):
     """Put a fake ``e2b`` module with an ``AsyncSandbox`` on ``sys.modules``; returns the class for inspection."""
 
     class AsyncSandbox:
         created: list = []
         create_error = behaviour.get("create_error")
+        # raised after the service has made the sandbox, as a create whose reply times out
+        reply_error = behaviour.get("reply_error")
         kill_error = behaviour.get("kill_error")
 
         def __init__(self, kwargs):
@@ -173,7 +200,18 @@ def install_fake_e2b(monkeypatch, host: str, **behaviour):
                 raise cls.create_error
             sandbox = cls(kwargs)
             cls.created.append(sandbox)
+            if cls.reply_error is not None:
+                raise cls.reply_error
             return sandbox
+
+        @staticmethod
+        def list(query, **opts):
+            matches = [
+                types.SimpleNamespace(sandbox_id=s.sandbox_id)
+                for s in AsyncSandbox.created
+                if not s.killed and query.metadata.items() <= s.kwargs["metadata"].items()
+            ]
+            return _OnePage(matches)
 
         def get_host(self, port: int) -> str:
             assert port == 8000
@@ -183,14 +221,19 @@ def install_fake_e2b(monkeypatch, host: str, **behaviour):
             assert not self.killed, "keepalive beat after kill"
             self.timeouts.append(timeout)
 
-        async def kill(self) -> bool:
-            self.killed = True
+        @_instance_or_class
+        async def kill(self_or_cls, sandbox_id: str | None = None, **opts) -> bool:
+            [sandbox] = (
+                [s for s in AsyncSandbox.created if s.sandbox_id == sandbox_id] if sandbox_id else [self_or_cls]
+            )
+            sandbox.killed = True
             if AsyncSandbox.kill_error is not None:
                 raise AsyncSandbox.kill_error
             return True
 
     module = types.ModuleType("e2b")
     module.AsyncSandbox = AsyncSandbox
+    module.SandboxQuery = SandboxQuery
     monkeypatch.setitem(sys.modules, "e2b", module)
     monkeypatch.setenv("E2B_API_KEY", "e2b_" + "0" * 40)
     return AsyncSandbox

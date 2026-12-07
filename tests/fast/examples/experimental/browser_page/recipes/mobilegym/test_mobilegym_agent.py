@@ -282,7 +282,7 @@ def test_template_defaults_to_this_checkouts_alias(monkeypatch):
 
 async def _evaluate(monkeypatch, tmp_path, replies, limit=1):
     # main sets both for its run; monkeypatch puts them back
-    monkeypatch.setenv("BROWSER_PAGE_RUN_ID", "eval-7")
+    monkeypatch.setenv("MILES_SANDBOX_RUN_ID", "eval-7")
     monkeypatch.setenv(rollout_limits.SCOPE_ENV_VAR, "unset")
     page = FakeMobileGymServer(max_steps=5)
     await page.start()

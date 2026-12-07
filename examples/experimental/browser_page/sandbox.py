@@ -12,12 +12,10 @@ cancellation included. A create that fails or a server that never turns healthy 
 - ``local``: ``server/page_server.py`` in a child process on a free port, which needs Playwright's Chromium on this
   host; for tests and for hosts without a sandbox service.
 
-A stopped run leaves its in-flight sandboxes running until their TTL; kill them by the run's metadata::
-
-    python -m examples.experimental.browser_page.sandbox --kill-run <BROWSER_PAGE_RUN_ID>
+Each sandbox carries its run's ``miles-run`` label (``miles.rollout.agentic.sandbox_run``), by which a launcher kills
+the ones a stopped run left running.
 """
 
-import argparse
 import asyncio
 import contextlib
 import getpass
@@ -26,6 +24,7 @@ import os
 import socket
 import sys
 import tempfile
+import uuid
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,12 +35,13 @@ from examples.experimental.browser_page.template import build_template
 
 from miles.rollout.agentic.errors import InfraAbort
 from miles.rollout.agentic.rollout_limits import rollout_semaphore
+from miles.rollout.agentic.sandbox_run import run_labels
 
 logger = logging.getLogger(__name__)
 
 SERVER_SCRIPT = Path(__file__).resolve().parent / "server" / "page_server.py"
 OWNER_ENV = "BROWSER_PAGE_OWNER"
-RUN_ID_ENV = "BROWSER_PAGE_RUN_ID"
+CREATE_LABEL = "browser-page-create"
 _KEEPALIVE_BEATS_PER_TTL = 6
 _LOCAL_STOP_TIMEOUT_S = 10.0
 
@@ -81,10 +81,7 @@ def sandbox_metadata(spec: SandboxSpec) -> dict[str, str]:
         user = getpass.getuser()
     except Exception:
         user = "unknown"
-    labels = {"browser-page-owner": os.environ.get(OWNER_ENV) or user}
-    if run_id := os.environ.get(RUN_ID_ENV):
-        labels["browser-page-run"] = run_id
-    return {**labels, **spec.metadata}
+    return {"browser-page-owner": os.environ.get(OWNER_ENV) or user, **run_labels(), **spec.metadata}
 
 
 @contextlib.asynccontextmanager
@@ -129,16 +126,53 @@ async def _create_e2b(spec: SandboxSpec):
 
     async with rollout_semaphore("browser-page-e2b-create", spec.create_concurrency):
         await _pace_create(spec.create_interval_s)
+        create_id = uuid.uuid4().hex
         try:
-            return await AsyncSandbox.create(
-                template=spec.template,
-                timeout=spec.ttl_s,
-                metadata=sandbox_metadata(spec),
-                request_timeout=spec.create_timeout_s,
-                **build_template.api_opts(),
+            opts = build_template.api_opts()
+            create = asyncio.ensure_future(
+                AsyncSandbox.create(
+                    template=spec.template,
+                    timeout=spec.ttl_s,
+                    metadata={**sandbox_metadata(spec), CREATE_LABEL: create_id},
+                    request_timeout=spec.create_timeout_s,
+                    **opts,
+                )
             )
+            try:
+                return await asyncio.shield(create)
+            except asyncio.CancelledError:
+                await _kill_created(create, create_id, opts)
+                raise
+            except Exception:
+                await _kill_labelled(create_id, opts)
+                raise
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
             raise InfraAbort("BrowserSandboxCreateFailed", f"create from {spec.template}: {e!r}") from e
+
+
+async def _kill_created(create: asyncio.Future, create_id: str, opts: dict) -> None:
+    """Kill the sandbox of a create cancelled in flight, which the service may already have made."""
+    try:
+        sandbox = await create
+    except Exception:
+        await _kill_labelled(create_id, opts)
+        return
+    await _kill_e2b(sandbox)
+
+
+async def _kill_labelled(create_id: str, opts: dict) -> None:
+    """Kill what a create that got no sandbox back may still have made, found by that create's own label."""
+    from e2b import AsyncSandbox, SandboxQuery
+
+    try:
+        paginator = AsyncSandbox.list(query=SandboxQuery(metadata={CREATE_LABEL: create_id}), **opts)
+        while paginator.has_next:
+            for info in await paginator.next_items():
+                await AsyncSandbox.kill(info.sandbox_id, **opts)
+    except Exception as e:
+        logger.warning(f"sweeping failed browser-page create {create_id} failed, its TTL reclaims what it made: {e!r}")
 
 
 async def _pace_create(interval_s: float) -> None:
@@ -220,28 +254,3 @@ def _free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
-
-
-async def kill_run(run_id: str) -> list[str]:
-    """Kill every running sandbox labelled ``browser-page-run=<run_id>``; return their ids."""
-    from e2b import AsyncSandbox, SandboxQuery
-
-    opts = build_template.api_opts()
-    paginator = AsyncSandbox.list(query=SandboxQuery(metadata={"browser-page-run": run_id}), **opts)
-    killed = []
-    while paginator.has_next:
-        for info in await paginator.next_items():
-            await AsyncSandbox.kill(info.sandbox_id, **opts)
-            killed.append(info.sandbox_id)
-    return killed
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Kill the browser-page sandboxes a stopped run left running.")
-    parser.add_argument("--kill-run", required=True, metavar="RUN_ID", help=f"the run's {RUN_ID_ENV}")
-    killed = asyncio.run(kill_run(parser.parse_args().kill_run))
-    print(f"killed {len(killed)} sandbox(es): {' '.join(killed)}")
-
-
-if __name__ == "__main__":
-    main()
