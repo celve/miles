@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -11,8 +12,10 @@ from tests.fast.rollout.inference_rollout.integration.utils import (
 
 from miles.rollout.data_source import RolloutDataResumeMismatch, RolloutDataSource
 from miles.rollout.feedback_sampling.data_source import TASK_ID_KEY, _check_args
+from miles.rollout.inference_rollout import inference_rollout_train
 from miles.utils.args.custom_function import CustomFunctionConfig
 from miles.utils.function_registry import function_registry
+from miles.utils.types import Sample
 
 _FEEDBACK = ["--data-source-path", "miles.rollout.feedback_sampling.data_source.FeedbackDataSource"]
 # MIXED_DATA_ROWS row 2 has a wrong label, so every attempt at it scores 0; the mock server solves the rest.
@@ -52,10 +55,69 @@ def test_probe_visits_every_task_before_selecting_by_weight(rollout_env):
     env = rollout_env
     source = env.data_source
 
-    probed = [group[0].metadata[TASK_ID_KEY] for group in source.get_samples(4)]
+    probed = source.get_samples(4)
 
-    assert sorted(probed) == ["0", "1", "2", "3"]
+    assert sorted(_task_ids(probed)) == ["0", "1", "2", "3"]
     assert all(len(group) == 2 for group in source.get_samples(2))
+
+
+@pytest.mark.parametrize(
+    "rollout_env",
+    [pytest.param(_feedback_env("--feedback-task-selector", "frontier", "--feedback-probe-unseen-tasks"), id="probe")],
+    indirect=True,
+)
+def test_a_probe_that_comes_back_unscored_is_probed_again(rollout_env):
+    source = rollout_env.data_source
+    lost, *others = source.get_samples(4)
+    for sample in lost:
+        sample.status = Sample.Status.ABORTED
+
+    source.record_group(lost)
+
+    assert _task_ids(source.get_samples(1)) == _task_ids([lost])
+
+
+async def slow_reward(args, sample, **kwargs):
+    if sample.label == "slow":
+        await asyncio.sleep(0.3)
+    return 1
+
+
+async def _slow_worker_urls(args):
+    await asyncio.sleep(1.0)
+    return []
+
+
+@pytest.mark.parametrize(
+    "rollout_env",
+    [
+        pytest.param(
+            integration_env_config(
+                [
+                    *_FEEDBACK,
+                    "--n-samples-per-prompt",
+                    "2",
+                    "--over-sampling-batch-size",
+                    "2",
+                    "--custom-rm-path",
+                    f"{__name__}.slow_reward",
+                ],
+                data_rows=[{"input": "What is 1+7?", "label": "fast"}, {"input": "What is 1+8?", "label": "slow"}],
+            ),
+            id="drain",
+        )
+    ],
+    indirect=True,
+)
+def test_a_group_that_finishes_while_the_step_aborts_still_updates_its_task(rollout_env, monkeypatch):
+    """The batch fills with the fast task; the slow one finishes scoring during the abort's own awaits."""
+    env = rollout_env
+    monkeypatch.setattr(inference_rollout_train, "get_worker_urls", _slow_worker_urls)
+
+    out = load_and_call_train(env.args, env.data_source)
+
+    assert [group[0].label for group in out.samples] == ["fast"]
+    assert sorted(env.data_source.tracker.visits) == ["0", "1"]
 
 
 @pytest.mark.parametrize("rollout_env", [pytest.param(_feedback_env(), id="gaussian")], indirect=True)
@@ -92,6 +154,7 @@ def _settings(**overrides):
         feedback_gaussian_sigma=0.25,
         feedback_frontier_explore_fraction=0.2,
         feedback_frontier_shortlist_factor=3,
+        partial_rollout=False,
     )
     return SimpleNamespace(**(defaults | overrides))
 
@@ -102,6 +165,7 @@ def _settings(**overrides):
         pytest.param(dict(feedback_frontier_range=[0.9, 0.1]), "--feedback-frontier-range", id="inverted_range"),
         pytest.param(dict(feedback_gaussian_sigma=0.0), "--feedback-gaussian-sigma", id="zero_sigma"),
         pytest.param(dict(rollout_global_dataset=False), "--disable-rollout-global-dataset", id="no_dataset"),
+        pytest.param(dict(partial_rollout=True), "--partial-rollout", id="partial_rollout"),
         pytest.param(
             dict(rollout_function_path=CustomFunctionConfig(path="miles.rollout.sglang_rollout.generate_rollout")),
             "InferenceRolloutFn",

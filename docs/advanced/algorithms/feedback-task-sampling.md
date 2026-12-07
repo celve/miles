@@ -40,10 +40,16 @@ p̂ ← (1 - alpha) p̂ + alpha s        alpha = --feedback-pass-rate-ema
 
 A task is its row number in `--prompt-data`, or the value of the metadata key
 named by `--feedback-task-id-key`, which keeps estimates attached to their task
-when the dataset is reordered or extended. Estimates, the probe position and the
-sampler's random state are saved with the data source checkpoint. Resuming a
-checkpoint written without them is a data-resume mismatch, which
-`--rollout-data-reset-on-load` turns into a fresh start.
+when the dataset is reordered or extended. Estimates and the sampler's random
+state are saved with the data source checkpoint. Resuming a checkpoint written
+without them is a data-resume mismatch, which `--rollout-data-reset-on-load`
+turns into a fresh start.
+
+The probe (`--feedback-probe-unseen-tasks`) issues each unvisited task once and
+probes it again only if its attempts all came back aborted or unscored. It
+tracks tasks by id, so a resumed run probes whatever is still unvisited,
+including rows added to the dataset since. `--partial-rollout` is refused: the
+source keeps no buffer for aborted groups.
 
 ## Recipes
 

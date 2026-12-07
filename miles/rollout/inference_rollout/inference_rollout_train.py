@@ -24,7 +24,13 @@ from miles.utils.types import Sample
 logger = logging.getLogger(__name__)
 
 
-async def abort(state: GenerateState, pendings: set, rollout_id: int) -> list[list[Sample]]:
+async def abort(
+    state: GenerateState,
+    pendings: set,
+    rollout_id: int,
+    *,
+    record_group: Callable[[list[Sample]], None] | None = None,
+) -> list[list[Sample]]:
     args = state.args
 
     assert not state.aborted
@@ -46,6 +52,9 @@ async def abort(state: GenerateState, pendings: set, rollout_id: int) -> list[li
     # make sure all the pending tasks are finished
     aborted_samples = []
     async for group in as_completed_async(pendings):
+        # a group can finish scoring while the abort is in flight; its outcome is as real as a kept group's
+        if record_group is not None:
+            record_group(group)
         if not args.partial_rollout:
             record_dropped_samples(group)
             SampleOwnershipRecorder.log_dropped_samples(
@@ -183,7 +192,7 @@ async def generate_rollout_async(
     )
 
     # there are still some unfinished requests, abort them
-    aborted_samples = await abort(state, pendings, rollout_id)
+    aborted_samples = await abort(state, pendings, rollout_id, record_group=record_group)
 
     assert len(data) == args.rollout_batch_size, f"Got {len(data)} samples, expected {args.rollout_batch_size}"
     data = sorted(data, key=lambda group: group[0][0].index if isinstance(group[0], list) else group[0].index)

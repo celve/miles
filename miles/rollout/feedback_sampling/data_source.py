@@ -102,7 +102,8 @@ class FeedbackDataSource(RolloutDataSource):
         for sample, task_id in zip(self.dataset.origin_samples, self.task_ids, strict=True):
             sample.metadata[TASK_ID_KEY] = task_id
         self.probe_order = random.Random(args.rollout_seed + 1).sample(self.rows, len(self.rows))
-        self.probe_cursor = 0
+        # probed tasks whose outcome has not come back; not checkpointed, so a resume probes them again
+        self.probing: set[str] = set()
         self.rng = random.Random(args.rollout_seed)
 
     def get_samples(self, num_samples: int) -> list[list[Sample]]:
@@ -112,6 +113,7 @@ class FeedbackDataSource(RolloutDataSource):
 
     def record_group(self, group: list[Sample | list[Sample]]) -> None:
         task_id = _first_sample(group).metadata[TASK_ID_KEY]
+        self.probing.discard(task_id)
         successes = [
             reward > self.args.feedback_success_threshold
             for trajectory in group
@@ -123,7 +125,6 @@ class FeedbackDataSource(RolloutDataSource):
         super().save(directory)
         state = {
             "tracker": self.tracker.state_dict(),
-            "probe_cursor": self.probe_cursor,
             "rng": self.rng.getstate(),
         }
         save_simple_checkpoint(directory=directory / _STATE_DIRNAME, data=state)
@@ -136,15 +137,17 @@ class FeedbackDataSource(RolloutDataSource):
             )
         state = load_simple_checkpoint(directory=directory / _STATE_DIRNAME)
         self.tracker.load_state_dict(state["tracker"])
-        self.probe_cursor = state["probe_cursor"]
         self.rng.setstate(state["rng"])
 
     def _next_probe_rows(self, num_samples: int) -> list[int]:
+        """Unvisited tasks not already out for a probe; one whose probe came back unscored is probed again."""
         rows: list[int] = []
-        while len(rows) < num_samples and self.probe_cursor < len(self.probe_order):
-            row = self.probe_order[self.probe_cursor]
-            self.probe_cursor += 1
-            if not self.tracker.visited(self.task_ids[row]):
+        for row in self.probe_order:
+            if len(rows) == num_samples:
+                break
+            task_id = self.task_ids[row]
+            if not self.tracker.visited(task_id) and task_id not in self.probing:
+                self.probing.add(task_id)
                 rows.append(row)
         return rows
 
@@ -168,6 +171,8 @@ class FeedbackDataSource(RolloutDataSource):
 
 
 def _check_args(args) -> None:
+    if args.partial_rollout:
+        raise ValueError("FeedbackDataSource keeps no buffer for --partial-rollout's aborted groups")
     if not args.rollout_global_dataset:
         raise ValueError(
             "FeedbackDataSource selects from the --prompt-data dataset; drop --disable-rollout-global-dataset"
