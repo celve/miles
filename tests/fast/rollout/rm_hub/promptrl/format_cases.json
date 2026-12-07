@@ -1,0 +1,14 @@
+[
+{"completion": "<answer>a red cat</answer>", "release_format": 1.0, "release_refined": "a red cat"},
+{"completion": "  <answer>  a red cat \n on a mat </answer>  ", "release_format": 1.0, "release_refined": "a red cat \n on a mat"},
+{"completion": "think first\n<answer>one</answer> then <answer>two</answer>", "release_format": 1.0, "release_refined": "two"},
+{"completion": "<answer>first</answer>\n<answer></answer>", "release_format": 1.0, "release_refined": ""},
+{"completion": "no tags at all, just a prompt", "release_format": 0.0, "release_refined": "no tags at all, just a prompt"},
+{"completion": "  <answer> unclosed", "release_format": 0.0, "release_refined": " unclosed"},
+{"completion": "closed only </answer> here", "release_format": 0.0, "release_refined": "closed only  here"},
+{"completion": "<ANSWER>upper</ANSWER>", "release_format": 0.0, "release_refined": "<ANSWER>upper</ANSWER>"},
+{"completion": "<answer>\nmultiline\nanswer\n</answer>", "release_format": 1.0, "release_refined": "multiline\nanswer"},
+{"completion": "", "release_format": 0.0, "release_refined": ""},
+{"completion": "<answer><answer>nested</answer></answer>", "release_format": 1.0, "release_refined": "nested"},
+{"completion": "<think>plan</think><answer>a photo of two dogs</answer>", "release_format": 1.0, "release_refined": "a photo of two dogs"}
+]
