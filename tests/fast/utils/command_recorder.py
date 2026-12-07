@@ -33,13 +33,20 @@ def record_commands(monkeypatch) -> list[str]:
         return ["0"]
 
     def fake_run_launcher_owned_job(
-        *, address: str, entrypoint: str, runtime_env: dict, submission_id: str | None = None
+        *,
+        address: str,
+        entrypoint: str,
+        runtime_env: dict,
+        submission_id: str | None = None,
+        after_job_stopped=None,
     ) -> None:
         submission_args = f"--submission-id={shlex.quote(submission_id)} " if submission_id else ""
         commands.append(
             f"[launcher lifetime] ray job submit --address={shlex.quote(address)} "
             f"{submission_args}--runtime-env-json={shlex.quote(json.dumps(runtime_env))} -- {entrypoint}"
         )
+        if after_job_stopped is not None:
+            after_job_stopped()
 
     monkeypatch.setattr(ray_job, "exec_command_cpu", lambda cmd, **kwargs: fake_exec_command(None, cmd, **kwargs))
     monkeypatch.setattr(ray_job, "_run_launcher_owned_job", fake_run_launcher_owned_job)

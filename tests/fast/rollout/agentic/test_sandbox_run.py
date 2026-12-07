@@ -174,3 +174,16 @@ def test_off_the_main_thread_the_block_still_sweeps(service):
     thread.join()
 
     assert fake.sandboxes == {}
+
+
+def test_a_launcher_sweeps_after_a_ray_job_but_not_after_a_kubernetes_detach():
+    commands = []
+    backend = types.SimpleNamespace(exec_command_cpu=commands.append)
+
+    def config(cluster_backend):
+        return types.SimpleNamespace(cluster_backend=types.SimpleNamespace(value=cluster_backend), run_uuid="u1")
+
+    assert sandbox_run.sweep_after_job(backend, config("kubernetes"), api_key_file=None) is None
+    sandbox_run.sweep_after_job(backend, config("ray"), api_key_file=None)()
+    [command] = commands
+    assert command.endswith("python3 -m miles.rollout.agentic.sandbox_run --kill-run u1 || true")
