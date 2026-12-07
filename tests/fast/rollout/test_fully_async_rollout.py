@@ -47,6 +47,7 @@ def sample_flow_event_dir(tmp_path: Path) -> Iterator[Path]:
 class FakeGenerateState(GenerateState):
     def __init__(self, args, *, reward_pools=None):
         self.args = args
+        self.hooks = rollout_common.RolloutGenerationHooks()
         self.reward_kwargs = {}
         self.sampling_params = {}
         self.aborted = False

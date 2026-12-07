@@ -24,6 +24,7 @@ from miles.rollout.base_types import GenerateFnInput
 from miles.rollout.filter_hub.base_types import FilterOutput
 from miles.rollout.filter_hub.common_filters import apply_aborted_filter
 from miles.rollout.inference_rollout import inference_rollout_train
+from miles.rollout.inference_rollout.inference_rollout_common import RolloutGenerationHooks
 from miles.rollout.session.samples.codec import SamplesReply
 from miles.rollout.session.types import SessionServerInstance
 from miles.rollout.session.v2.metrics import SESSION_ROLLOUT_METRICS_KEY
@@ -80,7 +81,7 @@ def _generate_input(
             **args_kwargs,
         }
     )
-    state = SimpleNamespace(args=args, aborted=False)
+    state = SimpleNamespace(args=args, aborted=False, hooks=RolloutGenerationHooks())
     sample = Sample(
         group_index=3,
         index=7,
