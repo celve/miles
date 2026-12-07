@@ -74,13 +74,12 @@ def test_decoding_and_lengths_are_webharbor_rls(recorded):
         "20",
     )
     assert flags["--rollout-max-response-len"] == "4096"
-    assert flags["--max-seq-len"] == str(32768 + 4096)
+    assert flags["--max-seq-len"] == "32768", "OpenWebRL's context limit, which reaches it as the sample's max_seq_len"
 
 
-def test_the_rollout_workers_run_openwebrl_with_its_context_limit(recorded):
+def test_the_rollout_workers_run_openwebrl(recorded):
     env = recorded["extra_env_vars"]
     assert env["HARBOR_AGENT_IMPORT_PATH"] == "webharbor_compat:OpenWebRLWebHarbor"
-    assert env["HARBOR_MAX_SEQ_LEN"] == "32768"
     assert env["HARBOR_TRIAL_START_INTERVAL_SEC"] == "0.5"
     assert json.loads(env["HARBOR_ENV_KWARGS"])["run_entrypoint"] is True
     assert recorded["megatron_model_type"] == "qwen3-4B"

@@ -42,7 +42,7 @@ MODEL_NAME = "Qwen3-VL-4B-Instruct"
 # Qwen3-VL's text model is Qwen3-4B's layout with its own rotary base; the bridge reads the HF checkpoint.
 MEGATRON_MODEL_TYPE = "qwen3-4B"
 ROTARY_BASE = "5000000"
-# OpenWebRL's prompt limit; a sample is one turn's prompt plus its reply.
+# OpenWebRL's context limit: --max-seq-len reaches it as the sample's max_seq_len, and caps each turn's sample.
 MAX_CONTEXT = 32768
 MAX_RESPONSE_LEN = 4096
 WEBHARBOR_ENV_KWARGS = '{"run_entrypoint": true, "entrypoint_env": ["WH_SITE", "WH_PORT", "WH_DB_NAME"]}'
@@ -103,7 +103,7 @@ def execute(args: ScriptArgs):
         "--rollout-top-p 0.95 "
         "--rollout-top-k 20 "
         f"--rollout-max-response-len {MAX_RESPONSE_LEN} "
-        f"--max-seq-len {MAX_CONTEXT + MAX_RESPONSE_LEN} "
+        f"--max-seq-len {MAX_CONTEXT} "
     )
     agent_args = agentic_train_args(
         tito_model="qwen3_vl",
@@ -134,7 +134,7 @@ def execute(args: ScriptArgs):
         "--recompute-method uniform "
         "--recompute-num-layers 1 "
         "--use-dynamic-batch-size "
-        f"--max-tokens-per-gpu {MAX_CONTEXT + MAX_RESPONSE_LEN} "
+        f"--max-tokens-per-gpu {MAX_CONTEXT} "
     )
     sglang_args = "--rollout-num-gpus-per-engine 1 --sglang-mem-fraction-static 0.5 "
     misc_args = (
@@ -168,11 +168,10 @@ def execute(args: ScriptArgs):
 
 
 def _rollout_env(args: ScriptArgs) -> dict[str, str]:
-    """The rollout workers' Harbor environment, with WebHarbor's agent and OpenWebRL's context limit."""
+    """The rollout workers' Harbor environment, with WebHarbor's agent."""
     env = harbor_env_vars(args, agent_worker=bool(args.agent_worker))
     env["PYTHONPATH"] = ":".join([args.megatron_path, *agentic_pythonpath_dirs(), str(command_utils.repo_base_dir)])
     env["HARBOR_AGENT_IMPORT_PATH"] = "webharbor_compat:OpenWebRLWebHarbor"
-    env["HARBOR_MAX_SEQ_LEN"] = str(MAX_CONTEXT)
     # 160 sandbox creates in one second failed on AgentENV; 0.5 s apart held (celve/miles#169)
     env.setdefault("HARBOR_TRIAL_START_INTERVAL_SEC", "0.5")
     return env
