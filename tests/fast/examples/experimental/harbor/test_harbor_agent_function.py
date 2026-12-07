@@ -10,6 +10,7 @@ import enum
 import json
 import os
 import sys
+import time
 import types
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -320,6 +321,41 @@ def test_opencode_binding_remaps_the_openai_provider(tasks_dir, monkeypatch):
     assert cfg.agent.env["OPENAI_API_BASE"] == "http://s/v1"
     # no turn cap: OpenCode has no flag for it, a kwarg would be silently discarded
     assert "max_turns" not in cfg.agent.kwargs
+
+
+def test_opencode_config_from_the_env_merges_beside_the_session_provider(tasks_dir, monkeypatch):
+    aux = {"npm": "@ai-sdk/openai-compatible", "options": {"baseURL": "http://aux/v1"}, "models": {"m": {}}}
+    monkeypatch.setenv(
+        "HARBOR_OPENCODE_CONFIG",
+        json.dumps({"compaction": {"auto": False}, "agent": {"title": {"model": "aux/m"}}, "provider": {"aux": aux}}),
+    )
+    cfg = haf.build_trial_config({"instance_id": "task-1", "agent_name": "opencode"}, "http://s/v1", {})
+    config = cfg.agent.kwargs["opencode_config"]
+    assert config["compaction"] == {"auto": False}
+    assert config["agent"] == {"title": {"model": "aux/m"}}
+    assert config["provider"]["aux"] == aux
+    assert config["provider"]["openai-compatible"]["options"]["baseURL"] == "http://s/v1"
+
+
+def test_opencode_config_from_the_env_cannot_replace_the_session_provider(tasks_dir, monkeypatch):
+    monkeypatch.setenv("HARBOR_OPENCODE_CONFIG", json.dumps({"provider": {"openai-compatible": {}}}))
+    with pytest.raises(ValueError, match="binding owns"):
+        haf.build_trial_config({"instance_id": "task-1", "agent_name": "opencode"}, "http://s/v1", {})
+
+
+def test_trial_starts_are_spaced_by_the_interval(tmp_path, monkeypatch):
+    monkeypatch.setenv("HARBOR_TRIALS_DIR", str(tmp_path))
+    monkeypatch.setenv("HARBOR_TRIAL_START_INTERVAL_SEC", "0.2")
+
+    async def three_starts():
+        stamps = []
+        for _ in range(3):
+            await haf._pace_trial_start()
+            stamps.append(time.monotonic())
+        return stamps
+
+    stamps = asyncio.run(three_starts())
+    assert all(b - a >= 0.19 for a, b in zip(stamps, stamps[1:], strict=False))
 
 
 def test_openwebrl_binding_samples_and_caps_as_the_request_says(tasks_dir, monkeypatch):

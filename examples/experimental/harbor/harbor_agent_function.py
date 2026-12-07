@@ -56,6 +56,15 @@ Env vars (read on the rollout worker):
                          registered under ``agent_name``
   HARBOR_AGENT_KWARGS    JSON object added to ``AgentConfig.kwargs``; a key the
                          binding sets is refused
+  HARBOR_TRIAL_START_INTERVAL_SEC
+                         least seconds between two trial starts across every
+                         process sharing HARBOR_TRIALS_DIR (default 0: no
+                         pacing); a round otherwise opens every slot at once
+  HARBOR_OPENCODE_CONFIG JSON object merged into the opencode binding's
+                         ``opencode_config``, e.g. to send OpenCode's title and
+                         compaction agents to another provider, since every
+                         request on the session URL joins the trained session;
+                         the binding's own provider entry is refused
   HARBOR_VERIFIER_IMPORT_PATH / HARBOR_VERIFIER_KWARGS
                          a Harbor verifier class, and its JSON kwargs, run in
                          place of the task's ``tests/``
@@ -96,6 +105,7 @@ dir is missing.
 """
 
 import asyncio
+import fcntl
 import importlib
 import json
 import logging
@@ -103,6 +113,7 @@ import math
 import os
 import re
 import shlex
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -553,17 +564,22 @@ def _opencode_kwargs(
     session_url: str, api_key: str, sampling_params: dict[str, Any], model: str, max_seq_len: int | None
 ) -> dict[str, Any]:
     provider, model_id = _opencode_provider_model(model)
+    extra = _env_json_object("HARBOR_OPENCODE_CONFIG")
+    if provider in (extra.get("provider") or {}):
+        raise ValueError(f"HARBOR_OPENCODE_CONFIG sets provider {provider!r}, which the opencode binding owns")
     # Deliberately no max_turns: the OpenCode agent exposes no turn-cap flag,
     # so honouring HARBOR_AGENT_MAX_ITERATIONS would be a silent no-op.
     return {
         "opencode_config": {
+            **extra,
             "provider": {
+                **(extra.get("provider") or {}),
                 provider: {
                     "npm": "@ai-sdk/openai-compatible",
                     "options": {"baseURL": session_url, "apiKey": api_key},
                     "models": {model_id: _opencode_model_entry(sampling_params, max_seq_len)},
-                }
-            }
+                },
+            },
         }
     }
 
@@ -991,6 +1007,35 @@ def _stand_in_task_id(tasks_dir: Path) -> str:
     raise FileNotFoundError(f"no Harbor task dir under HARBOR_TASKS_DIR {tasks_dir}")
 
 
+def _wait_for_start_slot(lock_path: Path, interval_s: float) -> None:
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            f.seek(0)
+            last = float(f.read().strip() or 0.0)
+            if (wait := last + interval_s - time.time()) > 0:
+                time.sleep(wait)
+            f.seek(0)
+            f.truncate()
+            f.write(repr(time.time()))
+            f.flush()
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+async def _pace_trial_start() -> None:
+    """Space trial starts HARBOR_TRIAL_START_INTERVAL_SEC apart across every process sharing HARBOR_TRIALS_DIR.
+
+    A round opens every free slot at once, and a burst of sandbox creates that size can outrun the provider's readiness.
+    """
+    interval_s = float(os.getenv("HARBOR_TRIAL_START_INTERVAL_SEC") or 0)
+    if interval_s <= 0:
+        return
+    lock_path = Path(os.getenv("HARBOR_TRIALS_DIR", "/tmp/harbor_trials")) / ".trial-start.lock"
+    await asyncio.to_thread(_wait_for_start_slot, lock_path, interval_s)
+
+
 async def run(
     base_url: str,
     prompt: Any,
@@ -1013,6 +1058,7 @@ async def run(
     apply_existing_desktop()
     config = build_trial_config(metadata, session_url, request_kwargs)
 
+    await _pace_trial_start()
     try:
         trial = await Trial.create(config)
         # wait_for cancels the coroutine on expiry; Trial.run handles the

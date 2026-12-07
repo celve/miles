@@ -141,6 +141,8 @@ def harbor_env_vars(args, *, agent_worker: bool = False) -> dict[str, str]:
         "HARBOR_CUA_CAPTURE_COMMAND",
         "HARBOR_CUA_KEEP_SCREENSHOTS",
         "HARBOR_AGENT_KWARGS",
+        "HARBOR_OPENCODE_CONFIG",
+        "HARBOR_TRIAL_START_INTERVAL_SEC",
         "HARBOR_VERIFIER_IMPORT_PATH",
         "HARBOR_VERIFIER_KWARGS",
     ):
