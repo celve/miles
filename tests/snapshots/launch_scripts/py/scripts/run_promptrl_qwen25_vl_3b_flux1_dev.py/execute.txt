@@ -28,6 +28,7 @@ export no_proxy=127.0.0.1 && export PYTHONUNBUFFERED=1 && ray job submit
   --rollout-temperature 1.0
   --rollout-top-k 50
   --rollout-max-response-len 512
+  --rollout-skip-special-tokens
   --disable-sampling-support-replay
   --use-kl-loss
   --kl-loss-type k3
@@ -63,7 +64,7 @@ export no_proxy=127.0.0.1 && export PYTHONUNBUFFERED=1 && ray job submit
   --diffusion-dit-precision bf16
   --diffusion-micro-batch-size-sample 2
   --diffusion-micro-batch-size-tstep 4 
-  --lr 1e-6
+  --lr 1e-06
   --lr-decay-style linear
   --lr-decay-iters 12285
   --adam-beta1 0.9

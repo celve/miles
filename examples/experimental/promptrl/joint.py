@@ -236,7 +236,8 @@ convert_samples_to_train_data.config_class = PromptRLConvertConfig
 
 
 def _dump_train_data(directory: str, samples: list[Sample], data: dict[str, Any]) -> None:
-    """What the loss reads per sample: a rewrite's loss tokens and reward, an image's train pairs and advantage."""
+    """What the loss reads per sample, a rewrite's loss tokens or an image's train pairs and its advantage, with the
+    prompt its image rendered."""
     if "diffusion_train_pairs" in data:
         weights = [
             {"train_pairs": len(pairs), "advantage": pairs[0]["advantage"]} for pairs in data["diffusion_train_pairs"]
@@ -259,7 +260,7 @@ def _dump_train_data(directory: str, samples: list[Sample], data: dict[str, Any]
 
 def _place(sample: Sample) -> dict[str, Any]:
     place = sample.metadata[PROMPTRL_KEY]
-    return {key: place[key] for key in ("rollout_id", "position", "refined")}
+    return {key: place[key] for key in ("rollout_id", "position", "refined", "image_prompt")}
 
 
 def log_rollout_data(rollout_id, args, samples: list[Sample], rollout_extra_metrics, rollout_time) -> bool:

@@ -66,8 +66,9 @@ REFINER_ID, FLUX_ID = "refiner", "flux"
 IMAGES_PER_PROMPT = 8
 REWRITES_PER_PROMPT = 6
 
-# The DiT's own settings, run-wide in the flow-only run and the flux trainer's overrides in the joint one.
-_FLUX_TRAINER = dict(lr=3e-7, eps_clip=1e-4)
+REFINER_LR, FLUX_LR = 1e-6, 3e-7
+# The DiT's own settings besides its LR, run-wide in the flow-only run and the flux trainer's overrides in the joint one.
+_FLUX_TRAINER = dict(eps_clip=1e-4)
 # The refiner's text engine shares each GPU with a FLUX engine.
 _REFINER_ENGINE = dict(mem_fraction_static=0.25)
 
@@ -172,6 +173,7 @@ def _joint_policy_args(args: ScriptArgs) -> str:
                     hf_checkpoint=args.resolved_flux_path,
                     global_batch_size=args.rollout_batch_size * IMAGES_PER_PROMPT,
                     use_kl_loss=False,
+                    lr=FLUX_LR,
                     **_FLUX_TRAINER,
                 ),
             ),
@@ -201,6 +203,8 @@ def _joint_policy_args(args: ScriptArgs) -> str:
         f"--prompt-data {args.prompt_data} --input-key messages --apply-chat-template "
         f"--global-batch-size {args.rollout_batch_size * REWRITES_PER_PROMPT} "
         "--rollout-temperature 1.0 --rollout-top-k 50 --rollout-max-response-len 512 "
+        # Else SGLang keeps Qwen's stop token in the text an untagged rewrite renders; the release skips it too.
+        "--rollout-skip-special-tokens "
         "--disable-sampling-support-replay "
         "--use-kl-loss --kl-loss-type k3 --kl-loss-coef 1e-2 "
         f"--train-env-vars '{json.dumps(dict(PYTORCH_CUDA_ALLOC_CONF='expandable_segments:True'))}' "
@@ -277,8 +281,9 @@ def _dit_args() -> str:
 
 
 def _optimizer_args(args: ScriptArgs) -> str:
+    lr = FLUX_LR if args.flow_only else REFINER_LR
     return (
-        f"--lr 1e-6 --lr-decay-style linear --lr-decay-iters {args.lr_decay_iters} "
+        f"--lr {lr} --lr-decay-style linear --lr-decay-iters {args.lr_decay_iters} "
         "--adam-beta1 0.9 --adam-beta2 0.999 --weight-decay 0.0 --clip-grad 1.0 "
     )
 

@@ -19,6 +19,8 @@ from miles.rollout.base_types import RolloutFnTrainInput
 from miles.rollout.diffusion_rollout import conversion as diffusion_conversion
 from miles.rollout.diffusion_rollout.client import ImageClient
 from miles.rollout.diffusion_rollout.rollout_fn import build_sampling_params
+from miles.rollout.generate_hub import single_turn
+from miles.rollout.inference_rollout.inference_rollout_common import compute_sampling_params
 from miles.rollout.rm_hub.promptrl import format_reward
 from miles.utils.args.trainer_utils import compute_trainer_config
 from miles.utils.diffusion.types import DenoisingEnv, DiffusionRollout, DiTTrajectory
@@ -216,6 +218,8 @@ def test_the_refiner_trains_on_its_rewrites_and_the_generator_on_every_image(run
     ] * NUM_GROUPS
     images = [image for group in run.shares[recipe.FLUX_ID] for image in group]
     assert [r["advantage"] for r in flux["rows"]] == [image.reward["advantage"] for image in images]
+    assert [r["image_prompt"] for r in flux["rows"]] == [image.prompt for image in images]
+    assert [r["image_prompt"] for r in refiner["rows"]] == [image.prompt for image in images if image.index % 8 < 6]
     assert [r["advantage"] for r in refiner["rows"]] == [
         image.reward["advantage"] for image in images if image.index % 8 < 6
     ]
@@ -265,14 +269,51 @@ def test_the_joint_launch_trains_the_refiner_on_its_rewrites_only(config):
 
     assert (config.model_kind, config.global_batch_size, config.rollout_top_k) == ("text", 48, 50)
     assert config.train_env_vars == flux.train_env_vars == {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}
-    refiner = compute_trainer_config(config, config.raw_megatron.get(recipe.REFINER_ID))
-    assert refiner.backend.lr_decay_iters == flux.backend.lr_decay_iters == 12_285
-    assert (flux.model_kind, flux.global_batch_size, flux.backend.lr, flux.eps_clip_high) == (
-        "diffusion",
-        64,
-        3e-7,
-        1e-4,
+    assert (flux.model_kind, flux.global_batch_size, flux.eps_clip_high) == ("diffusion", 64, 1e-4)
+
+
+@pytest.mark.parametrize("task, decay_iters", [("ocr", 12_285), ("geneval", 31_250)])
+@pytest.mark.parametrize("flow_only", [False, True])
+def test_each_model_trains_at_its_paper_lr_decayed_over_five_epochs_of_the_task(tmp_path, task, decay_iters, flow_only):
+    parsed = _parse(tmp_path, task=task, flow_only=flow_only)
+    # The flow-only run's one trainer is the run's own, FLUX.
+    trainers = {t.model_id or recipe.FLUX_ID: compute_trainer_config(parsed, t) for t in parsed.raw_megatron.trainers}
+
+    resolved = {model: (trainer.backend.lr, trainer.backend.lr_decay_iters) for model, trainer in trainers.items()}
+    paper = {recipe.FLUX_ID: 3e-7} if flow_only else {recipe.REFINER_ID: 1e-6, recipe.FLUX_ID: 3e-7}
+    assert resolved == {model: (lr, decay_iters) for model, lr in paper.items()}
+
+
+def test_an_untagged_rewrite_renders_without_qwen_s_stop_token(fn_args, monkeypatch):
+    """The refiner's real request and response handling, against an SGLang that keeps the matched stop token in the
+    text unless the request skips special tokens, as its detokenizer does under no_stop_trim."""
+
+    async def sglang(url, payload, headers=None):
+        stop = "" if payload["sampling_params"]["skip_special_tokens"] else "<|im_end|>"
+        meta_info = {"output_token_logprobs": [[-0.1, 64], [-0.2, 151645]], "finish_reason": {"type": "stop"}}
+        return {"text": f"a sign{stop}", "meta_info": meta_info}
+
+    monkeypatch.setattr(single_turn, "post", sglang)
+    fn = object.__new__(joint.PromptRLRolloutFn)
+    fn.refiner_url = "http://refiner-host:1/generate"
+    fn.state = SimpleNamespace(
+        args=fn_args,
+        tokenizer=SimpleNamespace(encode=lambda text, add_special_tokens: [1, 2]),
+        processor=None,
+        sampling_params=compute_sampling_params(
+            fn_args,
+            temperature=fn_args.rollout_temperature,
+            top_p=fn_args.rollout_top_p,
+            top_k=fn_args.rollout_top_k,
+            max_new_tokens=fn_args.rollout_max_response_len,
+        ),
+        generate_fn_semaphore=asyncio.Semaphore(1),
     )
+    sample = Sample(index=1, prompt="<chat>")
+
+    asyncio.run(fn._refine(sample))
+
+    assert (joint.refined_prompt(sample.response), sample.tokens) == ("a sign", [1, 2, 64, 151645])
 
 
 def test_several_images_per_request_are_refused(fn_args):
