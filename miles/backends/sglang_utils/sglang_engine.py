@@ -273,6 +273,8 @@ MILES_OWNED_DIFFUSION_ARGS = ("num_gpus", "master_port", "scheduler_port")
 # Ports and GPUs Miles allocated for a diffusion engine; SGLang may move a busy port when it builds its args.
 _ALLOCATED_DIFFUSION_ARGS = ("num_gpus", "port", "master_port")
 _DIFFUSION_ENTRY_MODULE = "miles.backends.sglang_utils.sglang_engine"
+# ServerArgs fields SGLang's `serve` command registers no option for; Miles sets them for a trained DiT.
+_TRAINED_DIFFUSION_FIELD_ARGS = frozenset({"lora_target_modules"})
 
 
 def compute_diffusion_engine_launch_cmd(
@@ -321,6 +323,24 @@ def compute_diffusion_server_args(
     return {**server_args, **sglang_overrides}
 
 
+def compute_trained_diffusion_server_args(args) -> dict:
+    """What the engine of a trained DiT (`--model-kind diffusion`) takes beyond a frozen generator's; the group's
+    overrides still win over these."""
+    server_args = {
+        # The engine holds no adapter: each weight sync merges the trainer's LoRA delta into its base weights.
+        "lora_merge_mode": "merge",
+        "lora_target_modules": args.diffusion_lora_target_modules,
+    }
+    if args.diffusion_dit_precision is not None:
+        server_args["dit_precision"] = args.diffusion_dit_precision
+    return server_args
+
+
+def compute_trained_diffusion_env_vars(args) -> dict[str, str]:
+    # The engine merges LoRA deltas in this dtype; matching the trainer's forward dtype keeps log-probs aligned.
+    return {"SGLANG_DIFFUSION_LORA_MERGE_FP32": "1" if args.diffusion_forward_dtype == "fp32" else "0"}
+
+
 def pin_gpus(gpu_ids: list[int]) -> None:
     """Expose only the engine's GPUs, given as indices into what the process sees."""
     visible = os.environ.get("CUDA_VISIBLE_DEVICES")
@@ -367,7 +387,9 @@ def serve_diffusion_engine(server_args: dict) -> None:
     from sglang.multimodal_gen.runtime.server_args import ServerArgs
     from sglang.multimodal_gen.runtime.utils.process import kill_process_tree
 
-    reject_unknown_server_args(server_args, option_names=sglang_option_names(server_args))
+    reject_unknown_server_args(
+        server_args, option_names=sglang_option_names(server_args) | _TRAINED_DIFFUSION_FIELD_ARGS
+    )
     # The dict constructor SGLang's own CLI ends in; it keeps structured values such as warmup_sampling_params.
     resolved = ServerArgs.from_dict(dict(server_args))
     reject_moved_allocations(server_args, resolved=resolved)

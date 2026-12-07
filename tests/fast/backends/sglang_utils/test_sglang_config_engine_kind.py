@@ -43,6 +43,7 @@ def _make_args(**overrides) -> Namespace:
         multi_lora=False,
         router="miles",
         starts_inference_engines=True,
+        model_kind="text",
     )
     return Namespace(**(defaults | overrides))
 

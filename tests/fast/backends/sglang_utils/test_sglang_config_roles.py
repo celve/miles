@@ -10,7 +10,7 @@ _RULES = {
     "update_weights": "update_weights must be false",
     "first": "must not be the first model",
     "eval_name": "only the model named eval has role eval",
-    "diffusion": "role diffusion is for diffusion models only",
+    "diffusion": "role diffusion is for frozen diffusion models only",
     "offload": "GPUs must not be offloaded for the trainer",
 }
 

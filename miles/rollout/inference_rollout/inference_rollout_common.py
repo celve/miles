@@ -4,6 +4,7 @@ import uuid
 from argparse import Namespace
 from collections.abc import Callable, Mapping
 from copy import deepcopy
+from dataclasses import dataclass
 from typing import Any
 
 from miles.rollout.base_types import (
@@ -25,34 +26,62 @@ from miles.rollout.inference_rollout.compatibility import load_generate_function
 from miles.rollout.rm_hub import async_rm, batched_async_rm
 from miles.rollout.rm_hub.scorers import build_scorers
 from miles.utils.async_utils import DynamicLimitSemaphore
+from miles.utils.eval_config import EvalDatasetConfig
 from miles.utils.lifecycle import TrajectoryLifecycle
 from miles.utils.output_store.dropped import record_dropped_samples
 from miles.utils.processing_utils import load_processor, load_tokenizer
+from miles.utils.retry_utils import NonRetryableError
 from miles.utils.types import Sample, SampleLineage
 
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class RolloutGenerationHooks:
+    sampling_params: Callable[[Namespace], dict[str, Any]] | None = None
+    load_tokenizer: bool = True
+    engine_abort: bool = True
+    eval_prompts: Callable[[Namespace, EvalDatasetConfig], list[Sample]] | None = None
+    eval_sampling_params: Callable[[Namespace, EvalDatasetConfig], dict[str, Any]] | None = None
+    eval_seed_key: str | None = None
+    retry_group_reward_errors: bool = True
+
+
+_DEFAULT_GENERATION_HOOKS = RolloutGenerationHooks()
+
+
 class GenerateState:
-    def __init__(self, args: Namespace, *, reward_pools: Mapping[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        args: Namespace,
+        *,
+        reward_pools: Mapping[str, Any] | None = None,
+        hooks: RolloutGenerationHooks = _DEFAULT_GENERATION_HOOKS,
+    ) -> None:
         # persistent state for the generation process
         self.args = args
+        self.hooks = hooks
         self.reward_kwargs = compute_reward_kwargs(args, reward_pools=reward_pools or {})
-        self.tokenizer = load_tokenizer(
-            args.hf_checkpoint, chat_template_path=args.chat_template_path, trust_remote_code=True
-        )
-        self.processor = load_processor(args.hf_checkpoint, trust_remote_code=True)
+        self.tokenizer = self.processor = None
+        if hooks.load_tokenizer:
+            self.tokenizer = load_tokenizer(
+                args.hf_checkpoint, chat_template_path=args.chat_template_path, trust_remote_code=True
+            )
+            self.processor = load_processor(args.hf_checkpoint, trust_remote_code=True)
 
         self.generate_fn_semaphore = DynamicLimitSemaphore(
             lambda: args.sglang_server_concurrency * max(args.inference_runtime_mut_state.engine_count, 1)
         )
-        self.sampling_params: dict[str, Any] = compute_sampling_params(
-            args,
-            temperature=args.rollout_temperature,
-            top_p=args.rollout_top_p,
-            top_k=args.rollout_top_k,
-            max_new_tokens=args.rollout_max_response_len,
-        )
+        if hooks.sampling_params is not None:
+            self.sampling_params = hooks.sampling_params(args)
+        else:
+            self.sampling_params = compute_sampling_params(
+                args,
+                temperature=args.rollout_temperature,
+                top_p=args.rollout_top_p,
+                top_k=args.rollout_top_k,
+                max_new_tokens=args.rollout_max_response_len,
+            )
 
         self.generate_function = load_generate_function(args.custom_generate_function_path) or generate
         self.sample_generate_functions: dict[str, Any] = {}
@@ -205,7 +234,12 @@ async def generate_and_rm_group(
 
         # A group the aborted filter drops is never trained, so its reward is not computed.
         if args.group_rm and apply_aborted_filter(args, group).keep:
-            await batched_async_rm(args, group, inplace_set_reward_field=True, **state.reward_kwargs)
+            try:
+                await batched_async_rm(args, group, inplace_set_reward_field=True, **state.reward_kwargs)
+            except Exception as exc:
+                if state.hooks.retry_group_reward_errors:
+                    raise
+                raise NonRetryableError(f"{log_prefix} group reward failed: {exc}") from exc
     except BaseException:
         # cancel siblings and let them settle: the group returns only after every
         # sample task is done, so no orphan generation or in-flight credit outlives it
@@ -246,8 +280,11 @@ class InferenceRolloutFn(BaseRolloutFn):
     def __init__(self, input: RolloutFnConstructorInput):
         super().__init__(input)
         self.data_source = input.data_source
-        self.state = GenerateState(input.args, reward_pools=input.reward_pools)
+        self.state = GenerateState(input.args, reward_pools=input.reward_pools, hooks=self.generation_hooks())
         self.eval_prompt_dataset_cache = {}
+
+    def generation_hooks(self) -> RolloutGenerationHooks:
+        return _DEFAULT_GENERATION_HOOKS
 
     async def __call__(self, input: RolloutFnInput) -> RolloutFnOutput:
         if input.evaluation:

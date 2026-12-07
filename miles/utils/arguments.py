@@ -46,6 +46,12 @@ from miles.utils.audit_utils.config_snapshot.enabled import SNAPSHOT_TESTING_ENA
 from miles.utils.audit_utils.config_snapshot.generated_value_registry import generated_value_registry
 from miles.utils.audit_utils.event_logger.logger import EVENTS_DIRNAME
 from miles.utils.chat_template_utils.tito_tokenizer import TITOTokenizerType
+from miles.utils.diffusion.arguments import (
+    validate_diffusion_args,
+    validate_diffusion_batch_size,
+    validate_diffusion_reward_pools,
+    validate_diffusion_sglang_config,
+)
 from miles.utils.environ import use_legacy_rollout_v1
 from miles.utils.eval_config import EvalDatasetConfig, build_eval_dataset_configs, ensure_dataset_list
 from miles.utils.file_arg_utils import resolve_file_arg
@@ -339,7 +345,8 @@ def parse_args_and_get_parser(
         args.rank = 0  # Primary process rank for wandb initialization
         args.world_size = args.actor_num_nodes * args.actor_num_gpus_per_node
 
-        if args.hf_checkpoint:
+        # A diffusers pipeline directory has no transformers config to read layers from.
+        if args.hf_checkpoint and args.model_kind != "diffusion":
             args.num_layers = resolve_fsdp_num_layers(load_hf_config(args.hf_checkpoint))
         else:
             args.num_layers = None
@@ -427,11 +434,15 @@ def parse_args_and_get_parser(
     backend_values = {name: value for name, value in vars(args).items() if name in training_backend_arg_names}
     _validate_argument_ownership(args, parser=parser, training_backend_arg_names=training_backend_arg_names)
     sglang, sglang_scaling = SglangConfig.parse_args(args)
+    if args.model_kind == "diffusion":
+        validate_diffusion_sglang_config(sglang)
     raw_megatron = resolve_megatron_config(args, base_args=backend_values if backend == "megatron" else {})
     check_output_store_args(args, sglang=sglang, megatron=raw_megatron)
     _check_stop_token_replace_streaming_session(args, sglang=sglang)
     _check_multimodal_token_space_processing_args(args, sglang=sglang)
     reward_pools, reward_scaling = compute_reward_pools(args)
+    if args.model_kind == "diffusion":
+        validate_diffusion_reward_pools(args, reward_pools)
     values = {name: value for name, value in vars(args).items() if name in AllConfig.model_fields} | {
         "raw_megatron": raw_megatron,
         "raw_fsdp": FsdpArgsNamespace(**backend_values) if backend == "fsdp" else None,
@@ -1257,6 +1268,12 @@ def miles_validate_args(args):
             f"not {mode!r}; use --update-weight-transfer-mode broadcast_packed."
         )
     validate_miles_ext_kernels_args(args)
+    if args.rm_type == "ocr" and args.model_kind != "diffusion":
+        raise ValueError("--rm-type ocr scores generated images, so it needs --model-kind diffusion")
+    if args.loss_type == "flow_grpo" and args.model_kind != "diffusion":
+        raise ValueError("--loss-type flow_grpo is a diffusion algorithm, so it needs --model-kind diffusion")
+    if args.model_kind == "diffusion":
+        validate_diffusion_args(args)
 
     args.ft_components = _resolve_ft_components(args)
     assert "rollout" not in args.ft_components or supports_partial_target_weight_update(args), (
@@ -2015,6 +2032,8 @@ def miles_validate_args(args):
                 f"// num_steps_per_rollout {args.num_steps_per_rollout}"
             )
         args.global_batch_size = global_batch_size
+    if args.model_kind == "diffusion":
+        validate_diffusion_batch_size(args)
 
     if args.async_submit_within_staleness:
         assert (
