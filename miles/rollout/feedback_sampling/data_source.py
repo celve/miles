@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Literal
 
 from miles.rollout.data_source import RolloutDataResumeMismatch, RolloutDataSource
-from miles.rollout.feedback_sampling.group_outcome import AdaptiveGroupPlan, read_outcome, stamp_plan
+from miles.rollout.feedback_sampling.group_outcome import AdaptiveGroupPlan, GroupStatus, read_outcome, stamp_plan
 from miles.rollout.feedback_sampling.selection import frontier_select, gaussian_select
 from miles.rollout.feedback_sampling.tracker import TaskOutcomeTracker
 from miles.rollout.inference_rollout.inference_rollout_common import InferenceRolloutFn
@@ -102,6 +102,24 @@ class FeedbackSamplingConfig(BaseConfig):
     feedback_adaptive_max_retries: A[
         int, Arg(help="Retries of an adaptive attempt that the sandbox or engine lost before it is left out.")
     ] = 2
+    feedback_adaptive_mastery_reward: A[
+        float,
+        Arg(
+            help=(
+                "An adaptive task is mastered when all --n-samples-per-prompt base attempts score at least this; "
+                "partial credit below it is not a solve."
+            )
+        ),
+    ] = 1.0
+    feedback_adaptive_max_consecutive_drops: A[
+        int,
+        Arg(
+            help=(
+                "Fail the run once this many adaptive groups in a row were mastered, exhausted or lost, which "
+                "means the catalog has no task with reward contrast left to fill a batch."
+            )
+        ),
+    ] = 32
 
 
 class FeedbackDataSource(RolloutDataSource):
@@ -124,9 +142,16 @@ class FeedbackDataSource(RolloutDataSource):
         self.probe_order = random.Random(args.rollout_seed + 1).sample(self.rows, len(self.rows))
         # probed tasks whose outcome has not come back; not checkpointed, so a resume probes them again
         self.probing: set[str] = set()
+        self.consecutive_drops = 0
         self.rng = random.Random(args.rollout_seed)
 
     def get_samples(self, num_samples: int) -> list[list[Sample]]:
+        if self.consecutive_drops >= self.args.feedback_adaptive_max_consecutive_drops:
+            raise RuntimeError(
+                f"the last {self.consecutive_drops} adaptive groups were all mastered, exhausted or lost, so no "
+                "task left in the catalog has reward contrast to fill the batch; raise "
+                "--feedback-adaptive-max-consecutive-drops or add tasks"
+            )
         rows = self._next_probe_rows(num_samples) if self.args.feedback_probe_unseen_tasks else []
         rows += self._select_rows(num_samples - len(rows))
         groups = [self._make_group(self.dataset.origin_samples[row]) for row in rows]
@@ -139,6 +164,7 @@ class FeedbackDataSource(RolloutDataSource):
         task_id = _first_sample(group).metadata[TASK_ID_KEY]
         self.probing.discard(task_id)
         if (outcome := read_outcome(group)) is not None:
+            self.consecutive_drops = 0 if outcome.status == GroupStatus.READY else self.consecutive_drops + 1
             rewards = outcome.pool_rewards
             self.tracker.record_adaptive_group(
                 task_id,
@@ -158,7 +184,7 @@ class FeedbackDataSource(RolloutDataSource):
             chunk_size=self.args.feedback_adaptive_chunk_size,
             max_multiple=self.args.feedback_adaptive_max_multiple,
             max_retries=self.args.feedback_adaptive_max_retries,
-            success_threshold=self.args.feedback_success_threshold,
+            mastery_reward=self.args.feedback_adaptive_mastery_reward,
         )
 
     def save(self, directory: Path) -> None:
@@ -248,7 +274,9 @@ def _check_adaptive_args(args) -> None:
         "--custom-reward-post-process-path": args.custom_reward_post_process_path is not None,
         "--length-penalty-coeff": args.length_penalty_coeff > 0,
         "--group-rm": args.group_rm,
-        "--partial-rollout": args.partial_rollout,
+        # both rewrite advantages after the pool's are set: a custom conversion skips them, whitening rescales them
+        "--custom-convert-samples-to-train-data-path": args.custom_convert_samples_to_train_data_path is not None,
+        "--normalize-advantages": args.normalize_advantages,
     }
     if clashing := [flag for flag, set_ in conflicts.items() if set_]:
         raise ValueError(f"--feedback-adaptive-group cannot be combined with {', '.join(clashing)}")
@@ -256,6 +284,8 @@ def _check_adaptive_args(args) -> None:
         raise ValueError("--feedback-adaptive-chunk-size and --feedback-adaptive-max-multiple must be at least 1")
     if args.feedback_adaptive_max_retries < 0:
         raise ValueError("--feedback-adaptive-max-retries must be non-negative")
+    if args.feedback_adaptive_max_consecutive_drops < 1:
+        raise ValueError("--feedback-adaptive-max-consecutive-drops must be at least 1")
 
 
 def _task_id(sample: Sample, row: int, key: str | None) -> str:

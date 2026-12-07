@@ -4,8 +4,10 @@
 completion order, so a test fixes what the pool sees without touching generation.
 """
 
+import asyncio
 import math
 import statistics
+import time
 from collections import defaultdict
 from types import SimpleNamespace
 
@@ -14,44 +16,72 @@ from tests.fast.rollout.inference_rollout.integration.utils import integration_e
 
 from miles.ray.rollout.rollout_executor import _compute_rollout_function_config
 from miles.ray.rollout.train_data_conversion import _post_process_rewards
-from miles.rollout.feedback_sampling.adaptive_group import _mask_to_failing_turn, generate_and_rm_adaptive_group
-from miles.rollout.feedback_sampling.data_source import TASK_ID_KEY, _check_adaptive_args
+from miles.rollout.feedback_sampling.adaptive_group import (
+    _mask_to_failing_turn,
+    _PoolRunner,
+    generate_and_rm_adaptive_group,
+)
+from miles.rollout.feedback_sampling.data_source import _check_adaptive_args
 from miles.rollout.feedback_sampling.group_outcome import (
     FORMAT_FAILURE_KEY,
     FORMAT_FAILURE_SPAN_KEY,
     GroupStatus,
     read_outcome,
+    read_plan,
 )
+from miles.rollout.feedback_sampling.tracker import TaskOutcomeTracker
 from miles.rollout.inference_rollout.inference_rollout_common import GenerateState
 from miles.rollout.reward_shaping import PRECOMPUTED_ADVANTAGE_KEY
 from miles.rollout.submission_scheduler import SampleBackfillSubmission
 from miles.utils.async_utils import run
+from miles.utils.output_store.plan import StorePlanError
 from miles.utils.types import Sample
 
 _SCRIPTS = {
     "mixed": [0, 1],
     "always": [1],
     "never": [0],
+    "partial": [0.05],
     # base four fail, the first extension succeeds
     "late": [0, 0, 0, 0, 1, 0.5],
     "format": ["format"],
+    "format_mixed": ["format", 1],
     "flaky": ["raise", 0, 1],
+    "fatal": ["fatal"],
+    # four quick scores with contrast, then attempts slow enough to still be running when the pool resolves
+    "tail": [0, 1, 0, 1] + ["slow"] * 8,
 }
+_ALTERNATING = {"mixed", "format_mixed"}
 _calls: dict[str, int] = defaultdict(int)
+_finished: dict[str, int] = defaultdict(int)
 
 
 async def scripted_reward(args, sample: Sample, **kwargs) -> float:
-    script = _SCRIPTS[sample.label]
-    step = (
-        script[min(_calls[sample.label], len(script) - 1)]
-        if sample.label != "mixed"
-        else script[_calls[sample.label] % 2]
-    )
-    _calls[sample.label] += 1
+    """``slow:<label>`` runs <label>'s script 0.3 s late; ``base_fail`` fails its base slots late and passes extras."""
+    label = sample.label.removeprefix("slow:")
+    if label != sample.label:
+        await asyncio.sleep(0.3)
+    call = _calls[label]
+    _calls[label] += 1
+    if label == "base_fail":
+        # extra attempts carry a negative temporary index until kept
+        if sample.index >= 0:
+            await asyncio.sleep(0.3)
+        _finished[label] += 1
+        return 0 if sample.index >= 0 else 1
+    script = _SCRIPTS[label]
+    step = script[call % len(script)] if label in _ALTERNATING else script[min(call, len(script) - 1)]
+    if step == "slow":
+        await asyncio.sleep(2.0)
+        step = 1
+    _finished[label] += 1
     if step == "raise":
         raise RuntimeError("sandbox lost")
+    if step == "fatal":
+        raise StorePlanError("the request asked for routed_experts, but the response's output store ref has none")
     if step == "format":
         sample.metadata[FORMAT_FAILURE_KEY] = True
+        sample.metadata[FORMAT_FAILURE_SPAN_KEY] = [1, 3]
         return 0
     return step
 
@@ -59,6 +89,7 @@ async def scripted_reward(args, sample: Sample, **kwargs) -> float:
 @pytest.fixture(autouse=True)
 def _reset_scripts():
     _calls.clear()
+    _finished.clear()
 
 
 G = 4
@@ -78,8 +109,10 @@ def _env(*labels: str, extra=()):
     return integration_env_config([*_ADAPTIVE, *extra], data_rows=rows)
 
 
-def _run_one_group(env, *, scheduler=None):
+def _run_one_group(env, *, scheduler=None, kappa=None):
     state = GenerateState(_compute_rollout_function_config(env.args, env.args.rollout_function_path))
+    if kappa is not None:
+        env.data_source.tracker.multipliers["0"] = kappa
     (group,) = env.data_source.get_samples(1)
     if scheduler is not None:
         scheduler.on_submit([group])
@@ -155,16 +188,87 @@ def test_sample_granularity_accounting_balances_after_extensions(rollout_env):
     assert scheduler.samples_in_flight == 0
 
 
+@pytest.mark.parametrize("rollout_env", [pytest.param(_env("partial"), id="partial")], indirect=True)
+def test_flat_partial_credit_is_not_mastery(rollout_env):
+    _, _, outcome = _run_one_group(rollout_env)
+
+    assert outcome.status == GroupStatus.EXHAUSTED
+    assert len(outcome.pool_rewards) == 3 * G
+
+
+@pytest.mark.parametrize("rollout_env", [pytest.param(_env("base_fail"), id="base_fail")], indirect=True)
+def test_extra_attempts_finishing_first_cannot_master_the_task_for_its_base_attempts(rollout_env):
+    _, _, outcome = _run_one_group(rollout_env, kappa=3.0)
+
+    assert outcome.status == GroupStatus.READY
+    assert 0 in outcome.pool_rewards
+
+
+@pytest.mark.parametrize("rollout_env", [pytest.param(_env("tail"), id="tail")], indirect=True)
+def test_attempts_still_running_when_the_pool_resolves_are_cancelled(rollout_env):
+    scheduler = SampleBackfillSubmission(G)
+    start = time.monotonic()
+
+    group, kept, outcome = _run_one_group(rollout_env, scheduler=scheduler, kappa=3.0)
+
+    assert read_plan(group).initial_launch == 3 * G
+    assert outcome.status == GroupStatus.READY
+    assert len(outcome.pool_rewards) == _finished["tail"] == G
+    assert time.monotonic() - start < 2.0
+    assert scheduler.samples_in_flight == 0
+
+
+@pytest.mark.parametrize("rollout_env", [pytest.param(_env("tail"), id="tail")], indirect=True)
+def test_a_pool_that_resolved_before_the_step_aborted_keeps_its_outcome(rollout_env, monkeypatch):
+    cancel_pending = _PoolRunner.cancel_pending
+
+    async def abort_while_cancelling(runner):
+        runner.state.aborted = True
+        await cancel_pending(runner)
+
+    monkeypatch.setattr(_PoolRunner, "cancel_pending", abort_while_cancelling)
+
+    _, _, outcome = _run_one_group(rollout_env, kappa=3.0)
+
+    assert outcome is not None and outcome.status == GroupStatus.READY
+
+
+@pytest.mark.parametrize("rollout_env", [pytest.param(_env("format_mixed"), id="format_mixed")], indirect=True)
+def test_a_kept_format_failure_trains_only_its_failing_turn_in_a_mixed_pool(rollout_env):
+    _, kept, outcome = _run_one_group(rollout_env)
+
+    assert outcome.status == GroupStatus.READY
+    failures = [sample for sample in kept if sample.metadata.get(FORMAT_FAILURE_KEY)]
+    assert failures
+    assert all(sample.loss_mask == [0, 1, 1, 0, 0] for sample in failures)
+    assert all(sample.loss_mask is None for sample in kept if sample not in failures)
+
+
+@pytest.mark.parametrize("rollout_env", [pytest.param(_env("fatal"), id="fatal")], indirect=True)
+def test_a_non_retryable_error_stops_the_group_instead_of_being_retried(rollout_env):
+    with pytest.raises(StorePlanError):
+        _run_one_group(rollout_env)
+
+    # retried, the group would score up to G * (1 + --feedback-adaptive-max-retries) attempts
+    assert _calls["fatal"] <= G
+
+
 @pytest.mark.parametrize(
     "rollout_env",
     [
         pytest.param(
             _env(
                 "never",
-                "mixed",
+                "slow:mixed",
                 "always",
-                "late",
-                extra=["--rollout-batch-size", "2", "--feedback-probe-unseen-tasks"],
+                "slow:late",
+                extra=[
+                    "--rollout-batch-size",
+                    "2",
+                    "--over-sampling-batch-size",
+                    "4",
+                    "--feedback-probe-unseen-tasks",
+                ],
             ),
             id="loop",
         )
@@ -172,20 +276,36 @@ def test_sample_granularity_accounting_balances_after_extensions(rollout_env):
     indirect=True,
 )
 def test_the_loop_trains_only_ready_groups_and_updates_each_multiplier(rollout_env):
+    """All four tasks are probed in one draw; the two flat ones resolve while the slow ready ones still score."""
     env = rollout_env
 
     out = load_and_call_train(env.args, env.data_source)
 
-    assert len(out.samples) == 2
+    assert sorted(group[0].label for group in out.samples) == ["slow:late", "slow:mixed"]
     assert all(len(group) == G for group in out.samples)
     assert {read_outcome(group).status for group in out.samples} == {GroupStatus.READY}
-    tracker = env.data_source.tracker
-    by_label = {group[0].label: group[0].metadata[TASK_ID_KEY] for group in out.samples}
-    assert set(by_label) == {"mixed", "late"}
-    assert tracker.multiplier(by_label["mixed"]) == pytest.approx(0.2 + 0.8 * 1)
-    for task, label in (("0", "never"), ("2", "always")):
-        if tracker.visited(task):
-            assert tracker.multiplier(task) == (3.0 if label == "never" else 1.0)
+    multiplier = env.data_source.tracker.multiplier
+    assert multiplier("0") == 3.0
+    assert multiplier("1") == pytest.approx(0.2 + 0.8 * 1)
+    assert multiplier("2") == 1.0
+
+
+@pytest.mark.parametrize(
+    "rollout_env",
+    [pytest.param(_env("never", extra=["--feedback-adaptive-max-consecutive-drops", "3"]), id="flat_catalog")],
+    indirect=True,
+)
+def test_a_catalog_with_no_contrast_left_fails_the_step_instead_of_refilling_forever(rollout_env):
+    with pytest.raises(RuntimeError, match="no\\s+task left in the catalog has reward contrast"):
+        load_and_call_train(rollout_env.args, rollout_env.data_source)
+
+
+def test_a_checkpoint_from_before_adaptive_groups_loads_with_every_multiplier_at_one():
+    tracker = TaskOutcomeTracker(alpha=0.2, initial_pass_rate=0.5)
+
+    tracker.load_state_dict({"pass_rates": {"0": 0.25}, "visits": {"0": 1}})
+
+    assert tracker.pass_rate("0") == 0.25 and tracker.multiplier("0") == 1.0
 
 
 def _row(*, reward=0.0, advantage=None, format_failure=False, span=None, response_length=6) -> Sample:
@@ -252,7 +372,13 @@ class TestFailingTurnMask:
         pytest.param(dict(rewards_normalization=False), "grpo or gspo", id="no_normalization"),
         pytest.param(dict(length_penalty_coeff=1.0), "--length-penalty-coeff", id="length_penalty"),
         pytest.param(dict(group_rm=True), "--group-rm", id="group_rm"),
-        pytest.param(dict(partial_rollout=True), "--partial-rollout", id="partial_rollout"),
+        pytest.param(
+            dict(custom_convert_samples_to_train_data_path="x.y"),
+            "--custom-convert-samples-to-train-data-path",
+            id="custom_conversion",
+        ),
+        pytest.param(dict(normalize_advantages=True), "--normalize-advantages", id="whitening"),
+        pytest.param(dict(feedback_adaptive_max_consecutive_drops=0), "consecutive-drops", id="no_drops"),
     ],
 )
 def test_adaptive_groups_reject_settings_that_would_lose_the_pool_advantages(overrides, message):
@@ -263,7 +389,9 @@ def test_adaptive_groups_reject_settings_that_would_lose_the_pool_advantages(ove
         custom_reward_post_process_path=None,
         length_penalty_coeff=0.0,
         group_rm=False,
-        partial_rollout=False,
+        custom_convert_samples_to_train_data_path=None,
+        normalize_advantages=False,
+        feedback_adaptive_max_consecutive_drops=32,
         feedback_adaptive_chunk_size=8,
         feedback_adaptive_max_multiple=3,
         feedback_adaptive_max_retries=2,

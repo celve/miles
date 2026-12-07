@@ -70,4 +70,5 @@ class TaskOutcomeTracker:
     def load_state_dict(self, state: dict[str, Any]) -> None:
         self.pass_rates = dict(state["pass_rates"])
         self.visits = dict(state["visits"])
-        self.multipliers = dict(state["multipliers"])
+        # a checkpoint from before adaptive groups starts every task at kappa = 1
+        self.multipliers = dict(state.get("multipliers", {}))

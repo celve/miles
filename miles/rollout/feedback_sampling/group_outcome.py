@@ -33,7 +33,7 @@ class AdaptiveGroupPlan:
     chunk_size: int
     max_launch: int
     max_retries: int
-    success_threshold: float
+    mastery_reward: float
 
     @classmethod
     def for_multiplier(
@@ -44,7 +44,7 @@ class AdaptiveGroupPlan:
         chunk_size: int,
         max_multiple: int,
         max_retries: int,
-        success_threshold: float,
+        mastery_reward: float,
     ) -> "AdaptiveGroupPlan":
         """WildAWM Eq. 5: launch min(cap, G + C (round(kappa) - 1)) up front."""
         max_launch = max_multiple * group_size
@@ -54,7 +54,7 @@ class AdaptiveGroupPlan:
             chunk_size=chunk_size,
             max_launch=max_launch,
             max_retries=max_retries,
-            success_threshold=success_threshold,
+            mastery_reward=mastery_reward,
         )
 
 

@@ -29,6 +29,7 @@ from miles.rollout.generate_utils.generate_endpoint_utils import router_routes_b
 from miles.rollout.inference_rollout.inference_rollout_common import GenerateState, generate_and_rm
 from miles.rollout.reward_shaping import PRECOMPUTED_ADVANTAGE_KEY
 from miles.utils.output_store.dropped import record_dropped_samples
+from miles.utils.retry_utils import NonRetryableError
 from miles.utils.types import Sample
 
 logger = logging.getLogger(__name__)
@@ -60,13 +61,14 @@ async def generate_and_rm_adaptive_group(
     assert plan is not None, "an adaptive group needs the plan its data source stamps"
     runner = _PoolRunner(state, group, plan, sampling_params, sample_done_callback, extra_samples_callback)
     try:
-        status, pool = await runner.run()
+        status = await runner.run()
     finally:
         await runner.cancel_pending()
-    if state.aborted:
-        record_dropped_samples(pool)
+    # a pool that resolved before the step aborted keeps its outcome; only one cut short is discarded
+    if status is None:
+        record_dropped_samples(runner.pool)
         return group
-    return _finish(state.args, group, status, pool)
+    return _finish(state.args, group, status, runner.pool)
 
 
 class _PoolRunner:
@@ -79,26 +81,32 @@ class _PoolRunner:
         self.extra_samples_callback = extra_samples_callback
         self.pending: dict[asyncio.Task, _Attempt] = {}
         self.pool: list[Trajectory] = []
+        # rewards of the first G slots, which alone decide mastery, whichever attempts finish first
+        self.base_rewards: dict[int, float] = {}
         self.next_slot = 0
         self.launches = 0
 
-    async def run(self) -> tuple[GroupStatus, list[Trajectory]]:
+    async def run(self) -> GroupStatus | None:
+        """The pool's resolution, or None when the step aborted before it resolved."""
         self._launch_new(self.plan.initial_launch)
         while self.pending:
             done, _ = await asyncio.wait(self.pending, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
                 self._collect(task, self.pending.pop(task))
             if self.state.aborted:
-                return GroupStatus.FAILED, self.pool
+                return None
             status = _classify(
-                self.state.args, self.pool, group_size=len(self.group), success_threshold=self.plan.success_threshold
+                self.state.args,
+                self.pool,
+                self.base_rewards,
+                group_size=len(self.group),
+                mastery_reward=self.plan.mastery_reward,
             )
             if status is not None:
-                return status, self.pool
+                return status
             if not self.pending:
                 self._launch_new(min(self.plan.chunk_size, self.plan.max_launch - self.next_slot))
-        enough = len(self.pool) >= len(self.group)
-        return (GroupStatus.EXHAUSTED if enough else GroupStatus.FAILED), self.pool
+        return GroupStatus.EXHAUSTED if len(self.pool) >= len(self.group) else GroupStatus.FAILED
 
     async def cancel_pending(self) -> None:
         tasks = list(self.pending)
@@ -137,12 +145,18 @@ class _PoolRunner:
         return sample
 
     def _collect(self, task: asyncio.Task, attempt: _Attempt) -> None:
-        trajectory = None if task.cancelled() or task.exception() is not None else task.result()
+        error = None if task.cancelled() else task.exception()
+        if isinstance(error, NonRetryableError):
+            # a broken contract fails every attempt the same way; the loop stops on it, as for a plain group
+            raise error
+        trajectory = None if task.cancelled() or error is not None else task.result()
         if trajectory is not None and _scored(trajectory):
             self.pool.append(trajectory)
+            if attempt.slot < len(self.group):
+                self.base_rewards[attempt.slot] = _reward(self.state.args, trajectory)
             return
-        if task.exception() is not None:
-            logger.warning(f"[adaptive group {self.group[0].group_index}] attempt failed: {task.exception()!r}")
+        if error is not None:
+            logger.warning(f"[adaptive group {self.group[0].group_index}] attempt failed: {error!r}")
         if trajectory is not None:
             record_dropped_samples([trajectory])
         # sandbox and engine failures are retried in the same slot, and left out of the pool if retries run out
@@ -150,14 +164,16 @@ class _PoolRunner:
             self._launch(_Attempt(slot=attempt.slot, retries_left=attempt.retries_left - 1))
 
 
-def _classify(args, pool: list[Trajectory], *, group_size: int, success_threshold: float) -> GroupStatus | None:
+def _classify(
+    args, pool: list[Trajectory], base_rewards: dict[int, float], *, group_size: int, mastery_reward: float
+) -> GroupStatus | None:
     """WildAWM's resolution rule; None while the pool needs more attempts."""
     if len(pool) < group_size:
         return None
     rewards = [_reward(args, trajectory) for trajectory in pool]
     if len(set(rewards)) >= 2 or all(_is_format_failure(trajectory) for trajectory in pool):
         return GroupStatus.READY
-    if all(reward > success_threshold for reward in rewards):
+    if len(base_rewards) == group_size and all(reward >= mastery_reward for reward in base_rewards.values()):
         return GroupStatus.MASTERED
     return None
 
@@ -189,6 +205,9 @@ def _select_ready(args, group: list[Sample], pool: list[Trajectory]) -> list[Tra
         _stamp_advantages(kept, [-1 / math.sqrt(len(pool))] * group_size)
         return kept
     kept = _draw_with_contrast(args, pool, group_size, rng)
+    for trajectory in kept:
+        if _is_format_failure(trajectory):
+            _mask_to_failing_turn(trajectory)
     rewards = [_reward(args, trajectory) for trajectory in pool]
     mean = statistics.fmean(rewards)
     advantages = [_reward(args, trajectory) - mean for trajectory in kept]
