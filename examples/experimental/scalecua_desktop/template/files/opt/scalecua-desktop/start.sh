@@ -16,6 +16,6 @@ for _ in $(seq 1 150); do /opt/cuagym-desktop/ready.sh >/dev/null 2>&1 && break;
   DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus LANG=en_HK.UTF-8 python3 /home/user/server/main.py >"$log/osworld-server.log" 2>&1) &
 # The gateway carries HTTP and WebSockets only, and rewrites Host; the client tunnels raw TCP so Chrome's CDP URLs stay reachable.
 for port in 5000 9222 8080; do
-  as_user websockify "1$port" "localhost:$port" >"$log/bridge-$port.log" 2>&1 &
+  as_user env PYTHONPATH=/opt/scalecua-desktop/websockify python3 -m websockify "1$port" "localhost:$port" >"$log/bridge-$port.log" 2>&1 &
 done
 wait

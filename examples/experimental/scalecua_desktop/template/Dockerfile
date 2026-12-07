@@ -95,6 +95,8 @@ RUN cp /etc/xdg/xfce4/panel/default.xml /home/user/.config/xfce4/xfconf/xfce-per
 # What ScaleCUA's guest server and judges need beyond cuagym-desktop (LIN-3727's container layer).
 RUN apt-get update && apt-get install -y --no-install-recommends python3-pyatspi python-is-python3 dconf-cli \
     && rm -rf /var/lib/apt/lists/* && python3 -m pip install --no-cache-dir ipython
+# The bridges' websockify, apart from the judges' packages: jammy's 0.10.0 drops queued data when the target closes (0.13.0 flushes it).
+RUN python3 -m pip install --no-cache-dir --no-deps --target /opt/scalecua-desktop/websockify websockify==0.13.0
 # GNOME's toolkit-accessibility, on in the VM, makes Chrome publish its tree over AT-SPI; the active-URL judges read the address bar from it.
 RUN mkdir -p /etc/dconf/profile /etc/dconf/db/local.d \
     && printf 'user-db:user\nsystem-db:local\n' > /etc/dconf/profile/user \
