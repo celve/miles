@@ -626,11 +626,10 @@ def _openwebrl_kwargs(
         if sampling_params.get(param) is not None
     }
     if max_seq_len:
-        kwargs["max_context"] = max_seq_len
+        # max_seq_len caps a turn's prompt and reply together; OpenWebRL's max_context caps the prompt alone.
+        kwargs["max_context"] = max_seq_len - (sampling_params.get("max_tokens") or 0)
     if max_turns := _env_int("HARBOR_AGENT_MAX_ITERATIONS"):
         kwargs["max_steps"] = max_turns
-    # The session server cannot continue a prefilled assistant message, so OpenWebRL sends its `<think>` none.
-    kwargs["assistant_prefill"] = "none"
     return kwargs
 
 

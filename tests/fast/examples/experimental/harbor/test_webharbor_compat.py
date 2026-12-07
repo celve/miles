@@ -56,7 +56,6 @@ _STAND_IN_AGENTS = {
             top_k: int = 20
             max_response_len: int = 4096
             max_context: int = 32768
-            assistant_prefill: str = "auto"
 
         class OpenWebRLWebHarbor(BrowserUseWebHarbor):
             options_model = OpenWebRLOptions
@@ -151,8 +150,7 @@ def test_openwebrl_takes_the_requests_sampling(webharbor, tasks_dir, monkeypatch
     options = _agent(tasks_dir, monkeypatch, "openwebrl", "OpenWebRLWebHarbor").options
 
     assert options.temperature == 0.8
-    assert options.max_context == 4096
-    assert options.assistant_prefill == "none"
+    assert options.max_context == 4096 - 512, "the sample's cap less the reply's"
 
 
 def test_opencode_webharbor_finds_the_endpoint_under_its_024_names(webharbor, tasks_dir, monkeypatch):

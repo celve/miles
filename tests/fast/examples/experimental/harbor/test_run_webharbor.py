@@ -24,6 +24,7 @@ def recorded(tmp_path, monkeypatch):
     monkeypatch.setenv("E2B_API_KEY", "e2b_x")
     monkeypatch.delenv("HARBOR_TRIAL_START_INTERVAL_SEC", raising=False)
     monkeypatch.delenv("MODEL_ARGS_ROTARY_BASE", raising=False)
+    monkeypatch.delenv("HARBOR_AGENT_KWARGS", raising=False)
     (tmp_path / "tasks" / "4shared--0").mkdir(parents=True)
     rows = tmp_path / "webharbor.jsonl"
     rows.write_text(json.dumps({"prompt": "p", "metadata": {"instance_id": "4shared--0", "agent_name": "openwebrl"}}))
@@ -74,7 +75,7 @@ def test_decoding_and_lengths_are_webharbor_rls(recorded):
         "20",
     )
     assert flags["--rollout-max-response-len"] == "4096"
-    assert flags["--max-seq-len"] == "32768", "OpenWebRL's context limit, which reaches it as the sample's max_seq_len"
+    assert flags["--max-seq-len"] == str(32768 + 4096), "OpenWebRL's prompt limit plus a reply"
 
 
 def test_the_rollout_workers_run_openwebrl(recorded):
@@ -82,4 +83,14 @@ def test_the_rollout_workers_run_openwebrl(recorded):
     assert env["HARBOR_AGENT_IMPORT_PATH"] == "webharbor_compat:OpenWebRLWebHarbor"
     assert env["HARBOR_TRIAL_START_INTERVAL_SEC"] == "0.5"
     assert json.loads(env["HARBOR_ENV_KWARGS"])["run_entrypoint"] is True
+    assert json.loads(env["HARBOR_AGENT_KWARGS"]) == {"assistant_prefill": "none"}
     assert recorded["megatron_model_type"] == "qwen3-4B"
+
+
+def test_the_callers_agent_kwargs_are_kept(tmp_path, monkeypatch):
+    for name in ("harbor", "e2b"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setenv("E2B_API_KEY", "e2b_x")
+    monkeypatch.setenv("HARBOR_AGENT_KWARGS", '{"context_num_screenshots": 50, "assistant_prefill": "auto"}')
+    env = launcher._rollout_env(launcher.ScriptArgs(harbor_env_type="e2b"))
+    assert json.loads(env["HARBOR_AGENT_KWARGS"]) == {"context_num_screenshots": 50, "assistant_prefill": "auto"}

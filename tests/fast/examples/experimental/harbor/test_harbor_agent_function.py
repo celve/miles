@@ -371,24 +371,34 @@ def test_openwebrl_binding_samples_and_caps_as_the_request_says(tasks_dir, monke
         "top_p": 0.9,
         "top_k": -1,
         "max_response_len": 1024,
-        "max_context": 32768,
+        "max_context": 32768 - 1024,
         "max_steps": 20,
-        "assistant_prefill": "none",
         "model_info": cfg.agent.kwargs["model_info"],
     }
+
+
+def test_openwebrl_leaves_room_in_the_cap_for_the_reply(tasks_dir, monkeypatch):
+    """OpenWebRL caps a turn's prompt; the sample's max_seq_len caps prompt and reply, so a turn it accepts fits."""
+    cfg = haf.build_trial_config(
+        {"instance_id": "task-1", "agent_name": "openwebrl", "max_seq_len": 36864}, "http://s/v1", {"max_tokens": 4096}
+    )
+    assert cfg.agent.kwargs["max_context"] + cfg.agent.kwargs["max_response_len"] == 36864
+    cfg = haf.build_trial_config(
+        {"instance_id": "task-1", "agent_name": "openwebrl", "max_seq_len": 36864}, "http://s/v1", {}
+    )
+    assert cfg.agent.kwargs["max_context"] == 36864
+
+
+def test_an_explicit_openwebrl_prefill_setting_is_still_accepted(tasks_dir, monkeypatch):
+    monkeypatch.setenv("HARBOR_AGENT_KWARGS", '{"assistant_prefill": "none"}')
+    cfg = haf.build_trial_config({"instance_id": "task-1", "agent_name": "openwebrl"}, "http://s/v1", {})
+    assert cfg.agent.kwargs["assistant_prefill"] == "none"
 
 
 def test_openwebrl_binding_leaves_unset_sampling_to_the_agent(tasks_dir, monkeypatch):
     monkeypatch.delenv("HARBOR_AGENT_MAX_ITERATIONS", raising=False)
     cfg = haf.build_trial_config({"instance_id": "task-1", "agent_name": "openwebrl"}, "http://s/v1", {})
-    assert set(cfg.agent.kwargs) == {"assistant_prefill", "model_info"}
-
-
-def test_openwebrl_prefill_cannot_be_turned_back_on(tasks_dir, monkeypatch):
-    """The session server refuses a prefilled assistant message, so the binding owns the setting."""
-    monkeypatch.setenv("HARBOR_AGENT_KWARGS", '{"assistant_prefill": "auto"}')
-    with pytest.raises(ValueError, match="assistant_prefill"):
-        haf.build_trial_config({"instance_id": "task-1", "agent_name": "openwebrl"}, "http://s/v1", {})
+    assert set(cfg.agent.kwargs) == {"model_info"}
 
 
 def test_browseruse_webharbor_binding_hands_the_session_through_openai_env(tasks_dir, monkeypatch):

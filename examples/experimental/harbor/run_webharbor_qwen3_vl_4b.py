@@ -4,11 +4,12 @@ OpenWebRL sends each turn with only its latest screenshot, so every turn rewrite
 opens a root of its own on the v2 session server: each turn is a training sample with its one screenshot, carrying
 the trajectory's reward, as OpenWebRL's own turn-level training has it. Decoding is WebHarbor RL's (temperature 0.6,
 top-p 0.95, top-k 20, 4,096 tokens a turn, 32,768 tokens of context); top-p trains through sampling-support replay,
-which rules out a reference KL term.
+which rules out a reference KL term and needs an SGLang that returns flat sampling masks (sglang ``1aa45c6617``).
+OpenWebRL sends no ``<think>`` prefill: the session server cannot continue a final assistant message.
 
 Needs: the tasks and prompt rows from ``prepare_web_tasks.py --kind webharbor --agent-name openwebrl`` (README,
 "WebHarbor and WildAWM tasks"), a WebHarbor checkout in ``WEBHARBOR_DIR``, the sandbox backend's variables (for
-AgentENV, ``E2B_API_URL``, ``E2B_SANDBOX_URL`` and the key in ``E2B_API_KEY_FILE``), sandboxes that reach this host's
+AgentENV, ``HARBOR_ENV_TYPE=e2b``, ``E2B_API_URL``, ``E2B_SANDBOX_URL`` and the key in ``E2B_API_KEY_FILE``), sandboxes that reach this host's
 session servers (``--session-server-external-host``), and a directory every engine reads for ``--output-dir``.
 
 Args:
@@ -18,11 +19,12 @@ Args:
     --mode: ``debug_rollout_only`` runs the rollouts without training.
 
 Example:
-    HARBOR_ENV_TYPE=agentenv WEBHARBOR_DIR=$PWD/WebHarbor python examples/experimental/harbor/run_webharbor_qwen3_vl_4b.py \\
+    HARBOR_ENV_TYPE=e2b WEBHARBOR_DIR=$PWD/WebHarbor python examples/experimental/harbor/run_webharbor_qwen3_vl_4b.py \\
         --num-gpus-per-node 8 --prompt-data /data/webharbor.jsonl --harbor-tasks-dir /data/harbor_tasks \\
         --session-server-external-host 100.81.164.74
 """
 
+import json
 import os
 from dataclasses import dataclass
 from typing import Literal
@@ -42,9 +44,10 @@ MODEL_NAME = "Qwen3-VL-4B-Instruct"
 # Qwen3-VL's text model is Qwen3-4B's layout with its own rotary base; the bridge reads the HF checkpoint.
 MEGATRON_MODEL_TYPE = "qwen3-4B"
 ROTARY_BASE = "5000000"
-# OpenWebRL's context limit: --max-seq-len reaches it as the sample's max_seq_len, and caps each turn's sample.
+# OpenWebRL's prompt limit and a turn's reply; --max-seq-len caps a turn's sample, both together.
 MAX_CONTEXT = 32768
 MAX_RESPONSE_LEN = 4096
+MAX_SEQ_LEN = MAX_CONTEXT + MAX_RESPONSE_LEN
 WEBHARBOR_ENV_KWARGS = '{"run_entrypoint": true, "entrypoint_env": ["WH_SITE", "WH_PORT", "WH_DB_NAME"]}'
 
 
@@ -103,7 +106,7 @@ def execute(args: ScriptArgs):
         "--rollout-top-p 0.95 "
         "--rollout-top-k 20 "
         f"--rollout-max-response-len {MAX_RESPONSE_LEN} "
-        f"--max-seq-len {MAX_CONTEXT} "
+        f"--max-seq-len {MAX_SEQ_LEN} "
     )
     agent_args = agentic_train_args(
         tito_model="qwen3_vl",
@@ -134,7 +137,7 @@ def execute(args: ScriptArgs):
         "--recompute-method uniform "
         "--recompute-num-layers 1 "
         "--use-dynamic-batch-size "
-        f"--max-tokens-per-gpu {MAX_CONTEXT} "
+        f"--max-tokens-per-gpu {MAX_SEQ_LEN} "
     )
     sglang_args = "--rollout-num-gpus-per-engine 1 --sglang-mem-fraction-static 0.5 "
     misc_args = (
@@ -172,6 +175,10 @@ def _rollout_env(args: ScriptArgs) -> dict[str, str]:
     env = harbor_env_vars(args, agent_worker=bool(args.agent_worker))
     env["PYTHONPATH"] = ":".join([args.megatron_path, *agentic_pythonpath_dirs(), str(command_utils.repo_base_dir)])
     env["HARBOR_AGENT_IMPORT_PATH"] = "webharbor_compat:OpenWebRLWebHarbor"
+    agent_kwargs = json.loads(env.get("HARBOR_AGENT_KWARGS") or "{}")
+    # The session server refuses a prefilled assistant message; an explicit setting is the caller's.
+    agent_kwargs.setdefault("assistant_prefill", "none")
+    env["HARBOR_AGENT_KWARGS"] = json.dumps(agent_kwargs)
     # 160 sandbox creates in one second failed on AgentENV; 0.5 s apart held (celve/miles#169)
     env.setdefault("HARBOR_TRIAL_START_INTERVAL_SEC", "0.5")
     return env

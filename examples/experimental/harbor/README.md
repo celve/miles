@@ -129,9 +129,9 @@ full env-var reference — is documented in `harbor_agent_function.py`'s header,
 next to the code that reads it.
 
 Harbor's `computer-1` screenshot agent trains with Qwen3-VL when the launcher
-passes `agentic_train_args(..., tito_model="qwen3_vl", session_images=True)`,
-which selects `--use-session-server v2 --multimodal-token-space-processing`, and also passes
-the `--sglang-enable-token-space-processor`, `--shared-media-dir` and
+passes `agentic_train_args(..., tito_model="qwen3_vl", session_media_dir=<dir every engine reads>)`,
+which selects `--use-session-server v2 --multimodal-token-space-processing` with the
+`--sglang-enable-token-space-processor`, `--shared-media-dir` and
 `--use-miles-router` that session images require. Qwen3-VL clicks on a 0-999 grid while
 computer-1's generic provider reads pixels, so set `HARBOR_CUA_COORDINATE_SPACE=normalized_0_999`,
 which patches that provider to prompt for and rescale a 0-999 grid. Other computer-1 settings,
@@ -185,28 +185,33 @@ unchanged, from a WebHarbor checkout:
 git clone https://github.com/aiming-lab/WebHarbor && export WEBHARBOR_DIR=$PWD/WebHarbor
 export PYTHONPATH=$PWD/examples/experimental/harbor:$PYTHONPATH
 export HARBOR_AGENT_IMPORT_PATH=webharbor_compat:OpenWebRLWebHarbor   # rows' agent_name: openwebrl
+export HARBOR_AGENT_KWARGS='{"checkpoint": "/path/to/the/policy/hf/checkpoint"}'
 ```
 
 `OpenWebRLWebHarbor` (rows' `agent_name` `openwebrl`) and `BrowserUseWebHarbor`
 (`browseruse-webharbor`) have bindings. OpenWebRL takes the request's temperature, top-p, top-k and
-max tokens, and `max_seq_len` as its context limit. Its binding turns off OpenWebRL's `<think>` prefill,
-a trailing assistant message sent with `continue_final_message`, which the session server refuses because it
-renders every request with a new generation prompt; a WebHarbor RL checkpoint's template opens `<think>`
-itself, so only the Instruct base model loses it. `OpenCodeWebHarbor`
+max tokens, and `max_seq_len` less the max tokens as its prompt limit, since `max_seq_len` caps a turn's
+prompt and reply together. It reads the policy's chat template to decide its `<think>` prefill, so pass the
+checkpoint, or `"assistant_prefill": "none"`. The prefill is a trailing assistant message sent with
+`continue_final_message`, which the session server refuses because it renders every request with a new
+generation prompt, so a session-server run needs `"assistant_prefill": "none"`; a WebHarbor RL checkpoint's
+template opens `<think>` itself, so only the Instruct base model loses it. `OpenCodeWebHarbor`
 loads but has no binding: it names the provider `openai`, which OpenCode serves through the
 Responses API that the session server does not answer (see the `opencode` binding).
 WebHarbor tasks name a prebuilt image, so `HARBOR_ENV_TYPE=e2b` builds them; the anonymous Docker
 Hub pull limit (about 100 per 6 hours per IP) applies to the first build of each site's image.
 
-`run_webharbor_qwen3_vl_4b.py` trains Qwen3-VL-4B-Instruct on WebHarbor tasks with OpenWebRL. Screenshots
+`run_webharbor_qwen3_vl_4b.py` trains Qwen3-VL-4B-Instruct on WebHarbor tasks with OpenWebRL, with
+`"assistant_prefill": "none"` and WebHarbor RL's decoding; its top-p needs an SGLang that returns flat sampling
+masks (sglang `1aa45c6617`). Screenshots
 need the tree session server with images (`agentic_train_args(session_media_dir=...)`: `--use-session-server v2
 --multimodal-token-space-processing --use-miles-router --sglang-enable-token-space-processor --shared-media-dir`);
 the default server (v1) refuses media. OpenWebRL keeps only its latest screenshot, so each turn rewrites the
 observation before it. v1 would roll the session back past that rewrite and keep only the last turn; on v2 each
 turn opens a root of its own, and the default picker keeps every root, so each turn becomes a sample with its one
 screenshot, trained on its own reply and carrying the trajectory's reward, as OpenWebRL's turn-level training has
-it. Raising OpenWebRL's `context_num_screenshots` through `HARBOR_AGENT_KWARGS` keeps the earlier screenshots
-instead, and the trajectory becomes one sample.
+it. Raising OpenWebRL's `context_num_screenshots` through `HARBOR_AGENT_KWARGS` to at least its step budget
+keeps every screenshot instead, so no turn rewrites an earlier one and the trajectory becomes one sample.
 Handed a plain OpenAI-compatible endpoint as its session URL, the agent function runs WebHarbor
 tasks end to end, for evaluation or smoke runs.
 
