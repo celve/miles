@@ -113,9 +113,10 @@ whatever is there.
 
 Each trial runs under a Harbor job id derived from the run's `--run-uuid`,
 which the rollout logs and Harbor's E2B writes on its sandboxes as
-`harbor.job_id`. Once the run's driver has exited, however the run stopped
-(`ray job stop` included), a sweeper the driver started kills the sandboxes the
-run left, about 30 s later, wherever the driver holds the provider key; by hand,
+`harbor.job_id`. On a Ray launch whose driver can read the provider key, once
+the driver has exited, however the run stopped (`ray job stop` included), a
+sweeper it started kills the sandboxes the run left, about 30 s later; a
+Kubernetes launch starts none. By hand,
 `python -m miles.rollout.agentic.sandbox_run --kill-run <run uuid>`. The label
 needs a Harbor whose `Trial` passes its `job_id` to its environments, and a
 trial cancelled mid-create deletes its sandbox only with a Harbor that keeps
