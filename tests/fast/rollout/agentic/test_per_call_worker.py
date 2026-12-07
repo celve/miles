@@ -305,8 +305,9 @@ def _parsed(*argv: str) -> argparse.Namespace:
     return args
 
 
-def test_a_started_workers_agent_gets_the_providers_and_the_harness_env(sandboxes, monkeypatch):
+def test_a_started_workers_agent_gets_the_providers_the_run_id_and_the_harness_env(sandboxes, monkeypatch):
     monkeypatch.setenv("E2B_API_URL", "https://sandbox-service.example")
+    monkeypatch.setenv("MILES_SANDBOX_RUN_ID", "run-7")
     monkeypatch.setenv("TEST_HARNESS_DIR", "/scratch/tasks")
     monkeypatch.setenv("TEST_OTHER", "not forwarded")
     args = _parsed("--custom-agent-function-mode=worker", f"--custom-agent-function-worker={START_PATH}")
@@ -315,12 +316,13 @@ def test_a_started_workers_agent_gets_the_providers_and_the_harness_env(sandboxe
         options = agentic_tool_call._worker_options(args)
 
     assert options["worker"] == START_PATH
-    names = ["E2B_API_URL", "TEST_HARNESS_DIR", "TEST_OTHER"]
+    names = ["E2B_API_URL", "MILES_SANDBOX_RUN_ID", "TEST_HARNESS_DIR", "TEST_OTHER"]
     for name in names:
         monkeypatch.delenv(name)
     seen = asyncio.run(call_agent_function(stubs.read_env, mode="worker", **options, names=names))
     assert seen == {
         "E2B_API_URL": "https://sandbox-service.example",
+        "MILES_SANDBOX_RUN_ID": "run-7",
         "TEST_HARNESS_DIR": "/scratch/tasks",
         "TEST_OTHER": None,
     }
