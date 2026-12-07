@@ -1,9 +1,9 @@
 """A rollout data source that chooses tasks by how the policy did on them before.
 
-Select it with ``--data-source-path miles.rollout.feedback_sampling.FeedbackDataSource``. The rollout loop
-reports every completed group through ``record_group``, dynamically filtered ones included, and the source
-folds each group's successful fraction into that task's pass-rate estimate. See
-docs/advanced/algorithms/feedback-task-sampling.md for the ScaleCUA and OS-Helix settings.
+Select it with ``--data-source-path miles.rollout.feedback_sampling.data_source.FeedbackDataSource``.
+The rollout loop reports every completed group through ``record_group``, dynamically filtered ones
+included, and the source folds each group's successful fraction into that task's pass-rate estimate.
+See docs/advanced/algorithms/feedback-task-sampling.md for the ScaleCUA and OS-Helix settings.
 """
 
 import inspect

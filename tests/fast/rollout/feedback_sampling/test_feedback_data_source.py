@@ -14,7 +14,7 @@ from miles.rollout.feedback_sampling.data_source import TASK_ID_KEY, _check_args
 from miles.utils.args.custom_function import CustomFunctionConfig
 from miles.utils.function_registry import function_registry
 
-_FEEDBACK = ["--data-source-path", "miles.rollout.feedback_sampling.FeedbackDataSource"]
+_FEEDBACK = ["--data-source-path", "miles.rollout.feedback_sampling.data_source.FeedbackDataSource"]
 # MIXED_DATA_ROWS row 2 has a wrong label, so every attempt at it scores 0; the mock server solves the rest.
 _FAILING_TASK = "2"
 

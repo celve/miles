@@ -19,7 +19,7 @@ w(p̂) = max(min_weight, exp(-(p̂ - 0.5)^2 / (2 sigma^2)))
 so tasks near a 50% pass rate get the most attempts. Select it with
 
 ```bash
---data-source-path miles.rollout.feedback_sampling.FeedbackDataSource
+--data-source-path miles.rollout.feedback_sampling.data_source.FeedbackDataSource
 ```
 
 It needs `--prompt-data` and the class-based rollout loop
