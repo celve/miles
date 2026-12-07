@@ -1346,8 +1346,14 @@ def miles_validate_args(args):
         raise ValueError(f"--rollout-top-p must be in (0, 1], got {args.rollout_top_p}")
     if args.rollout_top_k != -1 and args.rollout_top_k < 1:
         raise ValueError(f"--rollout-top-k must be -1 or at least 1, got {args.rollout_top_k}")
-    args.use_sampling_support_replay = args.rollout_top_p < 1.0 or args.rollout_top_k > 0
+    bounded_sampling = args.rollout_top_p < 1.0 or args.rollout_top_k > 0
+    args.use_sampling_support_replay = bounded_sampling and args.sampling_support_replay
     args.rollout_sampling_logprobs_mode = "support" if args.use_sampling_support_replay else "selected"
+    if bounded_sampling and not args.sampling_support_replay and (args.use_tis or args.use_rollout_logprobs):
+        raise ValueError(
+            "--disable-sampling-support-replay trains on full-vocabulary log-probs, which differ from the bounded "
+            "engine's, so --use-tis and --use-rollout-logprobs would correct towards another distribution"
+        )
     if args.use_sampling_support_replay:
         if args.rollout_top_k == -1:
             raise ValueError(

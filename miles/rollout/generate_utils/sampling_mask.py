@@ -26,6 +26,7 @@ def should_return_sampling_mask(
         params,
         replay_enabled=args.use_sampling_support_replay,
         expected_temperature=float(args.rollout_temperature),
+        unreplayed_bounds_allowed=not args.sampling_support_replay,
     )
 
 
@@ -34,8 +35,13 @@ def validate_sampling_support_request(
     *,
     replay_enabled: bool,
     expected_temperature: float | None,
+    unreplayed_bounds_allowed: bool = False,
 ) -> bool:
-    """Validate one resolved training request against its sampling replay contract."""
+    """Validate one resolved training request against its sampling replay contract.
+
+    `unreplayed_bounds_allowed` is --disable-sampling-support-replay: the trainer scores the full vocabulary, so a
+    bounded request needs no replay.
+    """
     request_top_p = float(1.0 if sampling_params.get("top_p") is None else sampling_params["top_p"])
     if not 0.0 < request_top_p <= 1.0:
         raise ValueError(f"training request top_p must be in (0, 1], got {request_top_p}")
@@ -43,7 +49,7 @@ def validate_sampling_support_request(
     if not replay_enabled:
         raw_top_k = sampling_params.get("top_k")
         request_top_k = -1 if raw_top_k is None else int(raw_top_k)
-        if request_top_p < 1.0 or request_top_k > 0:
+        if (request_top_p < 1.0 or request_top_k > 0) and not unreplayed_bounds_allowed:
             raise ValueError("bounded training-request sampling requires bounded rollout sampling")
         return False
 
