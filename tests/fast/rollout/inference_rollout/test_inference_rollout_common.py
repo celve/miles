@@ -42,7 +42,9 @@ class TestInferenceRolloutFnKvCacheNamespace:
     def _make_fn(self, monkeypatch, generate_function=_echo_generate, *, partition: bool = True):
         captured: dict[str, str | None] = {}
 
-        async def fake_generate_rollout_async(state, rollout_id, get_samples, *, kv_cache_namespace=None):
+        async def fake_generate_rollout_async(
+            state, rollout_id, get_samples, *, kv_cache_namespace=None, record_group=None
+        ):
             captured["kv_cache_namespace"] = kv_cache_namespace
             return SimpleNamespace(), []
 

@@ -98,6 +98,7 @@ async def generate_rollout_async(
     data_source: Callable[[int], list[list[Sample]]],
     *,
     kv_cache_namespace: str | None = None,
+    record_group: Callable[[list[Sample]], None] | None = None,
 ) -> tuple[RolloutFnTrainOutput, list[list[Sample]]]:
     args = state.args
     assert args.rollout_global_dataset
@@ -154,6 +155,8 @@ async def generate_rollout_async(
 
             assert len(group) == args.n_samples_per_prompt
             all_data.append(group)
+            if record_group is not None:
+                record_group(group)
             filter_output = apply_preput_filters(args, dynamic_filter, group, metric_gatherer=metric_gatherer)
             if not filter_output.keep:
                 metric_gatherer.on_dynamic_filter_drop(reason=filter_output.reason)

@@ -1,0 +1,74 @@
+---
+title: "Feedback-driven task sampling"
+description: "Choose the next rollout's tasks by how the policy did on them before."
+---
+
+A GRPO group only carries signal when its attempts score differently. With four
+pass/fail attempts that happens 34% of the time at a 10% pass rate and 87.5% at
+50%, and never at 0% or 100%. On a catalog that mixes trivial and impossible
+tasks, a uniform pass over the dataset spends much of its rollout budget on
+groups whose centred rewards are all zero.
+
+`FeedbackDataSource` keeps an estimate `p̂` of each task's pass rate and draws
+tasks by the Gaussian weight
+
+```text
+w(p̂) = max(min_weight, exp(-(p̂ - 0.5)^2 / (2 sigma^2)))
+```
+
+so tasks near a 50% pass rate get the most attempts. Select it with
+
+```bash
+--data-source-path miles.rollout.feedback_sampling.FeedbackDataSource
+```
+
+It needs `--prompt-data` and the class-based rollout loop
+(`InferenceRolloutFn` or a subclass, the default); it refuses fully async and
+legacy rollout functions, whose loops do not report outcomes back.
+
+## Outcomes
+
+The rollout loop calls `record_group` on the data source for every completed
+group, including groups a `--dynamic-sampling-filter-path` drops, so a task
+whose attempts all fail still moves its estimate. An attempt succeeds when its
+reward is above `--feedback-success-threshold` (default 0); aborted or unscored
+attempts are left out. After a visit with successful fraction `s`,
+
+```text
+p̂ ← (1 - alpha) p̂ + alpha s        alpha = --feedback-pass-rate-ema
+```
+
+A task is its row number in `--prompt-data`, or the value of the metadata key
+named by `--feedback-task-id-key`, which keeps estimates attached to their task
+when the dataset is reordered or extended. Estimates, the probe position and the
+sampler's random state are saved with the data source checkpoint. Resuming a
+checkpoint written without them is a data-resume mismatch, which
+`--rollout-data-reset-on-load` turns into a fresh start.
+
+## Recipes
+
+ScaleCUA's frontier sampling probes the catalog first, then draws 80% of each
+batch by weight from a shortlist of the top `3B` eligible tasks and 20%
+uniformly from the remaining eligible ones:
+
+```bash
+--feedback-task-selector frontier
+--feedback-probe-unseen-tasks          # first visit sets p̂ outright
+--feedback-pass-rate-ema 0.2
+--feedback-gaussian-sigma 0.25         # 0.15 for ScienceBoard
+--feedback-frontier-range 0.0 1.0      # §3.3's example uses 0.1 0.9
+```
+
+OS-Helix starts every task at 0.5, so an unseen task has the highest weight,
+and draws every task by weight:
+
+```bash
+--feedback-task-selector gaussian
+--feedback-initial-pass-rate 0.5
+--feedback-pass-rate-ema 0.1
+--feedback-min-weight 0.1
+```
+
+OS-Helix's step-balanced GSPO loss is separate from its sampler and is not part
+of this data source. Every flag's full description is in
+`FeedbackSamplingConfig` (`miles/rollout/feedback_sampling/data_source.py`).

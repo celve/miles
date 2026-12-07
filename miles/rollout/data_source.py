@@ -42,6 +42,10 @@ class DataSource(abc.ABC):
         """Pending-sample backlog, or None for sources without a buffer."""
         return None
 
+    def record_group(self, group: list[Sample | list[Sample]]) -> None:
+        """Called by the rollout loop for every completed training group, kept or dropped by a filter."""
+        return None
+
 
 def _load_prompt_tokenizer_and_processor(args):
     tokenizer = load_tokenizer(args.hf_checkpoint, chat_template_path=args.chat_template_path, trust_remote_code=True)
@@ -124,18 +128,18 @@ class RolloutDataSource(DataSource):
         else:
             prompt_samples = [Sample() for _ in range(num_samples)]
 
-        samples = []
-        for prompt_sample in prompt_samples:
-            group = []
-            for _ in range(self.args.n_samples_per_prompt):
-                sample = copy.deepcopy(prompt_sample)
-                sample.group_index = self.sample_group_index
-                sample.index = self.sample_index
-                self.sample_index += 1
-                group.append(sample)
-            self.sample_group_index += 1
-            samples.append(group)
-        return samples
+        return [self._make_group(prompt_sample) for prompt_sample in prompt_samples]
+
+    def _make_group(self, prompt_sample: Sample) -> list[Sample]:
+        group = []
+        for _ in range(self.args.n_samples_per_prompt):
+            sample = copy.deepcopy(prompt_sample)
+            sample.group_index = self.sample_group_index
+            sample.index = self.sample_index
+            self.sample_index += 1
+            group.append(sample)
+        self.sample_group_index += 1
+        return group
 
     def save(self, directory: Path) -> None:
         if not self.args.rollout_global_dataset:

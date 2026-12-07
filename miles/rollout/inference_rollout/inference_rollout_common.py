@@ -251,6 +251,9 @@ class InferenceRolloutFn(BaseRolloutFn):
             input.rollout_id,
             self.data_source.get_samples,
             kv_cache_namespace=compute_kv_cache_namespace(self.state.args, input),
+            record_group=getattr(
+                self.data_source, "record_group", None
+            ),  # config-access-exempt: a duck-typed custom data source may predate DataSource.record_group
         )
         if aborted_samples:
             self.data_source.add_samples(aborted_samples)
