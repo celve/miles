@@ -243,7 +243,7 @@ def run_probe(desktop_env, template: str) -> dict:
             ) and "--no-sandbox" not in sh("pgrep -a chrome || true")
             time.sleep(5)
             ip, port = bridge.vm_ip.split(":")[:2]
-            env = type("Env", (), {"controller": PythonController(ip, int(port))})()
+            env = type("Env", (), {"controller": PythonController("Ubuntu", ip, int(port))})()
             url = get_active_url_from_accessTree(env, {"goto_prefix": "https://"})
             checks["active-URL judge reads the address bar"] = bool(url) and "example.com" in url
     finally:
