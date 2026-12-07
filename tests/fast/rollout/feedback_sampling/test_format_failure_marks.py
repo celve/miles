@@ -45,6 +45,8 @@ _OPENING_CALL = 'Checking the year.\n<tool_call>\n{"name": "get_year", "argument
 _BAD_ARGS_CALL = 'Once more.\n<tool_call>\n{"name": "get_year", "arguments": []}\n</tool_call><|im_end|>\n'
 # broken JSON: the parser drops the call, so the agent sees plain text and stops
 _DROPPED_CALL = 'Let me look.\n<tool_call>\n{"name": "get_year", "arguments": {}\n</tool_call><|im_end|>\n'
+# an opener with no call: the parser drops it
+_EMPTY_CALL = "Let me look.\n<tool_call>\n<|im_end|>\n"
 # a name that is not a string: the parser raises, and SGLang answers with the raw text and no calls
 _UNREADABLE_CALL = 'Let me look.\n<tool_call>\n{"name": ["get_year"], "arguments": {}}\n</tool_call><|im_end|>\n'
 _ANSWER = "The answer is 42 + 2026 = 2068."
@@ -127,7 +129,9 @@ def test_a_malformed_turn_mid_trajectory_is_the_only_turn_a_kept_failure_trains(
 
 
 @pytest.mark.parametrize("rollout_env", [pytest.param(_MARKED, id="marked")], indirect=True)
-@pytest.mark.parametrize("call", [_DROPPED_CALL, _UNREADABLE_CALL], ids=["bad-json", "name-not-a-string"])
+@pytest.mark.parametrize(
+    "call", [_DROPPED_CALL, _EMPTY_CALL, _UNREADABLE_CALL], ids=["bad-json", "no-body", "name-not-a-string"]
+)
 def test_a_pool_whose_calls_the_parser_dropped_trains_only_the_dropped_turn_at_the_penalty(rollout_env, call):
     kept, outcome = _run_one_group(rollout_env, [_OPENING_CALL], second_turn=call)
 

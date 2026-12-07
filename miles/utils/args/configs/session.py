@@ -122,8 +122,9 @@ class SessionConfig(BaseConfig):
         Arg(
             help=(
                 "Flag each collected training sample at its first turn whose output broke the tool-call format "
-                "(a call block the parser would drop or an opener outside one, an undeclared tool, arguments "
-                "that are not a JSON object, an empty reply, or a reply cut at the per-turn token cap), setting "
+                "(an opener the parser recognizes that does not start a complete block of calls to declared "
+                "tools with object arguments, a bare tag opening a call body, an empty reply, or a reply cut at "
+                "the per-turn token cap), setting "
                 "metadata['format_failure'] and the turn's metadata['format_failure_token_span'], which "
                 "WildAWM's adaptive groups (--feedback-adaptive-group) train alone. Needs the v1 session server "
                 "and --sglang-tool-call-parser qwen25."

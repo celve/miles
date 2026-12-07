@@ -62,6 +62,9 @@ _MARS = {"name": "get_temperature", "arguments": {"location": "Mars"}}
         pytest.param("<tool_call>" + json.dumps(_YEAR) + "\n</tool_call>", True, id="opener-missing-newline"),
         pytest.param(_block(_YEAR) + "\n<tool_call>\n" + json.dumps(_MARS), True, id="unclosed-second-call"),
         pytest.param(_block({"name": ["get_year"], "arguments": {}}), True, id="name-not-a-string"),
+        pytest.param("Let me look.\n<tool_call>\n<|im_end|>\n", True, id="opener-with-no-body"),
+        pytest.param("Let me look.\n<tool_call>\nI will check the year.", True, id="opener-then-prose"),
+        pytest.param("Use <tool_call>" + _block(_YEAR) + "[Done.]", False, id="tag-in-prose-against-a-call"),
         pytest.param(_block({"name": "get_weather", "arguments": {}}), True, id="undeclared-tool"),
         pytest.param(
             _block([_YEAR, _MARS]) + "\n" + _block({"name": "get_weather", "arguments": {}}),

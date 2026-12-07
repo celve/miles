@@ -19,9 +19,9 @@ from miles.utils.types import Sample
 # The SGLang tool-call parsers whose call wrapper this module re-reads, mirroring the parser's own split.
 SUPPORTED_TOOL_CALL_PARSERS = ("qwen25",)
 _QWEN25 = Qwen25Detector()
-_QWEN25_CALL = re.compile(rf"{re.escape(_QWEN25.bot_token)}(.*?){re.escape(_QWEN25.eot_token)}", re.DOTALL)
-# an opener the parser could not read: one that starts a call body but sits outside every block
-_QWEN25_STRAY_CALL = re.compile(rf"{re.escape(_QWEN25.bot_token.strip())}\s*[{{\[]")
+_QWEN25_TAG = _QWEN25.bot_token.strip()
+# a tag without the parser's newline that still opens a call body, which the parser leaves as text
+_QWEN25_MISFORMATTED_CALL = re.compile(rf"{re.escape(_QWEN25_TAG)}\s*[{{\[]")
 
 
 def is_format_failure(record: SessionRecord, *, tokenizer) -> bool:
@@ -33,7 +33,8 @@ def is_format_failure(record: SessionRecord, *, tokenizer) -> bool:
     if not (message.get("tool_calls") or (message.get("content") or "").strip() or message.get("reasoning_content")):
         return True
     declared = {tool["function"]["name"] for tool in record.request.get("tools") or [] if "function" in tool}
-    return bool(declared) and _has_malformed_call(tokenizer.decode(output_ids), declared)
+    # the parser reads the detokenized text, special tokens skipped
+    return bool(declared) and _has_malformed_call(tokenizer.decode(output_ids, skip_special_tokens=True), declared)
 
 
 def mark_first_format_failure(merged: Sample, turns: list[Sample], records: list[SessionRecord], *, tokenizer) -> None:
@@ -57,18 +58,33 @@ def mark_first_format_failure(merged: Sample, turns: list[Sample], records: list
 
 
 def _has_malformed_call(text: str, declared: set[str]) -> bool:
-    """A Qwen call block SGLang would drop, or a call body opened outside every block it reads."""
-    if _QWEN25_STRAY_CALL.search(_QWEN25_CALL.sub("", text)):
-        return True
-    for block in _QWEN25_CALL.findall(text):
-        try:
-            parsed = json.loads(block.strip())
-        except json.JSONDecodeError:
+    """Every opener the qwen25 parser recognizes must start a block it reads into declared, well-formed calls.
+
+    The parser takes ``bot_token ... eot_token`` blocks left to right and drops one it cannot read; a bare tag
+    is prose unless it opens a call body, which the parser then leaves as text.
+    """
+    position = 0
+    while (start := text.find(_QWEN25_TAG, position)) != -1:
+        if not text.startswith(_QWEN25.bot_token, start):
+            if _QWEN25_MISFORMATTED_CALL.match(text, start):
+                return True
+            position = start + len(_QWEN25_TAG)
+            continue
+        body_start = start + len(_QWEN25.bot_token)
+        end = text.find(_QWEN25.eot_token, body_start)
+        if end == -1 or not _well_formed_block(text[body_start:end], declared):
             return True
-        entries = parsed if isinstance(parsed, list) else [parsed]
-        if not entries or not all(_well_formed_call(entry, declared) for entry in entries):
-            return True
+        position = end + len(_QWEN25.eot_token)
     return False
+
+
+def _well_formed_block(body: str, declared: set[str]) -> bool:
+    try:
+        parsed = json.loads(body.strip())
+    except json.JSONDecodeError:
+        return False
+    entries = parsed if isinstance(parsed, list) else [parsed]
+    return bool(entries) and all(_well_formed_call(entry, declared) for entry in entries)
 
 
 def _well_formed_call(entry: Any, declared: set[str]) -> bool:

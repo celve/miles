@@ -125,11 +125,12 @@ Agents served through the v1 session server, such as the Harbor agent function
 with OpenCode, are marked by `--session-mark-format-failures`, which needs
 `--sglang-tool-call-parser qwen25`. The session server flags a training
 trajectory's sample at its first turn that broke WildAWM's format, with that
-turn's span. A format failure is a `<tool_call>` block SGLang's parser would drop
-(its JSON does not parse, or it names a tool the request did not declare, so the
-agent saw plain text), a `<tool_call>` opener outside any block, arguments that
-are not a JSON object, an empty reply, or a reply cut at the request's per-turn
-token cap. A reply cut because the context ran out is not one, and a turn of a
+turn's span. A format failure is a `<tool_call>` opener the parser recognizes
+that does not start a complete block holding calls to declared tools with JSON
+object arguments (so the parser dropped it and the agent saw plain text), a bare
+`<tool_call>` tag that opens a JSON body without the parser's newline, an empty
+reply, or a reply cut at the request's per-turn token cap. A bare tag in prose
+is not one, nor is a reply cut because the context ran out, and a turn of a
 request that declared no tools is never a tool-call failure. The Harbor reward
 function scores a flagged sample -1, WildAWM's format-failure reward, and keeps
 the verifier's in `metadata["reward"]`; evaluation samples are not marked. The
