@@ -96,7 +96,7 @@ class Harness:
                 tasks.append(asyncio.create_task(self._run_group(group, blocker)))
             return tasks
 
-        async def fake_abort(_state, pendings, _rollout_id):
+        async def fake_abort(_state, pendings, _rollout_id, record_group=None):
             _state.aborted = True
             for task in pendings:
                 task.cancel()

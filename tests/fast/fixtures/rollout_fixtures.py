@@ -20,6 +20,7 @@ from miles.rollout.session.types import SessionServerInstance
 from miles.router.config import compute_miles_router_config
 from miles.router.router import MilesRouter
 from miles.utils.args.component_rollout import InferenceRuntimeMutState
+from miles.utils.args.custom_view import compute_custom_function_config
 from miles.utils.arguments import parse_args
 from miles.utils.function_registry import load_function
 from miles.utils.http_utils import find_available_port, init_http_client
@@ -145,6 +146,11 @@ def _needs_session_server(extra_argv: list[str] | None) -> bool:
     return extra_argv is not None and "--custom-agent-function-path" in extra_argv
 
 
+def make_data_source(args: Namespace) -> DataSource:
+    """Built as the rollout executor builds it, so a source's own flags reach it."""
+    return load_function(args.data_source_path)(compute_custom_function_config(args, args.data_source_path))
+
+
 @pytest.fixture
 def rollout_env(tmp_path, request) -> RolloutEnv:
     config = request.param
@@ -173,10 +179,10 @@ def rollout_env(tmp_path, request) -> RolloutEnv:
 
             if _needs_session_server(config.extra_argv):
                 with _with_session_server(args, router_server.url):
-                    data_source = load_function(args.data_source_path)(args)
+                    data_source = make_data_source(args)
                     yield RolloutEnv(args=args, data_source=data_source, mock_server=mock_server)
             else:
-                data_source = load_function(args.data_source_path)(args)
+                data_source = make_data_source(args)
                 yield RolloutEnv(args=args, data_source=data_source, mock_server=mock_server)
 
     SingletonMeta.clear_all_instances()

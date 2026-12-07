@@ -16,7 +16,7 @@ from miles.utils import dumper_utils
 from miles.utils.audit_utils.sample_ownership.recorder import SampleOwnershipRecorder
 from miles.utils.function_registry import load_function
 from miles.utils.http_utils import get, post, router_worker_base_urls
-from miles.utils.misc import as_completed_async, call_agent_abort_hook
+from miles.utils.misc import call_agent_abort_hook
 from miles.utils.output_store.dropped import record_dropped_samples
 from miles.utils.retry_utils import NonRetryableError
 from miles.utils.types import Sample
@@ -24,7 +24,13 @@ from miles.utils.types import Sample
 logger = logging.getLogger(__name__)
 
 
-async def abort(state: GenerateState, pendings: set, rollout_id: int) -> list[list[Sample]]:
+async def abort(
+    state: GenerateState,
+    pendings: set,
+    rollout_id: int,
+    *,
+    record_group: Callable[[list[Sample]], None] | None = None,
+) -> list[list[Sample]]:
     args = state.args
 
     assert not state.aborted
@@ -45,7 +51,17 @@ async def abort(state: GenerateState, pendings: set, rollout_id: int) -> list[li
 
     # make sure all the pending tasks are finished
     aborted_samples = []
-    async for group in as_completed_async(pendings):
+    first_error: Exception | None = None
+    for settled in asyncio.as_completed(pendings):
+        try:
+            group = await settled
+        except Exception as error:
+            # finish the drain first, so groups settling after a failed one still reach record_group
+            first_error = first_error or error
+            continue
+        # a group can finish scoring while the abort is in flight; its outcome is as real as a kept group's
+        if record_group is not None:
+            record_group(group)
         if not args.partial_rollout:
             record_dropped_samples(group)
             SampleOwnershipRecorder.log_dropped_samples(
@@ -61,6 +77,8 @@ async def abort(state: GenerateState, pendings: set, rollout_id: int) -> list[li
                 sample.metadata["start_rollout_id"] = rollout_id
         aborted_samples.append(group)
 
+    if first_error is not None:
+        raise first_error
     if args.partial_rollout:
         logger.info(f"Collected {sum(len(x) for x in aborted_samples)} partial samples into the data buffer")
 
@@ -98,6 +116,7 @@ async def generate_rollout_async(
     data_source: Callable[[int], list[list[Sample]]],
     *,
     kv_cache_namespace: str | None = None,
+    record_group: Callable[[list[Sample]], None] | None = None,
 ) -> tuple[RolloutFnTrainOutput, list[list[Sample]]]:
     args = state.args
     assert args.rollout_global_dataset
@@ -154,6 +173,8 @@ async def generate_rollout_async(
 
             assert len(group) == args.n_samples_per_prompt
             all_data.append(group)
+            if record_group is not None:
+                record_group(group)
             filter_output = apply_preput_filters(args, dynamic_filter, group, metric_gatherer=metric_gatherer)
             if not filter_output.keep:
                 metric_gatherer.on_dynamic_filter_drop(reason=filter_output.reason)
@@ -180,7 +201,7 @@ async def generate_rollout_async(
     )
 
     # there are still some unfinished requests, abort them
-    aborted_samples = await abort(state, pendings, rollout_id)
+    aborted_samples = await abort(state, pendings, rollout_id, record_group=record_group)
 
     assert len(data) == args.rollout_batch_size, f"Got {len(data)} samples, expected {args.rollout_batch_size}"
     data = sorted(data, key=lambda group: group[0][0].index if isinstance(group[0], list) else group[0].index)
