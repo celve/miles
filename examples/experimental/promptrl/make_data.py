@@ -9,7 +9,8 @@ as one user message, and the reward tag, original prompt and (GenEval) spec in `
 
 The sources (FlowGRPO at 879042c, GenEval at af4902f) and their sizes: GenEval train 50,000 records, official GenEval
 553, OCR train 19,653 lines, OCR-1k 1,018 lines. Train with `--input-key messages --apply-chat-template`: the release
-sends one user turn through Qwen2.5-VL's chat template, with its default system prompt.
+sends one user turn through Qwen2.5-VL's chat template, with its default system prompt. A run without the refiner reads
+the original prompt with `--input-key prompt`.
 
 The GenEval request is the release's trainer's (`unirl/train_geneval.py` 57-62). The release has no OCR trainer; the OCR
 request is its OCR checkpoint's inference template, `ocr_clarity_v2` (`unified_inference.py`), the one the released
@@ -48,7 +49,7 @@ def ocr_row(line: str) -> dict:
 
 def _row(tag: RewardTag, request: str, prompt: str, extra: dict) -> dict:
     metadata = {REWARD_TAG_KEY: tag.value, ORIGINAL_PROMPT_KEY: prompt} | extra
-    return {"messages": [{"role": "user", "content": request}], "metadata": metadata}
+    return {"prompt": prompt, "messages": [{"role": "user", "content": request}], "metadata": metadata}
 
 
 def rows(task: RewardTag, text: str) -> list[dict]:

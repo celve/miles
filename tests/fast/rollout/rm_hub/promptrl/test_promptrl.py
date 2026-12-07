@@ -165,6 +165,11 @@ def test_converters_write_the_request_tag_and_scorer_inputs():
         {"reward_tag": "ocr", "original_prompt": 'a mug with "Hi"'},
     ]
     assert ocr[1]["messages"][0]["content"].startswith("Please enhance the following image generation prompt")
+    assert [row["prompt"] for row in [geneval, *ocr]] == [
+        "a photo of two dogs",
+        'a sign saying "Open"',
+        'a mug with "Hi"',
+    ]
 
 
 def _run_started(folder: Path, seconds_ago: float = 60) -> None:
