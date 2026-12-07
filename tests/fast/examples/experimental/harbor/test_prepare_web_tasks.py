@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sys
 
@@ -86,8 +87,16 @@ def test_webharbor_tasks_keep_the_question_out_of_the_sandbox_env_and_the_site_d
     ]
 
 
-def test_wildawm_tasks_carry_the_contract_and_skip_the_unrestorable_worlds(tmp_path, monkeypatch):
-    srcs = [_task(tmp_path / "src", name, toml=_WILDAWM_TOML) for name in ("08951d-d11-h1", "f0e4c7-d6-h2")]
+def _wildawm_task(root, name, restore=b"upstream restore\n"):
+    task = _task(root, name, toml=_WILDAWM_TOML)
+    (task / "environment" / "runtime").mkdir(parents=True)
+    (task / prep.WILDAWM_RESTORE).write_bytes(restore)
+    return task
+
+
+def test_wildawm_tasks_carry_the_contract_and_the_miles_restore(tmp_path, monkeypatch):
+    monkeypatch.setattr(prep, "_WILDAWM_RESTORE_UPSTREAM_SHA256", hashlib.sha256(b"upstream restore\n").hexdigest())
+    srcs = [_wildawm_task(tmp_path / "src", name) for name in ("08951d-d11-h1", "f0e4c7-d6-h2")]
     contract = tmp_path / "contract.md"
     contract.write_text("Completion protocol:\n- write /workspace/.wildawm-completion.md\n")
     out, rows = tmp_path / "tasks", tmp_path / "rows.jsonl"
@@ -111,8 +120,29 @@ def test_wildawm_tasks_carry_the_contract_and_skip_the_unrestorable_worlds(tmp_p
     assert (task / "task.toml").read_text() == _WILDAWM_TOML
     instruction = (task / "instruction.md").read_text()
     assert instruction == "Find the track.\n\nCompletion protocol:\n- write /workspace/.wildawm-completion.md\n"
-    assert [json.loads(line)["metadata"]["instance_id"] for line in rows.read_text().splitlines()] == [task.name]
-    assert not (out / "f0e4c7-d6-h2").exists()
+    assert [json.loads(line)["metadata"]["instance_id"] for line in rows.read_text().splitlines()] == [
+        "08951d-d11-h1",
+        "f0e4c7-d6-h2",
+    ]
+    assert (out / "f0e4c7-d6-h2" / prep.WILDAWM_RESTORE).read_text() == prep._WILDAWM_RESTORE_FIXED.read_text()
+
+
+def test_a_wildawm_task_with_an_unknown_restore_script_is_refused(tmp_path, monkeypatch):
+    src = _wildawm_task(tmp_path / "src", "08951d-d11-h1", restore=b"someone else's restore\n")
+
+    with pytest.raises(ValueError, match="restore script"):
+        _run(
+            monkeypatch,
+            "--kind",
+            "wildawm",
+            "--agent-name",
+            "opencode",
+            "--out",
+            tmp_path / "out",
+            "--rows",
+            tmp_path / "r.jsonl",
+            src,
+        )
 
 
 def test_two_tasks_with_one_id_are_refused(tmp_path, monkeypatch):
