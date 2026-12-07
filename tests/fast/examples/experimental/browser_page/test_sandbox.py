@@ -6,6 +6,8 @@ import time
 import pytest
 from examples.experimental.browser_page.sandbox import SandboxSpec, open_sandbox
 
+from miles.rollout.agentic.errors import InfraAbort
+
 from .fakes import FakePageServer, install_fake_e2b
 
 
@@ -80,6 +82,19 @@ async def test_a_create_cancelled_in_flight_kills_the_sandbox_it_made(page, monk
 
     [sandbox] = e2b.created
     assert sandbox.killed
+
+
+async def test_a_create_whose_reply_failed_kills_the_sandbox_it_made_and_no_other(page, monkeypatch, tmp_path):
+    monkeypatch.setenv("MILES_ROLLOUT_LIMITS_SCOPE", f"noreply-{tmp_path.name}")
+    e2b = install_fake_e2b(monkeypatch, page.host)
+
+    async with open_sandbox(SandboxSpec(template="t", create_interval_s=0)):
+        e2b.reply_error = TimeoutError("request timed out")
+        with pytest.raises(InfraAbort):
+            async with open_sandbox(SandboxSpec(template="t", create_interval_s=0)):
+                pass
+        sibling, failed = e2b.created
+        assert failed.killed and not sibling.killed
 
 
 async def test_live_sandboxes_never_exceed_max_live(page, monkeypatch, tmp_path):

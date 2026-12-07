@@ -8,7 +8,7 @@ from aiohttp import web
 from examples.experimental.browser_page import episode
 from examples.experimental.browser_page.episode import OMITTED_IMAGE_TEXT, Step, run_browser_episode, trim_images
 from examples.experimental.browser_page.fixtures.counter_recipe import CounterRecipe
-from examples.experimental.browser_page.sandbox import SandboxSpec, open_sandbox, sandbox_metadata
+from examples.experimental.browser_page.sandbox import CREATE_LABEL, SandboxSpec, open_sandbox, sandbox_metadata
 
 from miles.rollout.agentic.errors import InfraAbort
 
@@ -69,7 +69,11 @@ async def test_full_episode_returns_the_adapter_reward(page, e2b, monkeypatch):
     assert session.requests[0]["messages"][:2] == PROMPT
     (sandbox,) = e2b.created
     assert sandbox.kwargs["template"] == "browser-page-test" and sandbox.kwargs["timeout"] == SPEC.ttl_s
-    assert sandbox.kwargs["metadata"] == {"browser-page-owner": "tester", "recipe": "counter"}
+    assert sandbox.kwargs["metadata"] == {
+        "browser-page-owner": "tester",
+        "recipe": "counter",
+        CREATE_LABEL: sandbox.kwargs["metadata"][CREATE_LABEL],
+    }
     assert sandbox.killed
 
 

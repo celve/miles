@@ -24,6 +24,7 @@ import os
 import socket
 import sys
 import tempfile
+import uuid
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,6 +41,7 @@ logger = logging.getLogger(__name__)
 
 SERVER_SCRIPT = Path(__file__).resolve().parent / "server" / "page_server.py"
 OWNER_ENV = "BROWSER_PAGE_OWNER"
+CREATE_LABEL = "browser-page-create"
 _KEEPALIVE_BEATS_PER_TTL = 6
 _LOCAL_STOP_TIMEOUT_S = 10.0
 
@@ -124,31 +126,53 @@ async def _create_e2b(spec: SandboxSpec):
 
     async with rollout_semaphore("browser-page-e2b-create", spec.create_concurrency):
         await _pace_create(spec.create_interval_s)
-        create = asyncio.ensure_future(
-            AsyncSandbox.create(
-                template=spec.template,
-                timeout=spec.ttl_s,
-                metadata=sandbox_metadata(spec),
-                request_timeout=spec.create_timeout_s,
-                **build_template.api_opts(),
-            )
-        )
+        create_id = uuid.uuid4().hex
         try:
-            return await asyncio.shield(create)
+            opts = build_template.api_opts()
+            create = asyncio.ensure_future(
+                AsyncSandbox.create(
+                    template=spec.template,
+                    timeout=spec.ttl_s,
+                    metadata={**sandbox_metadata(spec), CREATE_LABEL: create_id},
+                    request_timeout=spec.create_timeout_s,
+                    **opts,
+                )
+            )
+            try:
+                return await asyncio.shield(create)
+            except asyncio.CancelledError:
+                await _kill_created(create, create_id, opts)
+                raise
+            except Exception:
+                await _kill_labelled(create_id, opts)
+                raise
         except asyncio.CancelledError:
-            await _kill_created(create)
             raise
         except Exception as e:
             raise InfraAbort("BrowserSandboxCreateFailed", f"create from {spec.template}: {e!r}") from e
 
 
-async def _kill_created(create: asyncio.Future) -> None:
+async def _kill_created(create: asyncio.Future, create_id: str, opts: dict) -> None:
     """Kill the sandbox of a create cancelled in flight, which the service may already have made."""
     try:
         sandbox = await create
     except Exception:
+        await _kill_labelled(create_id, opts)
         return
     await _kill_e2b(sandbox)
+
+
+async def _kill_labelled(create_id: str, opts: dict) -> None:
+    """Kill what a create that got no sandbox back may still have made, found by that create's own label."""
+    from e2b import AsyncSandbox, SandboxQuery
+
+    try:
+        paginator = AsyncSandbox.list(query=SandboxQuery(metadata={CREATE_LABEL: create_id}), **opts)
+        while paginator.has_next:
+            for info in await paginator.next_items():
+                await AsyncSandbox.kill(info.sandbox_id, **opts)
+    except Exception as e:
+        logger.warning(f"sweeping failed browser-page create {create_id} failed, its TTL reclaims what it made: {e!r}")
 
 
 async def _pace_create(interval_s: float) -> None:
