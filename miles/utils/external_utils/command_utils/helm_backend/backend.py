@@ -22,10 +22,6 @@ class KubernetesCommandBackend(BaseCommandBackend):
     def _execute_train_inner(
         self, *, request: ExecuteTrainRequest, config: ExecuteTrainConfig, guard: LaunchGuard | None
     ) -> None:
-        assert request.after_job_stopped is None, (
-            "after_job_stopped runs once the launcher has seen its job stop, and a kubernetes launch detaches on Ctrl-C "
-            "instead of stopping the job"
-        )
         entrypoint.execute_train(request=request, config=config, guard=guard)
 
     def _exec_command_gpu_inner(

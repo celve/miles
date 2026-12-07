@@ -25,7 +25,6 @@ class FakeJobSubmissionClient:
     tailed: list[str] = field(default_factory=list)
     status_queries: list[str] = field(default_factory=list)
     stop_commands: list[tuple[list[str], dict[str, Any]]] = field(default_factory=list)
-    stop_error: Exception | None = None
 
     def connect(self, address: str) -> "FakeJobSubmissionClient":
         self.addresses.append(address)
@@ -55,8 +54,6 @@ class FakeJobSubmissionClient:
 
     def stop(self, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         self.stop_commands.append((argv, kwargs))
-        if self.stop_error is not None:
-            raise self.stop_error
         return subprocess.CompletedProcess(args=argv, returncode=0, stdout="", stderr="")
 
     @property

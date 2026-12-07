@@ -1,13 +1,19 @@
+import json
 import os
 import signal
+import subprocess
 import sys
 import threading
+import time
 import types
 import uuid
+from pathlib import Path
 
 import pytest
 
 from miles.rollout.agentic import sandbox_run
+
+_REPO = Path(__file__).resolve().parents[4]
 
 
 class _FakeE2B:
@@ -131,15 +137,6 @@ def test_the_cli_exits_nonzero_when_a_kill_fails(service, capsys):
     assert exit_info.value.code == 1 and "were not killed" in capsys.readouterr().err
 
 
-def test_the_launcher_command_quotes_the_run_id_and_never_fails_the_launcher():
-    assert sandbox_run.kill_run_command("run 7") == (
-        "python3 -m miles.rollout.agentic.sandbox_run --kill-run 'run 7' || true"
-    )
-    assert sandbox_run.kill_run_command("r", api_key_file="/keys/e 2b").startswith(
-        "E2B_API_KEY_FILE='/keys/e 2b' python3"
-    )
-
-
 def test_sigterm_ends_the_block_and_the_run_is_swept(service):
     fake = service({"a": {"miles-run": "r"}})
     previous = signal.getsignal(signal.SIGTERM)
@@ -176,14 +173,91 @@ def test_off_the_main_thread_the_block_still_sweeps(service):
     assert fake.sandboxes == {}
 
 
-def test_a_launcher_sweeps_after_a_ray_job_but_not_after_a_kubernetes_detach():
-    commands = []
-    backend = types.SimpleNamespace(exec_command_cpu=commands.append)
+_FAKE_E2B = """
+import json, os
+from pathlib import Path
+from types import SimpleNamespace
 
-    def config(cluster_backend):
-        return types.SimpleNamespace(cluster_backend=types.SimpleNamespace(value=cluster_backend), run_uuid="u1")
+STATE = Path(os.environ["FAKE_E2B_STATE"])
+KILLED = STATE.with_suffix(".killed")
 
-    assert sandbox_run.sweep_after_job(backend, config("kubernetes"), api_key_file=None) is None
-    sandbox_run.sweep_after_job(backend, config("ray"), api_key_file=None)()
-    [command] = commands
-    assert command.endswith("python3 -m miles.rollout.agentic.sandbox_run --kill-run u1 || true")
+
+def _live():
+    killed = set(KILLED.read_text().split()) if KILLED.exists() else set()
+    return {i: m for i, m in json.loads(STATE.read_text()).items() if i not in killed}
+
+
+class SandboxQuery:
+    def __init__(self, metadata):
+        self.metadata = metadata
+
+
+class _Paginator:
+    def __init__(self, items):
+        self.items, self.has_next = items, True
+
+    def next_items(self):
+        self.has_next = False
+        return self.items
+
+
+class Sandbox:
+    @staticmethod
+    def list(query, **opts):
+        live = _live()
+        return _Paginator([SimpleNamespace(sandbox_id=i) for i, m in live.items() if query.metadata.items() <= m.items()])
+
+    @staticmethod
+    def kill(sandbox_id, **opts):
+        with open(KILLED, "a") as f:
+            f.write(sandbox_id + "\\n")
+        return True
+"""
+
+
+def _driver(tmp_path, body: str) -> subprocess.Popen:
+    """A process standing in for a run's driver, with the fake service on its path."""
+    (tmp_path / "fake" / "e2b").mkdir(parents=True)
+    (tmp_path / "fake" / "e2b" / "__init__.py").write_text(_FAKE_E2B)
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join([str(tmp_path / "fake"), str(_REPO), os.environ.get("PYTHONPATH", "")]),
+        "FAKE_E2B_STATE": str(tmp_path / "state.json"),
+        "E2B_API_KEY": "e2b_" + "0" * 40,
+        "TMPDIR": str(tmp_path),
+    }
+    code = "import os, signal, sys, time\nfrom miles.rollout.agentic import sandbox_run\n" + body
+    return subprocess.Popen([sys.executable, "-c", code], cwd=_REPO, env=env)
+
+
+def _live(tmp_path) -> list[str]:
+    killed = tmp_path / "state.killed"
+    gone = set(killed.read_text().split()) if killed.exists() else set()
+    return sorted(set(json.loads((tmp_path / "state.json").read_text())) - gone)
+
+
+@pytest.mark.parametrize("ending", ["exit", "sigkill"])
+def test_the_exit_sweeper_kills_the_runs_sandboxes_once_the_driver_is_gone_however_it_went(tmp_path, ending):
+    (tmp_path / "state.json").write_text(
+        json.dumps({"mine": {"miles-run": "run-7"}, "trial": _harbor_label("run-7"), "theirs": {"miles-run": "run-8"}})
+    )
+    end = "sys.exit(0)" if ending == "exit" else "os.kill(os.getpid(), signal.SIGKILL)"
+    driver = _driver(tmp_path, f"sandbox_run.start_exit_sweeper('run-7', delay_s=0)\ntime.sleep(2)\n{end}\n")
+
+    time.sleep(1)
+    assert _live(tmp_path) == ["mine", "theirs", "trial"], "swept while the driver still ran"
+    driver.wait(timeout=30)
+    deadline = time.monotonic() + 30
+    while _live(tmp_path) != ["theirs"] and time.monotonic() < deadline:
+        time.sleep(0.2)
+
+    assert _live(tmp_path) == ["theirs"]
+    assert "killed 2 sandbox(es)" in (tmp_path / "miles-sandbox-sweep-run-7.log").read_text()
+
+
+def test_a_driver_without_the_services_key_starts_no_sweeper(tmp_path, monkeypatch):
+    for name in ("E2B_API_KEY", "E2B_API_KEY_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("a sweeper started"))
+
+    sandbox_run.start_exit_sweeper("run-7")
