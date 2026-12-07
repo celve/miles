@@ -44,6 +44,7 @@ export no_proxy=127.0.0.1 && export PYTHONUNBUFFERED=1 && ray job submit
   --diffusion-old-log-prob trainer 
   --lr 3e-7
   --lr-decay-style linear
+  --lr-decay-iters 12285
   --adam-beta1 0.9
   --adam-beta2 0.999
   --weight-decay 0.0

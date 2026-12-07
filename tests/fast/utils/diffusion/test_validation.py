@@ -424,6 +424,23 @@ def test_the_flux_recipe_argv_parses_and_passes_startup(monkeypatch):
     assert config.raw_fsdp.lr_decay_style == "linear"
 
 
+@pytest.mark.parametrize("num_rollout", [100, 500])
+def test_the_flux_recipe_decays_the_lr_over_five_epochs_of_its_prompts_whatever_the_run_length(
+    monkeypatch, num_rollout
+):
+    from tests.fast.fixtures.args_fixtures import parse_fsdp_test_config
+
+    captured = {}
+    backend = SimpleNamespace(execute_train=lambda train_args, **kwargs: captured.update(argv=train_args))
+    monkeypatch.setattr(flux_recipe.ScriptArgs, "create_backend", lambda self: backend)
+    flux_recipe.execute(flux_recipe.ScriptArgs(model_path="/models/FLUX.1-dev", num_rollout=num_rollout))
+
+    config = parse_fsdp_test_config(*shlex.split(captured["argv"]))
+
+    assert config.num_rollout == num_rollout
+    assert config.raw_fsdp.lr_decay_iters == 5 * 2457 == 12_285
+
+
 def test_a_trainer_old_log_prob_needs_one_optimizer_step_per_rollout():
     validate_diffusion_batch_size(_supported(diffusion_old_log_prob="trainer", global_batch_size=128))
     with pytest.raises(ValueError, match="one optimizer step per rollout"):
