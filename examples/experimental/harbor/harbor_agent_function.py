@@ -91,6 +91,10 @@ Env vars (read on the rollout worker):
     HARBOR_CUA_KEEP_SCREENSHOTS
                          most screenshots one request carries, the current
                          one included (default: Harbor's own trimming)
+  MILES_SANDBOX_RUN_ID   the run's id: every trial runs under the Harbor job
+                         id ``sandbox_run.harbor_job_id`` derives from it, which
+                         Harbor's E2B labels each sandbox with, so a stopped
+                         run's sandboxes can be swept
 
 Failure semantics: a verdict is returned as-is. A trial the policy cannot have
 failed is discarded with ``InfraAbort``: one that failed before its agent
@@ -124,6 +128,7 @@ from aenv_cli import preflight_aenv
 
 from miles.rollout.agentic.agent_function import InfraAbort
 from miles.rollout.agentic.credentials import PROVIDER_CREDENTIALS, resolve_provider, resolve_provider_api_key
+from miles.rollout.agentic.sandbox_run import current_run_id, harbor_job_id
 from miles.rollout.agentic.session import openai_session_url
 from miles.utils.retry_utils import NonRetryableError
 
@@ -807,6 +812,8 @@ def build_trial_config(metadata: dict[str, Any], session_url: str, request_kwarg
         )
     if build_mult := os.getenv("HARBOR_ENV_BUILD_TIMEOUT_MULTIPLIER"):
         extra["environment_build_timeout_multiplier"] = float(build_mult)
+    if run_id := current_run_id():
+        extra["job_id"] = harbor_job_id(run_id)
 
     agent_timeout = os.getenv("AGENT_TIMEOUT")
     return TrialConfig(

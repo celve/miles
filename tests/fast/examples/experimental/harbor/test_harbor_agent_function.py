@@ -19,6 +19,7 @@ import harbor_agent_function as haf
 import pytest
 from tests.fast.utils.test_rollout_data_config import _inline, _parse, _with_dataset
 
+from miles.rollout.agentic import sandbox_run
 from miles.rollout.agentic.agent_function import InfraAbort
 from miles.utils.args.custom_function import CustomFunctionConfig
 from miles.utils.args.custom_view import ImmutableNamespace, compute_custom_function_config
@@ -174,6 +175,17 @@ def test_environment_type_is_passed_straight_through(tasks_dir, monkeypatch):
     assert cfg.environment.type.value == "modal"
     assert cfg.environment.kwargs == {"passthrough_probe": 1}
     assert cfg.environment.delete is True
+
+
+def test_a_runs_trials_share_the_job_id_its_sweep_selects_by(tasks_dir, monkeypatch):
+    monkeypatch.setenv("MILES_SANDBOX_RUN_ID", "run-7")
+    cfg = haf.build_trial_config({"instance_id": "task-1", "agent_name": "mini-swe-agent"}, "http://s/v1", {})
+    assert cfg.job_id == sandbox_run.harbor_job_id("run-7")
+    assert {sandbox_run.HARBOR_JOB_LABEL: str(cfg.job_id)} in sandbox_run.run_queries("run-7")
+
+    monkeypatch.delenv("MILES_SANDBOX_RUN_ID")
+    cfg = haf.build_trial_config({"instance_id": "task-1", "agent_name": "mini-swe-agent"}, "http://s/v1", {})
+    assert not hasattr(cfg, "job_id")
 
 
 def test_daytona_reclaim_timer_outlasts_the_trial_cap(tasks_dir, monkeypatch):

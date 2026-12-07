@@ -44,6 +44,7 @@ from harbor.models.environment_type import EnvironmentType  # noqa: E402
 from harbor.models.trial.config import TrialConfig  # noqa: E402
 from harbor.trial.trial import Trial  # noqa: E402
 
+from miles.rollout.agentic import sandbox_run  # noqa: E402
 from miles.utils.media_refs import collect_media_refs  # noqa: E402
 
 _SESSION_SAMPLING = {"temperature": 1.0, "top_p": 1.0, "top_k": -1, "max_tokens": 512}
@@ -499,6 +500,16 @@ def test_the_built_config_is_a_valid_trial_config(tasks_dir, agent_name):
     )
     assert isinstance(cfg, TrialConfig)
     assert cfg.environment.type == EnvironmentType.E2B
+
+
+def test_harbor_takes_the_runs_job_id_and_hands_it_to_its_environments(tasks_dir, monkeypatch):
+    from harbor.environments.base import BaseEnvironment
+
+    monkeypatch.setenv("MILES_SANDBOX_RUN_ID", "run-7")
+    cfg = haf.build_trial_config({"instance_id": "task-1", "agent_name": "mini-swe-agent"}, "http://s/v1", {})
+    assert cfg.job_id == sandbox_run.harbor_job_id("run-7")
+    # the Harbor that labels each E2B sandbox harbor.job_id with it (celve/harbor, Trial passing job_id on)
+    assert "job_id" in BaseEnvironment.__annotations__
 
 
 def test_resource_enforcement_policy_uses_harbor_model(tasks_dir, monkeypatch):

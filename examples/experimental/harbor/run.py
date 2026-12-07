@@ -4,6 +4,9 @@ cloud sandbox backend (no agent server).
 Usage:
     HARBOR_ENV_TYPE=e2b python run.py --harbor-tasks-dir /path/to/harbor_tasks ...
 
+Ctrl-C or SIGTERM stops the Ray job. On an E2B-compatible backend, once the job has stopped, however it ended, the
+launcher kills the sandboxes the run left (``python -m miles.rollout.agentic.sandbox_run --kill-run <run id>``).
+
 The trainer side is examples/swe-agent-harbor-docker/run.py with the agent
 server swapped for harbor_agent_function.run; the reward hook and metrics come
 from that example (generate.py), which this launcher puts on PYTHONPATH.
@@ -24,6 +27,8 @@ from launch_common import (
     preflight_task_dirs,
 )
 
+from miles.rollout.agentic.credentials import resolve_provider
+from miles.rollout.agentic.sandbox_run import RUN_ID_ENV_VAR, kill_run_command
 from miles.utils.external_utils import command_utils
 
 
@@ -197,18 +202,26 @@ def execute(args: ScriptArgs):
     extra_env_vars = {
         "PYTHONPATH": ":".join([args.megatron_path, *agentic_pythonpath_dirs(), str(command_utils.repo_base_dir)]),
         **harbor_env_vars(args, agent_worker=bool(args.agent_worker)),
+        RUN_ID_ENV_VAR: args.run_id,
     }
     if args.miles_host_ip:
         extra_env_vars["MILES_HOST_IP"] = args.miles_host_ip
 
-    U.execute_train(
-        train_args=train_args,
-        config=args,
-        num_gpus_per_node=args.num_gpus_per_node,
-        megatron_model_type=args.megatron_model_type,
-        megatron_path=args.megatron_path,
-        extra_env_vars=extra_env_vars,
-    )
+    try:
+        U.execute_train(
+            train_args=train_args,
+            config=args,
+            num_gpus_per_node=args.num_gpus_per_node,
+            megatron_model_type=args.megatron_model_type,
+            megatron_path=args.megatron_path,
+            extra_env_vars=extra_env_vars,
+            # so a stopped launcher stops the job before the sweep below
+            job_lifetime="launcher",
+        )
+    finally:
+        if resolve_provider(args.harbor_env_type.strip().lower()) == "e2b":
+            sweep = kill_run_command(args.run_id, api_key_file=args.e2b_api_key_file or None)
+            U.exec_command_cpu(f"cd {command_utils.repo_base_dir} && {sweep}")
 
 
 @command_utils.dataclass_cli
