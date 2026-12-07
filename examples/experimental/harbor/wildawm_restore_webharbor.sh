@@ -1,7 +1,7 @@
 #!/bin/bash
 # Restore the world's WebHarbor DBs into the served sites and verify what each site serves.
-# WildAWM's restore_webharbor.sh, plus one case: a site whose app rewrites its seed on every start
-# (arxiv's affiliation backfill, github's topic counts) is accepted once its rewrite is a fixed point.
+# WildAWM's restore_webharbor.sh, requiring each restart to succeed, plus one case: a site whose app
+# rewrites derived fields of its seed on every start (DERIVED below) is accepted once the rewrite settles.
 set -euo pipefail
 
 WORLD=${WILDAWM_WORLD_DIR:-/world}
@@ -37,18 +37,38 @@ for site in config["sites"]:
     print(f"{site['id']} {DB_FILE_BY_SITE[site['id']]}")
 PY
 
-# Exit 0 iff both DBs hold the same tables with the same row counts, so a rewrite only changed rows in place.
-same_rows() {
-    python3 -I - "$1" "$2" <<'PY'
+# POST /restart/<site> answers 200 only once the respawned site serves (WebHarbor control_server.py).
+restart() {
+    [ "$(curl -s -X POST "$CONTROL_URL/restart/$1" -o "/tmp/restart-$1.json" -w '%{http_code}' || true)" = 200 ]
+}
+
+# Exit 0 iff the served DB is the seed except for cells its app's startup derives: arxiv's
+# backfill_affiliations() fills empty affiliations, github's post_seed_tweaks() recounts topic repos.
+only_derived_changes() {
+    python3 -I - "$1" "$2" "$3" <<'PY'
 import sqlite3, sys
-def counts(path):
-    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-    try:
-        names = [n for (n,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
-        return {n: db.execute(f'SELECT count(*) FROM "{n}"').fetchone()[0] for n in names}
-    finally:
-        db.close()
-sys.exit(0 if counts(sys.argv[1]) == counts(sys.argv[2]) else 1)
+site, seed_path, served_path = sys.argv[1:]
+DERIVED = {
+    ("arxiv", "papers", "author_affiliations_json"): lambda seed: seed in (None, "", "[]"),
+    ("github", "topic", "repos_count"): lambda seed: True,
+}
+def open_ro(path):
+    return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+seed, served = open_ro(seed_path), open_ro(served_path)
+schema = "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name"
+if seed.execute(schema).fetchall() != served.execute(schema).fetchall():
+    sys.exit(1)
+for (table,) in seed.execute("SELECT name FROM sqlite_master WHERE type = 'table'"):
+    columns = [c[1] for c in seed.execute(f'PRAGMA table_info("{table}")')]
+    query = f'SELECT rowid, * FROM "{table}" ORDER BY rowid'
+    before, after = seed.execute(query).fetchall(), served.execute(query).fetchall()
+    if [r[0] for r in before] != [r[0] for r in after]:
+        sys.exit(1)
+    for old, new in zip(before, after):
+        for column, a, b in zip(columns, old[1:], new[1:]):
+            allowed = DERIVED.get((site, table, column))
+            if a != b and not (allowed and allowed(a)):
+                sys.exit(1)
 PY
 }
 
@@ -63,31 +83,28 @@ while read -r SITE DBFILE; do
         mkdir -p "$(dirname "$TARGET")"
         cp -f "$SOURCE" "$TARGET"
     done
-    curl -s -X POST "$CONTROL_URL/restart/$SITE" -o /tmp/restart-$SITE.json || true
+    if restart "$SITE"; then RESTARTED=1; else RESTARTED=0; fi
     EXPECTED=$(sha256sum "$SOURCE" | cut -d' ' -f1)
     SERVED="$WEBHARBOR_ROOT/$SITE/instance/$DBFILE"
     for ATTEMPT in $(seq 1 8); do
         sleep "$SETTLE_SEC"
-        if [ -f "$SERVED" ]; then
+        if [ "$RESTARTED" = 1 ] && [ -f "$SERVED" ]; then
             ACTUAL=$(sha256sum "$SERVED" | cut -d' ' -f1)
             if [ "$ACTUAL" = "$EXPECTED" ]; then
                 echo "[restore_webharbor] $SITE: served sha256 matches world seed (attempt $ATTEMPT)"
                 continue 2
             fi
-            # The /restart call returns once the site serves, so its startup writes are done; a second
-            # start without a fresh copy shows whether they converge.
-            curl -s -X POST "$CONTROL_URL/restart/$SITE" -o /tmp/restart-$SITE.json || true
-            sleep "$SETTLE_SEC"
-            if [ -f "$SERVED" ] && [ "$(sha256sum "$SERVED" | cut -d' ' -f1)" = "$ACTUAL" ] \
-                && same_rows "$SOURCE" "$SERVED"; then
+            # A second start without a fresh copy shows whether the startup rewrite has settled.
+            if restart "$SITE" && [ "$(sha256sum "$SERVED" | cut -d' ' -f1)" = "$ACTUAL" ] \
+                && only_derived_changes "$SITE" "$SOURCE" "$SERVED"; then
                 cp -f "$SERVED" "$SOURCE"
-                echo "[restore_webharbor] $SITE: served the world seed as its app rewrites it on start, stable across a restart (attempt $ATTEMPT); world copy updated"
+                echo "[restore_webharbor] $SITE: serves the world seed with the fields its app derives on start, stable across a restart (attempt $ATTEMPT); world copy updated"
                 continue 2
             fi
         fi
-        echo "[restore_webharbor] $SITE: served bytes mismatch (attempt $ATTEMPT); restarting" >&2
+        echo "[restore_webharbor] $SITE: served bytes mismatch or failed restart (attempt $ATTEMPT); restarting" >&2
         cp -f "$SOURCE" "$SERVED"
-        curl -s -X POST "$CONTROL_URL/restart/$SITE" -o /tmp/restart-$SITE.json || true
+        if restart "$SITE"; then RESTARTED=1; else RESTARTED=0; fi
     done
     echo "[restore_webharbor] FATAL: $SITE never served the world seed bytes" >&2
     exit 1
