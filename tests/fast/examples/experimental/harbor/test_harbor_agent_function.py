@@ -373,6 +373,7 @@ def test_openwebrl_binding_samples_and_caps_as_the_request_says(tasks_dir, monke
         "max_response_len": 1024,
         "max_context": 32768,
         "max_steps": 20,
+        "assistant_prefill": "none",
         "model_info": cfg.agent.kwargs["model_info"],
     }
 
@@ -380,7 +381,14 @@ def test_openwebrl_binding_samples_and_caps_as_the_request_says(tasks_dir, monke
 def test_openwebrl_binding_leaves_unset_sampling_to_the_agent(tasks_dir, monkeypatch):
     monkeypatch.delenv("HARBOR_AGENT_MAX_ITERATIONS", raising=False)
     cfg = haf.build_trial_config({"instance_id": "task-1", "agent_name": "openwebrl"}, "http://s/v1", {})
-    assert set(cfg.agent.kwargs) == {"model_info"}
+    assert set(cfg.agent.kwargs) == {"assistant_prefill", "model_info"}
+
+
+def test_openwebrl_prefill_cannot_be_turned_back_on(tasks_dir, monkeypatch):
+    """The session server refuses a prefilled assistant message, so the binding owns the setting."""
+    monkeypatch.setenv("HARBOR_AGENT_KWARGS", '{"assistant_prefill": "auto"}')
+    with pytest.raises(ValueError, match="assistant_prefill"):
+        haf.build_trial_config({"instance_id": "task-1", "agent_name": "openwebrl"}, "http://s/v1", {})
 
 
 def test_browseruse_webharbor_binding_hands_the_session_through_openai_env(tasks_dir, monkeypatch):

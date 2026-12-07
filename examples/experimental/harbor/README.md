@@ -185,23 +185,28 @@ unchanged, from a WebHarbor checkout:
 git clone https://github.com/aiming-lab/WebHarbor && export WEBHARBOR_DIR=$PWD/WebHarbor
 export PYTHONPATH=$PWD/examples/experimental/harbor:$PYTHONPATH
 export HARBOR_AGENT_IMPORT_PATH=webharbor_compat:OpenWebRLWebHarbor   # rows' agent_name: openwebrl
-export HARBOR_AGENT_KWARGS='{"checkpoint": "/path/to/the/policy/hf/checkpoint"}'
 ```
 
 `OpenWebRLWebHarbor` (rows' `agent_name` `openwebrl`) and `BrowserUseWebHarbor`
 (`browseruse-webharbor`) have bindings. OpenWebRL takes the request's temperature, top-p, top-k and
-max tokens, and `max_seq_len` as its context limit. It reads the policy's chat template to decide
-its `<think>` prefill, so pass the checkpoint, or `"assistant_prefill": "none"`. `OpenCodeWebHarbor`
+max tokens, and `max_seq_len` as its context limit. Its binding turns off OpenWebRL's `<think>` prefill,
+a trailing assistant message sent with `continue_final_message`, which the session server refuses because it
+renders every request with a new generation prompt; a WebHarbor RL checkpoint's template opens `<think>`
+itself, so only the Instruct base model loses it. `OpenCodeWebHarbor`
 loads but has no binding: it names the provider `openai`, which OpenCode serves through the
 Responses API that the session server does not answer (see the `opencode` binding).
 WebHarbor tasks name a prebuilt image, so `HARBOR_ENV_TYPE=e2b` builds them; the anonymous Docker
 Hub pull limit (about 100 per 6 hours per IP) applies to the first build of each site's image.
 
-WebHarbor does not train through the session server yet, so a Miles launch cannot run it. The
-default session server (v1) rejects OpenWebRL's screenshots with HTTP 400. Beyond that, OpenWebRL
-keeps only its latest screenshot, so each turn rewrites its first user message; `linear_trajectory`
-rolls such a request back past the rewrite, discarding the turns before it, and how a WebHarbor
-trajectory should become training samples is a recipe choice not made here.
+`run_webharbor_qwen3_vl_4b.py` trains Qwen3-VL-4B-Instruct on WebHarbor tasks with OpenWebRL. Screenshots
+need the tree session server with images (`agentic_train_args(session_media_dir=...)`: `--use-session-server v2
+--multimodal-token-space-processing --use-miles-router --sglang-enable-token-space-processor --shared-media-dir`);
+the default server (v1) refuses media. OpenWebRL keeps only its latest screenshot, so each turn rewrites the
+observation before it. v1 would roll the session back past that rewrite and keep only the last turn; on v2 each
+turn opens a root of its own, and the default picker keeps every root, so each turn becomes a sample with its one
+screenshot, trained on its own reply and carrying the trajectory's reward, as OpenWebRL's turn-level training has
+it. Raising OpenWebRL's `context_num_screenshots` through `HARBOR_AGENT_KWARGS` keeps the earlier screenshots
+instead, and the trajectory becomes one sample.
 Handed a plain OpenAI-compatible endpoint as its session URL, the agent function runs WebHarbor
 tasks end to end, for evaluation or smoke runs.
 

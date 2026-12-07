@@ -629,6 +629,8 @@ def _openwebrl_kwargs(
         kwargs["max_context"] = max_seq_len
     if max_turns := _env_int("HARBOR_AGENT_MAX_ITERATIONS"):
         kwargs["max_steps"] = max_turns
+    # The session server cannot continue a prefilled assistant message, so OpenWebRL sends its `<think>` none.
+    kwargs["assistant_prefill"] = "none"
     return kwargs
 
 

@@ -66,6 +66,12 @@ class TestResolveRequestArgsByConfig:
         with pytest.raises(MessageValidationError, match=f"{field}="):
             resolve_request_args_by_config({field: 1}, make_session_server_config())
 
+    def test_continuing_a_final_assistant_message_is_refused(self):
+        with pytest.raises(MessageValidationError, match="continue_final_message"):
+            resolve_request_args_by_config({"continue_final_message": True}, make_session_server_config())
+        wire, _ = resolve_request_args_by_config({"continue_final_message": False}, make_session_server_config())
+        assert "continue_final_message" not in wire
+
     def test_lora_path_follows_lora_rollout_enabled(self):
         wire, _ = resolve_request_args_by_config({}, make_session_server_config(lora_rank=8))
         assert wire["lora_path"] == LORA_ADAPTER_NAME
