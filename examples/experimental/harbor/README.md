@@ -162,8 +162,8 @@ which keeps one template per site rather than one per task. `prepare_web_tasks.p
 `HARBOR_TASKS_DIR` and writes the prompt rows. For WebHarbor it moves the task question,
 `WH_TASK_QUES`, from the sandbox env to the verifier's, since the sandbox service refuses to create
 a sandbox whose env holds `<...>`, and stops the verifier copying the site DB (up to 98 MB) into
-the logs Harbor downloads. It skips the WildAWM tasks whose world never restores its seed
-(`WILDAWM_UNRESTORABLE`):
+the logs Harbor downloads. For WildAWM it swaps in `wildawm_restore_webharbor.sh`, which also boots
+the worlds whose arxiv or github seed the site rewrites on every start (eight RL-split tasks):
 
 ```bash
 hf download ChilleD/WebHarbor-Tasks --repo-type dataset --include 'tasks/4shared--0/*' --local-dir wh

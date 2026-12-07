@@ -12,13 +12,16 @@ Task dirs come from Hugging Face: ``ChilleD/WebHarbor-Tasks`` (``tasks/<id>``) a
 - for WebHarbor, the site DB no longer copied into ``/logs/verifier``, which Harbor
   downloads after every trial at about 1 MB/s from the sandbox service;
 - for WildAWM, the completion contract its ``run.example.yaml`` adds to every
-  instruction, appended to ``instruction.md`` (pass ``--contract``).
+  instruction, appended to ``instruction.md`` (pass ``--contract``);
+- for WildAWM, ``environment/runtime/restore_webharbor.sh`` replaced by
+  ``wildawm_restore_webharbor.sh``, which also accepts a site whose app rewrites its
+  seed on every start once that rewrite settles (eight RL-split worlds never boot otherwise).
 
-WildAWM tasks whose world never restores its seed are skipped, by name.
 Each row is ``{"prompt": <instruction>, "metadata": {"instance_id", "agent_name"}}``.
 """
 
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -26,10 +29,10 @@ from pathlib import Path
 
 import tomllib
 
-WILDAWM_UNRESTORABLE = {
-    "f0e4c7-d6-h2": "its arxiv world's seed restore never matches",
-    "712c0c-d13-h1": "its github world's seed restore never matches",
-}
+WILDAWM_RESTORE = "environment/runtime/restore_webharbor.sh"
+# WildAWM's own restore script, as every task of ChilleD/WildAWM 2b2a4a30 and 5a58bf9d ships it.
+_WILDAWM_RESTORE_UPSTREAM_SHA256 = "e6c7266fcd0011a2c381ecfab32c32e7e446c7363789486db096196d11b88039"
+_WILDAWM_RESTORE_FIXED = Path(__file__).with_name("wildawm_restore_webharbor.sh")
 TASK_QUESTION_ENV = "WH_TASK_QUES"
 _SITE_DB_TO_LOGS = 'cp "$RUN_DIR/after.db" /logs/verifier/after.db 2>/dev/null || true\n'
 
@@ -73,6 +76,11 @@ def prepare_task(src: Path, out: Path, *, kind: str, contract: str | None) -> Pa
     if kind == "webharbor":
         rewritten["task.toml"] = move_question_to_verifier_env((src / "task.toml").read_text())
         rewritten["tests/test.sh"] = without_site_db_in_logs((src / "tests" / "test.sh").read_text())
+    if kind == "wildawm":
+        restore = (src / WILDAWM_RESTORE).read_bytes()
+        if hashlib.sha256(restore).hexdigest() != _WILDAWM_RESTORE_UPSTREAM_SHA256:
+            raise ValueError(f"{src / WILDAWM_RESTORE} is not the restore script this prep knows how to replace")
+        rewritten[WILDAWM_RESTORE] = _WILDAWM_RESTORE_FIXED.read_text()
     if contract:
         instruction = (src / "instruction.md").read_text()
         rewritten["instruction.md"] = instruction.rstrip("\n") + "\n\n" + contract.strip() + "\n"
@@ -97,9 +105,6 @@ def main() -> None:
     written = 0
     with args.rows.open("w") as rows:
         for task in args.tasks:
-            if args.kind == "wildawm" and (reason := WILDAWM_UNRESTORABLE.get(task.name)):
-                print(f"skipping {task.name}: {reason}")
-                continue
             dst = prepare_task(task, args.out, kind=args.kind, contract=contract)
             row = {
                 "prompt": (dst / "instruction.md").read_text(),
