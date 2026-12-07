@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import functools
 import logging
+import os
 from types import SimpleNamespace
 
 import httpx
@@ -17,6 +18,7 @@ from miles.ray.rollout.metrics import _compute_metrics_from_samples
 from miles.ray.rollout.rollout_data_conversion import validate_compact_rollout_ids
 from miles.rollout import sglang_rollout
 from miles.rollout.agentic.agent_function import InfraAbort
+from miles.rollout.agentic.sandbox_run import RUN_ID_ENV_VAR
 from miles.rollout.base_types import GenerateFnInput
 from miles.rollout.inference_rollout import inference_rollout_train
 from miles.rollout.session.samples.codec import SamplesReply
@@ -60,6 +62,7 @@ def _generate_input(
             "session_server_instances": [SessionServerInstance(addr="127.0.0.1:12345")],
             "custom_agent_function_path": "test.fake_agent",
             "custom_agent_function_mode": "inline",
+            "run_uuid": "0123456789abcdef",
             "rollout_dataset_agent_functions": [],
             "sglang_router_ip": "127.0.0.1",
             "sglang_router_port": 30000,
@@ -281,6 +284,7 @@ async def test_every_mode_sends_the_call_with_its_router_scope(monkeypatch, mode
         monkeypatch, _Tracer(SamplesReply(samples=[sample], session_metadata=_session_metadata(), empty_reason=None))
     )
     seen: dict = {}
+    monkeypatch.setenv(RUN_ID_ENV_VAR, "")  # the inline agent's run id goes into this process's env
 
     async def fake_call(fn, **kwargs):
         seen.update(kwargs)
@@ -293,7 +297,11 @@ async def test_every_mode_sends_the_call_with_its_router_scope(monkeypatch, mode
     )
 
     assert seen["abort_scope"] == "10.0.0.1:31000"
-    assert "worker" not in seen and "extra_env" not in seen
+    assert "worker" not in seen
+    if mode == "inline":
+        assert "extra_env" not in seen and os.environ[RUN_ID_ENV_VAR] == "0123456789abcdef"
+    else:
+        assert seen["extra_env"] == {RUN_ID_ENV_VAR: "0123456789abcdef"}
 
 
 @pytest.mark.asyncio

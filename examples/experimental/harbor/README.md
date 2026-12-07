@@ -111,6 +111,17 @@ HARBOR_ENV_TYPE=e2b python examples/experimental/harbor/run.py \
 optimizer state is several hundred GB, and the end-of-run save will fill
 whatever is there.
 
+Each trial runs under a Harbor job id derived from the run's `--run-uuid`,
+which the rollout logs and Harbor's E2B writes on its sandboxes as
+`harbor.job_id`. On a Ray launch whose driver can read the provider key, once
+the driver has exited, however the run stopped (`ray job stop` included), a
+sweeper it started kills the sandboxes the run left, about 30 s later; a
+Kubernetes launch starts none. By hand,
+`python -m miles.rollout.agentic.sandbox_run --kill-run <run uuid>`. The label
+needs a Harbor whose `Trial` passes its `job_id` to its environments, and a
+trial cancelled mid-create deletes its sandbox only with a Harbor that keeps
+that create's handle (both on `harbor-miles-v0.28.0` from celve/harbor#6).
+
 `HARBOR_ENV_TYPE` has no default: the backend decides whose quota a run spends.
 Backend-specific settings go in `HARBOR_ENV_KWARGS` as a JSON object (Harbor's
 `EnvironmentConfig.kwargs`), e.g. `'{"auto_snapshot": true}'` for Daytona.
@@ -259,7 +270,10 @@ python -m miles.rollout.agentic.worker --host 0.0.0.0 --port 11100 --keep-env HA
 Then launch with `--agent-worker http://<cpu-box>:11100`, which passes `--custom-agent-function-mode worker` and
 `--custom-agent-function-worker`.
 Each trial still runs this example's agent function through the `subproc` path, now as a child of the worker. Its
-reports and verdict come back to the rollout, and cancelling the rollout's call cancels the trial.
+reports and verdict come back to the rollout, and cancelling the rollout's call cancels the trial. SIGINT or SIGTERM
+cancels every running trial and stops the worker once each has torn its sandbox down. A run that stops, however it
+stops, stops polling its calls, and the worker cancels them after `--orphan-timeout` (120 s), so each trial tears its
+sandbox down there, a sandbox whose create was still in flight included.
 
 - **Environment.** Each call carries the sandbox providers' key-file and address vars, this example's `HARBOR_*` and
   `AGENT_*`, and the `WORKER_ENV` tuple of each module `HARBOR_AGENT_IMPORT_PATH` and `HARBOR_VERIFIER_IMPORT_PATH`

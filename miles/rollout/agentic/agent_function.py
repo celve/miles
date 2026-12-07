@@ -37,6 +37,7 @@ __all__ = [
     "InfraAbort",
     "call_agent_function",
     "cancel_calls",
+    "close_agent_processes",
     "has_calls",
     "report_to_caller",
     "resolve_worker",
@@ -89,6 +90,8 @@ class _ResultPipe:
 _result_pipe: _ResultPipe | None = None
 
 _calls: dict[asyncio.Task, dict[str, Any]] = {}
+# ``subproc`` agent processes still running, a cancelled call's included
+_agent_processes: set[asyncio.subprocess.Process] = set()
 
 
 def report_to_caller(item: Any) -> bool:
@@ -159,6 +162,17 @@ async def cancel_calls(scope: str | None = None) -> int:
     return len(calls)
 
 
+async def close_agent_processes() -> None:
+    """Cancel this loop's calls and wait until every agent process this process started has exited.
+
+    Each agent process runs its cleanup (closing its sandbox) within its own deadlines, so the wait is bounded by them.
+    For a process about to exit: the kernel kills an agent process whose caller has exited, cleanup or not."""
+    await cancel_calls()
+    if running := [proc for proc in _agent_processes if proc.returncode is None]:
+        logger.info(f"waiting for {len(running)} agent process(es) to finish their cleanup")
+        await asyncio.wait([asyncio.ensure_future(proc.wait()) for proc in running])
+
+
 def rollout_abort_scope(args) -> str:
     return f"{args.sglang_router_ip}:{args.sglang_router_port}"
 
@@ -225,6 +239,8 @@ async def _place(
             if name not in (SECRET_ENV_VAR, SECRET_FILE_ENV_VAR)
         },
     )
+    _agent_processes.add(proc)
+    asyncio.ensure_future(proc.wait()).add_done_callback(lambda _: _agent_processes.discard(proc))
     try:
         await _send_call(proc, call)
         # not cancelled with the call, so reports from the agent's cancel cleanup (its teardown) still arrive

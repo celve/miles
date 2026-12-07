@@ -1,5 +1,7 @@
 import asyncio
 import os
+import signal
+import socket
 import subprocess
 import sys
 import textwrap
@@ -175,6 +177,42 @@ def test_cancelling_the_caller_runs_the_agent_cleanup_on_the_worker(serve, tmp_p
         return cleaned_up
 
     assert _wait_for(asyncio.run(cancel_once_running()))
+
+
+def test_a_stopped_worker_exits_only_after_its_agents_cleaned_up(tmp_path):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    env = {k: v for k, v in os.environ.items() if k not in (remote.SECRET_ENV_VAR, remote.SECRET_FILE_ENV_VAR)}
+    worker = subprocess.Popen(
+        [sys.executable, "-m", "miles.rollout.agentic.worker", "--host", "127.0.0.1", "--port", str(port)],
+        cwd=Path(__file__).resolve().parents[4],
+        env=env,
+    )
+    try:
+        url = f"http://127.0.0.1:{port}"
+        deadline = time.monotonic() + 60
+        while not _healthy(url):
+            assert worker.poll() is None and time.monotonic() < deadline, "the worker never came up"
+            time.sleep(0.2)
+        pid_file, cleaned_up = tmp_path / "call.pid", tmp_path / "call.cleaned_up"
+        _submit(url, "call", stubs.clean_up_slowly, pid_file=str(pid_file), cleaned_up=str(cleaned_up), cleanup_s=2)
+        assert _wait_for(pid_file)
+
+        worker.send_signal(signal.SIGTERM)
+        worker.wait(timeout=60)
+
+        assert cleaned_up.exists()
+    finally:
+        worker.kill()
+        worker.wait()
+
+
+def _healthy(url: str) -> bool:
+    try:
+        return httpx.get(f"{url}/health").status_code == 200
+    except httpx.TransportError:
+        return False
 
 
 def test_a_rollout_abort_cancels_the_calls_running_on_workers(serve, tmp_path):
