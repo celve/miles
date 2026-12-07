@@ -254,6 +254,31 @@ def test_a_sample_micro_batch_that_does_not_tile_a_rank_step_is_rejected():
         _parse_diffusion_run("--global-batch-size", "64", "--diffusion-micro-batch-size-sample", "12")
 
 
+@pytest.mark.parametrize("flag", ["--diffusion-micro-batch-size-sample", "--diffusion-micro-batch-size-tstep"])
+@pytest.mark.parametrize("size", ["0", "-1"])
+def test_a_non_positive_tile_dimension_is_rejected(flag, size):
+    with pytest.raises(ValueError, match="must be positive"):
+        _parse_diffusion_run("--global-batch-size", "64", flag, size)
+
+
+def test_a_step_micro_batch_that_does_not_tile_the_built_in_sde_window_is_rejected():
+    with pytest.raises(ValueError, match="--diffusion-micro-batch-size-tstep 3 does not tile the 10 SDE steps"):
+        _parse_diffusion_run("--global-batch-size", "64", "--diffusion-micro-batch-size-tstep", "3")
+
+
+def test_a_custom_step_strategy_keeps_its_window_check_for_run_time():
+    args = _parse_diffusion_run(
+        "--global-batch-size",
+        "64",
+        "--diffusion-micro-batch-size-tstep",
+        "3",
+        "--diffusion-step-strategy-path",
+        "my.strategies.every_third_step",
+    )
+
+    assert args.diffusion_micro_batch_size_tstep == 3
+
+
 @pytest.mark.parametrize("noise_level", ["0", "-0.1", "nan", "inf"])
 def test_the_sde_noise_level_must_be_finite_and_positive(noise_level):
     with pytest.raises(ValueError, match="--diffusion-noise-level"):

@@ -15,6 +15,7 @@ from miles.router.backend import RouterKind
 from miles.utils.args.configs.algo import AlgoConfig
 from miles.utils.args.configs.backend_fields import TrainerBackendTraitConfig
 from miles.utils.args.configs.data import DataConfig
+from miles.utils.args.configs.diffusion import DiffusionConfig
 from miles.utils.args.configs.reward_model import RewardModelRolloutOnlyConfig
 from miles.utils.args.configs.reward_pool import RewardPoolConfig
 from miles.utils.args.configs.rollout import RolloutRelatedConfig, RolloutRelatedRolloutOnlyConfig
@@ -165,6 +166,7 @@ _UNREAD_DEFAULTS = {
     },
 }
 _PRECISION_FLAGS = {"--fp16", "--bf16", "--keep-fp32-master"}
+_BUILT_IN_STEP_STRATEGY = DiffusionConfig.model_fields["diffusion_step_strategy_path"].default
 
 
 def validate_diffusion_args(args) -> None:
@@ -216,11 +218,21 @@ def validate_diffusion_batch_size(args) -> None:
         raise ValueError(
             f"--global-batch-size {args.global_batch_size} must be a multiple of the {dp_size} trainer ranks"
         )
+    sample_tile, step_tile = args.diffusion_micro_batch_size_sample, args.diffusion_micro_batch_size_tstep
+    if sample_tile <= 0 or step_tile <= 0:
+        raise ValueError("--diffusion-micro-batch-size-sample and --diffusion-micro-batch-size-tstep must be positive")
     images_per_rank_step = args.global_batch_size // dp_size
-    if images_per_rank_step % min(args.diffusion_micro_batch_size_sample, images_per_rank_step):
+    if images_per_rank_step % min(sample_tile, images_per_rank_step):
         raise ValueError(
-            f"--diffusion-micro-batch-size-sample {args.diffusion_micro_batch_size_sample} does not tile the "
+            f"--diffusion-micro-batch-size-sample {sample_tile} does not tile the "
             f"{images_per_rank_step} images each trainer rank takes per optimizer step"
+        )
+    # The built-in SDE window trains --diffusion-num-sde-steps steps per image; a custom strategy's window is only
+    # known when it runs, where the trainer's tiler checks it.
+    window = args.diffusion_num_sde_steps
+    if args.diffusion_step_strategy_path == _BUILT_IN_STEP_STRATEGY and window % min(step_tile, window):
+        raise ValueError(
+            f"--diffusion-micro-batch-size-tstep {step_tile} does not tile the {window} SDE steps of each image"
         )
 
 
