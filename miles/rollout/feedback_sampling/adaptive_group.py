@@ -87,14 +87,16 @@ class _PoolRunner:
         self.launches = 0
 
     async def run(self) -> GroupStatus | None:
-        """The pool's resolution, or None when the step aborted before it resolved."""
+        """The pool's resolution, or None when the step aborted before it resolved.
+
+        After an abort nothing new is launched, but attempts already running still settle and count: one
+        that was scoring when the abort came can be the one that resolves the pool.
+        """
         self._launch_new(self.plan.initial_launch)
         while self.pending:
             done, _ = await asyncio.wait(self.pending, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
                 self._collect(task, self.pending.pop(task))
-            if self.state.aborted:
-                return None
             status = _classify(
                 self.state.args,
                 self.pool,
@@ -104,9 +106,13 @@ class _PoolRunner:
             )
             if status is not None:
                 return status
-            if not self.pending:
+            if not self.pending and not self.state.aborted:
                 self._launch_new(min(self.plan.chunk_size, self.plan.max_launch - self.next_slot))
-        return GroupStatus.EXHAUSTED if len(self.pool) >= len(self.group) else GroupStatus.FAILED
+        enough = len(self.pool) >= len(self.group)
+        # aborted, only a pool that reached the cap with enough scored attempts is a real exhaustion
+        if self.state.aborted and not (enough and self.next_slot >= self.plan.max_launch):
+            return None
+        return GroupStatus.EXHAUSTED if enough else GroupStatus.FAILED
 
     async def cancel_pending(self) -> None:
         tasks = list(self.pending)

@@ -5,6 +5,7 @@ completion order, so a test fixes what the pool sees without touching generation
 """
 
 import asyncio
+import copy
 import math
 import statistics
 import time
@@ -15,7 +16,8 @@ import pytest
 from tests.fast.rollout.inference_rollout.integration.utils import integration_env_config, load_and_call_train
 
 from miles.ray.rollout.rollout_executor import _compute_rollout_function_config
-from miles.ray.rollout.train_data_conversion import _post_process_rewards
+from miles.ray.rollout.train_data_conversion import _post_process_rewards, convert_samples_to_train_data
+from miles.rollout.base_types import GenerateFnInput, GenerateFnOutput
 from miles.rollout.feedback_sampling.adaptive_group import (
     _mask_to_failing_turn,
     _PoolRunner,
@@ -25,9 +27,11 @@ from miles.rollout.feedback_sampling.data_source import _check_adaptive_args
 from miles.rollout.feedback_sampling.group_outcome import (
     FORMAT_FAILURE_KEY,
     FORMAT_FAILURE_SPAN_KEY,
+    GroupOutcome,
     GroupStatus,
     read_outcome,
     read_plan,
+    stamp_outcome,
 )
 from miles.rollout.feedback_sampling.tracker import TaskOutcomeTracker
 from miles.rollout.inference_rollout.inference_rollout_common import GenerateState
@@ -52,6 +56,8 @@ _SCRIPTS = {
     "tail": [0, 1, 0, 1] + ["slow"] * 8,
 }
 _ALTERNATING = {"mixed", "format_mixed"}
+# the runner's GenerateState, so a script can signal the step's abort mid-scoring
+_current: dict[str, GenerateState] = {}
 _calls: dict[str, int] = defaultdict(int)
 _finished: dict[str, int] = defaultdict(int)
 
@@ -63,6 +69,13 @@ async def scripted_reward(args, sample: Sample, **kwargs) -> float:
         await asyncio.sleep(0.3)
     call = _calls[label]
     _calls[label] += 1
+    if label == "abort_mid":
+        # two attempts score at once; the other two are still scoring when the step aborts
+        if call >= 2:
+            _current["state"].aborted = True
+            await asyncio.sleep(0.1)
+        _finished[label] += 1
+        return call % 2
     if label == "base_fail":
         # extra attempts carry a negative temporary index until kept
         if sample.index >= 0:
@@ -111,6 +124,7 @@ def _env(*labels: str, extra=()):
 
 def _run_one_group(env, *, scheduler=None, kappa=None):
     state = GenerateState(_compute_rollout_function_config(env.args, env.args.rollout_function_path))
+    _current["state"] = state
     if kappa is not None:
         env.data_source.tracker.multipliers["0"] = kappa
     (group,) = env.data_source.get_samples(1)
@@ -295,8 +309,8 @@ def test_the_loop_trains_only_ready_groups_and_updates_each_multiplier(rollout_e
     [pytest.param(_env("never", extra=["--feedback-adaptive-max-consecutive-drops", "3"]), id="flat_catalog")],
     indirect=True,
 )
-def test_a_catalog_with_no_contrast_left_fails_the_step_instead_of_refilling_forever(rollout_env):
-    with pytest.raises(RuntimeError, match="no\\s+task left in the catalog has reward contrast"):
+def test_a_catalog_with_no_contrast_left_fails_the_step_once_nothing_is_in_flight(rollout_env):
+    with pytest.raises(RuntimeError, match="drew no more groups with 0 of 1 kept"):
         load_and_call_train(rollout_env.args, rollout_env.data_source)
 
 
@@ -306,6 +320,118 @@ def test_a_checkpoint_from_before_adaptive_groups_loads_with_every_multiplier_at
     tracker.load_state_dict({"pass_rates": {"0": 0.25}, "visits": {"0": 1}})
 
     assert tracker.pass_rate("0") == 0.25 and tracker.multiplier("0") == 1.0
+
+
+@pytest.mark.parametrize("rollout_env", [pytest.param(_env("abort_mid"), id="abort_mid")], indirect=True)
+def test_attempts_that_finish_scoring_after_the_abort_still_resolve_the_pool(rollout_env):
+    _, _, outcome = _run_one_group(rollout_env)
+
+    assert outcome is not None and outcome.status == GroupStatus.READY
+    assert sorted(outcome.pool_rewards) == [0, 0, 1, 1]
+
+
+@pytest.mark.parametrize(
+    "rollout_env",
+    [
+        pytest.param(
+            _env(
+                "never",
+                "slow:mixed",
+                extra=[
+                    "--rollout-batch-size",
+                    "2",
+                    "--over-sampling-batch-size",
+                    "2",
+                    "--feedback-probe-unseen-tasks",
+                    "--feedback-adaptive-max-consecutive-drops",
+                    "1",
+                ],
+            ),
+            id="drop_limit",
+        )
+    ],
+    indirect=True,
+)
+def test_reaching_the_drop_limit_waits_for_groups_in_flight_before_failing(rollout_env):
+    """The flat task drops first; the ready task still in flight fills the batch, twice."""
+    out = load_and_call_train(rollout_env.args, rollout_env.data_source)
+
+    assert [group[0].label for group in out.samples] == ["slow:mixed", "slow:mixed"]
+
+
+@pytest.mark.parametrize(
+    "rollout_env",
+    [pytest.param(_env("never", "mixed", extra=["--feedback-adaptive-max-consecutive-drops", "1"]), id="drained")],
+    indirect=True,
+)
+def test_groups_drained_after_a_ready_one_do_not_count_against_the_next_step(rollout_env):
+    source = rollout_env.data_source
+    ready, drained = source.get_samples(2)
+    stamp_outcome(ready, GroupOutcome(status=GroupStatus.READY, pool_rewards=[0, 1, 0, 1]))
+    stamp_outcome(drained, GroupOutcome(status=GroupStatus.EXHAUSTED, pool_rewards=[0] * 12))
+
+    source.record_group(ready)
+    source.record_group(drained)
+
+    assert len(source.get_samples(1)) == 1
+
+
+async def two_turn_generate(input: GenerateFnInput) -> GenerateFnOutput:
+    """Two rows per attempt, each a copy of the input as the session server's collect makes them."""
+    rows = []
+    for _ in range(2):
+        row = copy.deepcopy(input.sample)
+        row.response, row.response_length = "\\boxed{8}", 5
+        row.tokens = input.sample.tokens + [59, 79075, 90, 23, 92]
+        row.status = Sample.Status.COMPLETED
+        rows.append(row)
+    return GenerateFnOutput(samples=rows)
+
+
+async def two_turn_reward(args, samples: list[Sample], **kwargs) -> list[float]:
+    """Even attempts break the format on their second turn; odd attempts solve the task."""
+    failed = samples[0].index % 2 == 0
+    if failed:
+        samples[1].metadata[FORMAT_FAILURE_KEY] = True
+        samples[1].metadata[FORMAT_FAILURE_SPAN_KEY] = [1, 3]
+    return [0 if failed else 1] * len(samples)
+
+
+@pytest.mark.parametrize(
+    "rollout_env",
+    [
+        pytest.param(
+            integration_env_config(
+                [
+                    *_ADAPTIVE[:-1],
+                    f"{__name__}.two_turn_reward",
+                    "--custom-generate-function-path",
+                    f"{__name__}.two_turn_generate",
+                ],
+                data_rows=[{"input": "What is 1+7?", "label": "two_turn"}],
+            ),
+            id="two_turn",
+        )
+    ],
+    indirect=True,
+)
+def test_the_trainer_sees_the_pool_advantages_and_only_the_failing_turn(rollout_env):
+    env = rollout_env
+    out = load_and_call_train(env.args, env.data_source)
+    rows = [row for group in out.samples for trajectory in group for row in trajectory]
+
+    train_data = convert_samples_to_train_data(env.args, rows, {}, None, None)
+
+    by_trajectory = {}
+    for row, mask, reward in zip(rows, train_data["loss_masks"], train_data["rewards"], strict=True):
+        by_trajectory.setdefault(row.index, []).append((row.reward, mask, reward))
+    assert len(by_trajectory) == G
+    for turns in by_trajectory.values():
+        raw = turns[0][0]
+        # pool rewards [0, 1, 0, 1]: mean 0.5, population std 0.5
+        assert all(reward == pytest.approx((raw - 0.5) / (0.5 + 1e-6)) for _, _, reward in turns)
+        masks = [mask for _, mask, _ in turns]
+        assert masks == ([[0] * 5, [0, 1, 1, 0, 0]] if raw == 0 else [[1] * 5, [1] * 5])
 
 
 def _row(*, reward=0.0, advantage=None, format_failure=False, span=None, response_length=6) -> Sample:

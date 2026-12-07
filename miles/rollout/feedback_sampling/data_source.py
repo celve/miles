@@ -115,8 +115,9 @@ class FeedbackSamplingConfig(BaseConfig):
         int,
         Arg(
             help=(
-                "Fail the run once this many adaptive groups in a row were mastered, exhausted or lost, which "
-                "means the catalog has no task with reward contrast left to fill a batch."
+                "Stop drawing once this many adaptive groups issued since the last ready one were mastered, "
+                "exhausted or lost. The groups still in flight settle; if the batch is still short, the step "
+                "fails, as the catalog has no task with reward contrast left to fill it."
             )
         ),
     ] = 32
@@ -143,15 +144,16 @@ class FeedbackDataSource(RolloutDataSource):
         # probed tasks whose outcome has not come back; not checkpointed, so a resume probes them again
         self.probing: set[str] = set()
         self.consecutive_drops = 0
+        self.counted_from_group = 0
         self.rng = random.Random(args.rollout_seed)
 
     def get_samples(self, num_samples: int) -> list[list[Sample]]:
         if self.consecutive_drops >= self.args.feedback_adaptive_max_consecutive_drops:
-            raise RuntimeError(
-                f"the last {self.consecutive_drops} adaptive groups were all mastered, exhausted or lost, so no "
-                "task left in the catalog has reward contrast to fill the batch; raise "
-                "--feedback-adaptive-max-consecutive-drops or add tasks"
+            logger.warning(
+                f"drawing nothing: the last {self.consecutive_drops} adaptive groups were mastered, exhausted or "
+                "lost (--feedback-adaptive-max-consecutive-drops)"
             )
+            return []
         rows = self._next_probe_rows(num_samples) if self.args.feedback_probe_unseen_tasks else []
         rows += self._select_rows(num_samples - len(rows))
         groups = [self._make_group(self.dataset.origin_samples[row]) for row in rows]
@@ -164,7 +166,7 @@ class FeedbackDataSource(RolloutDataSource):
         task_id = _first_sample(group).metadata[TASK_ID_KEY]
         self.probing.discard(task_id)
         if (outcome := read_outcome(group)) is not None:
-            self.consecutive_drops = 0 if outcome.status == GroupStatus.READY else self.consecutive_drops + 1
+            self._count_drop(_first_sample(group).group_index, ready=outcome.status == GroupStatus.READY)
             rewards = outcome.pool_rewards
             self.tracker.record_adaptive_group(
                 task_id,
@@ -176,6 +178,18 @@ class FeedbackDataSource(RolloutDataSource):
         else:
             rewards = [reward for trajectory in group if (reward := _scored_reward(self.args, trajectory)) is not None]
         self.tracker.record(task_id, [reward > self.args.feedback_success_threshold for reward in rewards])
+
+    def _count_drop(self, group_index: int, *, ready: bool) -> None:
+        """Count drops of groups issued after the last ready one came back.
+
+        Groups the loop drains after a batch filled were issued before the ready group that filled it, so
+        they never count against the next step.
+        """
+        if ready:
+            self.consecutive_drops = 0
+            self.counted_from_group = self.sample_group_index
+        elif group_index >= self.counted_from_group:
+            self.consecutive_drops += 1
 
     def _adaptive_plan(self, task_id: str) -> AdaptiveGroupPlan:
         return AdaptiveGroupPlan.for_multiplier(

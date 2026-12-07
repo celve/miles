@@ -154,6 +154,9 @@ async def generate_rollout_async(
         while scheduler.has_capacity(pending_groups=len(pendings), group_budget=target_data_size - len(data)):
             # get samples from the buffer and submit the generation requests.
             samples = data_source(args.over_sampling_batch_size)
+            if not samples:
+                # the source has nothing to offer for now; what is in flight may still fill the batch
+                break
             stamp_kv_cache_namespace(samples, namespace=kv_cache_namespace)
             scheduler.on_submit(samples)
             pendings.update(
@@ -165,6 +168,10 @@ async def generate_rollout_async(
                 )
             )
 
+        if not pendings:
+            raise RuntimeError(
+                f"the data source drew no more groups with {len(data)} of {target_data_size} kept and none in flight"
+            )
         # wait for the generation to finish
         logger.debug(f"[rollout] Waiting on {len(pendings)} pending tasks, data={len(data)}/{target_data_size}")
         done, pendings = await scheduler.wait_for_progress(pendings)

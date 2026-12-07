@@ -124,9 +124,15 @@ pool is classified by reward alone.
 
 Mastered and exhausted groups are dropped for the step, and the loop draws
 replacements as it does for a dynamic filter. Once
-`--feedback-adaptive-max-consecutive-drops` (32) groups in a row were dropped,
-the next draw fails the run instead of refilling forever: no task left in the
-catalog has the reward contrast to fill a batch. After each visit, `kappa` becomes
+`--feedback-adaptive-max-consecutive-drops` (32) groups issued since the last
+ready one were dropped, the source draws nothing until a ready group comes back.
+Groups already in flight still settle and can fill the batch; if nothing is left
+in flight and the batch is still short, the step fails instead of refilling
+forever, as no task left in the catalog has the reward contrast to fill it.
+
+When the step aborts, attempts already running still settle and count toward
+their pool, so a pool resolved by an attempt that was scoring at the abort keeps
+its outcome; a pool cut short before it resolved is discarded. After each visit, `kappa` becomes
 `0.2 kappa + 0.8 ceil(K / G)` for a ready pool, 1 for a mastered task and 3 for
 an exhausted one, and is saved with the other estimates.
 
