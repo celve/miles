@@ -78,6 +78,9 @@ def test_a_probe_that_comes_back_unscored_is_probed_again(rollout_env):
 
 
 async def slow_reward(args, sample, **kwargs):
+    if sample.label == "boom":
+        await asyncio.sleep(0.15)
+        raise RuntimeError("boom")
     if sample.label == "slow":
         await asyncio.sleep(0.3)
     return 1
@@ -189,3 +192,38 @@ def test_rejects_settings_it_cannot_honor(overrides, message):
 
 def _task_ids(groups):
     return [group[0].metadata[TASK_ID_KEY] for group in groups]
+
+
+@pytest.mark.parametrize(
+    "rollout_env",
+    [
+        pytest.param(
+            integration_env_config(
+                [
+                    *_FEEDBACK,
+                    "--n-samples-per-prompt",
+                    "2",
+                    "--over-sampling-batch-size",
+                    "3",
+                    "--custom-rm-path",
+                    f"{__name__}.slow_reward",
+                ],
+                data_rows=[
+                    {"input": "What is 1+7?", "label": "fast"},
+                    {"input": "What is 1+8?", "label": "boom"},
+                    {"input": "What is 1+9?", "label": "slow"},
+                ],
+            ),
+            id="drain_with_error",
+        )
+    ],
+    indirect=True,
+)
+def test_a_group_failing_during_the_drain_does_not_hide_the_ones_settling_after_it(rollout_env, monkeypatch):
+    env = rollout_env
+    monkeypatch.setattr(inference_rollout_train, "get_worker_urls", _slow_worker_urls)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        load_and_call_train(env.args, env.data_source)
+
+    assert sorted(env.data_source.tracker.visits) == ["0", "2"]

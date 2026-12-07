@@ -16,7 +16,7 @@ from miles.utils import dumper_utils
 from miles.utils.audit_utils.sample_ownership.recorder import SampleOwnershipRecorder
 from miles.utils.function_registry import load_function
 from miles.utils.http_utils import get, post, router_worker_base_urls
-from miles.utils.misc import as_completed_async, call_agent_abort_hook
+from miles.utils.misc import call_agent_abort_hook
 from miles.utils.output_store.dropped import record_dropped_samples
 from miles.utils.retry_utils import NonRetryableError
 from miles.utils.types import Sample
@@ -51,7 +51,14 @@ async def abort(
 
     # make sure all the pending tasks are finished
     aborted_samples = []
-    async for group in as_completed_async(pendings):
+    first_error: Exception | None = None
+    for settled in asyncio.as_completed(pendings):
+        try:
+            group = await settled
+        except Exception as error:
+            # finish the drain first, so groups settling after a failed one still reach record_group
+            first_error = first_error or error
+            continue
         # a group can finish scoring while the abort is in flight; its outcome is as real as a kept group's
         if record_group is not None:
             record_group(group)
@@ -70,6 +77,8 @@ async def abort(
                 sample.metadata["start_rollout_id"] = rollout_id
         aborted_samples.append(group)
 
+    if first_error is not None:
+        raise first_error
     if args.partial_rollout:
         logger.info(f"Collected {sum(len(x) for x in aborted_samples)} partial samples into the data buffer")
 
