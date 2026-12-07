@@ -33,20 +33,25 @@ def agentic_train_args(
     session_server_workers: int,
     session_server_port: int = 30000,
     session_server_external_host: str = "",
-    session_images: bool = False,
+    session_media_dir: str = "",
     agent_worker: str = "",
 ) -> str:
     """The agentic wiring every Harbor launcher passes to train.py.
 
     One copy, shared by the recipes and the GPU e2e, so the flags the test
     exercises are the flags the recipes ship. Model-specific values come from
-    the caller.
+    the caller. ``session_media_dir`` turns on images through the session
+    server: the tree server, SGLang expanding them in token space, and the
+    directory every engine reads the screenshots from.
     """
     external_host_arg = (
         f"--session-server-external-host {session_server_external_host} " if session_server_external_host else ""
     )
     session_server_args = (
-        "--use-session-server v2 --multimodal-token-space-processing " if session_images else "--use-session-server "
+        "--use-session-server v2 --multimodal-token-space-processing --use-miles-router "
+        f"--sglang-enable-token-space-processor --shared-media-dir {session_media_dir} "
+        if session_media_dir
+        else "--use-session-server "
     )
     worker_args = (
         f"--custom-agent-function-mode worker --custom-agent-function-worker {agent_worker} " if agent_worker else ""

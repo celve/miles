@@ -233,6 +233,12 @@ def resolve_request_args_by_config(
             f"logprob_start_len={value!r} is not accepted: not supported on the session chat path"
         )
     request_args.pop("logprob_start_len", None)
+    if request_args.get("continue_final_message"):
+        raise MessageValidationError(
+            "continue_final_message is not accepted: the session server renders every request with a new "
+            "generation prompt, so it cannot continue a final assistant message; send the request without it"
+        )
+    request_args.pop("continue_final_message", None)
     # TITO needs a complete backend response with meta_info. Preserve the client's
     # streaming intent for the response, but keep the backend request non-streaming.
     client_stream = bool(request_args.pop("stream", False))

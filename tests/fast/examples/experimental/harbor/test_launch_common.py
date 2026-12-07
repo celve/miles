@@ -181,9 +181,12 @@ def test_task_dir_preflight_passes_when_every_row_has_its_task(tmp_path):
     launch_common.preflight_task_dirs(data, str(tmp_path / "tasks"))
 
 
-def test_session_images_select_the_tree_server():
-    args = launch_common.agentic_train_args(tito_model="qwen3_vl", session_server_workers=4, session_images=True)
+def test_session_images_select_the_tree_server_in_token_space():
+    args = launch_common.agentic_train_args(
+        tito_model="qwen3_vl", session_server_workers=4, session_media_dir="/shared/media"
+    )
     assert "--use-session-server v2 --multimodal-token-space-processing " in args
+    assert "--use-miles-router --sglang-enable-token-space-processor --shared-media-dir /shared/media " in args
     assert args.count("--use-session-server") == 1
 
     assert "--use-session-server --session-server-port" in launch_common.agentic_train_args(

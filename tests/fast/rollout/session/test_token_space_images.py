@@ -399,6 +399,60 @@ def test_a_retry_resends_the_checkpoint_it_continues(version, tokenizer, process
     assert len(retried) == 1 and retried[0].tokens == engine.prompts[2] + engine.output_ids
 
 
+def _latest_screenshot_only(observations: list[str], urls: list[str], replies: list[dict]) -> list[dict]:
+    """A request the way WebHarbor's OpenWebRL sends one: every observation, only the latest with its screenshot."""
+    messages = [{"role": "system", "content": "policy"}]
+    for index, (observation, reply) in enumerate(zip(observations, [*replies, None], strict=True)):
+        messages.append(_user(observation, urls[index] if index == len(observations) - 1 else None))
+        if reply is not None:
+            messages.append(reply)
+    return messages
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_a_client_that_keeps_only_its_latest_screenshot_trains_every_turn_on_v2(
+    version, tokenizer, processor_core, tmp_path
+):
+    """Dropping the last turn's screenshot rewrites a message the session holds: v1 rolls back to it, losing
+    the turns before; v2 opens a root per turn, so each turn is a sample with its screenshot and reply."""
+    engine = TokenSpaceEngine(processor_core, tokenizer)
+    picker = "miles.rollout.session.v2.picker_hub.drop_same_prompt_retries"
+    core, registry = _make_core(version, tokenizer, engine, tmp_path, session_sample_picker_path=picker)
+    session_id = registry.create_session()
+    urls = [_data_url(64 + 32 * turn, 64, (40 * turn, 10, 10)) for turn in range(3)]
+    observations, replies = [], []
+    for turn in range(3):
+        observations.append(f"observation {turn}")
+        response = asyncio.run(_chat(core, session_id, _latest_screenshot_only(observations, urls, replies)))
+        assert response.status_code == 200, response.body
+        replies.append(json.loads(response.body)["choices"][0]["message"])
+
+    samples = _samples(core, session_id, version)
+    if version == "v1":
+        (sample,) = samples
+        assert sample.tokens == engine.prompts[-1] + engine.output_ids, "only the last turn survives"
+        return
+    by_turn = sorted(samples, key=lambda sample: len(sample.tokens))
+    assert [sample.tokens for sample in by_turn] == [prompt + engine.output_ids for prompt in engine.prompts]
+    for turn, sample in enumerate(by_turn):
+        (url,) = _image_urls(engine.bodies[turn]["messages"])
+        assert sample.multimodal_inputs == {"images": [url]}
+        assert sample.loss_mask == [1] * len(engine.output_ids), "each sample trains its own reply only"
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_a_prefilled_assistant_message_is_refused(version, tokenizer, processor_core, tmp_path):
+    engine = TokenSpaceEngine(processor_core, tokenizer)
+    core, registry = _make_core(version, tokenizer, engine, tmp_path)
+    session_id = registry.create_session()
+    messages = [_user("look", _data_url(64, 64, (1, 2, 3))), {"role": "assistant", "content": "<think>\n"}]
+    body = json.dumps({"messages": messages, "continue_final_message": True}).encode()
+    with pytest.raises(MessageValidationError, match="continue_final_message") as excinfo:
+        asyncio.run(core.chat_completions(session_id, method="POST", query="", headers={}, body=body))
+    assert excinfo.value.status_code == 400
+    assert engine.bodies == [], "nothing reached the engine"
+
+
 def test_text_requests_are_unchanged_with_the_flag_on(tokenizer, processor_core, tmp_path):
     engine = TokenSpaceEngine(processor_core, tokenizer)
     core, registry = _make_core("v2", tokenizer, engine, tmp_path)
