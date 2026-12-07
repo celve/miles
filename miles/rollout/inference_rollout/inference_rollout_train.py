@@ -6,6 +6,8 @@ from collections.abc import Callable
 from tqdm import tqdm
 
 from miles.rollout.base_types import RolloutFnTrainOutput, stamp_kv_cache_namespace
+from miles.rollout.feedback_sampling.adaptive_group import generate_and_rm_adaptive_group
+from miles.rollout.feedback_sampling.group_outcome import read_plan
 from miles.rollout.filter_hub.base_types import MetricGatherer
 from miles.rollout.filter_hub.common_filters import apply_preput_filters
 from miles.rollout.generate_utils.prefill_logprobs import recompute_samples_rollout_logprobs_via_prefill
@@ -94,11 +96,20 @@ def submit_generate_tasks(
     state: GenerateState,
     samples: list[list[Sample]],
     sample_done_callback: Callable[[], None] | None = None,
+    extra_samples_callback: Callable[[int], None] | None = None,
 ):
+    # submit a group of samples as a single task.
     return [
         asyncio.create_task(
-            # submit a group of samples as a single task.
-            generate_and_rm_group(
+            generate_and_rm_adaptive_group(
+                state,
+                group,
+                sampling_params=state.sampling_params.copy(),
+                sample_done_callback=sample_done_callback,
+                extra_samples_callback=extra_samples_callback,
+            )
+            if read_plan(group) is not None
+            else generate_and_rm_group(
                 state,
                 group,
                 sampling_params=state.sampling_params.copy(),
@@ -140,16 +151,36 @@ async def generate_rollout_async(
     do_print = True
     pbar = tqdm(total=target_data_size * args.n_samples_per_prompt, desc="Rollout generation")
     while len(data) < target_data_size:
+        drew_nothing = False
         while scheduler.has_capacity(pending_groups=len(pendings), group_budget=target_data_size - len(data)):
             # get samples from the buffer and submit the generation requests.
             samples = data_source(args.over_sampling_batch_size)
+            if not samples:
+                # the source has nothing to offer for now; what is in flight may still fill the batch
+                drew_nothing = True
+                break
             stamp_kv_cache_namespace(samples, namespace=kv_cache_namespace)
             scheduler.on_submit(samples)
-            pendings.update(submit_generate_tasks(state, samples, scheduler.sample_done_callback))
+            pendings.update(
+                submit_generate_tasks(
+                    state,
+                    samples,
+                    scheduler.sample_done_callback,
+                    extra_samples_callback=scheduler.extra_samples_callback,
+                )
+            )
 
+        if not pendings:
+            raise RuntimeError(
+                f"the data source drew no more groups with {len(data)} of {target_data_size} kept and none in flight"
+            )
         # wait for the generation to finish
         logger.debug(f"[rollout] Waiting on {len(pendings)} pending tasks, data={len(data)}/{target_data_size}")
-        done, pendings = await scheduler.wait_for_progress(pendings)
+        # after an empty draw only a finished group can change the source's answer, not a freed sample slot
+        if drew_nothing:
+            done, pendings = await asyncio.wait(pendings, return_when=asyncio.FIRST_COMPLETED)
+        else:
+            done, pendings = await scheduler.wait_for_progress(pendings)
         logger.debug(f"[rollout] asyncio.wait returned: {len(done)} done, {len(pendings)} pending")
         for task in done:
             try:

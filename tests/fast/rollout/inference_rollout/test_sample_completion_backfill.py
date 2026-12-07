@@ -85,7 +85,7 @@ class Harness:
         self._next_group_index = 0
         self._blockers: list[asyncio.Event] = []
 
-        def fake_submit_generate_tasks(_state, samples, sample_done_callback=None):
+        def fake_submit_generate_tasks(_state, samples, sample_done_callback=None, extra_samples_callback=None):
             tasks = []
             for group in samples:
                 self.submitted_group_indices.append(group[0].group_index)

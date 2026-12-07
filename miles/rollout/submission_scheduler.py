@@ -17,6 +17,7 @@ class GroupLevelSubmission:
     """A submission slot frees only when the whole group task returns."""
 
     sample_done_callback = None
+    extra_samples_callback = None
 
     def has_capacity(self, *, pending_groups: int, group_budget: int) -> bool:
         return pending_groups < group_budget
@@ -53,6 +54,10 @@ class SampleBackfillSubmission:
 
     def on_submit(self, groups: list[list[Sample]]) -> None:
         self.samples_in_flight += sum(len(group) for group in groups)
+
+    def extra_samples_callback(self, count: int) -> None:
+        """A group launching more samples than it was submitted with, e.g. an adaptive group extending its pool."""
+        self.samples_in_flight += count
 
     async def wait_for_progress(self, pendings: set[asyncio.Task]) -> tuple[set[asyncio.Task], set[asyncio.Task]]:
         waiter = asyncio.create_task(self._sample_done.wait())

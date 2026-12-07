@@ -5,6 +5,7 @@ import torch
 
 from miles.rollout.generate_utils.rollout_topk_logprobs import validate_rollout_topk_logprobs_sample
 from miles.rollout.reward_shaping import (
+    PRECOMPUTED_ADVANTAGE_KEY,
     apply_length_penalty,
     is_correct_reward,
     reward_group_segments,
@@ -339,6 +340,9 @@ def _normalize_rewards_by_rollout(
 
     normalized_rewards = torch.empty(len(raw_rewards), dtype=torch.float)
     for prompt_segments in reward_group_segments(args, samples, prompt_group_sizes):
+        if (precomputed := _precomputed_advantages(samples, prompt_segments)) is not None:
+            normalized_rewards[prompt_segments] = torch.tensor(precomputed, dtype=torch.float)
+            continue
         rollout_segment_groups = rollout_segments(samples, prompt_segments)
         shared_rewards: list[float] = []
         for sibling_rows in rollout_segment_groups:
@@ -374,6 +378,15 @@ def _normalize_rewards_by_rollout(
                 normalized_rewards[segment_index] = normalized_reward
 
     return normalized_rewards.tolist()
+
+
+def _precomputed_advantages(samples: list[Sample], rows: list[int]) -> list[float] | None:
+    values = [samples[row].metadata.get(PRECOMPUTED_ADVANTAGE_KEY) for row in rows]
+    if all(value is None for value in values):
+        return None
+    if any(value is None for value in values):
+        raise ValueError(f"rows {rows} of one prompt group mix precomputed and to-be-normalized advantages")
+    return values
 
 
 def _post_process_rewards(
