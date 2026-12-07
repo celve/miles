@@ -39,18 +39,23 @@ harbor_reward = _harbor_generate.reward_func
 G = 4
 QUESTION = "What is 42 + year?"
 _GOOD_CALL = 'Let me get the year.\n<tool_call>\n{"name": "get_year", "arguments": {}}\n</tool_call><|im_end|>\n'
+# a well-formed call that leads to _second_turn, so the malformed turn sits mid-trajectory
+_OPENING_CALL = 'Checking the year.\n<tool_call>\n{"name": "get_year", "arguments": {}}\n</tool_call><|im_end|>\n'
 # arguments that are not a JSON object: the parser passes the call on and the agent recovers
-_BAD_ARGS_CALL = 'Checking the year.\n<tool_call>\n{"name": "get_year", "arguments": []}\n</tool_call><|im_end|>\n'
+_BAD_ARGS_CALL = 'Once more.\n<tool_call>\n{"name": "get_year", "arguments": []}\n</tool_call><|im_end|>\n'
 # broken JSON: the parser drops the call, so the agent sees plain text and stops
 _DROPPED_CALL = 'Let me look.\n<tool_call>\n{"name": "get_year", "arguments": {}\n</tool_call><|im_end|>\n'
 _ANSWER = "The answer is 42 + 2026 = 2068."
 _first_turns: itertools.cycle | None = None
+_second_turn: str | None = None
 
 
 def _process_fn(prompt: str) -> ProcessResult:
-    if "<tool_response>" in prompt:
-        return ProcessResult(text=_ANSWER, finish_reason="stop")
-    return ProcessResult(text=next(_first_turns), finish_reason="stop")
+    if "<tool_response>" not in prompt:
+        return ProcessResult(text=next(_first_turns), finish_reason="stop")
+    if "Checking the year." in prompt and prompt.count("<tool_response>") == 1:
+        return ProcessResult(text=_second_turn, finish_reason="stop")
+    return ProcessResult(text=_ANSWER, finish_reason="stop")
 
 
 async def verifier_agent(**kwargs) -> dict:
@@ -59,13 +64,12 @@ async def verifier_agent(**kwargs) -> dict:
     return {"reward": 1.0, "exit_status": "Submitted"}
 
 
-def _config(*extra: str, session_server: str = "v1") -> RolloutEnvConfig:
+def _config(*extra: str) -> RolloutEnvConfig:
     argv = [
         *MODULAR_ROLLOUT_BASE_ARGV,
         *extra_argv_for_variant("agentic_tool_call", custom_agent_function_path=f"{__name__}.verifier_agent"),
-        # v1 is the server the Harbor/OpenCode recipe runs
+        # the bare flag is v1, the server the Harbor/OpenCode recipe runs
         "--use-session-server",
-        session_server,
         "--sglang-tool-call-parser",
         "qwen25",
         "--data-source-path",
@@ -85,9 +89,9 @@ def _config(*extra: str, session_server: str = "v1") -> RolloutEnvConfig:
 _MARKED = _config("--session-mark-format-failures")
 
 
-def _run_one_group(env, first_turns: list[str]) -> tuple[list[Sample], object]:
-    global _first_turns
-    _first_turns = itertools.cycle(first_turns)
+def _run_one_group(env, first_turns: list[str], second_turn: str | None = None) -> tuple[list[Sample], object]:
+    global _first_turns, _second_turn
+    _first_turns, _second_turn = itertools.cycle(first_turns), second_turn
     env.mock_server.process_fn = _process_fn
     state = GenerateState(_compute_rollout_function_config(env.args, env.args.rollout_function_path))
     (group,) = env.data_source.get_samples(1)
@@ -102,7 +106,7 @@ def _trained_text(sample: Sample, tokenizer) -> str:
 
 @pytest.mark.parametrize("rollout_env", [pytest.param(_MARKED, id="marked")], indirect=True)
 def test_a_malformed_turn_mid_trajectory_is_the_only_turn_a_kept_failure_trains(rollout_env):
-    kept, outcome = _run_one_group(rollout_env, [_GOOD_CALL, _BAD_ARGS_CALL])
+    kept, outcome = _run_one_group(rollout_env, [_GOOD_CALL, _OPENING_CALL], second_turn=_BAD_ARGS_CALL)
 
     assert outcome.status == GroupStatus.READY
     failures = [sample for sample in kept if sample.metadata.get(FORMAT_FAILURE_KEY)]
@@ -110,7 +114,8 @@ def test_a_malformed_turn_mid_trajectory_is_the_only_turn_a_kept_failure_trains(
     tokenizer = mock_tools._TOKENIZER
     for sample in failures:
         assert sample.reward == -1.0 and sample.metadata["reward"] == 1.0
-        assert _ANSWER in sample.response
+        assert sample.response.startswith("Checking the year.") and _ANSWER in sample.response
+        assert sample.metadata[FORMAT_FAILURE_SPAN_KEY][0] > 0
         assert _trained_text(sample, tokenizer) == _BAD_ARGS_CALL
         assert sample.metadata[PRECOMPUTED_ADVANTAGE_KEY] < 0
     for sample in kept:
@@ -119,22 +124,14 @@ def test_a_malformed_turn_mid_trajectory_is_the_only_turn_a_kept_failure_trains(
             assert set(sample.loss_mask) == {0, 1}
 
 
-@pytest.mark.parametrize(
-    "rollout_env",
-    [
-        pytest.param(_MARKED, id="v1"),
-        pytest.param(_config("--session-mark-format-failures", session_server="v2"), id="v2"),
-    ],
-    indirect=True,
-)
+@pytest.mark.parametrize("rollout_env", [pytest.param(_MARKED, id="marked")], indirect=True)
 def test_a_pool_whose_calls_the_parser_dropped_trains_only_the_dropped_turn_at_the_penalty(rollout_env):
-    kept, outcome = _run_one_group(rollout_env, [_DROPPED_CALL])
+    kept, outcome = _run_one_group(rollout_env, [_OPENING_CALL], second_turn=_DROPPED_CALL)
 
     assert outcome.status == GroupStatus.READY
     tokenizer = mock_tools._TOKENIZER
-    for trajectory in kept:
-        # v2 returns each attempt as a list of rows, one per leaf
-        (sample,) = trajectory if isinstance(trajectory, list) else [trajectory]
+    for sample in kept:
+        assert sample.response.startswith("Checking the year.")
         assert sample.metadata[FORMAT_FAILURE_KEY] is True
         assert sample.metadata[PRECOMPUTED_ADVANTAGE_KEY] == pytest.approx(-1 / math.sqrt(len(outcome.pool_rewards)))
         assert _trained_text(sample, tokenizer) == _DROPPED_CALL
@@ -142,7 +139,7 @@ def test_a_pool_whose_calls_the_parser_dropped_trains_only_the_dropped_turn_at_t
 
 @pytest.mark.parametrize("rollout_env", [pytest.param(_config(), id="unmarked")], indirect=True)
 def test_without_the_flag_the_same_attempts_are_classified_by_reward_alone(rollout_env):
-    kept, outcome = _run_one_group(rollout_env, [_GOOD_CALL, _BAD_ARGS_CALL])
+    kept, outcome = _run_one_group(rollout_env, [_GOOD_CALL, _OPENING_CALL], second_turn=_BAD_ARGS_CALL)
 
     assert outcome.status == GroupStatus.MASTERED
     assert not any(FORMAT_FAILURE_KEY in sample.metadata for sample in kept)
@@ -150,8 +147,8 @@ def test_without_the_flag_the_same_attempts_are_classified_by_reward_alone(rollo
 
 @pytest.mark.parametrize("rollout_env", [pytest.param(_MARKED, id="marked")], indirect=True)
 def test_evaluation_keeps_the_verifier_reward_of_a_malformed_attempt(rollout_env):
-    global _first_turns
-    _first_turns = itertools.cycle([_BAD_ARGS_CALL])
+    global _first_turns, _second_turn
+    _first_turns, _second_turn = itertools.cycle([_OPENING_CALL]), _BAD_ARGS_CALL
     rollout_env.mock_server.process_fn = _process_fn
 
     out = load_and_call_rollout(rollout_env.args, rollout_env.data_source, mode="eval")

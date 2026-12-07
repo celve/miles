@@ -7,52 +7,35 @@ such a call, so the agent receives plain text. The marks are read by ``miles.rol
 """
 
 import json
+import re
 from typing import Any
 
-from sglang.srt.function_call.function_call_parser import FunctionCallParser
+from sglang.srt.function_call.qwen25_detector import Qwen25Detector
 
 from miles.rollout.feedback_sampling.group_outcome import FORMAT_FAILURE_KEY, FORMAT_FAILURE_SPAN_KEY
 from miles.rollout.session.types import SessionRecord
 from miles.utils.types import Sample
 
-
-def tool_call_opener(tool_call_parser: str) -> str:
-    """The text that starts a tool call for SGLang's ``--tool-call-parser``, without the whitespace the parser
-    insists on, so a call it skipped for a missing newline still counts; raises on an unknown parser."""
-    detector_class = FunctionCallParser.ToolCallParserEnum.get(tool_call_parser)
-    if detector_class is None:
-        raise ValueError(f"unknown SGLang tool-call parser {tool_call_parser!r}")
-    try:
-        detector = detector_class()
-    except TypeError:
-        detector = None  # a detector that needs the tokenizer to build declares no fixed opener
-    opener = getattr(  # config-access-exempt: not every SGLang detector declares a bot_token
-        detector, "bot_token", ""
-    ).strip()
-    if not opener:
-        raise ValueError(f"SGLang tool-call parser {tool_call_parser!r} has no fixed tool-call opener to count")
-    return opener
+# The SGLang tool-call parsers whose call wrapper this module re-reads, mirroring the parser's own split.
+SUPPORTED_TOOL_CALL_PARSERS = ("qwen25",)
+_QWEN25 = Qwen25Detector()
+_QWEN25_CALL = re.compile(rf"{re.escape(_QWEN25.bot_token)}(.*?){re.escape(_QWEN25.eot_token)}", re.DOTALL)
+_QWEN25_OPENER = _QWEN25.bot_token.strip()
 
 
-def is_format_failure(record: SessionRecord, *, tokenizer, opener: str) -> bool:
+def is_format_failure(record: SessionRecord, *, tokenizer) -> bool:
     choice = record.response["choices"][0]
     message = choice.get("message") or {}
-    tool_calls = message.get("tool_calls") or []
     output_ids = [item[1] for item in choice["meta_info"]["output_token_logprobs"]]
     if choice.get("finish_reason") == "length":
         return _hit_turn_cap(record.request, len(output_ids))
-    if not tool_calls and not (message.get("content") or "").strip() and not message.get("reasoning_content"):
-        return True
-    # the parser drops a call it cannot parse, or one naming an undeclared tool, so fewer calls than openers
-    if tokenizer.decode(output_ids).count(opener) > len(tool_calls):
+    if not (message.get("tool_calls") or (message.get("content") or "").strip() or message.get("reasoning_content")):
         return True
     declared = {tool["function"]["name"] for tool in record.request.get("tools") or [] if "function" in tool}
-    return any(not _well_formed_call(call, declared) for call in tool_calls)
+    return bool(declared) and _has_malformed_call(tokenizer.decode(output_ids), declared)
 
 
-def mark_first_format_failure(
-    merged: Sample, turns: list[Sample], records: list[SessionRecord], *, tokenizer, opener: str
-) -> None:
+def mark_first_format_failure(merged: Sample, turns: list[Sample], records: list[SessionRecord], *, tokenizer) -> None:
     """Flag ``merged`` at its first failing turn, with that turn's span in response tokens.
 
     ``turns[i]`` is the per-turn sample built from ``records[i]``; turns past the merged prefix are not trained,
@@ -62,7 +45,7 @@ def mark_first_format_failure(
     for turn, record in zip(turns, records, strict=False):
         if len(turn.tokens) > len(merged.tokens):
             return
-        if is_format_failure(record, tokenizer=tokenizer, opener=opener):
+        if is_format_failure(record, tokenizer=tokenizer):
             end = len(turn.tokens) - response_start
             merged.metadata = {
                 **(merged.metadata or {}),
@@ -72,17 +55,28 @@ def mark_first_format_failure(
             return
 
 
+def _has_malformed_call(text: str, declared: set[str]) -> bool:
+    """A Qwen call block SGLang would drop, or an opener outside every block it reads."""
+    if _QWEN25_OPENER in _QWEN25_CALL.sub("", text):
+        return True
+    for block in _QWEN25_CALL.findall(text):
+        try:
+            parsed = json.loads(block.strip())
+        except json.JSONDecodeError:
+            return True
+        entries = parsed if isinstance(parsed, list) else [parsed]
+        if not entries or not all(_well_formed_call(entry, declared) for entry in entries):
+            return True
+    return False
+
+
+def _well_formed_call(entry: Any, declared: set[str]) -> bool:
+    if not isinstance(entry, dict) or entry.get("name") not in declared:
+        return False
+    # read as SGLang's BaseFormatDetector.parse_base_json reads them
+    return isinstance(entry.get("parameters") or entry.get("arguments", {}), dict)
+
+
 def _hit_turn_cap(request: dict[str, Any], num_output_tokens: int) -> bool:
     cap = request.get("max_completion_tokens") or request.get("max_tokens")
     return cap is not None and num_output_tokens >= cap
-
-
-def _well_formed_call(call: dict[str, Any], declared: set[str]) -> bool:
-    function = call.get("function") or {}
-    if declared and function.get("name") not in declared:
-        return False
-    try:
-        arguments = json.loads(function.get("arguments") or "{}")
-    except json.JSONDecodeError:
-        return False
-    return isinstance(arguments, dict)

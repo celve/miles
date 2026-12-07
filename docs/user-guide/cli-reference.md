@@ -333,7 +333,7 @@ contract, session behavior, and model-family selection.
 | `--session-server-workers` | int | `32` | Number of instances, at least 1; an explicit `--session-server-port` anchors a consecutive range. |
 | `--session-sample-picker-path` | `<module>.<fn>` | `drop_same_prompt_retries` | v2 only: selects leaf samples before post-processing. The default trims identical re-sends, including a re-sent first turn; `drop_rolled_back_leaves` also trims a leaf whose later sibling sent a different request. |
 | `--session-sample-postprocessor-path` | `<module>.<fn>` | `default_postprocess` | v2 only: finalizes loss masks and rewards. |
-| `--session-mark-format-failures` | flag | off | Flags each collected sample at its first turn that broke the tool-call format, with that turn's token span, for WildAWM's failing-turn loss ([Feedback-driven task sampling](../advanced/algorithms/feedback-task-sampling.md)). Needs `--sglang-tool-call-parser`. |
+| `--session-mark-format-failures` | flag | off | Flags each collected sample at its first turn that broke the tool-call format, with that turn's token span, for WildAWM's failing-turn loss ([Feedback-driven task sampling](../advanced/algorithms/feedback-task-sampling.md)). v1 session server and `--sglang-tool-call-parser qwen25` only. |
 
 `--use-session-server v2` returns `list[Sample]` and rejects `--group-rm`, `--partial-rollout`, and `--recompute-logprobs-via-prefill`.
 

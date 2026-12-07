@@ -31,7 +31,7 @@ from miles.rollout.session.errors import (
 from miles.rollout.session.linear_trajectory import LinearTrajectory, SessionRegistry
 from miles.rollout.session.request_args import ClientResponseIntent, filter_turn_args, parse_chat_request
 from miles.rollout.session.samples.codec import COMPUTED_FIELDS, ROLLOUT_SAMPLING_MASK_FIELDS, encode_samples
-from miles.rollout.session.samples.format_failure import mark_first_format_failure, tool_call_opener
+from miles.rollout.session.samples.format_failure import mark_first_format_failure
 from miles.rollout.session.samples.merge import (
     adopt_session_records,
     compute_samples_from_openai_records,
@@ -226,8 +226,6 @@ class SessionCore:
         self.use_addition_r3 = use_addition_r3
         # The output store client deleting what this server's sessions did not hand over; None without one.
         self._output_store = output_store
-        parser = config.format_failure_tool_call_parser
-        self.format_failure_opener = tool_call_opener(parser) if parser is not None else None
 
     async def _take_store_ref(self, session, request_body: dict, result: dict) -> None:
         """Record the output store ref of a proxied response before anything can drop the response."""
@@ -368,10 +366,8 @@ class SessionCore:
                 samples = [merge_samples(turns, tokenizer)]
             adopt_session_records(samples[0], session.records)
             # eval rows keep the verifier's verdict: the mark changes the Harbor reward
-            if self.format_failure_opener is not None and not session.evaluation:
-                mark_first_format_failure(
-                    samples[0], turns, session.records, tokenizer=tokenizer, opener=self.format_failure_opener
-                )
+            if self.config.session_mark_format_failures and not session.evaluation:
+                mark_first_format_failure(samples[0], turns, session.records, tokenizer=tokenizer)
         except StorePlanError as exc:
             # Not a 422: the rollout raises it again and stops, as it does for one from /generate.
             raise OutputStoreContractError(str(exc)) from exc

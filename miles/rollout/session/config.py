@@ -38,8 +38,7 @@ class SessionServerConfig(FrozenStrictBaseModel):
     pause_generation_mode: str | None
     session_sample_picker_path: str | None
     session_sample_postprocessor_path: str | None
-    # the actor engines' --sglang-tool-call-parser with --session-mark-format-failures, else None (off)
-    format_failure_tool_call_parser: str | None
+    session_mark_format_failures: bool
     rollout_top_logprobs_num: int
     rollout_sampling_logprobs_mode: str
     rollout_temperature: float
@@ -78,9 +77,7 @@ def compute_session_server_config(
         pause_generation_mode=args.pause_generation_mode,
         session_sample_picker_path=args.session_sample_picker_path,
         session_sample_postprocessor_path=args.session_sample_postprocessor_path,
-        format_failure_tool_call_parser=(
-            args.sglang.actor_value("tool_call_parser") if args.session_mark_format_failures else None
-        ),
+        session_mark_format_failures=args.session_mark_format_failures,
         rollout_top_logprobs_num=args.rollout_top_logprobs_num,
         rollout_sampling_logprobs_mode=args.rollout_sampling_logprobs_mode,
         rollout_temperature=getattr(

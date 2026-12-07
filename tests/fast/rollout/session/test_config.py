@@ -34,6 +34,7 @@ _ARGS_TO_CONFIG_FIELD = {
     "pause_generation_mode": "pause_generation_mode",
     "session_sample_picker_path": "session_sample_picker_path",
     "session_sample_postprocessor_path": "session_sample_postprocessor_path",
+    "session_mark_format_failures": "session_mark_format_failures",
     "rollout_top_logprobs_num": "rollout_top_logprobs_num",
     "rollout_sampling_logprobs_mode": "rollout_sampling_logprobs_mode",
     "rollout_temperature": "rollout_temperature",
@@ -41,7 +42,7 @@ _ARGS_TO_CONFIG_FIELD = {
 
 _CALL_SITE_FIELDS = ("host", "port", "instance_id", "backend_url")
 # Derived from several args, tested on their own below.
-_DERIVED_FIELDS = ("output_store_backend_config", "format_failure_tool_call_parser")
+_DERIVED_FIELDS = ("output_store_backend_config",)
 _ROUTER_DERIVED_FIELDS = ("routing_key_header",)
 
 _DISTINCT_ARGS_VALUES = dict(
@@ -67,11 +68,11 @@ _DISTINCT_ARGS_VALUES = dict(
     pause_generation_mode="in_place",
     session_sample_picker_path="fake.picker",
     session_sample_postprocessor_path="fake.postprocessor",
+    session_mark_format_failures=True,
     rollout_top_logprobs_num=32,
     rollout_sampling_logprobs_mode="support",
     rollout_temperature=0.7,
     use_output_store=False,
-    session_mark_format_failures=False,
     **sglang_router_args("manual"),
 )
 
@@ -127,17 +128,6 @@ class TestComputeSessionServerConfig:
             backend_url="http://10.0.0.2:3000",
         )
         assert config.use_session_server is flag_value
-
-    @pytest.mark.parametrize("marking", [False, True])
-    def test_the_format_failure_parser_is_the_actor_engines_and_only_with_marking(self, marking):
-        args = _make_args(session_mark_format_failures=marking)
-        args.sglang = make_sglang_config(speculative_algorithm=None, tool_call_parser="qwen25")
-
-        config = compute_session_server_config(
-            args, host="10.0.0.1", port=5001, instance_id="abc", backend_url="http://10.0.0.2:3000"
-        )
-
-        assert config.format_failure_tool_call_parser == ("qwen25" if marking else None)
 
     def test_the_output_store_config_deletes_only_and_leaves_the_host_to_the_server(self):
         store_args = dict(
@@ -217,7 +207,7 @@ _COMPLETE_CONFIG_KWARGS = dict(
     pause_generation_mode=None,
     session_sample_picker_path=None,
     session_sample_postprocessor_path=None,
-    format_failure_tool_call_parser=None,
+    session_mark_format_failures=False,
     rollout_top_logprobs_num=0,
     rollout_sampling_logprobs_mode="selected",
     rollout_temperature=1.0,

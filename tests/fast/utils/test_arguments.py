@@ -2642,13 +2642,15 @@ class TestSessionFormatFailureMarking:
     @pytest.mark.parametrize(
         "use_session_server,parser,error",
         [
-            pytest.param(True, "qwen25", None, id="session-server-and-parser"),
-            pytest.param(False, "qwen25", "requires --use-session-server", id="no-session-server"),
-            pytest.param(True, None, "needs --sglang-tool-call-parser", id="no-parser"),
-            pytest.param(True, "pythonic", "no fixed tool-call opener", id="parser-without-an-opener"),
+            pytest.param(True, "qwen25", None, id="bare-flag-is-v1"),
+            pytest.param("v1", "qwen25", None, id="v1"),
+            pytest.param("v2", "qwen25", "requires the v1 session server", id="v2"),
+            pytest.param(False, "qwen25", "requires the v1 session server", id="no-session-server"),
+            pytest.param(True, None, "got None", id="no-parser"),
+            pytest.param(True, "hermes", "got 'hermes'", id="other-parser"),
         ],
     )
-    def test_marking_needs_a_session_server_and_a_countable_parser(self, use_session_server, parser, error):
+    def test_marking_needs_the_v1_session_server_and_the_qwen25_parser(self, use_session_server, parser, error):
         args = argparse.Namespace(session_mark_format_failures=True, use_session_server=use_session_server)
         sglang = make_sglang_config(tool_call_parser=parser)
 

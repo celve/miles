@@ -28,7 +28,7 @@ from miles.dashboard.args import validate_dashboard_args
 from miles.ray.specs.train import external_trainer_controller_addrs
 from miles.rollout.checkpoint_eval import is_checkpoint_eval_fn
 from miles.rollout.reward_shaping import validate_length_penalty_args
-from miles.rollout.session.samples.format_failure import tool_call_opener
+from miles.rollout.session.samples.format_failure import SUPPORTED_TOOL_CALL_PARSERS
 from miles.router.backend import RouterKind
 from miles.utils.args.configs.data import DataConfig
 from miles.utils.args.configs.fault_tolerance import _DEFAULT_FT_API_SERVER_PORT
@@ -1028,17 +1028,18 @@ def _resolve_allow_stop_token_replace(args: argparse.Namespace) -> bool:
 def _check_session_format_failure_marking(args: argparse.Namespace, *, sglang: SglangConfig) -> None:
     if not args.session_mark_format_failures:
         return
-    if not args.use_session_server:
+    if args.use_session_server not in (True, "v1"):
+        # v2 assigns the agent's reward server-side, so the Harbor reward never scores a marked trajectory
         raise ValueError(
-            "--session-mark-format-failures requires --use-session-server: the session server marks the turns"
+            "--session-mark-format-failures requires the v1 session server (--use-session-server or "
+            f"--use-session-server v1), got {args.use_session_server!r}"
         )
     parser = sglang.actor_value("tool_call_parser")
-    if parser is None:
+    if parser not in SUPPORTED_TOOL_CALL_PARSERS:
         raise ValueError(
-            "--session-mark-format-failures needs --sglang-tool-call-parser: a dropped tool call is found by "
-            "counting the parser's tool-call openers"
+            f"--session-mark-format-failures reads the tool calls of --sglang-tool-call-parser "
+            f"{' or '.join(SUPPORTED_TOOL_CALL_PARSERS)}, got {parser!r}"
         )
-    tool_call_opener(parser)
 
 
 def _check_stop_token_replace_streaming_session(args: argparse.Namespace, *, sglang: SglangConfig) -> None:
