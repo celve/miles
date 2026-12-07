@@ -8,6 +8,9 @@ generation reward on the image, each sample's chosen by its reward tag.
   tag), on the image's PNG bytes. GenEval's scorer reads the sample's GenEval spec; OCR's reads the original prompt,
   never the rewrite.
 
+`rewards` gives each sample's sum of the two, as the release weights them (1.0 each); the format reward comes from the
+`format` scorer in `--scorer-config`, `FormatScorer`, beside the generation scorers.
+
 A sample's metadata carries the tag, the original prompt and, for GenEval, the spec; `examples/experimental/promptrl/make_data.py`
 writes them.
 """
@@ -21,6 +24,7 @@ from collections.abc import Mapping, Sequence
 from miles.rollout.rm_hub.scorers import ImageMedia, Scorer
 from miles.utils.retry_utils import NonRetryableError
 
+FORMAT_SCORER = "format"
 REWARD_TAG_KEY = "reward_tag"
 ORIGINAL_PROMPT_KEY = "original_prompt"
 GENEVAL_SPEC_KEY = "geneval_spec"
@@ -41,6 +45,16 @@ def refined_prompt(completion: str) -> str:
     answers = _ANSWER.findall(completion)
     text = answers[-1] if answers else completion
     return text.strip().replace("<answer>", "").replace("</answer>", "")
+
+
+class FormatScorer:
+    """`format_reward` as a reward pool scorer: the text it gets is the refiner's raw output, and it ignores the image."""
+
+    def __init__(self, *, device) -> None:
+        pass
+
+    def score_batch(self, images: list[bytes], completions: list[str]) -> list[float]:
+        return [format_reward(completion) for completion in completions]
 
 
 def scorer_text(metadata: Mapping) -> str:
@@ -69,8 +83,21 @@ async def generation_rewards(
             for tag in tags
         )
     )
-    rewards: list[float | None] = [None] * len(images)
+    in_order: list[float | None] = [None] * len(images)
     for tag, values in zip(tags, scored, strict=True):
         for index, value in zip(by_tag[tag], values, strict=True):
-            rewards[index] = value
-    return rewards
+            in_order[index] = value
+    return in_order
+
+
+async def rewards(
+    metadatas: Sequence[Mapping], completions: Sequence[str], images: Sequence[bytes], scorers: Mapping[str, Scorer]
+) -> list[float | None]:
+    """Each sample's format reward plus its generation reward, in order; None when either is None."""
+    if FORMAT_SCORER not in scorers:
+        raise NonRetryableError(f"no scorer named {FORMAT_SCORER!r} in --scorer-config")
+    media = [ImageMedia(data=image) for image in images]
+    formats, generations = await asyncio.gather(
+        scorers[FORMAT_SCORER].score(media, list(completions)), generation_rewards(metadatas, images, scorers)
+    )
+    return [None if f is None or g is None else f + g for f, g in zip(formats, generations, strict=True)]

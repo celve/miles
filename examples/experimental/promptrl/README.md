@@ -4,20 +4,20 @@ The rewards of PromptRL ([paper](https://arxiv.org/abs/2602.01382), [code](https
 
 | Reward | Where | What |
 |---|---|---|
-| Format | `miles.rollout.rm_hub.promptrl.format_reward` | 1.0 when `<answer>.*?</answer>` appears anywhere in the refiner's output (across lines), else 0.0. `refined_prompt` is what FLUX renders: the last answer, stripped, or the whole output without tags. |
+| Format | `miles.rollout.rm_hub.promptrl.FormatScorer` (`format_reward`) | 1.0 when `<answer>.*?</answer>` appears anywhere in the refiner's output (across lines), else 0.0. `refined_prompt` is what FLUX renders: the last answer, stripped, or the whole output without tags. |
 | GenEval | `miles.rollout.rm_hub.image.geneval.GenEvalScorer` → `geneval_server.py` | The release's partial credit (`scores`): per included object `1 - abs(count - found) / count`, plus color and position terms, averaged. Mask2Former Swin-S finds the objects and CLIP ViT-L-14 names their colors. |
 | OCR | `miles.rollout.rm_hub.image.ocr.OCRScorer` | FlowGRPO's rule (`yifan123/flow_grpo@879042c`, `flow_grpo/ocr.py`): PaddleOCR in English without the angle classifier, on the CPU; the target is the original prompt's first double-quoted span; lowercased, spaces removed; 1 when the target appears in the reading, else `1 - min(edit distance, len) / len`. |
 
-`miles.rollout.rm_hub.promptrl.generation_rewards` scores each image with the scorer its sample's `metadata.reward_tag` names (`geneval` or `ocr`); GenEval reads the sample's `geneval_spec`, OCR its `original_prompt`, never the rewrite. The tag stays on the sample, so a run with several rewards can normalise advantages per tag, as the paper does.
+`miles.rollout.rm_hub.promptrl.rewards` gives each sample the release's reward, format plus generation: the `format` scorer reads the refiner's raw output, and `generation_rewards` scores each image with the scorer its sample's `metadata.reward_tag` names (`geneval` or `ocr`); GenEval reads the sample's `geneval_spec`, OCR its `original_prompt`, never the rewrite. The tag stays on the sample, so a run with several rewards can normalise advantages per tag, as the paper does.
 
 ## Files
 
 | File | What it does |
 |---|---|
 | `make_data.py` | Converts FlowGRPO's GenEval train set (50,000), official GenEval (553), FlowGRPO's OCR train set (19,653) and OCR-1k (1,018) into Miles prompt data with the refiner's request and the tag, prompt and spec. |
-| `reward_pools.yaml`, `scorers.yaml` | `--reward-pool-config` and `--scorer-config` for the two generation rewards. |
+| `reward_pools.yaml`, `scorers.yaml` | `--reward-pool-config` and `--scorer-config` for the three rewards. |
 | `geneval_server.py`, `geneval_rules.py`, `geneval_object_names.txt` | GenEval over HTTP, in GenEval's own venv; the rules are numpy only. |
-| `eval_release.py` | Scores the release's own renders: GenEval's layout and per-prompt results for the official evaluator, and OCR-1k with `OCRScorer`. |
+| `eval_release.py` | Scores the release's own renders: GenEval's layout and per-prompt results for the official evaluator, and OCR-1k with `OCRScorer`. Each refuses a render set that is not every prompt's images. |
 
 ## Parity with the references
 
@@ -32,13 +32,13 @@ Not copied from the release: its service's missing `common/utils.py`, its pinned
 
 ## GenEval's venv
 
-GenEval needs mmcv-full 1.7.2 and mmdet 2.27, which need torch 2.1. On a Miles rx box (gcc 13, CUDA 13) mmcv's CUDA ops build only with gcc 12 and C++17, against a CUDA 12 toolkit:
+GenEval needs mmcv-full 1.7.2 and mmdet 2.27, which need torch 2.1, and Pillow below 11, whose `crop` refuses the NumPy box GenEval's `evaluate_images.py` passes it. On a Miles rx box (gcc 13, CUDA 13) mmcv's CUDA ops build only with gcc 12 and C++17, against a CUDA 12 toolkit:
 
 ```bash
 uv venv /root/venv-geneval --python 3.10
 export VIRTUAL_ENV=/root/venv-geneval PATH=/root/venv-geneval/bin:$CUDA12_HOME/bin:$PATH CUDA_HOME=$CUDA12_HOME
 uv pip install torch==2.1.2 torchvision==0.16.2 --index-url https://download.pytorch.org/whl/cu121
-uv pip install "numpy<2" "setuptools<70" wheel ninja "opencv-python-headless<4.11" pillow \
+uv pip install "numpy<2" "setuptools<70" wheel ninja packaging "opencv-python-headless<4.11" "pillow<11" \
   open-clip-torch==2.26.1 clip-benchmark==1.6.1 mmdet==2.27.0 addict yapf==0.40.1 terminaltables pycocotools
 git clone --depth 1 --branch v1.7.2 https://github.com/open-mmlab/mmcv.git && sed -i s/c++14/c++17/g mmcv/setup.py
 (cd mmcv && CC=gcc-12 CXX=g++-12 MMCV_WITH_OPS=1 FORCE_CUDA=1 TORCH_CUDA_ARCH_LIST=9.0 MMCV_CUDA_ARGS=-ccbin=g++-12 \
@@ -61,14 +61,25 @@ The OCR pool's workers import PaddleOCR 2.x into Miles' own environment: `pip in
 
 ## Scoring the released checkpoints
 
-The release's `unified_inference.py` renders each eval set (40 steps, guidance 3.5, 1024², one greedy rewrite per prompt shared by its images). Score its output with our pieces:
+The release's `unified_inference.py` renders each eval set with its defaults (40 steps, guidance 3.5, 1024², seed 42, batch size 8) and one greedy rewrite per prompt, shared by its images; its `gen.sh` runs, from the UniRL checkout:
+
+```bash
+python unified_inference.py --mode geneval --model_path wangfuyun/PrompRL/promptrl_geneval --model_type flux \
+  --metadata_file prompts/evaluation_metadata.jsonl --output_dir outputs/geneval --use_cot --cot_template geneval --n_samples 4
+python unified_inference.py --mode t2i --model_path wangfuyun/PrompRL/promptrl_ocr --model_type flux \
+  --prompt_file prompts/ocr_test.txt --output_dir outputs/ocr --use_cot --cot_template ocr_clarity_v2
+```
+
+It loads one copy of the model on each of `cuda:0` to `cuda:7` whatever `--num_gpus` says (`NUM_DEVICE = 8`, line 50), and the checkpoints read FLUX.1-dev's gated configs, so it needs eight GPUs and a token with FLUX.1-dev's licence accepted. It logs a failed batch and carries on, so `eval_release.py` refuses a set with any image missing. Score its output with our pieces:
 
 ```bash
 # GenEval: lay the release's folders out as GenEval's, run GenEval's own evaluator in GenEval's venv, then per prompt.
-python -m examples.experimental.promptrl.eval_release geneval-layout outputs/geneval geneval/prompts/evaluation_metadata.jsonl out/geneval/images
+python -m examples.experimental.promptrl.eval_release geneval-layout UniRL/outputs/geneval UniRL/prompts/evaluation_metadata.jsonl out/geneval/images
 (cd geneval && /root/venv-geneval/bin/python evaluation/evaluate_images.py ../out/geneval/images --outfile ../out/geneval/results.jsonl \
   --model-path /root/models --model-config <mask2former config> && /root/venv-geneval/bin/python evaluation/summary_scores.py ../out/geneval/results.jsonl)
-python -m examples.experimental.promptrl.eval_release geneval-per-prompt out/geneval/results.jsonl geneval/prompts/evaluation_metadata.jsonl out/geneval/per_prompt.jsonl
-# OCR-1k: our OCR scorer on the release's renders, one row per prompt.
-python -m examples.experimental.promptrl.eval_release ocr outputs/ocr out/ocr/per_prompt.jsonl --workers 32
+python -m examples.experimental.promptrl.eval_release geneval-per-prompt out/geneval/results.jsonl UniRL/prompts/evaluation_metadata.jsonl out/geneval/per_prompt.jsonl
+# OCR-1k: our OCR scorer on the release's renders, one row per prompt, on JPEGs as the release's eval.py sends them.
+python -m examples.experimental.promptrl.eval_release ocr UniRL/outputs/ocr UniRL/prompts/ocr_test.txt out/ocr/per_prompt.jsonl --workers 32 --jpeg
 ```
+
+Training scores the PNG; `--jpeg` is for comparing with the paper's number.
