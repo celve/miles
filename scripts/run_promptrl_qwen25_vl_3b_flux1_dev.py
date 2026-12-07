@@ -39,6 +39,7 @@ Args:
     python scripts/run_promptrl_qwen25_vl_3b_flux1_dev.py --flow-only
 """
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -135,7 +136,8 @@ def execute(args: ScriptArgs) -> None:
         num_gpus_per_node=args.num_gpus,
         megatron_model_type=None,
         train_script="train.py" if args.flow_only else "train_multi_policy.py",
-        extra_env_vars={"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"},
+        # The refiner's SGLang engine refuses expandable segments (torch_memory_saver), so only the trainers get them.
+        extra_env_vars={"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"} if args.flow_only else {},
     )
 
 
@@ -191,6 +193,7 @@ def _joint_policy_args(args: ScriptArgs) -> str:
         "--rollout-temperature 1.0 --rollout-top-k 50 --rollout-max-response-len 512 "
         "--disable-sampling-support-replay "
         "--use-kl-loss --kl-loss-type k3 --kl-loss-coef 1e-2 "
+        f"--train-env-vars '{json.dumps(dict(PYTORCH_CUDA_ALLOC_CONF='expandable_segments:True'))}' "
         f"--rollout-function-path {JOINT}.PromptRLRolloutFn "
         f"--custom-convert-samples-to-train-data-path {JOINT}.convert_samples_to_train_data "
         f"--custom-reward-post-process-path {JOINT}.post_process_rewards "

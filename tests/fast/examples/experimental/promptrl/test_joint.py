@@ -264,6 +264,7 @@ def test_the_joint_launch_trains_the_refiner_on_its_rewrites_only(config):
     flux = compute_trainer_config(config, config.raw_megatron.get(recipe.FLUX_ID))
 
     assert (config.model_kind, config.global_batch_size, config.rollout_top_k) == ("text", 48, 50)
+    assert config.train_env_vars == flux.train_env_vars == {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}
     assert (flux.model_kind, flux.global_batch_size, flux.backend.lr, flux.eps_clip_high) == (
         "diffusion",
         64,
