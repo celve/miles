@@ -1,0 +1,11 @@
+# --scorer-config: each scorer is named by the reward tag it serves (miles.rollout.rm_hub.promptrl.RewardTag).
+- name: geneval
+  backend: worker
+  target: geneval
+  zero_on_failure: false
+  timeout_secs: 600
+- name: ocr
+  backend: worker
+  target: ocr
+  zero_on_failure: false
+  timeout_secs: 600
