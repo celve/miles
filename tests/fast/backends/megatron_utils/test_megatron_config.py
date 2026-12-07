@@ -620,6 +620,22 @@ class TestComputeTrainerArgs:
         assert (b.model_kind, b.loss_type) == ("diffusion", "flow_grpo")
         assert _model_args(_make_args(path), model_id="a").model_kind == "text"
 
+    @pytest.mark.parametrize(
+        "run_clip_high, overrides, expected",
+        [
+            (0.2, {"eps_clip": 1e-4}, 1e-4),
+            (0.28, {"eps_clip": 1e-4}, 0.28),
+            (0.2, {"eps_clip": 1e-4, "eps_clip_high": 0.3}, 0.3),
+        ],
+    )
+    def test_a_policy_s_own_clip_keeps_the_run_s_clip_symmetric(self, tmp_path, run_clip_high, overrides, expected):
+        """--eps-clip-high took the run's --eps-clip after parsing; only an asymmetric run keeps its upper clip."""
+        path = _write_yaml({"trainers": [{"model_id": "a", "overrides": overrides}, {"model_id": "b"}]}, tmp_path)
+        args = _make_args(path, eps_clip=0.2, eps_clip_high=run_clip_high)
+
+        assert _model_args(args, model_id="a").eps_clip_high == expected
+        assert _model_args(args, model_id="b").eps_clip_high == run_clip_high
+
 
 class TestTrainerCheckpointDirs:
     @pytest.mark.parametrize("backend", ["fsdp", "torchtitan"])

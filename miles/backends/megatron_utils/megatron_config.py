@@ -431,6 +431,10 @@ def _apply_critical_derived_overrides(ans: Namespace, *, base: Namespace, traine
         ans.tokenizer_model = ans.hf_checkpoint
     if "mtp_num_layers" in trainer.overrides:
         resolve_mtp_num_layers(ans)
+    # --eps-clip-high takes --eps-clip after parsing, so a policy with its own clip keeps the run's symmetric one.
+    symmetric = base.eps_clip_high == base.eps_clip
+    if "eps_clip" in trainer.overrides and "eps_clip_high" not in trainer.overrides and symmetric:
+        ans.eps_clip_high = ans.eps_clip
 
 
 def resolve_mtp_num_layers(args: Namespace) -> None:

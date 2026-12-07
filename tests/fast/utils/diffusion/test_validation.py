@@ -91,6 +91,11 @@ def test_each_unsupported_option_is_rejected_at_startup(override, message):
         validate_diffusion_args(_supported(**override))
 
 
+def test_an_upper_clip_equal_to_the_clip_is_symmetric():
+    """Parsing gives --eps-clip-high the value of --eps-clip, which the DiT's symmetric clip already is."""
+    validate_diffusion_args(_supported(eps_clip_high=1e-4))
+
+
 def test_a_custom_reward_replaces_the_ocr_reward():
     validate_diffusion_args(_supported(rm_type=None, custom_rm_path="my.rewards.score"))
 

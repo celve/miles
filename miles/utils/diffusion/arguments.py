@@ -79,7 +79,7 @@ _UNSUPPORTED = [
     ),
     (
         "asymmetric or dual-clip PPO (--eps-clip-high, --eps-clip-c); --eps-clip sets the symmetric ratio clip",
-        lambda a: a.eps_clip_high is not None or a.eps_clip_c is not None,
+        lambda a: a.eps_clip_high not in (None, a.eps_clip) or a.eps_clip_c is not None,
     ),
 ]
 
