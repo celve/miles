@@ -137,6 +137,24 @@ def test_the_cli_exits_nonzero_when_a_kill_fails(service, capsys):
     assert exit_info.value.code == 1 and "were not killed" in capsys.readouterr().err
 
 
+def test_the_cli_waits_for_a_process_named_without_its_start_time(service, monkeypatch):
+    fake = service({"a": {"miles-run": "r"}})
+    monkeypatch.setattr(sandbox_run, "_PARENT_POLL_S", 0.05)
+    driver = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    cli = threading.Thread(
+        target=sandbox_run.main, args=(["--kill-run", "r", "--after-exit-of", str(driver.pid), "--delay", "0"],)
+    )
+    cli.start()
+
+    time.sleep(0.5)
+    assert "a" in fake.sandboxes, "swept while the process still ran"
+    driver.kill()
+    driver.wait()
+    cli.join(timeout=10)
+
+    assert fake.sandboxes == {}
+
+
 def test_sigterm_ends_the_block_and_the_run_is_swept(service):
     fake = service({"a": {"miles-run": "r"}})
     previous = signal.getsignal(signal.SIGTERM)
@@ -279,6 +297,20 @@ def test_a_driver_without_the_services_key_starts_no_sweeper(tmp_path, monkeypat
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("a sweeper started"))
 
     sandbox_run.start_exit_sweeper("run-7")
+
+
+def test_a_driver_whose_start_time_cannot_be_read_starts_no_sweeper(monkeypatch, caplog):
+    monkeypatch.setenv("E2B_API_KEY", "e2b_" + "0" * 40)
+
+    def unreadable(pid):
+        raise PermissionError("no access")
+
+    monkeypatch.setattr(sandbox_run, "_start_time", unreadable)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("a sweeper started"))
+
+    sandbox_run.start_exit_sweeper("run-7")
+
+    assert "no sweeper for run run-7" in caplog.text
 
 
 def test_a_sweeper_that_cannot_start_never_fails_the_driver(monkeypatch, caplog):
