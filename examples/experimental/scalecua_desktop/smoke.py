@@ -19,12 +19,14 @@ import json
 import logging
 import re
 import sys
+import tempfile
 import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import requests
 
@@ -210,9 +212,8 @@ def run_task(desktop_env, local: _ThreadState, template: str, task: SmokeTask, c
         else:
             local.guest.stop_emulator()
     row["setup_ok"] = row.get("setup_returned") is True and not row["setup_errors"]
-    row["pass"] = (
-        row["setup_ok"] and row.get("score") == task.vm_score and (row.get("solution") or {}).get("rc", 0) == 0
-    )
+    solved = task.solution is None or (row.get("solution") or {}).get("rc") == 0
+    row["pass"] = row["setup_ok"] and row.get("score") == task.vm_score and solved
     return row
 
 
@@ -262,9 +263,28 @@ def run_probe(desktop_env, template: str) -> dict:
                 _SANDBOX_PAGE
             ) and "--no-sandbox" not in sh("pgrep -a chrome || true")
             checks["40 judge reads of a 20 MB file arrive whole, 8 at once"] = _large_reads_intact(sh, env.controller)
+            checks["VLC judge reads its HTTP status through :8080"] = _vlc_status_read(sh, bridge)
     finally:
         sbx.kill()
     return checks
+
+
+def _vlc_status_read(sh, bridge: SandboxBridge) -> bool:
+    """VLC tasks' judge reads /requests/status.xml from VLC's HTTP interface, launched as their setups launch it."""
+    from desktop_env.evaluators.getters.vlc import get_vlc_playing_info
+
+    sh("setsid bash -c 'VLC_VERBOSE=-1 vlc --no-audio --no-video-title-show' >/tmp/probe-vlc.log 2>&1 &")
+    with tempfile.TemporaryDirectory() as cache:
+        env = SimpleNamespace(vm_ip="127.0.0.1", vlc_port=bridge.local_ports[8080], cache_dir=cache)
+
+        def read() -> bool:
+            try:
+                path = get_vlc_playing_info(env, {"dest": "status.xml"})
+            except Exception:
+                return False
+            return bool(path) and b"<state>" in Path(path).read_bytes()
+
+        return _poll(read, 30)
 
 
 def _large_reads_intact(sh, controller) -> bool:

@@ -29,7 +29,7 @@ LIN-2125's `cuagym-desktop` (Ubuntu 22.04 with OSWorld's app versions and settin
    python -m examples.experimental.scalecua_desktop.build_template vm-files
    ```
 
-   It prints the template's name, `scalecua-desktop-home-<digest>`. The build has two steps, because AgentENV builds cannot `COPY` and the VM's files are too large to inline: a Dockerfile template `scalecua-desktop-files-<digest>`, then a sandbox of it that receives the VM's Chrome and home directory, starts the desktop and is snapshotted under the final name. It refuses VM files whose SHA-256 differs from the verified ones. Sandboxes created from it resume that running desktop. The digests cover every input, so rerunning on an unchanged tree reuses both, and any change builds new ones.
+   It prints the template's name, `scalecua-desktop-home-<digest>`. The build has two steps, because AgentENV builds cannot `COPY` and the VM's files are too large to inline: a Dockerfile template `scalecua-desktop-files-<digest>`, then a sandbox of it that receives the VM's Chrome and home directory, starts the desktop and is snapshotted under the final name. It refuses VM files whose SHA-256 differs from the verified ones. Sandboxes created from it resume that running desktop. The digests cover this directory's inputs (the Dockerfile, its files, the install and start scripts, the resources and the VM files' hashes), so rerunning on an unchanged tree reuses both and a change to any of them builds new ones. What the Dockerfile fetches at build time (the `ubuntu:22.04` base, apt packages, the Chrome deb it then replaces) is not pinned, so a new build of a changed tree can pick up newer upstream bytes.
 
 ## Use
 
