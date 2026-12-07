@@ -67,12 +67,11 @@ class OCRScorer:
             logger.warning(f"OCR cannot score: target {target!r}, image decoded: {pixels is not None}")
             return None
         try:
-            result = self._ocr.ocr(pixels, cls=False)
+            return ocr_reward(self._ocr.ocr(pixels, cls=False)[0], target)
         except Exception as e:
-            # FlowGRPO scores a failed reading as the full distance, which is 0.
+            # FlowGRPO scores a failed reading or parse as the full distance, which is 0.
             logger.warning(f"OCR failed: {e!r}")
             return 0.0
-        return ocr_reward(result[0], target)
 
 
 def _decode(image: bytes) -> np.ndarray | None:

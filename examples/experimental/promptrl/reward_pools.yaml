@@ -1,5 +1,5 @@
-# --reward-pool-config for PromptRL's generation rewards. GenEval's workers forward to geneval_server.py processes
-# (one per GPU, outside the job); set their URLs. OCR runs PaddleOCR on the CPU.
+# --reward-pool-config for PromptRL's rewards. Format runs a regex on the refiner's output; GenEval's workers forward to
+# geneval_server.py processes (one per GPU, outside the job), whose URLs you set; OCR runs PaddleOCR on the CPU.
 - name: geneval
   scorer_path: miles.rollout.rm_hub.image.geneval.GenEvalScorer
   scorer_kwargs:
@@ -12,3 +12,8 @@
   num_workers: 8
   uses_gpu: false
   batch_size: 4
+- name: format
+  scorer_path: miles.rollout.rm_hub.promptrl.FormatScorer
+  num_workers: 1
+  uses_gpu: false
+  batch_size: 256
