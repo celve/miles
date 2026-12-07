@@ -257,7 +257,7 @@ def run_probe(desktop_env, template: str) -> dict:
             checks["Chrome adequately sandboxed, no --no-sandbox"] = "You are adequately sandboxed" in sh(
                 _SANDBOX_PAGE
             ) and "--no-sandbox" not in sh("pgrep -a chrome || true")
-            checks["20 MB judge file reads arrive whole, 8 at once"] = _large_reads_intact(sh, env.controller)
+            checks["40 judge reads of a 20 MB file arrive whole, 8 at once"] = _large_reads_intact(sh, env.controller)
     finally:
         sbx.kill()
     return checks
@@ -280,7 +280,7 @@ def _large_reads_intact(sh, controller) -> bool:
         return hashlib.sha256(response.content).hexdigest() == want
 
     with ThreadPoolExecutor(8) as pool:
-        return all(pool.map(read, range(8)))
+        return all(pool.map(read, range(40)))
 
 
 def main() -> int:
