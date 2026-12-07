@@ -1,0 +1,11 @@
+{
+    "policies": {
+        "DontCheckDefaultBrowser": true,
+        "OverrideFirstRunPage": "",
+        "OverridePostUpdatePage": "",
+        "SkipTermsOfUse": true,
+        "UserMessaging": {
+            "SkipOnboarding": true
+        }
+    }
+}
