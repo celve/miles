@@ -212,6 +212,7 @@ def _request_args(**overrides):
         diffusion_noise_level=0.9,
         diffusion_quality="exact",
         diffusion_negative_prompt=None,
+        diffusion_train_next_latent="stored",
     )
     return Namespace(**(values | overrides))
 
@@ -321,3 +322,27 @@ async def test_reset_releases_a_result_when_a_follower_never_arrived():
 
     second, _ = await dispatcher.generate(Sample(group_index=0, index=0), params)
     assert len(calls) == 2 and first.seed == 1 and second.seed == 0
+
+
+def test_response_parsing_rebuilds_each_steps_fp32_draw_as_the_engine_drew_it():
+    means, noises, stds = torch.randn(2, 3, 4), torch.randn(2, 3, 4), torch.rand(2, 1)
+    body = {
+        "rollout_debug_tensors": {
+            "rollout_prev_sample_means": _tensor(means),
+            "rollout_variance_noises": _tensor(noises),
+            "rollout_noise_std_devs": _tensor(stds),
+            "rollout_model_outputs": _tensor(torch.zeros(2, 3, 4)),
+        }
+    }
+
+    (rollout,) = parse_rollout_response(msgpack.packb([body]))
+
+    # flow_sde_sampling: prev_sample = prev_sample_mean + variance_noise * noise_std_dev, with a 0-dim std per step
+    for step in range(2):
+        assert torch.equal(rollout.sampled_latents[step], means[step] + noises[step] * stds[step, 0])
+    assert parse_rollout_response(msgpack.packb([{}]))[0].sampled_latents is None
+
+
+@pytest.mark.parametrize("target, debug", [("stored", False), ("sampled", True)])
+def test_only_a_sampled_target_asks_the_engine_for_its_debug_tensors(target, debug):
+    assert build_sampling_params(_request_args(diffusion_train_next_latent=target))["rollout_debug_mode"] is debug

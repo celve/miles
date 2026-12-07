@@ -29,6 +29,8 @@ class FlowGRPO(DiffusionAlgorithm):
         position = _latent_positions(traj)
         missing = sorted({s for step in steps for s in (step, step + 1)} - position.keys())
         assert not missing, f"sample {sample.index}: trajectory lacks latents for steps {missing}"
+        sampled = args.diffusion_train_next_latent == "sampled"
+        assert not sampled or rollout.sampled_latents is not None, f"sample {sample.index}: no rollout debug tensors"
 
         # Cloned so a pickled pair carries its own slice, not the whole trajectory storage it views.
         return [
@@ -37,7 +39,9 @@ class FlowGRPO(DiffusionAlgorithm):
                 "advantage": float(advantage),
                 "denoising_env": rollout.denoising_env,
                 "latent": traj.latents[position[step]].clone(),
-                "next_latent": traj.latents[position[step + 1]].clone(),
+                "next_latent": (
+                    rollout.sampled_latents[step] if sampled else traj.latents[position[step + 1]]
+                ).clone(),
                 "timestep": traj.timesteps[step].clone(),
                 "sigma": traj.sigmas[step].clone(),
                 "next_sigma": traj.sigmas[step + 1].clone(),

@@ -188,26 +188,3 @@ def test_the_default_kl_scale_is_flow_grpos_std_dev_t():
     )
     # sigma 0.5 -> 0.25: the transition's noise variance is std_dev_t^2 * 0.25
     torch.testing.assert_close(noise_std_loss, loss / 0.25)
-
-
-def test_a_trainer_old_log_prob_makes_the_ratio_one_and_keeps_the_engine_gap_as_a_metric():
-    pred = torch.ones(2, 2)
-    engine_old = _on_policy_log_prob(pred[:1]) + 3e-4
-    batch = _batch([1.0, -3.0], [engine_old, engine_old])
-    metrics = MetricBuffer(group=None, device=torch.device("cpu"))
-
-    loss = flow_grpo_loss(
-        batch,
-        new_pred=pred,
-        ref_pred=None,
-        noise_level=0.7,
-        clip_range=1e-4,
-        kl_beta=0.0,
-        metrics=metrics,
-        old_log_prob="trainer",
-    )
-
-    torch.testing.assert_close(loss, torch.tensor(2.0))
-    mean = {key: float(metrics._sums[key]) / metrics._counts[key] for key in metrics._counts}
-    assert mean["clipfrac"] == 0.0 and mean["ratio_abs_minus_1"] == 0.0
-    assert mean["log_prob_mean_abs_diff"] == pytest.approx(3e-4, rel=1e-3)

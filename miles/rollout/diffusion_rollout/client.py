@@ -66,6 +66,7 @@ def _parse_output(body: dict[str, Any]) -> DiffusionRollout:
         rollout_log_probs=_tensor(body.get("rollout_log_probs")),
         denoising_env=_parse_denoising_env(body.get("denoising_env")),
         dit_trajectory=_parse_dit_trajectory(body.get("dit_trajectory")),
+        sampled_latents=_parse_sampled_latents(body.get("rollout_debug_tensors")),
         inference_time_s=float(body["inference_time_s"]) if body.get("inference_time_s") is not None else None,
     )
 
@@ -114,6 +115,16 @@ def _parse_dit_trajectory(data: dict[str, Any] | None) -> DiTTrajectory | None:
         sigmas=_tensor(data.get("sigmas")),
         latent_step_indices=_tensor(data.get("latent_step_indices")),
     )
+
+
+def _parse_sampled_latents(data: dict[str, Any] | None) -> torch.Tensor | None:
+    """Each step's fp32 draw, rebuilt with the engine's own two ops (flow_sde_sampling): mean + noise * noise std."""
+    if not data:
+        return None
+    means = _tensor(data["rollout_prev_sample_means"])
+    noises = _tensor(data["rollout_variance_noises"])
+    stds = _tensor(data["rollout_noise_std_devs"]).reshape(-1, *[1] * (noises.ndim - 1))
+    return means + noises * stds
 
 
 def _normalize_generated_output(tensor: torch.Tensor | None) -> torch.Tensor | None:

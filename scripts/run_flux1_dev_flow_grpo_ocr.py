@@ -4,24 +4,30 @@
 Paper: 512x512, 20 steps all SDE, LR 3e-7, KL 4e-3, 8 prompts x 8 images per step, FlowGRPO's OCR prompts and
 reward. Where the paper is silent, PromptRL's release (G-U-N/UniRL@53c28c9): SDE noise 0.8, embedded guidance 3.5
 with no true CFG, PPO clip 1e-4, KL over the transition's noise variance, population-std group advantages clamped
-to +-5, AdamW (0.9, 0.999) with no weight decay, gradient clip 1.0, bf16 forward. Each rollout is one optimizer
-step, as in the release, so the ratio's old log-prob is the trainer's own and the ratio is 1, as the release's is:
-the engine's log-probs, from another DiT implementation and against bf16-rounded latents, sit as far off as the clip.
-Deterministic kernels, as in the SD3.5 recipe, keep the KL reference equal to the step-1 policy bit for bit; they
-cost about 10% of training time on 2 H200s.
+to +-5, AdamW (0.9, 0.999) with no weight decay, gradient clip 1.0, LR decayed linearly to 0 over the run, bf16
+forward. Each rollout is one optimizer step, as in the release. The ratio's old log-prob is the engine's, and the
+trainer scores each transition at the fp32 draw that log-prob was taken at, as the release does, not at the bf16
+latent the engine keeps. Deterministic kernels, as in the SD3.5 recipe, keep the KL reference equal to the step-1
+policy bit for bit; they cost about 10% of training time on 2 H200s. The default 500 rollouts are the paper's 32K
+images of the flow-only OCR line (Fig. 5b).
 
 FLUX.1-dev is gated on the Hugging Face Hub, so export HF_TOKEN or pass --model-path to a local copy. `prepare`
 installs the OCR reward's PaddleOCR (CPU) when the image lacks it.
 
+The launch assumes the node is its own: before it starts it kills every sglang, miles and redis process on the host,
+and Ray too unless MILES_SCRIPT_EXTERNAL_RAY=1. On a node other jobs share, start a Ray head of your own, export
+RAY_ADDRESS and MILES_SCRIPT_EXTERNAL_RAY=1, and pass --graceful-ray-stop, which skips that sweep.
+
 Args:
-    --num-rollout: rollouts to train; each is --rollout-batch-size prompts x 8 images and one optimizer step.
+    --num-rollout: rollouts to train, and the LR schedule's length; each is --rollout-batch-size prompts x 8
+        images and one optimizer step.
     --rollout-batch-size: prompts per rollout, 8 in the paper.
     --num-gpus: GPUs of the one node, shared by the FSDP trainer and one engine each.
     --model-path: a local FLUX.1-dev diffusers directory; downloaded to --model-dir when empty.
     --save-interval: rollouts between checkpoints; 0 saves none.
     --extra-args: appended to the train argv.
 
-    python scripts/run_flux1_dev_flow_grpo_ocr.py --num-rollout 100
+    python scripts/run_flux1_dev_flow_grpo_ocr.py --num-rollout 500
 """
 
 from dataclasses import dataclass
@@ -37,7 +43,7 @@ IMAGES_PER_PROMPT = 8
 
 @dataclass
 class ScriptArgs(command_utils.ExecuteTrainConfig):
-    num_rollout: int = 100
+    num_rollout: int = 500
     rollout_batch_size: int = 8
     num_gpus: int = 8
     model_path: str = ""
@@ -103,10 +109,17 @@ def execute(args: ScriptArgs) -> None:
         "--eps-clip 1e-4 "
         "--diffusion-kl-beta 4e-3 "
         "--diffusion-kl-std noise_std "
-        "--diffusion-old-log-prob trainer "
+        "--diffusion-train-next-latent sampled "
     )
 
-    optimizer_args = "--lr 3e-7 --adam-beta1 0.9 --adam-beta2 0.999 --weight-decay 0.0 --clip-grad 1.0 "
+    optimizer_args = (
+        "--lr 3e-7 "
+        "--lr-decay-style linear "
+        "--adam-beta1 0.9 "
+        "--adam-beta2 0.999 "
+        "--weight-decay 0.0 "
+        "--clip-grad 1.0 "
+    )
 
     sglang_args = (
         "--use-miles-router "

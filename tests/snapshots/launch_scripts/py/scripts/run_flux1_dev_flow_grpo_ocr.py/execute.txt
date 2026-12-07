@@ -23,7 +23,7 @@ export no_proxy=127.0.0.1 && export PYTHONUNBUFFERED=1 && ray job submit
   --input-key input
   --rollout-batch-size 8
   --n-samples-per-prompt 8
-  --num-rollout 100
+  --num-rollout 500
   --global-batch-size 64
   --diffusion-microgroup-size 8
   --diffusion-num-steps 20
@@ -40,8 +40,9 @@ export no_proxy=127.0.0.1 && export PYTHONUNBUFFERED=1 && ray job submit
   --eps-clip 1e-4
   --diffusion-kl-beta 4e-3
   --diffusion-kl-std noise_std
-  --diffusion-old-log-prob trainer 
+  --diffusion-train-next-latent sampled 
   --lr 3e-7
+  --lr-decay-style linear
   --adam-beta1 0.9
   --adam-beta2 0.999
   --weight-decay 0.0

@@ -67,15 +67,15 @@ class DiffusionConfig(BaseConfig):
             "transition's noise std std_dev_t * sqrt(-dt), as PromptRL's release divides.",
         ),
     ] = "std_dev_t"
-    diffusion_old_log_prob: A[
+    diffusion_train_next_latent: A[
         str,
         Arg(
-            choices=["engine", "trainer"],
-            help="The PPO ratio's old log-prob: the engine's rollout log-prob, or the trainer's own recompute under "
-            "the rollout policy, which makes the ratio exactly 1 as in PromptRL's release; `trainer` needs each "
-            "rollout trained in one optimizer step. The engine's log-probs are still logged against the trainer's.",
+            choices=["stored", "sampled"],
+            help="What the trainer scores each SDE transition's draw as: the next latent the engine stored, in the "
+            "dtype it serves, or `sampled`, the fp32 draw its log-prob was taken at, as PromptRL's release trains on, "
+            "rebuilt from the engine's rollout debug tensors.",
         ),
-    ] = "engine"
+    ] = "stored"
     diffusion_adv_clip_max: A[float, Arg(help="Advantages are clamped to +-this value.")] = 5.0
     diffusion_globalize_reward_std: A[
         bool, Arg(help="GRPO: divide by the rollout-wide reward std instead of each prompt group's.")

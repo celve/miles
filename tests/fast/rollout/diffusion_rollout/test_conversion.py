@@ -18,6 +18,7 @@ class _Args:
     grpo_std_normalization = True
     diffusion_globalize_reward_std = True
     diffusion_population_reward_std = False
+    diffusion_train_next_latent = "stored"
     rewards_normalization = True
     reward_key = None
     custom_reward_post_process_path = None
@@ -176,3 +177,19 @@ def test_the_converter_logs_the_rewards_it_trains_on_from_one_hook_call(logged):
     (reward_record,) = [record for record in logged if "rollout/reward/norm_mean" in record]
     assert reward_record["rollout/step"] == 3
     assert reward_record["rollout/reward/norm_mean"] == sum(_advantages(data)) / 2
+
+
+def test_a_sampled_target_pairs_x_t_with_the_engines_fp32_draw():
+    sample = _sample(0, reward=1.0, steps=[0, 2])
+    sample.diffusion.sampled_latents = torch.tensor([[0.5], [1.5], [2.5]])
+
+    pairs = FlowGRPO().build_train_pairs(_fn_args(diffusion_train_next_latent="sampled"), sample, advantage=0.5)
+
+    assert [(p["latent"].item(), p["next_latent"].item()) for p in pairs] == [(0.0, 0.5), (2.0, 2.5)]
+
+
+def test_a_sampled_target_refuses_a_rollout_without_debug_tensors():
+    with pytest.raises(AssertionError, match="no rollout debug tensors"):
+        FlowGRPO().build_train_pairs(
+            _fn_args(diffusion_train_next_latent="sampled"), _sample(0, reward=1.0, steps=[0]), advantage=0.5
+        )
