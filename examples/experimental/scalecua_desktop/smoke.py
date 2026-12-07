@@ -13,6 +13,7 @@ the probe checks hold and every task's setup succeeds and its score equals the o
 """
 
 import argparse
+import hashlib
 import importlib
 import json
 import logging
@@ -24,6 +25,8 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+
+import requests
 
 from examples.experimental.scalecua_desktop.bridge import SandboxBridge
 from examples.experimental.scalecua_desktop.build_template import CHROME_VERSION, api_opts
@@ -254,9 +257,30 @@ def run_probe(desktop_env, template: str) -> dict:
             checks["Chrome adequately sandboxed, no --no-sandbox"] = "You are adequately sandboxed" in sh(
                 _SANDBOX_PAGE
             ) and "--no-sandbox" not in sh("pgrep -a chrome || true")
+            checks["20 MB judge file reads arrive whole, 8 at once"] = _large_reads_intact(sh, env.controller)
     finally:
         sbx.kill()
     return checks
+
+
+def _large_reads_intact(sh, controller) -> bool:
+    """Judges fetch documents through the guest server; a bridge that drops the tail on close truncates them.
+
+    One request each, not the controller's get_file, whose retries would hide a truncation.
+    """
+    want = sh("head -c 20000000 /dev/urandom > /tmp/probe-big.bin && sha256sum /tmp/probe-big.bin").split()[0]
+
+    def read(_) -> bool:
+        try:
+            response = requests.post(
+                controller.http_server + "/file", data={"file_path": "/tmp/probe-big.bin"}, timeout=120
+            )
+        except requests.RequestException:
+            return False
+        return hashlib.sha256(response.content).hexdigest() == want
+
+    with ThreadPoolExecutor(8) as pool:
+        return all(pool.map(read, range(8)))
 
 
 def main() -> int:
