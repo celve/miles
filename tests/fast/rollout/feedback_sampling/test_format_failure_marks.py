@@ -45,6 +45,8 @@ _OPENING_CALL = 'Checking the year.\n<tool_call>\n{"name": "get_year", "argument
 _BAD_ARGS_CALL = 'Once more.\n<tool_call>\n{"name": "get_year", "arguments": []}\n</tool_call><|im_end|>\n'
 # broken JSON: the parser drops the call, so the agent sees plain text and stops
 _DROPPED_CALL = 'Let me look.\n<tool_call>\n{"name": "get_year", "arguments": {}\n</tool_call><|im_end|>\n'
+# a name that is not a string: the parser raises, and SGLang answers with the raw text and no calls
+_UNREADABLE_CALL = 'Let me look.\n<tool_call>\n{"name": ["get_year"], "arguments": {}}\n</tool_call><|im_end|>\n'
 _ANSWER = "The answer is 42 + 2026 = 2068."
 _first_turns: itertools.cycle | None = None
 _second_turn: str | None = None
@@ -125,8 +127,9 @@ def test_a_malformed_turn_mid_trajectory_is_the_only_turn_a_kept_failure_trains(
 
 
 @pytest.mark.parametrize("rollout_env", [pytest.param(_MARKED, id="marked")], indirect=True)
-def test_a_pool_whose_calls_the_parser_dropped_trains_only_the_dropped_turn_at_the_penalty(rollout_env):
-    kept, outcome = _run_one_group(rollout_env, [_OPENING_CALL], second_turn=_DROPPED_CALL)
+@pytest.mark.parametrize("call", [_DROPPED_CALL, _UNREADABLE_CALL], ids=["bad-json", "name-not-a-string"])
+def test_a_pool_whose_calls_the_parser_dropped_trains_only_the_dropped_turn_at_the_penalty(rollout_env, call):
+    kept, outcome = _run_one_group(rollout_env, [_OPENING_CALL], second_turn=call)
 
     assert outcome.status == GroupStatus.READY
     tokenizer = mock_tools._TOKENIZER
@@ -134,7 +137,7 @@ def test_a_pool_whose_calls_the_parser_dropped_trains_only_the_dropped_turn_at_t
         assert sample.response.startswith("Checking the year.")
         assert sample.metadata[FORMAT_FAILURE_KEY] is True
         assert sample.metadata[PRECOMPUTED_ADVANTAGE_KEY] == pytest.approx(-1 / math.sqrt(len(outcome.pool_rewards)))
-        assert _trained_text(sample, tokenizer) == _DROPPED_CALL
+        assert _trained_text(sample, tokenizer) == call
 
 
 @pytest.mark.parametrize("rollout_env", [pytest.param(_config(), id="unmarked")], indirect=True)

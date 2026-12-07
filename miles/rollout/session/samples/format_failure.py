@@ -20,7 +20,8 @@ from miles.utils.types import Sample
 SUPPORTED_TOOL_CALL_PARSERS = ("qwen25",)
 _QWEN25 = Qwen25Detector()
 _QWEN25_CALL = re.compile(rf"{re.escape(_QWEN25.bot_token)}(.*?){re.escape(_QWEN25.eot_token)}", re.DOTALL)
-_QWEN25_OPENER = _QWEN25.bot_token.strip()
+# an opener the parser could not read: one that starts a call body but sits outside every block
+_QWEN25_STRAY_CALL = re.compile(rf"{re.escape(_QWEN25.bot_token.strip())}\s*[{{\[]")
 
 
 def is_format_failure(record: SessionRecord, *, tokenizer) -> bool:
@@ -56,8 +57,8 @@ def mark_first_format_failure(merged: Sample, turns: list[Sample], records: list
 
 
 def _has_malformed_call(text: str, declared: set[str]) -> bool:
-    """A Qwen call block SGLang would drop, or an opener outside every block it reads."""
-    if _QWEN25_OPENER in _QWEN25_CALL.sub("", text):
+    """A Qwen call block SGLang would drop, or a call body opened outside every block it reads."""
+    if _QWEN25_STRAY_CALL.search(_QWEN25_CALL.sub("", text)):
         return True
     for block in _QWEN25_CALL.findall(text):
         try:
@@ -71,7 +72,7 @@ def _has_malformed_call(text: str, declared: set[str]) -> bool:
 
 
 def _well_formed_call(entry: Any, declared: set[str]) -> bool:
-    if not isinstance(entry, dict) or entry.get("name") not in declared:
+    if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or entry["name"] not in declared:
         return False
     # read as SGLang's BaseFormatDetector.parse_base_json reads them
     return isinstance(entry.get("parameters") or entry.get("arguments", {}), dict)

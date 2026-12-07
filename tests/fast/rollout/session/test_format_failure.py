@@ -24,7 +24,11 @@ def _record(tokenizer, text, *, tools=SAMPLE_TOOLS, finish_reason="stop", max_to
     if tools:
         record.request["tools"] = tools
         parser = FunctionCallParser(tools=[Tool.model_validate(tool) for tool in tools], tool_call_parser="qwen25")
-        content, calls = parser.parse_non_stream(text)
+        try:
+            content, calls = parser.parse_non_stream(text)
+        except Exception:
+            # SGLang's serving_chat answers a parser exception with the raw text and no calls
+            content, calls = text, []
         tool_calls = [{"type": "function", "function": {"name": c.name, "arguments": c.parameters}} for c in calls]
     else:
         content, tool_calls = text, []
@@ -57,6 +61,7 @@ _MARS = {"name": "get_temperature", "arguments": {"location": "Mars"}}
         pytest.param(_block('{"name": "get_year", "arguments": {}'), True, id="json-the-parser-dropped"),
         pytest.param("<tool_call>" + json.dumps(_YEAR) + "\n</tool_call>", True, id="opener-missing-newline"),
         pytest.param(_block(_YEAR) + "\n<tool_call>\n" + json.dumps(_MARS), True, id="unclosed-second-call"),
+        pytest.param(_block({"name": ["get_year"], "arguments": {}}), True, id="name-not-a-string"),
         pytest.param(_block({"name": "get_weather", "arguments": {}}), True, id="undeclared-tool"),
         pytest.param(
             _block([_YEAR, _MARS]) + "\n" + _block({"name": "get_weather", "arguments": {}}),
@@ -72,8 +77,9 @@ def test_classification(tokenizer, text, expected):
     assert is_format_failure(_record(tokenizer, text), tokenizer=tokenizer) is expected
 
 
-def test_a_literal_opener_is_prose_when_the_request_declared_no_tools(tokenizer):
-    record = _record(tokenizer, "Qwen wraps calls in <tool_call> tags.", tools=None)
+@pytest.mark.parametrize("tools", [None, SAMPLE_TOOLS], ids=["no-tools", "tools"])
+def test_a_literal_opener_in_prose_is_not_a_call(tokenizer, tools):
+    record = _record(tokenizer, "Qwen wraps calls in <tool_call> tags.", tools=tools)
     assert not is_format_failure(record, tokenizer=tokenizer)
 
 

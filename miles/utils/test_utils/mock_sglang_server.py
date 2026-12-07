@@ -180,7 +180,11 @@ class MockSGLangServer:
                 tools=TypeAdapter(list[Tool]).validate_python(tools),
                 tool_call_parser="qwen25",
             )
-            message_content, parsed_calls = parser.parse_non_stream(process_result.text)
+            try:
+                message_content, parsed_calls = parser.parse_non_stream(process_result.text)
+            except Exception:
+                # SGLang's serving_chat answers a parser exception with the raw text and no calls
+                message_content, parsed_calls = process_result.text, []
             if parsed_calls:
                 finish_reason = "tool_calls"
                 # Mirror SGLang's non-streaming wire shape: ToolCall always
