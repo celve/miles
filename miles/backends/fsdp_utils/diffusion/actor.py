@@ -73,6 +73,7 @@ class DiffusionFSDPTrainRayActor(TorchNativeTrainRayActor):
         self.scaler = ShardedGradScaler(enabled=self.forward_dtype == torch.float16)
         self.lr_scheduler = get_lr_scheduler(args, self.optimizer)
         self.global_step = 0
+        self.micro_step = 0
         checkpoint_payload = checkpoint.load(self)
         self.model_parts = [self.model]
         self.optimizers = [self.optimizer]

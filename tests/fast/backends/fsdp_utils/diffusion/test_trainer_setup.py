@@ -8,6 +8,7 @@ from torch.distributed.fsdp.sharded_grad_scaler import ShardedGradScaler
 
 from miles.backends.fsdp_utils import checkpoint
 from miles.backends.fsdp_utils.config import FsdpArgsNamespace
+from miles.backends.fsdp_utils.diffusion import actor as dit_actor
 from miles.backends.fsdp_utils.diffusion import model as dit_model
 
 __all__ = ["cpu_checkpoint_actor"]
@@ -96,3 +97,56 @@ def test_a_resumed_fp16_run_keeps_its_loss_scale_with_its_optimizer(
     checkpoint.finalize_load(actor=actor, checkpoint_payload=checkpoint.load(actor=actor))
 
     assert actor.scaler.get_scale() == resumed_scale
+
+
+def _init_diffusion_actor(monkeypatch, parts, args):
+    monkeypatch.setattr(
+        dit_actor.TorchNativeTrainRayActor, "_init_common", lambda self, args, *a, **k: setattr(self, "args", args)
+    )
+    monkeypatch.setattr(dit_actor.DiffusionFSDPTrainRayActor, "_build_diffusion_weight_updater", lambda self: None)
+    stubs = {
+        "Timer": lambda: SimpleNamespace(start=lambda name: None),
+        "create_fsdp_parallel_state": lambda args: None,
+        "set_parallel_state": lambda state: None,
+        "get_parallel_state": lambda: SimpleNamespace(get_mesh=lambda name: None),
+        "init_tracking": lambda *a, **k: None,
+        "TrainProfiler": lambda args: SimpleNamespace(on_init_end=lambda: None),
+        "get_train_pipeline_config": lambda family: None,
+        "get_diffusion_loss_function": lambda loss_type: None,
+        "load_fsdp_dit": lambda args, mesh: parts.model,
+        "build_optimizer": lambda args, params: parts.optimizer,
+        "get_lr_scheduler": lambda args, optimizer: parts.lr_scheduler,
+    }
+    for name, stub in stubs.items():
+        monkeypatch.setattr(dit_actor, name, stub)
+    actor = object.__new__(dit_actor.DiffusionFSDPTrainRayActor)
+    actor.init(args, "actor", indep_dp_info=None, indep_dp_store_addr=None)
+    return actor
+
+
+def test_a_diffusion_run_checkpoints_and_resumes_its_step_counters(cpu_checkpoint_actor, tmp_path, monkeypatch):
+    args = SimpleNamespace(
+        backend=FsdpArgsNamespace(
+            load=str(tmp_path),
+            save=str(tmp_path),
+            no_save_optim=False,
+            no_load_optim=False,
+            no_load_rng=True,
+            ckpt_step=None,
+            deterministic_mode=False,
+            seed=0,
+        ),
+        debug_rollout_only=False,
+        start_rollout_id=None,
+        diffusion_forward_dtype="fp32",
+        diffusion_model_family="sd3",
+        loss_type="flow_grpo",
+        offload_train=False,
+    )
+    actor = _init_diffusion_actor(monkeypatch, cpu_checkpoint_actor, args)
+    actor.global_step = 5
+    checkpoint.save(actor=actor, iteration=0)
+
+    resumed = _init_diffusion_actor(monkeypatch, cpu_checkpoint_actor, args)
+
+    assert (resumed.global_step, resumed.micro_step, args.start_rollout_id) == (5, 0, 1)
