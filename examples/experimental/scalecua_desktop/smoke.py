@@ -232,7 +232,11 @@ def run_probe(desktop_env, template: str) -> dict:
     from e2b import Sandbox
 
     def sh(command: str, user: str = "user") -> str:
-        result = sbx.commands.run(command, user=user, timeout=120)
+        # a failing command fails its check rather than the probe, so a broken template still gets a full report
+        try:
+            result = sbx.commands.run(command, user=user, timeout=120)
+        except Exception as e:
+            return f"command failed: {e}"
         return (result.stdout + result.stderr).strip()
 
     checks = {}
