@@ -1,7 +1,9 @@
+import shlex
 from argparse import Namespace
 from types import SimpleNamespace
 
 import pytest
+from scripts import run_flux1_dev_flow_grpo_ocr as flux_recipe
 from scripts import run_sd35_medium_flow_grpo_ocr as recipe
 from tests.fast.fixtures.args_fixtures import _RESOLVED_AFTER_PARSING, parser_defaults
 
@@ -361,3 +363,85 @@ def test_the_cli_resolves_scheduled_diffusion_eval(tmp_path):
     assert args.eval_datasets[0].path == path
     assert args.diffusion_eval_num_steps == 7
     assert args.eval_function_path.path == args.rollout_function_path.path == _HOOKS["rollout_function_path"]
+
+
+def test_a_full_parameter_flux_run_passes_and_derives_no_lora_targets():
+    args = _supported(
+        hf_checkpoint="/models/FLUX.1-dev", diffusion_lora_rank=0, diffusion_guidance_scale=3.5, diffusion_kl_beta=4e-3
+    )
+
+    validate_diffusion_args(args)
+
+    assert args.diffusion_model_family == "flux" and args.diffusion_lora_target_modules is None
+
+
+@pytest.mark.parametrize(
+    "override, flag",
+    [
+        (dict(diffusion_lora_alpha=16), "--diffusion-lora-alpha"),
+        (dict(diffusion_lora_init="kaiming-uniform"), "--diffusion-lora-init"),
+        (dict(diffusion_lora_target_modules=["attn.to_q"]), "--diffusion-lora-target-modules"),
+    ],
+)
+def test_a_full_parameter_run_rejects_the_lora_flags_it_never_reads(override, flag):
+    with pytest.raises(ValueError, match=f"never reads: {flag}"):
+        validate_diffusion_args(_supported(diffusion_lora_rank=0, **override))
+
+
+def test_a_negative_lora_rank_is_rejected():
+    with pytest.raises(ValueError, match="must be >= 0"):
+        validate_diffusion_args(_supported(diffusion_lora_rank=-1))
+
+
+@pytest.mark.parametrize(
+    "override, message",
+    [
+        (dict(diffusion_guidance_scale=4.5), "embeds guidance 3.5"),
+        (dict(diffusion_negative_prompt=" "), "no --diffusion-negative-prompt"),
+    ],
+)
+def test_flux_takes_the_engines_embedded_guidance_and_no_negative_prompt(override, message):
+    args = _supported(hf_checkpoint="/models/FLUX.1-dev", **({"diffusion_guidance_scale": 3.5} | override))
+
+    with pytest.raises(ValueError, match=message):
+        validate_diffusion_args(args)
+
+
+def test_the_flux_recipe_argv_parses_and_passes_startup(monkeypatch):
+    from tests.fast.fixtures.args_fixtures import parse_fsdp_test_config
+
+    captured = {}
+    backend = SimpleNamespace(execute_train=lambda train_args, **kwargs: captured.update(argv=train_args))
+    monkeypatch.setattr(flux_recipe.ScriptArgs, "create_backend", lambda self: backend)
+    flux_recipe.execute(flux_recipe.ScriptArgs(model_path="/models/FLUX.1-dev"))
+
+    config = parse_fsdp_test_config(*shlex.split(captured["argv"]))
+
+    assert config.diffusion_model_family == "flux" and config.diffusion_lora_rank == 0
+    assert (config.diffusion_kl_std, config.diffusion_population_reward_std) == ("noise_std", True)
+    assert config.global_batch_size == config.rollout_batch_size * config.n_samples_per_prompt == 64
+    assert (config.diffusion_train_next_latent, config.diffusion_old_log_prob) == ("sampled", "trainer")
+    assert config.raw_fsdp.lr_decay_style == "linear"
+
+
+@pytest.mark.parametrize("num_rollout", [100, 500])
+def test_the_flux_recipe_decays_the_lr_over_five_epochs_of_its_prompts_whatever_the_run_length(
+    monkeypatch, num_rollout
+):
+    from tests.fast.fixtures.args_fixtures import parse_fsdp_test_config
+
+    captured = {}
+    backend = SimpleNamespace(execute_train=lambda train_args, **kwargs: captured.update(argv=train_args))
+    monkeypatch.setattr(flux_recipe.ScriptArgs, "create_backend", lambda self: backend)
+    flux_recipe.execute(flux_recipe.ScriptArgs(model_path="/models/FLUX.1-dev", num_rollout=num_rollout))
+
+    config = parse_fsdp_test_config(*shlex.split(captured["argv"]))
+
+    assert config.num_rollout == num_rollout
+    assert config.raw_fsdp.lr_decay_iters == 5 * 2457 == 12_285
+
+
+def test_a_trainer_old_log_prob_needs_one_optimizer_step_per_rollout():
+    validate_diffusion_batch_size(_supported(diffusion_old_log_prob="trainer", global_batch_size=128))
+    with pytest.raises(ValueError, match="one optimizer step per rollout"):
+        validate_diffusion_batch_size(_supported(diffusion_old_log_prob="trainer", global_batch_size=64))

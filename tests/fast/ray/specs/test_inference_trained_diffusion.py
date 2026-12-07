@@ -100,3 +100,14 @@ def test_the_entry_point_takes_the_lora_targets_sglang_has_no_cli_option_for():
     result = _run_entry_point({"model_path": "/m", "lora_target_modules": ["attn.to_q"], "typo": 1})
 
     assert "sglang.multimodal_gen has no server option named: ['typo']" in result.stderr
+
+
+def test_a_full_parameter_engine_takes_its_weights_whole_with_no_lora_merge(tmp_path):
+    full = _TRAINED | dict(diffusion_lora_rank=0, diffusion_lora_target_modules=None, diffusion_dit_precision="bf16")
+    args = _make_case_args(tmp_path, rollout_num_gpus=1, **full)
+    (spec,) = _specs(args)
+
+    server_args = _server_args(args, spec)
+    assert "lora_merge_mode" not in server_args and "lora_target_modules" not in server_args
+    assert server_args["dit_precision"] == "bf16"
+    assert "SGLANG_DIFFUSION_LORA_MERGE_FP32" not in spec.env_var(_launch_ctx(args, spec))

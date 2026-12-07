@@ -42,3 +42,17 @@ class DiffusionApiClient(SGLangApiClient):
                 "lora_alpha": lora_alpha,
             },
         )
+
+    async def update_weights_from_tensor(
+        self, *, serialized_named_tensors: list[str], payload_gpu_uuids: list[str], target_module: str
+    ):
+        """Copy one bucket of full weights, handed over as CUDA-IPC handles, into ``target_module``."""
+        return await self._make_request(
+            "update_weights_from_tensor",
+            {
+                "serialized_named_tensors": serialized_named_tensors,
+                "payload_gpu_uuids": payload_gpu_uuids,
+                "load_format": "flattened_bucket",
+                "target_modules": [target_module],
+            },
+        )

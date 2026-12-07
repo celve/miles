@@ -326,17 +326,18 @@ def compute_diffusion_server_args(
 def compute_trained_diffusion_server_args(args) -> dict:
     """What the engine of a trained DiT (`--model-kind diffusion`) takes beyond a frozen generator's; the group's
     overrides still win over these."""
-    server_args = {
+    server_args = {}
+    if args.diffusion_lora_rank > 0:
         # The engine holds no adapter: each weight sync merges the trainer's LoRA delta into its base weights.
-        "lora_merge_mode": "merge",
-        "lora_target_modules": args.diffusion_lora_target_modules,
-    }
+        server_args |= {"lora_merge_mode": "merge", "lora_target_modules": args.diffusion_lora_target_modules}
     if args.diffusion_dit_precision is not None:
         server_args["dit_precision"] = args.diffusion_dit_precision
     return server_args
 
 
 def compute_trained_diffusion_env_vars(args) -> dict[str, str]:
+    if args.diffusion_lora_rank == 0:
+        return {}
     # The engine merges LoRA deltas in this dtype; matching the trainer's forward dtype keeps log-probs aligned.
     return {"SGLANG_DIFFUSION_LORA_MERGE_FP32": "1" if args.diffusion_forward_dtype == "fp32" else "0"}
 

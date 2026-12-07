@@ -17,6 +17,8 @@ class _Args:
     n_samples_per_prompt = 2
     grpo_std_normalization = True
     diffusion_globalize_reward_std = True
+    diffusion_population_reward_std = False
+    diffusion_train_next_latent = "stored"
     rewards_normalization = True
     reward_key = None
     custom_reward_post_process_path = None
@@ -92,6 +94,19 @@ def test_grpo_advantages_center_per_prompt_and_scale_by_the_rollout_std():
     torch.testing.assert_close(torch.tensor(advantages), torch.tensor([0.5, -0.5, 0.0, 0.0]) / (std + 1e-4))
 
 
+def test_population_std_per_group_is_the_promptrl_release_advantage():
+    raw = [1.0, 0.0, 0.25, 0.75, 0.5, 0.5, 0.0, 0.0]
+    args = _fn_args(n_samples_per_prompt=4, diffusion_globalize_reward_std=False, diffusion_population_reward_std=True)
+
+    advantages = compute_grpo_advantages(args, raw_rewards=raw)
+
+    # unirl/trainer/geneval_grpo_trainer.py compute_advantages, before its +-5 clamp (Miles clamps in the loss).
+    grouped = torch.tensor(raw).view(-1, 4)
+    mean = grouped.mean(dim=1).repeat_interleave(4)
+    std = grouped.std(dim=1, unbiased=False).repeat_interleave(4)
+    torch.testing.assert_close(torch.tensor(advantages), (torch.tensor(raw) - mean) / (std + 1e-4))
+
+
 def test_rows_are_images_and_the_dp_split_strides_them():
     samples = [_sample(i, reward=float(i % 2), steps=[0, 1, 2]) for i in range(4)]
 
@@ -162,3 +177,19 @@ def test_the_converter_logs_the_rewards_it_trains_on_from_one_hook_call(logged):
     (reward_record,) = [record for record in logged if "rollout/reward/norm_mean" in record]
     assert reward_record["rollout/step"] == 3
     assert reward_record["rollout/reward/norm_mean"] == sum(_advantages(data)) / 2
+
+
+def test_a_sampled_target_pairs_x_t_with_the_engines_fp32_draw():
+    sample = _sample(0, reward=1.0, steps=[0, 2])
+    sample.diffusion.sampled_latents = torch.tensor([[0.5], [1.5], [2.5]])
+
+    pairs = FlowGRPO().build_train_pairs(_fn_args(diffusion_train_next_latent="sampled"), sample, advantage=0.5)
+
+    assert [(p["latent"].item(), p["next_latent"].item()) for p in pairs] == [(0.0, 0.5), (2.0, 2.5)]
+
+
+def test_a_sampled_target_refuses_a_rollout_without_debug_tensors():
+    with pytest.raises(AssertionError, match="no rollout debug tensors"):
+        FlowGRPO().build_train_pairs(
+            _fn_args(diffusion_train_next_latent="sampled"), _sample(0, reward=1.0, steps=[0]), advantage=0.5
+        )

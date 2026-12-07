@@ -151,3 +151,39 @@ def test_the_adapter_reaches_the_engine_transformer_a_and_b_together(single_rank
 
     assert [call["target_module"] for call in engine.calls] == ["transformer"]
     assert [_sent(call) for call in engine.calls] == [{"transformer": ["to_q.lora_A", "to_q.lora_B"]}]
+
+
+class _FullEngine(_Engine):
+    async def update_weights_from_tensor(self, **kwargs):
+        return await self.update_lora_weights_from_tensor(**kwargs)
+
+
+def _full_updater(model):
+    updater = _updater(model, iterator_factory=weight_sync.DiffusionFullWeightIterator.build)
+    updater.args.diffusion_lora_rank = 0
+    updater.is_lora = False
+    updater.protocol = weight_sync.DiffusionFullFromTensor(updater.args)
+    return updater
+
+
+def test_a_full_parameter_dit_sends_every_weight_whole_with_no_merge(single_rank, monkeypatch):
+    monkeypatch.setattr(weight_sync.MultiprocessingSerializer, "serialize", lambda obj, output_str: obj)
+    monkeypatch.setattr(weight_sync, "gather_full_param", lambda param: param)
+    model = torch.nn.Module()
+    model.x_embedder = torch.nn.Linear(4, 2)
+    model.proj_out = torch.nn.Linear(2, 4, bias=False)
+    updater = _full_updater(model)
+    updater.args.update_weight_buffer_size = 1 << 30
+    engine = _FullEngine("engine")
+    updater.reconnect_if_needed(_engines(engine, "gen-1"))
+
+    assert updater.update_weights(weight_version=1)
+
+    (call,) = engine.calls
+    assert call["target_module"] == "transformer" and "lora_rank" not in call
+    assert _sent(call) == {"transformer": ["x_embedder.weight", "x_embedder.bias", "proj_out.weight"]}
+    (payload,) = call["serialized_named_tensors"]
+    flat = payload["transformer"]["flattened_tensor"]
+    torch.testing.assert_close(
+        flat.view(torch.float32)[:8], model.x_embedder.weight.detach().flatten(), rtol=0.0, atol=0.0
+    )

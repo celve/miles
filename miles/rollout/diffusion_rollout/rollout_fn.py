@@ -84,7 +84,7 @@ def build_sampling_params(args: Namespace) -> dict[str, Any]:
         "rollout_sde_type": "sde",
         "rollout_noise_level": args.diffusion_noise_level,
         "rollout_log_prob_no_const": False,
-        "rollout_debug_mode": False,
+        "rollout_debug_mode": args.diffusion_train_next_latent == "sampled",
         "rollout_return_denoising_env": True,
         "rollout_return_dit_trajectory": True,
     }

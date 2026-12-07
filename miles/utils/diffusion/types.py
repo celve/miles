@@ -42,6 +42,8 @@ class DiffusionRollout:
     rollout_log_probs: torch.Tensor | None = None
     denoising_env: DenoisingEnv | None = None
     dit_trajectory: DiTTrajectory | None = None
+    # [T, ...] fp32: each step's draw before the engine rounds it into the trajectory, when debug tensors were asked for.
+    sampled_latents: torch.Tensor | None = None
     sde_step_indices: list[int] = field(default_factory=list)
     inference_time_s: float | None = None
     # The training rollout this image belongs to; the converter logs its reward metrics at that step.

@@ -1,8 +1,8 @@
 """Startup validation and derived defaults of `--model-kind diffusion` runs.
 
-The diffusion path supports one layout: a single SD3-family model, Flow-GRPO with the OCR reward or a custom one,
-a LoRA adapter on FSDP, colocated single-GPU engines and the synchronous loop. Everything else is
-rejected here, before any worker starts, rather than failing inside one.
+The diffusion path supports one layout: a single SD3 or FLUX.1 model, Flow-GRPO with the OCR reward or a custom
+one, a LoRA adapter or every DiT weight on FSDP, colocated single-GPU engines and the synchronous loop. Everything
+else is rejected here, before any worker starts, rather than failing inside one.
 """
 
 import math
@@ -187,8 +187,20 @@ def validate_diffusion_args(args) -> None:
             f"--model-kind diffusion with --loss-type {args.loss_type} never reads: " + ", ".join(unread) + hint
         )
     _derive_hooks(args)
-    if args.diffusion_lora_rank <= 0 or args.diffusion_num_sde_steps <= 0:
-        raise ValueError("--diffusion-lora-rank and --diffusion-num-sde-steps must be positive")
+    if args.diffusion_lora_rank < 0 or args.diffusion_num_sde_steps <= 0:
+        raise ValueError(
+            "--diffusion-lora-rank must be >= 0 (0 trains every DiT weight) and --diffusion-num-sde-steps positive"
+        )
+    if args.diffusion_lora_rank == 0:
+        lora_flags = [
+            f"--{name.replace('_', '-')}"
+            for name in ("diffusion_lora_alpha", "diffusion_lora_init", "diffusion_lora_target_modules")
+            if vars(args)[name] != DiffusionConfig.model_fields[name].default
+        ]
+        if lora_flags:
+            raise ValueError(
+                "--diffusion-lora-rank 0 trains every DiT weight and never reads: " + ", ".join(lora_flags)
+            )
     # The SDE log-prob divides by the noise's standard deviation, which scales with this level.
     if not (math.isfinite(args.diffusion_noise_level) and args.diffusion_noise_level > 0):
         raise ValueError(f"--diffusion-noise-level must be finite and positive, got {args.diffusion_noise_level}")
@@ -198,8 +210,18 @@ def validate_diffusion_args(args) -> None:
 
     if args.diffusion_model_family is None:
         args.diffusion_model_family = resolve_model_family(args.hf_checkpoint)
-    if args.diffusion_lora_target_modules is None:
-        args.diffusion_lora_target_modules = get_train_pipeline_config(args.diffusion_model_family).lora_target_modules
+    family = get_train_pipeline_config(args.diffusion_model_family)
+    if args.diffusion_lora_rank > 0 and args.diffusion_lora_target_modules is None:
+        args.diffusion_lora_target_modules = family.lora_target_modules
+    if family.embedded_guidance_scale is not None:
+        # The engine embeds its own configured scale and would run true CFG on a negative prompt.
+        if args.diffusion_negative_prompt is not None:
+            raise ValueError(f"{family.model_family} embeds its guidance and takes no --diffusion-negative-prompt")
+        if args.diffusion_guidance_scale != family.embedded_guidance_scale:
+            raise ValueError(
+                f"{family.model_family}'s engine embeds guidance {family.embedded_guidance_scale}; "
+                f"--diffusion-guidance-scale {args.diffusion_guidance_scale} would train on a different input"
+            )
 
 
 def validate_diffusion_batch_size(args) -> None:
@@ -212,6 +234,12 @@ def validate_diffusion_batch_size(args) -> None:
         raise ValueError("--num-steps-per-rollout must divide --rollout-batch-size x --n-samples-per-prompt")
     if num_images % args.global_batch_size:
         raise ValueError("--global-batch-size must divide --rollout-batch-size x --n-samples-per-prompt")
+    if args.diffusion_old_log_prob == "trainer" and args.global_batch_size != num_images:
+        # Past the first step the policy has moved, and the trainer's forward is no longer the rollout policy's.
+        raise ValueError(
+            "--diffusion-old-log-prob trainer needs one optimizer step per rollout: --global-batch-size "
+            f"{args.global_batch_size} must equal --rollout-batch-size x --n-samples-per-prompt ({num_images})"
+        )
     # FSDP is pure data parallel: each rank takes every dp-th image and trains its share of each step's batch.
     dp_size = args.actor_num_nodes * args.actor_num_gpus_per_node
     if args.global_batch_size % dp_size:

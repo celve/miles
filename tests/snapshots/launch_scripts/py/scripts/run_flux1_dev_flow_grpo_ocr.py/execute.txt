@@ -1,0 +1,76 @@
+### 0
+pkill -9 sglang; sleep 3; ray stop
+  --force; pkill -9 ray; pkill -9 miles; sleep 3; pkill -9 ray; pkill -9 miles; pkill -9 redis; true; 
+
+### 1
+export PYTHONUNBUFFERED=1 && ray start
+  --head
+  --node-ip-address 127.0.0.1
+  --num-gpus 8
+  --disable-usage-stats
+
+### 2
+nvidia-smi topo -m 2>/dev/null | grep -o 'NV[0-9][0-9]*' | wc -l
+
+### 3
+export no_proxy=127.0.0.1 && export PYTHONUNBUFFERED=1 && ray job submit
+  --address="http://127.0.0.1:8265"
+  --runtime-env-json='{"env_vars": {"PYTHONUNBUFFERED": "1", "NCCL_NVLS_ENABLE": "0", "no_proxy": "127.0.0.1,127.0.0.1", "MASTER_ADDR": "127.0.0.1", "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True", "PYTHONPATH": "<REPO_ROOT>:/root/Megatron-LM:/frozen/pythonpath"}}'
+  -- python3 <REPO_ROOT>/train.py 
+  --hf-checkpoint /root/models/FLUX.1-dev
+  --model-kind diffusion 
+  --prompt-data /root/datasets/miles-diffusion-datasets/flowgrpo_ocr/train.jsonl
+  --input-key input
+  --rollout-batch-size 8
+  --n-samples-per-prompt 8
+  --num-rollout 500
+  --global-batch-size 64
+  --diffusion-microgroup-size 8
+  --diffusion-num-steps 20
+  --diffusion-guidance-scale 3.5
+  --diffusion-noise-level 0.8
+  --diffusion-height 512
+  --diffusion-width 512
+  --diffusion-num-sde-steps 20
+  --diffusion-sde-window-range 0,20 
+  --advantage-estimator grpo
+  --rm-type ocr
+  --reward-pool-config base64:<frozen-pseudo-file-1>
+  --diffusion-population-reward-std
+  --eps-clip 1e-4
+  --diffusion-kl-beta 4e-3
+  --diffusion-kl-std noise_std
+  --diffusion-train-next-latent sampled
+  --diffusion-old-log-prob trainer 
+  --lr 3e-7
+  --lr-decay-style linear
+  --lr-decay-iters 12285
+  --adam-beta1 0.9
+  --adam-beta2 0.999
+  --weight-decay 0.0
+  --clip-grad 1.0 
+  --use-miles-router
+  --sglang-server-concurrency 64
+  --diffusion-dit-precision bf16
+  --update-weight-buffer-size 2147483648 
+  --train-backend fsdp
+  --diffusion-lora-rank 0
+  --diffusion-forward-dtype bf16
+  --gradient-checkpointing
+  --diffusion-micro-batch-size-sample 2
+  --diffusion-micro-batch-size-tstep 4
+  --deterministic-mode 
+  --actor-num-nodes 1
+  --actor-num-gpus-per-node 8
+  --rollout-num-gpus-per-engine 1
+  --num-gpus-per-node 8
+  --colocate  
+  --deploy-component all
+
+### pseudo file 1
+- name: ocr
+  scorer_path: miles.rollout.rm_hub.ocr.OcrBatchScorer
+  num_workers: 4
+  uses_gpu: false
+  batch_size: 1
+
