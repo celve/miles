@@ -46,6 +46,7 @@ def _make_args() -> SimpleNamespace:
         use_rollout_routing_replay=False,
         use_rollout_indexer_replay=False,
         use_sampling_support_replay=False,
+        sampling_support_replay=True,
         rollout_top_logprobs_num=0,
         rollout_temperature=1.0,
         lora_rank=0,
