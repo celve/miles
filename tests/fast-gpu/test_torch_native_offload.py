@@ -55,6 +55,39 @@ def test_offload_round_trips_fsdp_state_through_pinned_host_memory(monkeypatch):
         dist.destroy_process_group()
 
 
+
+class _TiedLM(nn.Module):
+    def __init__(self, vocab: int, dim: int):
+        super().__init__()
+        self.embed = nn.Embedding(vocab, dim)
+        self.head = nn.Linear(dim, vocab, bias=False)
+        self.head.weight = self.embed.weight
+
+
+def test_offload_keeps_a_tied_parameter_exact_while_its_device_to_host_copy_is_in_flight(monkeypatch):
+    monkeypatch.setenv("MASTER_ADDR", "127.0.0.1")
+    monkeypatch.setenv("MASTER_PORT", "29542")
+    dist.init_process_group("nccl", rank=0, world_size=1)
+    try:
+        torch.manual_seed(0)
+        model = _TiedLM(vocab=4096, dim=1024).cuda()
+        fully_shard(model, mesh=init_device_mesh("cuda", (1,)))
+        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+        before = _local(model.embed.weight).detach().cpu().clone()
+
+        # A cached pinned block of the parameter's size holding other bytes, as an earlier offload's optimizer state
+        # leaves one, and a busy stream that holds the device-to-host copy back.
+        stale = torch.full_like(before, 7.0).pin_memory()
+        del stale
+        torch.cuda._sleep(1 << 30)
+        move_train_state([model], [optimizer], to_host=True)
+        move_train_state([model], [optimizer], to_host=False)
+
+        assert model.head.weight is model.embed.weight
+        assert torch.equal(_local(model.embed.weight).cpu(), before)
+    finally:
+        dist.destroy_process_group()
+
 if __name__ == "__main__":
     import sys
 
