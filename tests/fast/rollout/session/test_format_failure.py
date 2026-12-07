@@ -20,7 +20,11 @@ def _record(tokenizer, text, *, content=None, tool_calls=None, finish_reason="st
         record.request["max_tokens"] = max_tokens
     choice = record.response["choices"][0]
     choice["finish_reason"] = finish_reason
-    choice["message"] = {"role": "assistant", "content": text if content is None else content, "tool_calls": tool_calls}
+    choice["message"] = {
+        "role": "assistant",
+        "content": text if content is None else content,
+        "tool_calls": tool_calls,
+    }
     return record
 
 
@@ -37,7 +41,9 @@ _CALL_TEXT = '<tool_call>\n{"name": "get_year", "arguments": {}}\n</tool_call>'
         pytest.param(_CALL_TEXT, "", [_call()], False, id="parsed-call"),
         pytest.param("The year is 2026.", None, None, False, id="plain-answer"),
         pytest.param(_CALL_TEXT.replace("{}}", "{}"), "", None, True, id="call-the-parser-dropped"),
-        pytest.param(_CALL_TEXT.replace("<tool_call>\n", "<tool_call>"), None, None, True, id="opener-missing-newline"),
+        pytest.param(
+            _CALL_TEXT.replace("<tool_call>\n", "<tool_call>"), None, None, True, id="opener-missing-newline"
+        ),
         pytest.param(_CALL_TEXT * 2, "", [_call()], True, id="one-of-two-dropped"),
         pytest.param(_CALL_TEXT, "", [_call(name="get_weather")], True, id="undeclared-tool"),
         pytest.param(_CALL_TEXT, "", [_call(arguments="[]")], True, id="arguments-not-an-object"),

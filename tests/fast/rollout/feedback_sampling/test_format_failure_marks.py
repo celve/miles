@@ -77,7 +77,9 @@ def _config(*extra: str, session_server: str = "v1") -> RolloutEnvConfig:
         f"{__name__}.harbor_reward",
         *extra,
     ]
-    return RolloutEnvConfig(extra_argv=argv, data_rows=[{"input": [{"role": "user", "content": QUESTION}], "label": ""}])
+    return RolloutEnvConfig(
+        extra_argv=argv, data_rows=[{"input": [{"role": "user", "content": QUESTION}], "label": ""}]
+    )
 
 
 _MARKED = _config("--session-mark-format-failures")
@@ -157,4 +159,3 @@ def test_evaluation_keeps_the_verifier_reward_of_a_malformed_attempt(rollout_env
     samples = out.data["toy"]["samples"]
     assert samples and all(sample.reward == 1.0 for sample in samples)
     assert not any(FORMAT_FAILURE_KEY in sample.metadata for sample in samples)
-
