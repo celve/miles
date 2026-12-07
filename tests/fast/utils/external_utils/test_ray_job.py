@@ -1,14 +1,17 @@
+import contextlib
 import json
 import os
 import re
 import shlex
 import signal
+import subprocess
 import sys
 
 import pytest
 from ray.job_submission import JobStatus
 from tests.fast.utils.external_utils.conftest import FakeJobSubmissionClient
 
+from miles.utils.external_utils import ray_job
 from miles.utils.external_utils.ray_job import run_ray_job
 
 _DEFAULT_ADDRESS = "http://127.0.0.1:8265"
@@ -173,9 +176,50 @@ class TestALauncherOwnedJob:
         assert os.environ.get("no_proxy") == previous
 
 
-def _run_launcher_owned(*, submission_id: str | None) -> None:
+class TestAfterTheJobStopped:
+    @pytest.mark.parametrize("ending", ["finished", "failed", "sigterm", "sigint"])
+    def test_it_runs_once_the_stop_has_confirmed_the_job_ended_however_it_ended(
+        self, fake_job_client: FakeJobSubmissionClient, monkeypatch: pytest.MonkeyPatch, ending: str
+    ) -> None:
+        """A sweep of the run's sandboxes is safe only once no part of the job can still create one."""
+        events = []
+        stop = fake_job_client.stop
+        monkeypatch.setattr(
+            ray_job.subprocess, "run", lambda argv, **kwargs: (events.append("stopped"), stop(argv, **kwargs))[1]
+        )
+        if ending == "failed":
+            fake_job_client.status = JobStatus.FAILED
+        if ending.startswith("sig"):
+            fake_job_client.signal_while_following = signal.SIGTERM if ending == "sigterm" else signal.SIGINT
+
+        with pytest.raises((SystemExit, RuntimeError)) if ending != "finished" else contextlib.nullcontext():
+            _run_launcher_owned(submission_id="miles-job-7", after_job_stopped=lambda: events.append("after"))
+
+        assert events == ["stopped", "after"]
+
+    def test_it_does_not_run_when_the_job_could_not_be_stopped(self, fake_job_client: FakeJobSubmissionClient) -> None:
+        """A job whose stop failed may still be running and creating sandboxes, which a sweep would kill under it."""
+        fake_job_client.stop_error = subprocess.CalledProcessError(1, "ray job stop")
+        fake_job_client.signal_while_following = signal.SIGTERM
+        after = []
+
+        with pytest.raises(subprocess.CalledProcessError):
+            _run_launcher_owned(submission_id="miles-job-7", after_job_stopped=lambda: after.append(1))
+
+        assert after == []
+
+    def test_a_job_the_launcher_does_not_own_refuses_it(self) -> None:
+        with pytest.raises(ValueError, match="launcher-owned"):
+            run_ray_job(entrypoint="python3 train.py", runtime_env=_RUNTIME_ENV, after_job_stopped=lambda: None)
+
+
+def _run_launcher_owned(*, submission_id: str | None, after_job_stopped=None) -> None:
     run_ray_job(
-        entrypoint="python3 train.py", runtime_env=_RUNTIME_ENV, job_lifetime="launcher", submission_id=submission_id
+        entrypoint="python3 train.py",
+        runtime_env=_RUNTIME_ENV,
+        job_lifetime="launcher",
+        submission_id=submission_id,
+        after_job_stopped=after_job_stopped,
     )
 
 

@@ -36,6 +36,7 @@ Agent function contract:
 import argparse
 import functools
 import logging
+import os
 import time
 from collections.abc import Callable
 from copy import deepcopy
@@ -76,7 +77,7 @@ async def generate(input: GenerateFnInput) -> GenerateFnOutput:
         "Pass --use-session-server to start the session server."
     )
     abort_scope = rollout_abort_scope(input.args)
-    worker_options = _worker_options(input.args)
+    call_options = _call_options(input.args)
     use_v2 = input.args.use_session_server == "v2"
     tracer = await OpenAIEndpointTracer.create(
         input.args,
@@ -118,7 +119,7 @@ async def generate(input: GenerateFnInput) -> GenerateFnOutput:
             mode=input.args.custom_agent_function_mode,
             on_child_reports=push_sandbox_reports,
             abort_scope=abort_scope,
-            **worker_options,
+            **call_options,
             base_url=tracer.agent_base_url,
             prompt=input.sample.prompt,
             request_kwargs=build_chat_request_kwargs(input.sampling_params),
@@ -240,6 +241,27 @@ def _aborted_output(input_sample: Sample, exit_status: str, use_v2: bool) -> Gen
     return GenerateFnOutput(samples=[sample] if use_v2 else sample)
 
 
+def _call_options(args) -> dict[str, Any]:
+    """Where the agent call runs, and its env: the run's uuid labels every sandbox the agent creates."""
+    run_env = {RUN_ID_ENV_VAR: args.run_uuid}
+    _announce_sandbox_label(args.run_uuid)
+    if args.custom_agent_function_mode == "inline":
+        # an inline agent reads the rollout process's own env
+        os.environ.update(run_env)
+        return {}
+    options = _worker_options(args)
+    # the run's uuid wins over any value the forwarded env carries
+    return {**options, "extra_env": {**options.get("extra_env", {}), **run_env}}
+
+
+@functools.cache
+def _announce_sandbox_label(run_uuid: str) -> None:
+    logger.info(
+        f"agent sandboxes of this run carry its uuid {run_uuid}; after a stop, "
+        f"python -m miles.rollout.agentic.sandbox_run --kill-run {run_uuid} kills those left running"
+    )
+
+
 def _worker_options(args) -> dict[str, Any]:
     if args.custom_agent_function_mode != "worker":
         return {}
@@ -254,7 +276,6 @@ def _worker_options(args) -> dict[str, Any]:
 def _worker_env_patterns(args) -> tuple[str, ...]:
     return (
         *provider_env_names(),
-        RUN_ID_ENV_VAR,
         *(load_agent_sibling(args.custom_agent_function_path, "WORKER_ENV") or ()),
     )
 

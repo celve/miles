@@ -1,10 +1,10 @@
 """Label each sandbox with the run that created it, and kill the ones a stopped run left running.
 
-A run's id travels in ``MILES_SANDBOX_RUN_ID`` to every process that creates sandboxes on an E2B-compatible service
-(AgentENV); ``agentic_tool_call`` forwards it to agent workers. The browser-page backend labels its sandboxes
+A run's id is its ``--run-uuid``; ``agentic_tool_call`` hands it to every agent call in ``MILES_SANDBOX_RUN_ID``, which
+a driver outside a run, such as an evaluator, sets itself. The browser-page backend labels its sandboxes
 ``miles-run=<id>``, and Harbor labels its own ``harbor.job_id=<harbor_job_id(id)>``, since Miles runs each trial
 under that job id. An agent tears its sandbox down when it is cancelled, but a process that is killed tears down
-nothing, so a launcher sweeps the run's labels once the run has stopped, and a run stopped any other way is swept by
+nothing, so a launcher sweeps the run's labels once its job has stopped, and a run stopped any other way is swept by
 hand::
 
     python -m miles.rollout.agentic.sandbox_run --kill-run <run id>
@@ -19,7 +19,7 @@ import signal
 import sys
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 
 from miles.rollout.agentic.credentials import PROVIDER_CREDENTIALS, resolve_provider_api_key
@@ -79,6 +79,18 @@ def _kill(sandbox_cls, sandbox_id: str, opts: dict) -> Exception | None:
     except Exception as e:
         return e
     return None
+
+
+def sweep_after_job(backend, config, *, api_key_file: str | None) -> Callable[[], None] | None:
+    """``execute_train``'s ``after_job_stopped`` for a launcher whose host holds the sandbox service's key.
+
+    None on kubernetes, whose launcher detaches on Ctrl-C and so never sees its job stop."""
+    from miles.utils.external_utils.command_utils import repo_base_dir
+
+    if config.cluster_backend.value != "ray":
+        return None
+    command = f"cd {repo_base_dir} && {kill_run_command(config.run_uuid, api_key_file=api_key_file)}"
+    return lambda: backend.exec_command_cpu(command)
 
 
 def kill_run_command(run_id: str, *, api_key_file: str | None = None) -> str:

@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import uuid
+from collections.abc import Callable
 from contextlib import suppress
 from typing import Literal
 
@@ -20,8 +21,16 @@ def run_ray_job(
     runtime_env: dict,
     job_lifetime: Literal["independent", "launcher"] = "independent",
     submission_id: str | None = None,
+    after_job_stopped: Callable[[], None] | None = None,
 ) -> None:
-    """Submit and follow a job; launcher-owned jobs stop when the launcher exits."""
+    """Submit and follow a job; launcher-owned jobs stop when the launcher exits.
+
+    ``after_job_stopped`` runs once a launcher-owned job is confirmed stopped, however it ended, and not when stopping
+    it failed."""
+    if after_job_stopped is not None and job_lifetime != "launcher":
+        raise ValueError(
+            "after_job_stopped needs a launcher-owned job: the launcher never learns when another one stops"
+        )
     if job_lifetime == "independent":
         submission_args = f"--submission-id={shlex.quote(submission_id)} " if submission_id else ""
         exec_command_cpu(
@@ -35,13 +44,19 @@ def run_ray_job(
             entrypoint=entrypoint,
             runtime_env=runtime_env,
             submission_id=submission_id,
+            after_job_stopped=after_job_stopped,
         )
     else:
         raise ValueError(f"Unknown job lifetime: {job_lifetime}")
 
 
 def _run_launcher_owned_job(
-    *, address: str, entrypoint: str, runtime_env: dict, submission_id: str | None = None
+    *,
+    address: str,
+    entrypoint: str,
+    runtime_env: dict,
+    submission_id: str | None = None,
+    after_job_stopped: Callable[[], None] | None = None,
 ) -> None:
     runtime_env = {**runtime_env, "env_vars": {**runtime_env.get("env_vars", {}), "PYTHONUNBUFFERED": "1"}}
     previous_no_proxy = os.environ.get("no_proxy")
@@ -55,6 +70,7 @@ def _run_launcher_owned_job(
                 submission_id=submission_id or f"miles-{uuid.uuid4().hex}",
                 entrypoint=entrypoint,
                 runtime_env=runtime_env,
+                after_job_stopped=after_job_stopped,
             )
         )
     finally:
@@ -64,7 +80,13 @@ def _run_launcher_owned_job(
             os.environ["no_proxy"] = previous_no_proxy
 
 
-async def _run_and_stop_job(address: str, submission_id: str, entrypoint: str, runtime_env: dict) -> None:
+async def _run_and_stop_job(
+    address: str,
+    submission_id: str,
+    entrypoint: str,
+    runtime_env: dict,
+    after_job_stopped: Callable[[], None] | None = None,
+) -> None:
     loop = asyncio.get_running_loop()
     stop_requested = asyncio.Event()
     stop_signal = None
@@ -88,6 +110,8 @@ async def _run_and_stop_job(address: str, submission_id: str, entrypoint: str, r
                 check=True,
                 timeout=45,
             )
+            if after_job_stopped is not None:
+                after_job_stopped()
         if stop_signal is not None:
             raise SystemExit(128 + stop_signal)
         status = client.get_job_status(submission_id)

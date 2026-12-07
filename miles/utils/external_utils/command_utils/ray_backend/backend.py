@@ -76,6 +76,7 @@ class RayCommandBackend(BaseCommandBackend):
                     runtime_env={"env_vars": runtime_env_vars},
                     job_lifetime=request.job_lifetime,
                     submission_id=config.ray_submission_id,
+                    after_job_stopped=request.after_job_stopped,
                 )
             finally:
                 if request.job_lifetime == "launcher" and not external_ray:

@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import concurrent.futures
+import os
 import subprocess
 import sys
 import textwrap
@@ -311,9 +312,10 @@ def test_a_started_workers_agent_gets_the_providers_the_run_id_and_the_harness_e
     monkeypatch.setenv("TEST_HARNESS_DIR", "/scratch/tasks")
     monkeypatch.setenv("TEST_OTHER", "not forwarded")
     args = _parsed("--custom-agent-function-mode=worker", f"--custom-agent-function-worker={START_PATH}")
+    args.run_uuid = "0123456789abcdef"
 
     with function_registry.temporary("test_per_call_worker_harness.agent.WORKER_ENV", ("TEST_HARNESS_*",)):
-        options = agentic_tool_call._worker_options(args)
+        options = agentic_tool_call._call_options(args)
 
     assert options["worker"] == START_PATH
     names = ["E2B_API_URL", "MILES_SANDBOX_RUN_ID", "TEST_HARNESS_DIR", "TEST_OTHER"]
@@ -322,10 +324,33 @@ def test_a_started_workers_agent_gets_the_providers_the_run_id_and_the_harness_e
     seen = asyncio.run(call_agent_function(stubs.read_env, mode="worker", **options, names=names))
     assert seen == {
         "E2B_API_URL": "https://sandbox-service.example",
-        "MILES_SANDBOX_RUN_ID": "run-7",
+        "MILES_SANDBOX_RUN_ID": "0123456789abcdef",
         "TEST_HARNESS_DIR": "/scratch/tasks",
         "TEST_OTHER": None,
     }
+
+
+def test_a_subproc_agent_gets_the_runs_uuid_over_an_inherited_run_id(monkeypatch):
+    monkeypatch.setenv("MILES_SANDBOX_RUN_ID", "stale")
+    args = _parsed("--custom-agent-function-mode=subproc")
+    args.run_uuid = "0123456789abcdef"
+
+    seen = asyncio.run(
+        call_agent_function(
+            stubs.read_env, mode="subproc", **agentic_tool_call._call_options(args), names=["MILES_SANDBOX_RUN_ID"]
+        )
+    )
+
+    assert seen == {"MILES_SANDBOX_RUN_ID": "0123456789abcdef"}
+
+
+def test_an_inline_agent_reads_the_runs_uuid_from_the_rollout_env(monkeypatch):
+    monkeypatch.setenv("MILES_SANDBOX_RUN_ID", "stale")
+    args = _parsed("--custom-agent-function-mode=inline")
+    args.run_uuid = "0123456789abcdef"
+
+    assert agentic_tool_call._call_options(args) == {}
+    assert os.environ["MILES_SANDBOX_RUN_ID"] == "0123456789abcdef"
 
 
 def test_worker_mode_without_a_worker_is_still_refused():
