@@ -460,6 +460,8 @@ class HarnessBinding:
     # the model name Harbor passes to the harness
     model_name: Callable[[str], str] = lambda model: model
     accepts_max_seq_len: bool = True
+    # (prompt limit, reply limit) options of a harness whose context limit counts the prompt alone
+    prompt_and_reply_options: tuple[str, str] | None = None
 
 
 def _terminus_kwargs(
@@ -626,8 +628,7 @@ def _openwebrl_kwargs(
         if sampling_params.get(param) is not None
     }
     if max_seq_len:
-        # max_seq_len caps a turn's prompt and reply together; OpenWebRL's max_context caps the prompt alone.
-        kwargs["max_context"] = max_seq_len - (sampling_params.get("max_tokens") or 0)
+        kwargs["max_context"] = max_seq_len
     if max_turns := _env_int("HARBOR_AGENT_MAX_ITERATIONS"):
         kwargs["max_steps"] = max_turns
     return kwargs
@@ -658,7 +659,12 @@ HARNESS_BINDINGS: dict[str, HarnessBinding] = {
     "mini-swe-agent": HarnessBinding(kwargs=_no_kwargs, env=_mini_swe_agent_env),
     "computer-1": HarnessBinding(kwargs=_computer_1_kwargs, env=_computer_1_env, accepts_max_seq_len=False),
     # WebHarbor's agents, loaded through webharbor_compat.py; their option models take no max_seq_len.
-    "openwebrl": HarnessBinding(kwargs=_openwebrl_kwargs, env=_webharbor_env, accepts_max_seq_len=False),
+    "openwebrl": HarnessBinding(
+        kwargs=_openwebrl_kwargs,
+        env=_webharbor_env,
+        accepts_max_seq_len=False,
+        prompt_and_reply_options=("max_context", "max_response_len"),
+    ),
     "browseruse-webharbor": HarnessBinding(
         kwargs=_browseruse_webharbor_kwargs, env=_webharbor_env, accepts_max_seq_len=False
     ),
@@ -768,6 +774,18 @@ def _environment_config():
     return EnvironmentConfig(type=env_type, delete=True, kwargs=kwargs, **overrides, **policies)
 
 
+def _reserve_the_reply(agent_kwargs: dict[str, Any], cap: int, options: tuple[str, str], agent_name: str) -> None:
+    """Miles's max_seq_len caps a turn's prompt and reply together: the prompt limit gets it less the reply's."""
+    prompt_option, reply_option = options
+    reply = agent_kwargs.get(reply_option)
+    if not reply or reply >= cap:
+        raise ValueError(
+            f"the {agent_name} binding needs a reply limit below max_seq_len={cap}, from the request's max_tokens "
+            f"(--rollout-max-response-len) or {reply_option} in HARBOR_AGENT_KWARGS; got {reply!r}"
+        )
+    agent_kwargs[prompt_option] = cap - reply
+
+
 def build_trial_config(metadata: dict[str, Any], session_url: str, request_kwargs: dict[str, Any]):
     from harbor.models.trial.config import AgentConfig, TaskConfig, TrialConfig, VerifierConfig
 
@@ -792,6 +810,8 @@ def build_trial_config(metadata: dict[str, Any], session_url: str, request_kwarg
     if clash := sorted(set(extra_agent_kwargs) & set(agent_kwargs)):
         raise ValueError(f"HARBOR_AGENT_KWARGS sets {clash}, which the {agent_name} binding owns")
     agent_kwargs.update(extra_agent_kwargs)
+    if binding.prompt_and_reply_options and metadata.get("max_seq_len"):
+        _reserve_the_reply(agent_kwargs, int(metadata["max_seq_len"]), binding.prompt_and_reply_options, agent_name)
     import_path = os.getenv("HARBOR_AGENT_IMPORT_PATH", "").strip() or None
 
     extra: dict[str, Any] = {}

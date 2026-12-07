@@ -190,8 +190,9 @@ export HARBOR_AGENT_KWARGS='{"checkpoint": "/path/to/the/policy/hf/checkpoint"}'
 
 `OpenWebRLWebHarbor` (rows' `agent_name` `openwebrl`) and `BrowserUseWebHarbor`
 (`browseruse-webharbor`) have bindings. OpenWebRL takes the request's temperature, top-p, top-k and
-max tokens, and `max_seq_len` less the max tokens as its prompt limit, since `max_seq_len` caps a turn's
-prompt and reply together. It reads the policy's chat template to decide its `<think>` prefill, so pass the
+max tokens. Its prompt limit is `HARBOR_MAX_SEQ_LEN`, or, under the sample's `max_seq_len` that Miles caps a
+turn's prompt and reply with, that cap less its reply limit (the request's max tokens, else `max_response_len` in
+`HARBOR_AGENT_KWARGS`; a trial with neither is refused), so every turn it accepts keeps its whole reply. It reads the policy's chat template to decide its `<think>` prefill, so pass the
 checkpoint, or `"assistant_prefill": "none"`. The prefill is a trailing assistant message sent with
 `continue_final_message`, which the session server refuses because it renders every request with a new
 generation prompt, so a session-server run needs `"assistant_prefill": "none"`; a WebHarbor RL checkpoint's
