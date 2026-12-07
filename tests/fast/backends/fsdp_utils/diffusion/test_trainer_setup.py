@@ -131,7 +131,7 @@ def test_a_resumed_fp16_run_keeps_its_loss_scale_with_its_optimizer(
     assert actor.scaler.get_scale() == resumed_scale
 
 
-def _init_diffusion_actor(monkeypatch, parts, args):
+def _init_diffusion_actor(monkeypatch, parts, args, reference=None):
     monkeypatch.setattr(
         dit_actor.TorchNativeTrainRayActor, "_init_common", lambda self, args, *a, **k: setattr(self, "args", args)
     )
@@ -143,9 +143,9 @@ def _init_diffusion_actor(monkeypatch, parts, args):
         "get_parallel_state": lambda: SimpleNamespace(get_mesh=lambda name: None),
         "init_tracking": lambda *a, **k: None,
         "TrainProfiler": lambda args: SimpleNamespace(on_init_end=lambda: None),
-        "get_train_pipeline_config": lambda family: None,
+        "get_train_pipeline_config": lambda family, args: None,
         "get_diffusion_loss_function": lambda loss_type: None,
-        "load_fsdp_dit": lambda args, mesh: parts.model,
+        "load_fsdp_dit": lambda args, mesh, frozen=False, **kwargs: reference if frozen else parts.model,
         "build_optimizer": lambda args, params: parts.optimizer,
         "get_lr_scheduler": lambda args, optimizer: parts.lr_scheduler,
     }
@@ -156,7 +156,10 @@ def _init_diffusion_actor(monkeypatch, parts, args):
     return actor
 
 
-def test_a_diffusion_run_checkpoints_and_resumes_its_step_counters(cpu_checkpoint_actor, tmp_path, monkeypatch):
+@pytest.mark.parametrize("lora_rank", [32, 0])
+def test_a_diffusion_run_checkpoints_and_resumes_its_step_counters(
+    cpu_checkpoint_actor, tmp_path, monkeypatch, lora_rank
+):
     args = SimpleNamespace(
         backend=FsdpArgsNamespace(
             load=str(tmp_path),
@@ -172,13 +175,17 @@ def test_a_diffusion_run_checkpoints_and_resumes_its_step_counters(cpu_checkpoin
         start_rollout_id=None,
         diffusion_forward_dtype="fp32",
         diffusion_model_family="sd3",
+        diffusion_lora_rank=lora_rank,
+        diffusion_kl_beta=0.04,
         loss_type="flow_grpo",
         offload_train=False,
     )
-    actor = _init_diffusion_actor(monkeypatch, cpu_checkpoint_actor, args)
+    reference = torch.nn.Linear(2, 2)
+    actor = _init_diffusion_actor(monkeypatch, cpu_checkpoint_actor, args, reference)
     actor.global_step = 5
     checkpoint.save(actor=actor, iteration=0)
 
-    resumed = _init_diffusion_actor(monkeypatch, cpu_checkpoint_actor, args)
+    resumed = _init_diffusion_actor(monkeypatch, cpu_checkpoint_actor, args, reference)
 
     assert (resumed.global_step, resumed.micro_step, args.start_rollout_id) == (5, 0, 1)
+    assert (resumed.ref_model is reference) is (lora_rank == 0)
