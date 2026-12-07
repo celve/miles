@@ -150,7 +150,7 @@ def test_openwebrl_takes_the_requests_sampling(webharbor, tasks_dir, monkeypatch
     options = _agent(tasks_dir, monkeypatch, "openwebrl", "OpenWebRLWebHarbor").options
 
     assert options.temperature == 0.8
-    assert options.max_context == 4096 - 512, "the sample's cap less the reply's"
+    assert options.max_context == 4096
 
 
 def test_opencode_webharbor_finds_the_endpoint_under_its_024_names(webharbor, tasks_dir, monkeypatch):

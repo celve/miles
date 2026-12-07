@@ -371,7 +371,7 @@ def test_openwebrl_binding_samples_and_caps_as_the_request_says(tasks_dir, monke
         "top_p": 0.9,
         "top_k": -1,
         "max_response_len": 1024,
-        "max_context": 32768 - 1024,
+        "max_context": 32768,
         "max_steps": 20,
         "model_info": cfg.agent.kwargs["model_info"],
     }
@@ -380,7 +380,7 @@ def test_openwebrl_binding_samples_and_caps_as_the_request_says(tasks_dir, monke
 def test_under_miles_cap_openwebrl_leaves_room_for_the_reply(tasks_dir, monkeypatch):
     """Miles's max_seq_len caps a turn's prompt and reply; OpenWebRL's max_context caps the prompt, so a turn it accepts fits."""
     monkeypatch.delenv("HARBOR_AGENT_KWARGS", raising=False)
-    meta = {"instance_id": "task-1", "agent_name": "openwebrl", "max_seq_len": 36864}
+    meta = {"instance_id": "task-1", "agent_name": "openwebrl", "max_seq_len": 36864, "session_server_id": "s1"}
     cfg = haf.build_trial_config(meta, "http://s/v1", {"max_tokens": 4096})
     assert (cfg.agent.kwargs["max_context"], cfg.agent.kwargs["max_response_len"]) == (32768, 4096)
 
@@ -394,8 +394,31 @@ def test_under_miles_cap_openwebrl_without_a_reply_limit_below_it_is_refused(tas
     monkeypatch.setenv("HARBOR_AGENT_KWARGS", agent_kwargs)
     with pytest.raises(ValueError, match="reply limit below max_seq_len=36864"):
         haf.build_trial_config(
-            {"instance_id": "task-1", "agent_name": "openwebrl", "max_seq_len": 36864}, "http://s/v1", {}
+            {"instance_id": "task-1", "agent_name": "openwebrl", "max_seq_len": 36864, "session_server_id": "s1"},
+            "http://s/v1",
+            {},
         )
+
+
+@pytest.mark.parametrize("key", ["max_tokens", "max_completion_tokens", "max_new_tokens"])
+def test_under_miles_cap_a_raw_body_reply_limit_is_refused(tasks_dir, monkeypatch, key):
+    """OpenWebRL merges extra_body_json over its sampling options, which would outgrow the reserved reply."""
+    monkeypatch.setenv("HARBOR_AGENT_KWARGS", json.dumps({"extra_body_json": json.dumps({key: 1024})}))
+    with pytest.raises(ValueError, match="bypass the reply limit"):
+        haf.build_trial_config(
+            {"instance_id": "task-1", "agent_name": "openwebrl", "max_seq_len": 2048, "session_server_id": "s1"},
+            "http://s/v1",
+            {"max_tokens": 512},
+        )
+
+
+def test_a_direct_caller_keeps_max_seq_len_as_openwebrls_prompt_limit(tasks_dir, monkeypatch):
+    """Without Miles's session, metadata max_seq_len is OpenWebRL's prompt limit, as before."""
+    monkeypatch.setenv("HARBOR_AGENT_KWARGS", json.dumps({"extra_body_json": json.dumps({"max_tokens": 1024})}))
+    cfg = haf.build_trial_config(
+        {"instance_id": "task-1", "agent_name": "openwebrl", "max_seq_len": 4096}, "http://s/v1", {"max_tokens": 4096}
+    )
+    assert (cfg.agent.kwargs["max_context"], cfg.agent.kwargs["max_response_len"]) == (4096, 4096)
 
 
 def test_the_env_context_limit_stays_openwebrls_prompt_limit(tasks_dir, monkeypatch):

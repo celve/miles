@@ -774,9 +774,27 @@ def _environment_config():
     return EnvironmentConfig(type=env_type, delete=True, kwargs=kwargs, **overrides, **policies)
 
 
+# request fields that set a reply's length on SGLang's chat route
+_REPLY_LIMIT_KEYS = frozenset({"max_tokens", "max_completion_tokens", "max_new_tokens"})
+
+
+def _json_object(text: Any) -> dict[str, Any]:
+    if not text:
+        return {}
+    value = json.loads(text) if isinstance(text, str) else text
+    if not isinstance(value, dict):
+        raise ValueError(f"extra_body_json must be a JSON object, got {text!r}")
+    return value
+
+
 def _reserve_the_reply(agent_kwargs: dict[str, Any], cap: int, options: tuple[str, str], agent_name: str) -> None:
     """Miles's max_seq_len caps a turn's prompt and reply together: the prompt limit gets it less the reply's."""
     prompt_option, reply_option = options
+    if overrides := sorted(_REPLY_LIMIT_KEYS & set(_json_object(agent_kwargs.get("extra_body_json")))):
+        raise ValueError(
+            f"extra_body_json sets {overrides}, which would bypass the reply limit the {agent_name} prompt limit "
+            f"reserves under max_seq_len={cap}; set {reply_option} or --rollout-max-response-len instead"
+        )
     reply = agent_kwargs.get(reply_option)
     if not reply or reply >= cap:
         raise ValueError(
@@ -810,7 +828,8 @@ def build_trial_config(metadata: dict[str, Any], session_url: str, request_kwarg
     if clash := sorted(set(extra_agent_kwargs) & set(agent_kwargs)):
         raise ValueError(f"HARBOR_AGENT_KWARGS sets {clash}, which the {agent_name} binding owns")
     agent_kwargs.update(extra_agent_kwargs)
-    if binding.prompt_and_reply_options and metadata.get("max_seq_len"):
+    # agentic_tool_call attaches both: a turn's sample is then cut at max_seq_len, prompt and reply together
+    if binding.prompt_and_reply_options and metadata.get("session_server_id") and metadata.get("max_seq_len"):
         _reserve_the_reply(agent_kwargs, int(metadata["max_seq_len"]), binding.prompt_and_reply_options, agent_name)
     import_path = os.getenv("HARBOR_AGENT_IMPORT_PATH", "").strip() or None
 
