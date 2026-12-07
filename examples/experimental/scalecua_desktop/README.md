@@ -26,10 +26,10 @@ LIN-2125's `cuagym-desktop` (Ubuntu 22.04 with OSWorld's app versions and settin
 
    ```bash
    export E2B_API_URL=https://sandbox-service-control-plane.tail134ba0.ts.net E2B_SANDBOX_URL=http://sandbox-service-control-plane
-   python -m examples.experimental.scalecua_desktop.build_template --chrome-tar vm-files/chrome130.tar
+   python -m examples.experimental.scalecua_desktop.build_template vm-files
    ```
 
-   It prints the template's name, `scalecua-desktop-<digest>`. The build has two steps, because AgentENV builds cannot `COPY` and the Chrome tar is too large to inline: a Dockerfile template `scalecua-desktop-files-<digest>`, then a sandbox of it that receives the VM's Chrome, starts the desktop and is snapshotted under the final name. Sandboxes created from it resume that running desktop. The digests cover every input, so rerunning on an unchanged tree reuses both, and any change builds new ones.
+   It prints the template's name, `scalecua-desktop-home-<digest>`. The build has two steps, because AgentENV builds cannot `COPY` and the VM's files are too large to inline: a Dockerfile template `scalecua-desktop-files-<digest>`, then a sandbox of it that receives the VM's Chrome and home directory, starts the desktop and is snapshotted under the final name. It refuses VM files whose SHA-256 differs from the verified ones. Sandboxes created from it resume that running desktop. The digests cover every input, so rerunning on an unchanged tree reuses both, and any change builds new ones.
 
 ## Use
 
@@ -37,7 +37,7 @@ LIN-2125's `cuagym-desktop` (Ubuntu 22.04 with OSWorld's app versions and settin
 from e2b import Sandbox
 from examples.experimental.scalecua_desktop.bridge import SandboxBridge
 
-sbx = Sandbox.create("scalecua-desktop-<digest>", timeout=3600)
+sbx = Sandbox.create("scalecua-desktop-home-<digest>", timeout=3600)
 with SandboxBridge(sbx) as bridge:
     vm_ip = bridge.vm_ip   # "127.0.0.1:<server>:<chromium>:5900:<vlc>", what ScaleCUA's provider returns
     ...                    # ScaleCUA's desktop_env controllers, setup and judges, unchanged
@@ -50,13 +50,24 @@ ScaleCUA's controllers dial one address at several ports with plain HTTP and Pla
 
 ```bash
 hf download extreme1228/ScaleCUA --repo-type dataset --revision ca4266e614883a8bed5b8e9caf4f0fcbccb6a023 --include 'osworld/*' --local-dir scalecua-data
-python -m examples.experimental.scalecua_desktop.smoke --template scalecua-desktop-<digest> \
+python -m examples.experimental.scalecua_desktop.smoke --template scalecua-desktop-home-<digest> \
     --scalecua <SCALE-CUA checkout at 3929e2f> --dataset scalecua-data --out smoke-out
 ```
 
-The host needs SCALE-CUA's `osworld_eval/requirements.txt` and `e2b`. The smoke first checks a fresh sandbox (no build leftovers, hostname, Chrome's version and sandbox, the active-URL judge reading the address bar). Then it runs seven tasks through SCALE-CUA's own `desktop_env` and ScaleCUA's released judges: the hostname task, two tabs read over DevTools, Chrome's Do Not Track preference, a gsettings change and a file count, each with a hand solution, plus two untouched tasks whose setup drives Chrome over DevTools. It passes when every check holds and every score equals LIN-3727's VM score.
+The host needs SCALE-CUA's `osworld_eval/requirements.txt` and `e2b`. The smoke first checks a fresh sandbox (no build leftovers, hostname, Chrome's version and sandbox, the active-URL judge reading the address bar, and 40 reads of a 20 MB file through the bridge arriving whole). Then it runs seven tasks through SCALE-CUA's own `desktop_env` and ScaleCUA's released judges: the hostname task, two tabs read over DevTools, Chrome's Do Not Track preference, a gsettings change and a file count, each with a hand solution, plus two untouched tasks whose setup drives Chrome over DevTools. It passes when every check holds and every score equals LIN-3727's VM score.
+
+## How it compares with the VM
+
+On ScaleCUA's 178 authors-verified RL task files, run untouched through the same harness as LIN-3727 and read against LIN-3727's VM rows by its rule ([LIN-3736](https://github.com/softlash/LIN-3736/blob/main/plans/package-template.md)):
+
+| | VM home (default) | `--no-vm-home` |
+| --- | --- | --- |
+| Same setup and score as the VM, of the 176 the VM runs cleanly | 176 | 176 |
+| … of the 35 that drive Chrome over DevTools | 35 | 35 |
+| Hand-solved tasks the VM scores 1.0, scored 1.0 | 5 of 5 | 5 of 5 |
+| Judge inputs (every getter's result) identical to the VM's | 156 | 137 |
+
+The VM home is the VM's `/home/user` without its baked guest server, whose `/run_bash_script` is broken, and without caches and shell history. It is the default because judges that read prior app state (Chrome bookmarks, `vlcrc`, Thunderbird and VS Code files) then see what they see on the VM. Of the 20 that still differ, 8 are judges whose getter goes through the VM's broken `/run_bash_script`, 3 read a live page or the accessibility tree, and 9 read app files or state (Thunderbird and Impress files, GIMP images, the dark-mode setting) that this XFCE desktop and the VM's GNOME produce differently. None changes an untouched score.
 
 ## Limits
-
-- The template's home directory is cuagym-desktop's, not the VM's lived-in one, so judges that read prior app state (Chrome bookmarks, `vlcrc`, Thunderbird and VS Code settings) see fresh defaults, as in LIN-3727. `build_template.py --vm-home` lays the VM's `/home/user` over it, without the VM's broken guest server.
 - The bridge does not reconnect a dropped WebSocket; the connection it carried fails, as a dropped TCP connection would.
