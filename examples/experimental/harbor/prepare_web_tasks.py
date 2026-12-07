@@ -14,9 +14,9 @@ Task dirs come from Hugging Face: ``ChilleD/WebHarbor-Tasks`` (``tasks/<id>``) a
 - for WildAWM, the completion contract its ``run.example.yaml`` adds to every
   instruction, appended to ``instruction.md`` (pass ``--contract``);
 - for WildAWM, ``environment/runtime/restore_webharbor.sh`` replaced by
-  ``wildawm_restore_webharbor.sh``, which also accepts a site whose app fills derived fields
-  of its seed on every start once that rewrite settles (twelve RL-split tasks, in nine worlds,
-  never boot otherwise). Prep refuses a task whose restore script is not the one it replaces.
+  ``wildawm_restore_webharbor.sh``, which also accepts a site serving exactly the DB its app's
+  startup makes by filling derived fields of the seed, pinned per seed (twelve RL-split tasks,
+  in nine worlds, never boot otherwise). Prep refuses a task whose restore script is not the one it replaces.
 
 Each row is ``{"prompt": <instruction>, "metadata": {"instance_id", "agent_name"}}``.
 """

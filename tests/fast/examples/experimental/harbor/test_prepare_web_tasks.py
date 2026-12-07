@@ -94,7 +94,7 @@ def _wildawm_task(root, name, restore=b"upstream restore\n"):
     return task
 
 
-def test_wildawm_tasks_carry_the_contract_and_the_settling_restore(tmp_path, monkeypatch):
+def test_wildawm_tasks_carry_the_contract_and_the_miles_restore(tmp_path, monkeypatch):
     monkeypatch.setattr(prep, "_WILDAWM_RESTORE_UPSTREAM_SHA256", hashlib.sha256(b"upstream restore\n").hexdigest())
     srcs = [_wildawm_task(tmp_path / "src", name) for name in ("08951d-d11-h1", "f0e4c7-d6-h2")]
     contract = tmp_path / "contract.md"

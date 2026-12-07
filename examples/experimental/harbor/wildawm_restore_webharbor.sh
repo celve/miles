@@ -1,7 +1,7 @@
 #!/bin/bash
 # Restore the world's WebHarbor DBs into the served sites and verify what each site serves.
-# WildAWM's restore_webharbor.sh, requiring each restart to succeed, plus one case: a site whose app
-# rewrites derived fields of its seed on every start (DERIVED below) is accepted once the rewrite settles.
+# WildAWM's restore_webharbor.sh, requiring each restart to succeed, plus one case: a site serving exactly the DB
+# its app's startup makes from the world seed (SETTLED below) is accepted.
 set -euo pipefail
 
 WORLD=${WILDAWM_WORLD_DIR:-/world}
@@ -42,35 +42,15 @@ restart() {
     [ "$(curl -s -X POST "$CONTROL_URL/restart/$1" -o "/tmp/restart-$1.json" -w '%{http_code}' || true)" = 200 ]
 }
 
-# Exit 0 iff the served DB is the seed except for cells its app's startup derives: arxiv's
-# backfill_affiliations() fills empty affiliations, github's post_seed_tweaks() recounts topic repos.
-only_derived_changes() {
-    python3 -I - "$1" "$2" "$3" <<'PY'
-import sqlite3, sys
-site, seed_path, served_path = sys.argv[1:]
-DERIVED = {
-    ("arxiv", "papers", "author_affiliations_json"): lambda seed: seed in (None, "", "[]"),
-    ("github", "topic", "repos_count"): lambda seed: True,
-}
-def open_ro(path):
-    return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-seed, served = open_ro(seed_path), open_ro(served_path)
-schema = "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name"
-if seed.execute(schema).fetchall() != served.execute(schema).fetchall():
-    sys.exit(1)
-for (table,) in seed.execute("SELECT name FROM sqlite_master WHERE type = 'table'"):
-    columns = [c[1] for c in seed.execute(f'PRAGMA table_info("{table}")')]
-    query = f'SELECT rowid, * FROM "{table}" ORDER BY rowid'
-    before, after = seed.execute(query).fetchall(), served.execute(query).fetchall()
-    if [r[0] for r in before] != [r[0] for r in after]:
-        sys.exit(1)
-    for old, new in zip(before, after):
-        for column, a, b in zip(columns, old[1:], new[1:]):
-            allowed = DERIVED.get((site, table, column))
-            if a != b and not (allowed and allowed(a)):
-                sys.exit(1)
-PY
-}
+# "<site> <seed sha256> <served sha256>": the DB WebHarbor db506e3a's arxiv and github apps make on start from a
+# WildAWM seed missing derived fields (affiliations, topic repo counts), measured from the built templates.
+SETTLED=${WILDAWM_RESTORE_SETTLED:-"\
+arxiv 1b02e5d747a194107f2d8109aac5c0242cf2431d51b6ba333d49b886f521edf2 0a92274d57c7a96ea4778f7dc0aff529fdf4115dabfe5109fac417a03881ad62
+arxiv 69ef2910b4cd75143233d248717ce90ffb734f2f1443f824a3f4954ce835152c cd80b7482a0bc23e4d38df9a5468314747909d660b8eaf0a3b0106a3fec65743
+github 0aaff0e83f5e1678c611210cb5ca9e22592f7ca1b8148d4d607b11988e8a0bcc beed83fb3eefafdb5722ad903568f6c556832f724cbd0e0d69a30b8a340e83e9
+github 319de013e0da5458bb5545e2f7e0b9c9e7fd5e20dfb144ee3ae075249a3c8d9d c5028ff69a19fe059156c917125e2e0ba39bce95e4aa8d846cc7614529e0ef9f
+github 8776088fda993f57c05cea9821a996a6362e20788fb2316023ff379421f4bc9c b7bfc8d80b33ae30addaef05305aea12cda1f2e517833ef92400c6a7bfbccc76
+github dff153ec4d60084d9fa8e7e49b31ad968067660d67e450528c305a585f22d83c 2f0b36586cdd9f96fe7a3db73b9cba797c30969a9a007f211e530a35e5b2aa45"}
 
 while read -r SITE DBFILE; do
     SOURCE="$WORLD/webharbor/$DBFILE"
@@ -94,11 +74,9 @@ while read -r SITE DBFILE; do
                 echo "[restore_webharbor] $SITE: served sha256 matches world seed (attempt $ATTEMPT)"
                 continue 2
             fi
-            # A second start without a fresh copy shows whether the startup rewrite has settled.
-            if restart "$SITE" && [ "$(sha256sum "$SERVED" | cut -d' ' -f1)" = "$ACTUAL" ] \
-                && only_derived_changes "$SITE" "$SOURCE" "$SERVED"; then
+            if grep -qxF "$SITE $EXPECTED $ACTUAL" <<< "$SETTLED"; then
                 cp -f "$SERVED" "$SOURCE"
-                echo "[restore_webharbor] $SITE: serves the world seed with the fields its app derives on start, stable across a restart (attempt $ATTEMPT); world copy updated"
+                echo "[restore_webharbor] $SITE: serves the world seed with the fields its app derives on start (attempt $ATTEMPT); world copy updated"
                 continue 2
             fi
         fi

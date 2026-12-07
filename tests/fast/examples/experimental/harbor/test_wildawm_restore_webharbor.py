@@ -1,3 +1,4 @@
+import hashlib
 import json
 import shutil
 import sqlite3
@@ -38,6 +39,7 @@ def _sql(statement):
 
 _backfill = _sql("UPDATE papers SET author_affiliations_json = '[\"MIT\"]' WHERE author_affiliations_json = '[]'")
 _retitle = _sql("UPDATE papers SET title = 'Another paper'")
+_misderive = _sql("UPDATE papers SET author_affiliations_json = 'not json' WHERE author_affiliations_json = '[]'")
 _grow = _sql("INSERT INTO papers (title, author_affiliations_json) VALUES ('New', '[]')")
 
 
@@ -55,23 +57,26 @@ def _never_ready(path):
     return 503
 
 
-def _second_start_fails():
-    starts = []
+def _rewrites_but_never_ready(path):
+    _backfill(path)
+    return 503
 
-    def startup(path):
-        starts.append(path)
-        return _backfill(path) if len(starts) % 2 else 503
 
-    return startup
+def _sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _restore(tmp_path, startups):
     """Run the restore against a fake WebHarbor whose /restart/<site> applies ``startups[site]`` to the served DB
-    and answers with the status it returns."""
+    and answers with the status it returns; the settled table pins what ``_backfill`` makes of the arxiv seed."""
     root, world = tmp_path / "websyn", tmp_path / "world"
     (world / "webharbor").mkdir(parents=True)
     for site in startups:
         _make_db(world / "webharbor" / DB_FILES[site], [(1, "A", '["CMU"]'), (2, "B", "[]"), (3, "C", "[]")])
+    settled = tmp_path / "settled.db"
+    _make_db(settled, [(1, "A", '["CMU"]'), (2, "B", "[]"), (3, "C", "[]")])
+    seed_sha = _sha(settled)
+    _backfill(settled)
     sites_json = tmp_path / "sites.json"
     sites_json.write_text(json.dumps({"sites": [{"id": site} for site in startups]}))
 
@@ -95,6 +100,7 @@ def _restore(tmp_path, startups):
             "WILDAWM_WEBHARBOR_SITES": str(sites_json),
             "WILDAWM_CONTROL_URL": f"http://127.0.0.1:{server.server_port}",
             "WILDAWM_RESTORE_SETTLE_SEC": "0",
+            "WILDAWM_RESTORE_SETTLED": f"arxiv {seed_sha} {_sha(settled)}",
         }
         result = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=120)
     finally:
@@ -115,8 +121,15 @@ def test_a_site_whose_app_fills_derived_fields_on_start_is_restored_with_the_wor
 
 @pytest.mark.parametrize(
     "startup",
-    [_replace_with_own_seed, _grow, _retitle, _never_ready, _second_start_fails()],
-    ids=["serves-another-db", "never-settles", "stable-wrong-content", "never-ready", "second-start-fails"],
+    [_replace_with_own_seed, _grow, _retitle, _misderive, _never_ready, _rewrites_but_never_ready],
+    ids=[
+        "serves-another-db",
+        "never-settles",
+        "stable-wrong-content",
+        "wrong-derived-value",
+        "never-ready",
+        "rewrites-but-never-ready",
+    ],
 )
 def test_a_site_that_does_not_serve_the_seed_still_fails_the_restore(tmp_path, startup):
     result, _, world = _restore(tmp_path, {"arxiv": startup})
