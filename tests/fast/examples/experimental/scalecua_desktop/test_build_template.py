@@ -47,8 +47,7 @@ def _files_layer(text: str) -> bytes:
 
 
 def test_files_template_starts_nothing():
-    from e2b import Template
-
+    Template = pytest.importorskip("e2b").Template  # an optional extra, absent in the hosted CPU job
     built = Template.to_json(Template().from_dockerfile(bt.inlined_dockerfile()))
     assert "start.sh" not in built and "startCmd" not in built
 

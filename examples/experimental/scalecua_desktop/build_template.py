@@ -185,13 +185,13 @@ def ensure_template(
     """Build the template from extract_vm_files.py's directory unless its name exists; return that name.
 
     ``vm_home`` lays the VM's ``/home/user`` over the template's: the census matched the VM's judge inputs on
-    155 of 176 tasks with it and 135 without, at the same agreement (LIN-3736).
+    153 of 176 tasks with it and 136 without, at the same agreement (LIN-3736).
     """
-    from e2b import Sandbox, Template
-
     uploads = _checked_uploads(
         Path(vm_files), ("chrome130.tar", "home-user.tar")[: 2 if vm_home else 1], allow_other_vm_files
     )
+    from e2b import Sandbox, Template
+
     home = uploads.get("home-user.tar")
     alias = template_alias(uploads["chrome130.tar"][1], home[1] if home else None, cpu_count, memory_mb)
     if Template.alias_exists(alias, **api_opts()):
