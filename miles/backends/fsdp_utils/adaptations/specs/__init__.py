@@ -10,6 +10,7 @@ from types import MappingProxyType
 from miles.backends.fsdp_utils.adaptations.arch_adapter import ArchAdapter
 from miles.backends.fsdp_utils.adaptations.specs.glm4_moe_lite import Glm4MoeLiteAdapter
 from miles.backends.fsdp_utils.adaptations.specs.nemotron_h import NemotronHAdapter
+from miles.backends.fsdp_utils.adaptations.specs.qwen2_5_vl import Qwen25VLAdapter
 from miles.backends.fsdp_utils.adaptations.specs.qwen3 import Qwen3Adapter
 from miles.backends.fsdp_utils.adaptations.specs.qwen3_5 import Qwen35Adapter, Qwen35MoeAdapter
 from miles.backends.fsdp_utils.adaptations.specs.qwen3_moe import Qwen3MoeAdapter
@@ -18,6 +19,7 @@ from miles.backends.fsdp_utils.adaptations.specs.qwen3_vl import Qwen3VLAdapter
 _ADAPTERS: tuple[ArchAdapter, ...] = (
     Glm4MoeLiteAdapter(),
     NemotronHAdapter(),
+    Qwen25VLAdapter(),
     Qwen3Adapter(),
     Qwen35Adapter(),
     Qwen35MoeAdapter(),
