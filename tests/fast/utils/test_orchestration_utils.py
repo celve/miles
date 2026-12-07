@@ -47,6 +47,7 @@ class TestInitOrchestrationScript:
             ci_fault_hooks_path=None,
             wandb_run_id="wandb",
             mlflow_run_id="mlflow",
+            cluster_backend="ray",
         )
         all_args = Namespace(wandb_run_id=None, mlflow_run_id=None)
         worker_manager = object()
@@ -83,6 +84,10 @@ class TestInitOrchestrationScript:
             captured["capability_args"] = actual_args
             return capability
 
+        def fake_start_exit_sweeper(run_id: str) -> None:
+            calls.append("start_exit_sweeper")
+            captured["sweeper_run_id"] = run_id
+
         def fake_init_object_store(actual_args: Namespace, *, contribute_segment: bool) -> None:
             calls.append("object_store.init_instance")
             captured["object_store_args"] = actual_args
@@ -99,6 +104,7 @@ class TestInitOrchestrationScript:
         monkeypatch.setattr(orchestration_utils, "launch_worker_manager", fake_launch_worker_manager)
         monkeypatch.setattr(orchestration_utils, "compute_backend_capability", fake_compute_backend_capability)
         monkeypatch.setattr(orchestration_utils.object_store, "init_instance", fake_init_object_store)
+        monkeypatch.setattr(orchestration_utils, "start_exit_sweeper", fake_start_exit_sweeper)
 
         result = orchestration_utils.init_orchestration_script(
             ArgvOrchestratorStartupInfo(args=args, all_args=all_args), disposer=Disposer()
@@ -109,6 +115,7 @@ class TestInitOrchestrationScript:
             "configure_logger",
             "maybe_start_periodic_pyspy_dump",
             "init_tracking",
+            "start_exit_sweeper",
             "launch_worker_manager",
             "compute_backend_capability",
             "object_store.init_instance",
@@ -119,6 +126,7 @@ class TestInitOrchestrationScript:
         assert captured["tracking_args"] is args
         assert captured["worker_manager_args"] is all_args
         assert captured["worker_manager_run_ids"] == ("wandb", "mlflow")
+        assert captured["sweeper_run_id"] == _RUN_UUID
         assert captured["capability_args"] is all_args
         assert captured["object_store_args"] is args
         assert captured["contribute_segment"] is False
@@ -146,6 +154,9 @@ class TestInitOrchestrationScript:
         monkeypatch.setattr(orchestration_utils, "maybe_start_periodic_pyspy_dump", lambda: None)
         monkeypatch.setattr(orchestration_utils, "init_tracking", lambda _args: None)
         monkeypatch.setattr(orchestration_utils, "launch_worker_manager", refuse_to_launch)
+        monkeypatch.setattr(
+            orchestration_utils, "start_exit_sweeper", lambda _run_id: pytest.fail("a sweeper started")
+        )
         monkeypatch.setattr(orchestration_utils.factory, "get_backend_capability", fake_get_backend_capability)
         monkeypatch.setattr(
             orchestration_utils.object_store, "init_instance", lambda _args, *, contribute_segment: None
@@ -185,6 +196,7 @@ class TestInitOrchestrationScript:
         )
         monkeypatch.setattr(orchestration_utils, "finish_tracking", lambda: released.append("tracking"))
         monkeypatch.setattr(orchestration_utils, "shutdown_worker_manager", fake_shutdown_worker_manager)
+        monkeypatch.setattr(orchestration_utils, "start_exit_sweeper", lambda _run_id: None)
 
         async with Disposer() as disposer:
             orchestration_utils.init_orchestration_script(
@@ -196,6 +208,7 @@ class TestInitOrchestrationScript:
                         ci_fault_hooks_path=None,
                         wandb_run_id=None,
                         mlflow_run_id=None,
+                        cluster_backend="ray",
                     ),
                     all_args=Namespace(),
                 ),
