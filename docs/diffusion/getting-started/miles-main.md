@@ -27,4 +27,6 @@ Supported today: the SD3 family, LoRA, colocated GPUs, FSDP, the `sde` sampler a
 `--deterministic-mode` a 2-rollout run reproduces miles_diffusion's metric series bit for bit on the same image.
 `tests/e2e/fsdp/test_sd35_medium_flow_grpo_ocr_2xGPU.py` checks that series against a recorded standard, with
 tolerances that absorb engine, torch and PaddleOCR differences between images; `MILES_DIFFUSION_PARITY_EXACT=1`
-makes it exact, the parity check on the recording image.
+makes it exact, the parity check on the recording image. An SGLang whose fp16 LoRA merge is one fused `addmm_`
+(`d260e15` on) rounds the synced weights differently, so the test checks it against a second standard recorded on
+such an SGLang.
