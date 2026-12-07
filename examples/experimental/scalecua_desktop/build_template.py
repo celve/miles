@@ -11,7 +11,8 @@ hostname ``user-virtual-machine`` and GNOME's ``toolkit-accessibility``. It is b
    starts the desktop, and is snapshotted under that name. Sandboxes created from it resume the running
    desktop. ``--no-vm-home`` keeps cuagym-desktop's fresh home instead (``scalecua-desktop-<digest>``).
 
-The digests cover every input, so an unchanged tree reuses both templates and any change builds new ones.
+The digests cover this directory's inputs and the VM files' hashes, so an unchanged tree reuses both templates and
+a change to them builds new ones; what the Dockerfile fetches at build time (base image, apt packages) is not pinned.
 
     python -m examples.experimental.scalecua_desktop.build_template vm-files   # from the repo root
 
@@ -47,6 +48,7 @@ READY_CMD = "/opt/scalecua-desktop/ready.sh"
 
 INSTALL_SCRIPT = f"""#!/bin/bash
 set -euo pipefail
+if pgrep -x Xvfb >/dev/null || pgrep -f server/main.py >/dev/null; then echo "desktop already running" >&2; exit 1; fi
 cd {STAGE_DIR}
 sha256sum -c sums
 rm -rf /opt/google/chrome && tar -xpf chrome130.tar -C /
@@ -94,8 +96,10 @@ def inlined_dockerfile() -> str:
     # some e2b releases print a line to stdout for every comment they parse
     text = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
     text = re.sub(r"^COPY\s+(\S+)\s+(\S+)\s*$", replace, text, flags=re.M)
-    if re.search(r"^(COPY|ADD)\s", text, flags=re.M):
-        raise ValueError("a COPY or ADD survived inlining; AgentENV cannot resolve it")
+    # e2b turns CMD into the template's start command; the desktop must first start after the VM files are in
+    text = re.sub(r"^CMD\s.*$", "", text, flags=re.M)
+    if re.search(r"^(COPY|ADD|CMD|ENTRYPOINT)\s", text, flags=re.M):
+        raise ValueError("a COPY, ADD, CMD or ENTRYPOINT survived inlining")
     return text
 
 

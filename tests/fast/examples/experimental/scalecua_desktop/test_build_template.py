@@ -46,9 +46,16 @@ def _files_layer(text: str) -> bytes:
     return base64.b64decode(payload)
 
 
+def test_files_template_starts_nothing():
+    from e2b import Template
+
+    built = Template.to_json(Template().from_dockerfile(bt.inlined_dockerfile()))
+    assert "start.sh" not in built and "startCmd" not in built
+
+
 def test_inlined_dockerfile_has_no_copy_and_carries_the_files():
     text = bt.inlined_dockerfile()
-    assert not re.search(r"^(COPY|ADD)\s", text, flags=re.M)
+    assert not re.search(r"^(COPY|ADD|CMD)\s", text, flags=re.M)
     with tarfile.open(fileobj=io.BytesIO(_files_layer(text))) as tar:
         names = set(tar.getnames())
         start = tar.extractfile("opt/scalecua-desktop/start.sh").read()
