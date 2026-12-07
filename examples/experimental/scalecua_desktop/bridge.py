@@ -1,0 +1,114 @@
+"""Local TCP ports that reach a ScaleCUA desktop sandbox's guest ports through AgentENV's gateway.
+
+ScaleCUA's controllers dial one address at several ports (``ip:server:chromium:vnc:vlc``) with plain
+``requests`` and Playwright, while the gateway serves each port on its own host name and answers 401
+without the sandbox's traffic token. The template runs websockify on ``10000 + port`` for 5000, 9222 and
+8080; this bridge listens on 127.0.0.1 and carries each connection's raw bytes over a WebSocket to it.
+Because the bytes are raw, Chrome sees a ``127.0.0.1`` Host header and its CDP WebSocket URLs point back
+through the bridge, which a gateway-terminated HTTP proxy would break.
+
+    with SandboxBridge(sbx) as bridge:
+        vm_ip = bridge.vm_ip          # 127.0.0.1:<server>:<chromium>:5900:<vlc>, as ScaleCUA's provider gives
+"""
+
+import asyncio
+import contextlib
+import threading
+
+import aiohttp
+
+GUEST_PORTS = (5000, 9222, 8080)
+BRIDGE_PORT_OFFSET = 10000
+TOKEN_HEADER = "e2b-traffic-access-token"
+_CHUNK = 1 << 16
+
+
+async def _pump_tcp_to_ws(reader: asyncio.StreamReader, ws: aiohttp.ClientWebSocketResponse) -> None:
+    while data := await reader.read(_CHUNK):
+        await ws.send_bytes(data)
+    await ws.close()
+
+
+async def _pump_ws_to_tcp(ws: aiohttp.ClientWebSocketResponse, writer: asyncio.StreamWriter) -> None:
+    async for msg in ws:
+        if msg.type != aiohttp.WSMsgType.BINARY:
+            break
+        writer.write(msg.data)
+        await writer.drain()
+    with contextlib.suppress(OSError):
+        writer.write_eof()
+
+
+class SandboxBridge:
+    """A background event loop serving one local port per guest port; ``close()`` stops it.
+
+    ``url_for(guest_port)`` gives the WebSocket URL of a guest port's bridge, and ``headers`` the request
+    headers the gateway needs; both default to an e2b ``Sandbox``'s, so tests can point them elsewhere.
+    """
+
+    def __init__(self, sandbox=None, *, url_for=None, headers=None, guest_ports=GUEST_PORTS):
+        if url_for is None:
+            url_for = lambda port: f"ws://{sandbox.get_host(port + BRIDGE_PORT_OFFSET)}/"  # noqa: E731
+        if headers is None:
+            token = sandbox.traffic_access_token
+            headers = {TOKEN_HEADER: token} if token else {}
+        self._url_for, self._headers, self._guest_ports = url_for, dict(headers), tuple(guest_ports)
+        self.local_ports: dict[int, int] = {}
+        self._servers: list[asyncio.Server] = []
+        self._session: aiohttp.ClientSession | None = None
+        self._loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(target=self._loop.run_forever, name="scalecua-bridge", daemon=True)
+        self._thread.start()
+        try:
+            asyncio.run_coroutine_threadsafe(self._start(), self._loop).result(timeout=30)
+        except BaseException:
+            self.close()
+            raise
+
+    @property
+    def vm_ip(self) -> str:
+        """The address string ScaleCUA's ``FrameworkVMProvider.get_ip_address`` returns; VNC stays in-guest."""
+        return f"127.0.0.1:{self.local_ports[5000]}:{self.local_ports[9222]}:5900:{self.local_ports[8080]}"
+
+    async def _start(self) -> None:
+        self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, connect=30))
+        for guest_port in self._guest_ports:
+            url = self._url_for(guest_port)
+
+            async def handle(reader, writer, url=url):
+                await self._serve(url, reader, writer)
+
+            server = await asyncio.start_server(handle, "127.0.0.1", 0)
+            self._servers.append(server)
+            self.local_ports[guest_port] = server.sockets[0].getsockname()[1]
+
+    async def _serve(self, url: str, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            async with self._session.ws_connect(
+                url, headers=self._headers, protocols=("binary",), max_msg_size=0
+            ) as ws:
+                await asyncio.gather(_pump_tcp_to_ws(reader, ws), _pump_ws_to_tcp(ws, writer))
+        except (aiohttp.ClientError, OSError, asyncio.TimeoutError):
+            pass  # the caller sees a reset connection, as it would from the guest port itself
+        finally:
+            writer.close()
+
+    async def _stop(self) -> None:
+        for server in self._servers:
+            server.close()
+        if self._session is not None:
+            await self._session.close()
+
+    def close(self) -> None:
+        if self._loop.is_running():
+            with contextlib.suppress(Exception):
+                asyncio.run_coroutine_threadsafe(self._stop(), self._loop).result(timeout=10)
+            self._loop.call_soon_threadsafe(self._loop.stop)
+            self._thread.join(timeout=10)
+        self._loop.close()
+
+    def __enter__(self) -> "SandboxBridge":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
