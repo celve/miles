@@ -115,11 +115,21 @@ def validate_multi_policy_args(args, *, megatron_config: MegatronConfig) -> None
         f"train_multi_policy.py trains several policies, but --megatron-config names "
         f"only {megatron_config.model_ids}; run train_async.py instead"
     )
-    assert not args.colocate, "multi policy training does not support --colocate"
-    assert args.fully_async, (
-        f"multi policy training {megatron_config.model_ids} is only supported for --fully-async: every other rollout "
-        f"mode drives one policy per rollout round"
-    )
+    if args.fully_async:
+        assert not args.colocate, "fully async multi policy training does not support --colocate"
+    else:
+        assert args.colocate, (
+            f"synchronous multi policy training {megatron_config.model_ids} runs every policy on the same GPUs, "
+            f"in turn: pass --colocate, or --fully-async for policies on GPUs of their own"
+        )
+        assert args.update_weights_interval == 1, (
+            "synchronous multi policy training syncs every policy after every rollout, so it does not read "
+            "--update-weights-interval"
+        )
+        assert args.colocate_memory_peak_device != "gpu", (
+            "synchronous multi policy training offloads with the cpu peak device; --colocate-memory-peak-device "
+            "gpu is not wired for several trainers"
+        )
     assert not args.use_critic, "multi policy training does not support --use-critic"
     assert args.keep_recent_checkpoints is None, "multi policy training does not support --keep-recent-checkpoints"
     assert not args.debug_rollout_only, (

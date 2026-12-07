@@ -7,6 +7,10 @@ from miles.platforms import current_platform
 
 
 def _to_pinned_host(tensor: torch.Tensor) -> torch.Tensor:
+    # nn.Module._apply reaches a tied parameter once per module sharing it; copying it again, as .cpu() never does,
+    # would read its pinned buffer before the device-to-host copy filling it has landed.
+    if tensor.device.type == "cpu":
+        return tensor
     return torch.empty_like(tensor, device="cpu", pin_memory=True).copy_(tensor, non_blocking=True)
 
 

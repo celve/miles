@@ -39,10 +39,7 @@ _UNSUPPORTED = [
     ),
     ("a router other than --router miles", lambda a: a.router != RouterKind.MILES),
     ("an advantage estimator other than grpo, including a critic", lambda a: a.advantage_estimator != "grpo"),
-    (
-        "a separate reference model or token KL (--ref-load, --use-kl-loss, --kl-coef)",
-        lambda a: a.ref_load is not None or a.use_kl_loss or a.kl_coef != 0,
-    ),
+    ("a token KL to a reference model (--use-kl-loss, --kl-coef)", lambda a: a.use_kl_loss or a.kl_coef != 0),
     ("on-policy distillation (--use-opd)", lambda a: a.use_opd),
     (
         "a dedicated checkpoint eval fleet (--eval-num-gpus); use the colocated engines for eval",
@@ -53,22 +50,7 @@ _UNSUPPORTED = [
         "--diffusion-eval-num-steps < 1",
         lambda a: a.diffusion_eval_num_steps is not None and a.diffusion_eval_num_steps < 1,
     ),
-    ("fully async or partial rollout", lambda a: a.fully_async or a.partial_rollout),
-    ("--over-sampling-batch-size without diffusion engine abort", lambda a: a.over_sampling_batch_size is not None),
-    (
-        "--rollout-sample-filter-path, which marks samples the diffusion converter cannot skip",
-        lambda a: a.rollout_sample_filter_path is not None,
-    ),
-    (
-        "--recompute-logprobs-via-prefill, which requires text token log-probs",
-        lambda a: a.recompute_logprobs_via_prefill,
-    ),
-    ("--disable-rollout-global-dataset, which the shared rollout requires", lambda a: not a.rollout_global_dataset),
     ("--diffusion-microgroup-size < 1", lambda a: a.diffusion_microgroup_size < 1),
-    (
-        "a reward other than --rm-type ocr or a --custom-rm-path",
-        lambda a: a.custom_rm_path is None and a.rm_type != "ocr",
-    ),
     (
         "the output store or the Mooncake object store",
         lambda a: a.use_output_store or str(a.object_store_backend).lower().endswith("mooncake"),
@@ -82,7 +64,6 @@ _UNSUPPORTED = [
     ),
     ("routing replay or true on-policy mode", lambda a: a.use_rollout_routing_replay or a.true_on_policy_mode),
     ("--debug-train-only or --debug-rollout-only", lambda a: a.debug_train_only or a.debug_rollout_only),
-    ("--ci-test: its version readback and sample-ownership audit read token fields", lambda a: a.ci_test),
     (
         f"a --loss-type other than the diffusion algorithms {sorted(ALGORITHMS)}",
         lambda a: a.loss_type not in ALGORITHMS,
@@ -98,8 +79,30 @@ _UNSUPPORTED = [
     ),
     (
         "asymmetric or dual-clip PPO (--eps-clip-high, --eps-clip-c); --eps-clip sets the symmetric ratio clip",
-        lambda a: a.eps_clip_high is not None or a.eps_clip_c is not None,
+        lambda a: a.eps_clip_high not in (None, a.eps_clip) or a.eps_clip_c is not None,
     ),
+]
+
+# What the diffusion rollout cannot do; a diffusion policy of a multi policy run has the run's own rollout instead.
+_UNSUPPORTED_ROLLOUT = [
+    # In a multi policy run --ref-load is the text policy's; the DiT keeps its own frozen reference either way.
+    ("a separate reference model (--ref-load)", lambda a: a.ref_load is not None),
+    ("fully async or partial rollout", lambda a: a.fully_async or a.partial_rollout),
+    ("--over-sampling-batch-size without diffusion engine abort", lambda a: a.over_sampling_batch_size is not None),
+    (
+        "--rollout-sample-filter-path, which marks samples the diffusion converter cannot skip",
+        lambda a: a.rollout_sample_filter_path is not None,
+    ),
+    (
+        "--recompute-logprobs-via-prefill, which requires text token log-probs",
+        lambda a: a.recompute_logprobs_via_prefill,
+    ),
+    ("--disable-rollout-global-dataset, which the shared rollout requires", lambda a: not a.rollout_global_dataset),
+    (
+        "a reward other than --rm-type ocr or a --custom-rm-path",
+        lambda a: a.custom_rm_path is None and a.rm_type != "ocr",
+    ),
+    ("--ci-test: its version readback and sample-ownership audit read token fields", lambda a: a.ci_test),
     (
         "debug dumps (--save-debug-rollout-data, --save-debug-train-data, --dump-details)",
         lambda a: a.save_debug_rollout_data is not None
@@ -169,24 +172,22 @@ _PRECISION_FLAGS = {"--fp16", "--bf16", "--keep-fp32-master"}
 _BUILT_IN_STEP_STRATEGY = DiffusionConfig.model_fields["diffusion_step_strategy_path"].default
 
 
-def validate_diffusion_args(args) -> None:
+def validate_diffusion_args(args, *, owns_rollout: bool = True) -> None:
+    """`owns_rollout` is false for a diffusion policy of a multi policy run, whose rollout, hooks and text flags
+    are the run's own; only the trainer's rules apply to it then."""
     # Miles' default text loss names no diffusion algorithm; Flow-GRPO is the diffusion default.
     if args.loss_type == AlgoConfig.model_fields["loss_type"].default:
         args.loss_type = "flow_grpo"
     algorithm = ALGORITHMS.get(args.loss_type)
-    checks = _UNSUPPORTED + (algorithm.unsupported if algorithm else [])
+    checks = (
+        _UNSUPPORTED + (_UNSUPPORTED_ROLLOUT if owns_rollout else []) + (algorithm.unsupported if algorithm else [])
+    )
     unsupported = [what for what, requested in checks if requested(args)]
     if unsupported:
         raise ValueError("--model-kind diffusion does not support: " + "; ".join(unsupported))
-    unread = [
-        f"--{name.replace('_', '-')}" for name, default in _UNREAD_DEFAULTS.items() if vars(args)[name] != default
-    ]
-    if unread:
-        hint = "; set precision with --diffusion-forward-dtype" if _PRECISION_FLAGS & set(unread) else ""
-        raise ValueError(
-            f"--model-kind diffusion with --loss-type {args.loss_type} never reads: " + ", ".join(unread) + hint
-        )
-    _derive_hooks(args)
+    if owns_rollout:
+        _check_unread_flags(args)
+        _derive_hooks(args)
     if args.diffusion_lora_rank < 0 or args.diffusion_num_sde_steps <= 0:
         raise ValueError(
             "--diffusion-lora-rank must be >= 0 (0 trains every DiT weight) and --diffusion-num-sde-steps positive"
@@ -222,6 +223,17 @@ def validate_diffusion_args(args) -> None:
                 f"{family.model_family}'s engine embeds guidance {family.embedded_guidance_scale}; "
                 f"--diffusion-guidance-scale {args.diffusion_guidance_scale} would train on a different input"
             )
+
+
+def _check_unread_flags(args) -> None:
+    unread = [
+        f"--{name.replace('_', '-')}" for name, default in _UNREAD_DEFAULTS.items() if vars(args)[name] != default
+    ]
+    if unread:
+        hint = "; set precision with --diffusion-forward-dtype" if _PRECISION_FLAGS & set(unread) else ""
+        raise ValueError(
+            f"--model-kind diffusion with --loss-type {args.loss_type} never reads: " + ", ".join(unread) + hint
+        )
 
 
 def validate_diffusion_batch_size(args) -> None:
@@ -283,10 +295,15 @@ def validate_diffusion_sglang_config(sglang) -> None:
     """One model served by regular single-GPU engine groups: the trainer syncs one DiT into one engine kind."""
     if len(sglang.models) != 1:
         raise ValueError(f"--model-kind diffusion serves exactly one model, got {[m.name for m in sglang.models]}")
-    if not sglang.models[0].update_weights:
+    validate_trained_diffusion_model(sglang.models[0])
+
+
+def validate_trained_diffusion_model(model) -> None:
+    """The engines a diffusion trainer syncs its DiT into, whether it is the run's one policy or one of several."""
+    if not model.update_weights:
         # A frozen model's engines get no LoRA sync, yet every weight version would still be published.
         raise ValueError("--model-kind diffusion trains its one model, so that model needs update_weights: true")
-    for group in sglang.models[0].server_groups:
+    for group in model.server_groups:
         if group.engine_kind != EngineKind.DIFFUSION:
             raise ValueError("--model-kind diffusion serves its model from diffusion engines, not engine_kind text")
         if group.worker_type != WorkerType.REGULAR or group.num_gpus_per_engine != 1:

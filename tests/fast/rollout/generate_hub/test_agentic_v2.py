@@ -742,6 +742,7 @@ async def test_session_roots_reach_rollout_metrics_through_the_session_server(mo
         generate_input = _generate_input(
             session_server_instances=[SessionServerInstance(addr=env.url.removeprefix("http://"))],
             use_sampling_support_replay=False,
+            sampling_support_replay=True,
             rollout_temperature=1.0,
         )
         output = await agentic_tool_call.generate(generate_input)

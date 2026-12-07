@@ -91,6 +91,20 @@ class RolloutRelatedConfig(BaseConfig):
             )
         ),
     ] = -1
+    sampling_support_replay: A[
+        bool,
+        Arg(
+            cli_name="--disable-sampling-support-replay",
+            action="store_false",
+            help=(
+                "Sample with a positive --rollout-top-k or a --rollout-top-p below 1 without replaying the sampled "
+                "support: the trainer scores the full vocabulary, as a trainer that samples with HF generate's "
+                "top-k and trains on full-vocabulary log-probs does, so reference KL stays available. The engine's "
+                "log-probs then come from another distribution, so the run may not correct towards them "
+                "(--use-tis, --use-rollout-logprobs)."
+            ),
+        ),
+    ] = True
     rollout_max_response_len: A[
         int | None,
         Arg(

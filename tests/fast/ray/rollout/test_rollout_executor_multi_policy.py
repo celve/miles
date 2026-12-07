@@ -216,6 +216,36 @@ class TestPerPolicyKeying:
 
         assert postprocessed == split == [make_train_parallel_config(dp_size=4)]
 
+    async def test_a_policy_share_is_trimmed_converted_and_split_under_its_own_args(self, monkeypatch):
+        """A policy training at its own global batch size would be trimmed to another's if read off the run's args."""
+        executor = _make_executor()
+        own = Namespace(**vars(executor.args), global_batch_size=64)
+        executor._policy_args_of_model_id = {"b": own}
+        executor.set_train_parallel_config(config=make_train_parallel_config(dp_size=4), trainer_model_id="b")
+        _record_generate_inputs(executor, monkeypatch)
+        seen: dict[str, object] = {}
+
+        def _postprocess(args, data, *, train_parallel_config):
+            seen["postprocess"] = args
+            return data, {}
+
+        monkeypatch.setattr(rollout_executor_module, "postprocess_rollout_data", _postprocess)
+        monkeypatch.setattr(
+            rollout_executor_module,
+            "convert_samples_to_train_data",
+            lambda args, data, **kw: seen.setdefault("convert", args) and {},
+        )
+        monkeypatch.setattr(
+            rollout_executor_module,
+            "split_train_data_by_dp",
+            lambda args, data, config: seen.setdefault("split", args) and [],
+        )
+        _record_logged_model_ids(monkeypatch)
+
+        await executor.get(0, trainer_model_id="b")
+
+        assert seen == {"postprocess": own, "convert": own, "split": own}
+
     async def test_a_policy_without_a_parallel_config_fails_loudly(self, monkeypatch):
         """A policy whose trainer never published its layout must name itself instead of sharding by another's."""
         executor = _make_executor()
@@ -409,3 +439,35 @@ class TestWeightVersionWatchdog:
 
         with pytest.raises(AssertionError, match="without anyone calling"):
             await executor.get(max_rollouts, trainer_model_id="b")
+
+
+class TestPolicyArgs:
+    def test_a_policy_view_carries_its_overrides_the_rollout_side_reads(self):
+        import yaml
+        from tests.fast.fixtures.megatron_config_fixtures import encode_pseudo_file
+        from tests.fast.ray.rollout.conftest import make_rollout_config
+
+        megatron = yaml.dump(
+            {"trainers": [{"model_id": "a"}, {"model_id": "b", "overrides": {"global_batch_size": 64, "lr": 3e-7}}]}
+        )
+        config = make_rollout_config(megatron_config=encode_pseudo_file(megatron), global_batch_size=48)
+
+        views = rollout_executor_module.compute_policy_args(config)
+
+        assert list(views) == ["b"]
+        assert (views["b"].global_batch_size, config.global_batch_size) == (64, 48)
+
+    def test_a_custom_function_sees_each_policy_view(self):
+        import yaml
+        from tests.fast.fixtures.megatron_config_fixtures import encode_pseudo_file
+        from tests.fast.ray.rollout.conftest import make_rollout_config
+
+        megatron = yaml.dump(
+            {"trainers": [{"model_id": "a"}, {"model_id": "b", "overrides": {"global_batch_size": 64}}]}
+        )
+        config = make_rollout_config(megatron_config=encode_pseudo_file(megatron), global_batch_size=48)
+        fn_args = rollout_executor_module._compute_rollout_function_config(config, config.rollout_function_path)
+
+        views = rollout_executor_module.compute_policy_args(fn_args)
+
+        assert (views["b"].global_batch_size, fn_args.global_batch_size) == (64, 48)

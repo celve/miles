@@ -5,6 +5,9 @@ import logging
 import os
 from argparse import Namespace
 from pathlib import Path
+from typing import Any
+
+from sglang.srt.constants import GPU_MEMORY_TYPE_CUDA_GRAPH, GPU_MEMORY_TYPE_KV_CACHE, GPU_MEMORY_TYPE_WEIGHTS
 
 from miles.ray.placement_group import (
     create_rollout_components,
@@ -86,10 +89,24 @@ async def train_multi_policy(startup_info: OrchestratorStartupInfo, *, disposer:
                 model_id=model_id,
             )
 
+    if not args.fully_async and args.offload_rollout:
+        await inference_controller.onload_kv()
+
     leader_start_rollout_id = trainers[megatron_config.leader_model_id].start_rollout_id
     if args.eval_interval is not None and leader_start_rollout_id == 0 and not args.skip_eval_before_train:
         await inference_controller.prepare_eval()
         await rollout_executor.eval(0)
+
+    if not args.fully_async:
+        await _train_in_lockstep(
+            args,
+            trainers=trainers,
+            leader_model_id=megatron_config.leader_model_id,
+            inference_controller=inference_controller,
+            rollout_executor=rollout_executor,
+            num_rollout_per_epoch=num_rollout_per_epoch,
+        )
+        return
 
     save_parker = Parker(num_followers=len(trainers) - 1)
     eval_parker = Parker(num_followers=len(trainers) - 1)
@@ -114,6 +131,111 @@ async def train_multi_policy(startup_info: OrchestratorStartupInfo, *, disposer:
         for trainer in trainers.values()
     ]
     await wait_cancelling_pending_on_first_completion(tasks, on_first_completion=run_ended.set)
+
+
+async def _train_in_lockstep(
+    args,
+    *,
+    trainers: dict[str, TrainerInfo],
+    leader_model_id: str,
+    inference_controller: BaseWorkerHandle,
+    rollout_executor: BaseWorkerHandle,
+    num_rollout_per_epoch: int | None,
+) -> None:
+    """Synchronous, on-policy and colocated: every policy trains on each rollout in turn, then every engine syncs."""
+    starts = {model_id: trainer.start_rollout_id for model_id, trainer in trainers.items()}
+    assert len(set(starts.values())) == 1, f"synchronous policies train each rollout together, but start at {starts}"
+    start_rollout_id = starts[leader_model_id]
+    for rollout_id in range(start_rollout_id, args.num_rollout):
+        data_packs = await _generate_every_policy(
+            rollout_id, trainers=trainers, inference_controller=inference_controller, rollout_executor=rollout_executor
+        )
+        if args.offload_rollout:
+            await inference_controller.offload(tags=_rollout_offload_tags(args))
+
+        external_save = args.save_trigger_sentinel is not None and os.path.exists(args.save_trigger_sentinel)
+        save_due = external_save or should_run_periodic_action(
+            rollout_id, args.save_interval, num_rollout_per_epoch, args.num_rollout
+        )
+        for model_id, trainer in trainers.items():
+            await trainer.handle.train(rollout_id, data_packs[model_id])
+            remove_rollout_data_refs(args, data_packs[model_id])
+            if save_due:
+                # Before the offload: a trainer saves from its device state, and the policies share the GPUs.
+                await trainer.handle.save_model(rollout_id, force_sync=True)
+            await (trainer.handle.offload() if args.offload_train else trainer.handle.clear_memory())
+        await rollout_executor.release(rollout_id)
+        if save_due:
+            rollout_ids = dict.fromkeys(trainers, rollout_id)
+            await rollout_executor.save(rollout_id, completed_rollout_ids=rollout_ids)
+            if args.save is not None:
+                MultiPolicyCheckpointState(leader_model_id=leader_model_id, rollout_ids=rollout_ids).save(
+                    Path(args.save)
+                )
+            if external_save:
+                os.remove(args.save_trigger_sentinel)
+
+        eval_due = should_run_periodic_action(rollout_id, args.eval_interval, num_rollout_per_epoch, args.num_rollout)
+        if rollout_id + 1 < args.num_rollout or eval_due:
+            await _sync_every_policy(
+                args,
+                rollout_id=rollout_id,
+                trainers=trainers,
+                inference_controller=inference_controller,
+                rollout_executor=rollout_executor,
+            )
+        if eval_due:
+            await inference_controller.prepare_eval()
+            await rollout_executor.eval(rollout_id)
+
+        if (x := args.debug_exit_after_rollout) is not None and (rollout_id - start_rollout_id + 1) >= x:
+            logger.info(f"debug_exit_after_rollout={x} reached at rollout_id={rollout_id}, exiting")
+            break
+
+
+async def _generate_every_policy(
+    rollout_id: int,
+    *,
+    trainers: dict[str, TrainerInfo],
+    inference_controller: BaseWorkerHandle,
+    rollout_executor: BaseWorkerHandle,
+) -> dict[str, Any]:
+    for model_id in trainers:
+        await inference_controller.prepare_rollout(rollout_id, model_id=model_id)
+    # Each policy reads its own share of the one rollout, which the run's rollout function generates once.
+    return {model_id: await rollout_executor.get(rollout_id, trainer_model_id=model_id) for model_id in trainers}
+
+
+async def _sync_every_policy(
+    args,
+    *,
+    rollout_id: int,
+    trainers: dict[str, TrainerInfo],
+    inference_controller: BaseWorkerHandle,
+    rollout_executor: BaseWorkerHandle,
+) -> None:
+    if args.offload_rollout:
+        await inference_controller.onload_weights()
+    for model_id, trainer in trainers.items():
+        await update_weights(
+            args,
+            trainer.handle,
+            rollout_executor,
+            inference_controller,
+            rollout_id=rollout_id,
+            trainer_model_id=model_id,
+        )
+    if args.offload_rollout:
+        await inference_controller.onload_kv()
+
+
+def _rollout_offload_tags(args) -> list[str]:
+    tags = [GPU_MEMORY_TYPE_CUDA_GRAPH]
+    if "kv_cache" in args.offload_rollout_level:
+        tags.append(GPU_MEMORY_TYPE_KV_CACHE)
+    if "weight" in args.offload_rollout_level:
+        tags.append(GPU_MEMORY_TYPE_WEIGHTS)
+    return tags
 
 
 def _startup_args(args, *, trainer: TrainerInfo) -> Namespace:

@@ -21,6 +21,7 @@ def _resolve(path: str, *, rollout_num_gpus: int, hf_checkpoint: str = "/path/to
 
     args = Namespace(
         model_kind="text",
+        num_colocated_policies=1,
         sglang_config=path,
         prefill_num_servers=None,
         rollout_num_gpus=rollout_num_gpus,

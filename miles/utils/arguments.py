@@ -14,6 +14,7 @@ from miles.backends.fsdp_utils.config import FsdpArgsNamespace
 from miles.backends.megatron_utils.megatron_config import (
     ACTOR_ROLE,
     CRITIC_ROLE,
+    compute_num_colocated_policies,
     has_megatron_checkpoint,
     resolve_megatron_config,
     resolve_mtp_num_layers,
@@ -62,6 +63,7 @@ from miles.utils.lora.arguments import validate_lora_args, validate_lora_args_af
 from miles.utils.lora.hf_lora_targets import unembed_lora_targets
 from miles.utils.lora.utils import is_lora_enabled, lora_sync_sends_base
 from miles.utils.megatron_args_utils import compute_megatron_world_size_except_dp, pp_layer_splits
+from miles.utils.multi_policy.model_kinds import validate_multi_policy_model_kinds
 from miles.utils.object_store_config import (
     MOONCAKE_MASTER_ADDRESS_KEY,
     ObjectStoreBackend,
@@ -437,6 +439,7 @@ def parse_args_and_get_parser(
     if args.model_kind == "diffusion":
         validate_diffusion_sglang_config(sglang)
     raw_megatron = resolve_megatron_config(args, base_args=backend_values if backend == "megatron" else {})
+    validate_multi_policy_model_kinds(args, sglang=sglang, megatron=raw_megatron)
     check_output_store_args(args, sglang=sglang, megatron=raw_megatron)
     _check_stop_token_replace_streaming_session(args, sglang=sglang)
     _check_multimodal_token_space_processing_args(args, sglang=sglang)
@@ -1363,8 +1366,19 @@ def miles_validate_args(args):
         raise ValueError(f"--rollout-top-p must be in (0, 1], got {args.rollout_top_p}")
     if args.rollout_top_k != -1 and args.rollout_top_k < 1:
         raise ValueError(f"--rollout-top-k must be -1 or at least 1, got {args.rollout_top_k}")
-    args.use_sampling_support_replay = args.rollout_top_p < 1.0 or args.rollout_top_k > 0
+    bounded_sampling = args.rollout_top_p < 1.0 or args.rollout_top_k > 0
+    args.use_sampling_support_replay = bounded_sampling and args.sampling_support_replay
     args.rollout_sampling_logprobs_mode = "support" if args.use_sampling_support_replay else "selected"
+    if bounded_sampling and not args.sampling_support_replay and (args.use_tis or args.use_rollout_logprobs):
+        raise ValueError(
+            "--disable-sampling-support-replay trains on full-vocabulary log-probs, which differ from the bounded "
+            "engine's, so --use-tis and --use-rollout-logprobs would correct towards another distribution"
+        )
+    if bounded_sampling and not args.sampling_support_replay and args.use_session_server:
+        raise ValueError(
+            "--disable-sampling-support-replay does not reach the session server, which would refuse every bounded "
+            "training request"
+        )
     if args.use_sampling_support_replay:
         if args.rollout_top_k == -1:
             raise ValueError(
@@ -1827,6 +1841,7 @@ def miles_validate_args(args):
                 f"* actor_num_nodes {args.actor_num_nodes}, overriding rollout_num_gpus to match actor_num_gpus_per_node * actor_num_nodes."
             )
             args.rollout_num_gpus = args.actor_num_gpus_per_node * args.actor_num_nodes
+    args.num_colocated_policies = compute_num_colocated_policies(args)
 
     if args.debug_train_only:
         args.rollout_num_gpus = 0

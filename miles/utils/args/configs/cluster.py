@@ -8,6 +8,8 @@ from miles.utils.workers.types import ClusterBackend, DeployComponent, WorkerCom
 class ClusterConfig(BaseConfig):
     starts_inference_engines: bool
     rollout_external: bool
+    # policies whose trainers and engines share every GPU: all of them in a colocated multi policy run, else 1
+    num_colocated_policies: int = 1
 
     cluster_backend: A[
         str,

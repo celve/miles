@@ -39,6 +39,7 @@ _RESOLVED_AFTER_PARSING: dict[str, Any] = dict(
     offload_rollout=False,
     eval_uses_snapshots=False,
     starts_inference_engines=True,
+    num_colocated_policies=1,
     use_critic=False,
     rollout_external=False,
     multi_lora=False,

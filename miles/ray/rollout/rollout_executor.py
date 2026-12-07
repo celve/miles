@@ -83,6 +83,9 @@ _EXECUTOR_DIRNAME = "executor"
 class RolloutExecutor(DedicatedRpcLoopWorker):
     """The class to run rollout and convert rollout data to training data."""
 
+    # Policies with no override the rollout side reads take the run's own args.
+    _policy_args_of_model_id: Mapping[str, Any] = {}
+
     def __init__(
         self,
         *,
@@ -103,6 +106,7 @@ class RolloutExecutor(DedicatedRpcLoopWorker):
         self.last_get_rollout_id_of_model_id: dict[str | None, int] = {}
         self._rollouts_since_publish_of_model_id: dict[str | None, int] = defaultdict(int)
         self._train_parallel_configs_of_model_id: dict[str | None, TrainParallelConfig | None] = {}
+        self._policy_args_of_model_id = compute_policy_args(args)
         self._router_providers = router_providers
         self._session_server_provider = session_server_provider
         self._inference_controller_provider = inference_controller_provider
@@ -265,9 +269,10 @@ class RolloutExecutor(DedicatedRpcLoopWorker):
         # The dp schedule and a custom convert may leave rows out of the train data: collect from the samples.
         self._unreleased_store_refs[rollout_id] = store_refs_of(data) | take_dropped_refs()
 
+        policy_args = self._args_of_model_id(trainer_model_id)
         with SampleOwnershipRecorder.suppress_drop_logging() if replay is not None else nullcontext():
             train_data = convert_samples_to_train_data(
-                self.args,
+                policy_args,
                 data,
                 metadata=metadata,
                 custom_convert_samples_to_train_data_func=self.custom_convert_samples_to_train_data_func,
@@ -280,12 +285,15 @@ class RolloutExecutor(DedicatedRpcLoopWorker):
                 data_ref = await asyncio.to_thread(store.put, value=train_data, value_spec=ROLLOUT_DATA_VALUE_SPEC)
             else:
                 shards = split_train_data_by_dp(
-                    self.args, train_data, self._train_parallel_configs_of_model_id[trainer_model_id]
+                    policy_args, train_data, self._train_parallel_configs_of_model_id[trainer_model_id]
                 )
                 data_ref = await asyncio.to_thread(
                     lambda: [store.put(value=shard, value_spec=ROLLOUT_DATA_VALUE_SPEC) for shard in shards]
                 )
             return RolloutDataPack(sample_indices=sample_indices, data_ref=data_ref)
+
+    def _args_of_model_id(self, trainer_model_id: str | None):
+        return self._policy_args_of_model_id.get(trainer_model_id, self.args)
 
     async def release(self, rollout_id: int) -> None:
         """Delete the output store objects of rollout ``rollout_id``, which has trained."""
@@ -451,7 +459,9 @@ class RolloutExecutor(DedicatedRpcLoopWorker):
             metrics = data.metrics
             data = data.samples
             data, metadata = postprocess_rollout_data(
-                self.args, data, train_parallel_config=self._train_parallel_configs_of_model_id[trainer_model_id]
+                self._args_of_model_id(trainer_model_id),
+                data,
+                train_parallel_config=self._train_parallel_configs_of_model_id[trainer_model_id],
             )
             assert_samples_weight_version_sane(self.args, samples=data)
             if RolloutDataInjectionUtil.should_inject(self.args, rollout_id):
@@ -606,6 +616,21 @@ def _compute_rollout_function_config(args: BaseLeafConfig, function: CustomFunct
             *args.rollout_dataset_functions.values(),
         ),
     )
+
+
+def compute_policy_args(args) -> dict[str, Any]:
+    """Each policy's view of the run's args, under the `--megatron-config` overrides the rollout side reads too,
+    such as its own global batch size, by which its share is trimmed, converted and split."""
+    policies = [trainer for trainer in args.raw_megatron.trainers if trainer.model_id is not None]
+    if not policies:
+        return {}
+    # A custom function's ImmutableNamespace declares no fields: it holds every one as an extra.
+    fields = type(args).model_fields.keys() | (args.model_extra or {}).keys()
+    views = {}
+    for trainer in policies:
+        if update := {k: v for k, v in trainer.overrides.items() if k in fields}:
+            views[trainer.model_id] = args.model_copy(update=update)
+    return views
 
 
 def _single_or_none(xs: Iterable[_T]) -> _T | None:

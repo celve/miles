@@ -841,6 +841,18 @@ class TestTrainerConfigs:
             reserved = spec.scheduling(args).num_cells * spec.scheduling(args).gpus_per_cell()
             assert spec.scheduling(args).pg_slot_offset + reserved <= actor_num_gpus
 
+    def test_colocated_policies_share_every_slot_and_split_its_gpu(self, tmp_path):
+        """Their trainers take turns on the same GPUs, beside both models' engines, so Ray must fit all four."""
+        args = _make_args(
+            megatron_config=write_megatron_config(tmp_path, "alpha", "beta"), colocate=True, num_colocated_policies=2
+        )
+
+        schedulings = [spec.scheduling(args) for spec in specs_trainer(args)]
+
+        assert [s.pg_slot_offset for s in schedulings] == [0, 0]
+        assert [(s.num_gpus_per_worker, s.num_cpus_per_worker) for s in schedulings] == [(0.2, 0.2)] * 2
+        assert _get_placement_group_layout(replace_config_values(args, rollout_num_gpus=4)) == (4, 0)
+
     def test_each_policy_gets_a_controller_of_its_own(self, tmp_path):
         """A policy whose controller is another policy's would train the wrong ranks."""
         args = _make_args(megatron_config=write_megatron_config(tmp_path, "alpha", "beta"))
