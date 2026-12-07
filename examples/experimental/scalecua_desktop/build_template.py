@@ -12,8 +12,8 @@ hostname ``user-virtual-machine`` and GNOME's ``toolkit-accessibility``. It is b
 
 The digests cover every input, so an unchanged tree reuses both templates and any change builds new ones.
 
-    python build_template.py --chrome-tar chrome130.tar             # print the template name
-    python build_template.py --chrome-tar chrome130.tar --vm-home home-user.tar
+    python -m examples.experimental.scalecua_desktop.build_template --chrome-tar chrome130.tar   # from the repo root
+    python -m examples.experimental.scalecua_desktop.build_template --chrome-tar chrome130.tar --vm-home home-user.tar
 
 ``extract_vm_files.py`` makes the tars from OSWorld's ``Ubuntu.qcow2``. Endpoint and key: E2B_API_URL and
 E2B_SANDBOX_URL (read by the SDK), and E2B_API_KEY or E2B_API_KEY_FILE (default ~/.config/e2b/api_key).
@@ -78,17 +78,17 @@ def _tar_b64(src: Path) -> str:
     return base64.b64encode(bytes(data)).decode()
 
 
-def inlined_dockerfile(template_dir: Path = TEMPLATE_DIR) -> str:
+def inlined_dockerfile() -> str:
     """The Dockerfile with each ``COPY <src> <dest>`` turned into a ``RUN`` that writes it from base64."""
 
     def replace(match: re.Match) -> str:
-        src, dest = template_dir / match.group(1), match.group(2)
+        src, dest = TEMPLATE_DIR / match.group(1), match.group(2)
         if src.is_file():
             data = base64.b64encode(src.read_bytes()).decode()
             return f"RUN mkdir -p {Path(dest).parent} && echo {data} | base64 -d > {dest}"
         return f"RUN mkdir -p {dest} && echo {_tar_b64(src)} | base64 -d | tar -xz --no-same-owner -C {dest}"
 
-    text = (template_dir / "Dockerfile").read_text()
+    text = (TEMPLATE_DIR / "Dockerfile").read_text()
     # some e2b releases print a line to stdout for every comment they parse
     text = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
     text = re.sub(r"^COPY\s+(\S+)\s+(\S+)\s*$", replace, text, flags=re.M)
