@@ -69,25 +69,29 @@ On numpy 2 a bare `import paddleocr` fails (its imgaug reads `np.sctypes`); `OCR
 
 ## Scoring the released checkpoints
 
-The release's `unified_inference.py` renders each eval set with its defaults (40 steps, guidance 3.5, 1024², seed 42, batch size 8) and one greedy rewrite per prompt, shared by its images; its `gen.sh` runs, from the UniRL checkout:
+The release's `unified_inference.py` renders each eval set with its defaults (40 steps, guidance 3.5, 1024², seed 42, batch size 8) and one greedy rewrite per prompt, shared by its images. It loads one copy of the model on each of `cuda:0` to `cuda:7` whatever `--num_gpus` says (`NUM_DEVICE = 8`, line 50), and the checkpoints read FLUX.1-dev's gated configs, so it needs eight GPUs and a token with FLUX.1-dev's licence accepted. It logs a failed batch and carries on, and writes into an existing folder, so `eval_release.py` refuses a set with an image missing or older than the run (its `config.json`); give every run a new folder. From a folder holding the UniRL, geneval and Miles checkouts, with `gen.sh`'s commands:
 
 ```bash
-python unified_inference.py --mode geneval --model_path wangfuyun/PrompRL/promptrl_geneval --model_type flux \
-  --metadata_file prompts/evaluation_metadata.jsonl --output_dir outputs/geneval --use_cot --cot_template geneval --n_samples 4
-python unified_inference.py --mode t2i --model_path wangfuyun/PrompRL/promptrl_ocr --model_type flux \
-  --prompt_file prompts/ocr_test.txt --output_dir outputs/ocr --use_cot --cot_template ocr_clarity_v2
+RUN=$PWD/runs/$(date -u +%Y%m%dT%H%M%SZ) && mkdir -p $RUN
+(cd UniRL && python unified_inference.py --mode geneval --model_path wangfuyun/PrompRL/promptrl_geneval --model_type flux \
+  --metadata_file prompts/evaluation_metadata.jsonl --output_dir $RUN/render/geneval --use_cot --cot_template geneval --n_samples 4)
+(cd UniRL && python unified_inference.py --mode t2i --model_path wangfuyun/PrompRL/promptrl_ocr --model_type flux \
+  --prompt_file prompts/ocr_test.txt --output_dir $RUN/render/ocr --use_cot --cot_template ocr_clarity_v2)
 ```
 
-It loads one copy of the model on each of `cuda:0` to `cuda:7` whatever `--num_gpus` says (`NUM_DEVICE = 8`, line 50), and the checkpoints read FLUX.1-dev's gated configs, so it needs eight GPUs and a token with FLUX.1-dev's licence accepted. It logs a failed batch and carries on, so `eval_release.py` refuses a set with any image missing. Score its output with our pieces:
+Score them with our pieces, from the Miles checkout:
 
 ```bash
 # GenEval: lay the release's folders out as GenEval's, run GenEval's own evaluator in GenEval's venv, then per prompt.
-python -m examples.experimental.promptrl.eval_release geneval-layout UniRL/outputs/geneval UniRL/prompts/evaluation_metadata.jsonl out/geneval/images
-(cd geneval && /root/venv-geneval/bin/python evaluation/evaluate_images.py ../out/geneval/images --outfile ../out/geneval/results.jsonl \
-  --model-path /root/models --model-config <mask2former config> && /root/venv-geneval/bin/python evaluation/summary_scores.py ../out/geneval/results.jsonl)
-python -m examples.experimental.promptrl.eval_release geneval-per-prompt out/geneval/results.jsonl UniRL/prompts/evaluation_metadata.jsonl out/geneval/per_prompt.jsonl
+python -m examples.experimental.promptrl.eval_release geneval-layout $RUN/render/geneval ../UniRL/prompts/evaluation_metadata.jsonl $RUN/geneval/images
+(cd ../geneval && /root/venv-geneval/bin/python evaluation/evaluate_images.py $RUN/geneval/images --outfile $RUN/geneval/results.jsonl \
+  --model-path /root/models \
+  --model-config /root/venv-geneval/lib/python3.10/site-packages/mmdet/.mim/configs/mask2former/mask2former_swin-s-p4-w7-224_lsj_8x2_50e_coco.py \
+  && /root/venv-geneval/bin/python evaluation/summary_scores.py $RUN/geneval/results.jsonl)
+python -m examples.experimental.promptrl.eval_release geneval-per-prompt $RUN/geneval/results.jsonl ../UniRL/prompts/evaluation_metadata.jsonl \
+  $RUN/geneval/per_prompt.jsonl
 # OCR-1k: our OCR scorer on the release's renders, one row per prompt, on JPEGs as the release's eval.py sends them.
-python -m examples.experimental.promptrl.eval_release ocr UniRL/outputs/ocr UniRL/prompts/ocr_test.txt out/ocr/per_prompt.jsonl --workers 32 --jpeg
+python -m examples.experimental.promptrl.eval_release ocr $RUN/render/ocr ../UniRL/prompts/ocr_test.txt $RUN/ocr/per_prompt.jsonl --workers 32 --jpeg
 ```
 
 Training scores the PNG; `--jpeg` is for comparing with the paper's number.

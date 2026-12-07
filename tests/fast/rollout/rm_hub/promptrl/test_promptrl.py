@@ -3,6 +3,7 @@ unscorable inputs, and the converters' rows."""
 
 import asyncio
 import json
+import os
 import sys
 import threading
 import types
@@ -166,10 +167,23 @@ def test_converters_write_the_request_tag_and_scorer_inputs():
     assert ocr[1]["messages"][0]["content"].startswith("Please enhance the following image generation prompt")
 
 
+def _run_started(folder: Path, seconds_ago: float = 60) -> None:
+    """The release's config.json, which its script rewrites when a run starts."""
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "config.json").write_text("{}")
+    os.utime(folder / "config.json", (os.path.getmtime(folder / "config.json") - seconds_ago,) * 2)
+
+
+def _from_an_earlier_run(*files: Path) -> None:
+    for file in files:
+        os.utime(file, (os.path.getmtime(file) - 3600,) * 2)
+
+
 def test_release_geneval_output_is_laid_out_by_prompt_and_summarised_as_geneval_does(tmp_path):
     records = [_SPEC, {"tag": "counting", "include": [{"class": "dog", "count": 2}], "prompt": "two dogs"}]
     metadata = tmp_path / "evaluation_metadata.jsonl"
     metadata.write_text("".join(json.dumps(record) + "\n" for record in records))
+    _run_started(tmp_path / "release")
     # The release splits prompts across GPUs and numbers folders per GPU.
     for folder, record in [("1_00000", records[1]), ("0_00000", records[0])]:
         (tmp_path / "release" / folder / "samples").mkdir(parents=True)
@@ -195,9 +209,11 @@ def test_release_geneval_output_is_laid_out_by_prompt_and_summarised_as_geneval_
             for i, k, ok in rows
         )
     )
-    summary = eval_release.geneval_per_prompt(results, metadata, tmp_path / "per_prompt.jsonl", images_per_prompt=2)
+    summary = eval_release.geneval_per_prompt(
+        results, metadata, tmp_path / "report" / "per_prompt.jsonl", images_per_prompt=2
+    )
     assert summary == {"counting": 0.5, "single_object": 1.0, "overall": 0.75, "images": 4}
-    per_prompt = [json.loads(line) for line in (tmp_path / "per_prompt.jsonl").read_text().splitlines()]
+    per_prompt = [json.loads(line) for line in (tmp_path / "report" / "per_prompt.jsonl").read_text().splitlines()]
     assert [row["correct"] for row in per_prompt] == [[True, True], [True, False]]
 
 
@@ -234,6 +250,24 @@ def test_release_geneval_summary_refuses_results_that_are_not_every_prompts_imag
     results, metadata = _geneval_results(tmp_path, [_SPEC, _COUNTING], rows)
     with pytest.raises(AssertionError, match=match):
         eval_release.geneval_per_prompt(results, metadata, tmp_path / "per_prompt.jsonl", images_per_prompt=2)
+
+
+@pytest.mark.parametrize("stale", ["samples/00001.png", "metadata.jsonl"])
+def test_release_geneval_layout_refuses_renders_left_by_an_earlier_run(tmp_path, stale):
+    metadata = tmp_path / "evaluation_metadata.jsonl"
+    metadata.write_text(json.dumps(_SPEC) + "\n")
+    folder = tmp_path / "release" / "0_00000"
+    (folder / "samples").mkdir(parents=True)
+    (folder / "metadata.jsonl").write_text(json.dumps(_SPEC))
+    for k in range(2):
+        (folder / "samples" / f"{k:05}.png").write_bytes(b"png")
+    _run_started(tmp_path / "release", seconds_ago=60)
+    _from_an_earlier_run(folder / stale)
+    with pytest.raises(AssertionError, match="predate"):
+        eval_release.geneval_layout(tmp_path / "release", metadata, tmp_path / "images", images_per_prompt=2)
+    (tmp_path / "release" / "config.json").unlink()
+    with pytest.raises(AssertionError, match="no config.json"):
+        eval_release.geneval_layout(tmp_path / "release", metadata, tmp_path / "images2", images_per_prompt=2)
 
 
 def test_release_geneval_layout_refuses_a_folder_already_laid_out(tmp_path):
@@ -275,7 +309,7 @@ def _ocr_release(tmp_path, captions):
     prompts = tmp_path / "ocr_test.txt"
     prompts.write_text('a sign "Open"\n\na mug "Hi"\n')
     out = tmp_path / "ocr"
-    out.mkdir()
+    _run_started(out)
     for index, caption in captions.items():
         (out / f"{index:05d}.png").write_bytes(_canvas_png())
         (out / f"{index:05d}_caption.txt").write_text(caption)
@@ -293,6 +327,14 @@ def _ocr_release(tmp_path, captions):
 def test_release_ocr_refuses_renders_that_are_not_the_prompt_files(tmp_path, captions, match):
     out, prompts = _ocr_release(tmp_path, captions)
     with pytest.raises(AssertionError, match=match):
+        eval_release.ocr(out, prompts, tmp_path / "per_prompt.jsonl", workers=1, jpeg=False)
+
+
+@pytest.mark.parametrize("stale", ["00001.png", "00001_caption.txt"])
+def test_release_ocr_refuses_renders_left_by_an_earlier_run(tmp_path, stale):
+    out, prompts = _ocr_release(tmp_path, {0: 'a sign "Open"', 1: 'a mug "Hi"'})
+    _from_an_earlier_run(out / stale)
+    with pytest.raises(AssertionError, match="predate"):
         eval_release.ocr(out, prompts, tmp_path / "per_prompt.jsonl", workers=1, jpeg=False)
 
 
@@ -326,7 +368,7 @@ def test_release_ocr_refuses_a_mean_over_unscored_prompts(tmp_path, monkeypatch)
     with pytest.raises(AssertionError, match="could not score prompts \\[1\\]"):
         eval_release.ocr(out, prompts, tmp_path / "per_prompt.jsonl", workers=1, jpeg=False)
     (out / "00001.png").write_bytes(_canvas_png())
-    assert eval_release.ocr(out, prompts, tmp_path / "per_prompt.jsonl", workers=1, jpeg=False) == 0.5
+    assert eval_release.ocr(out, prompts, tmp_path / "report" / "per_prompt.jsonl", workers=1, jpeg=False) == 0.5
 
 
 def test_the_recipes_configs_name_the_format_scorer_and_one_scorer_per_tag():
