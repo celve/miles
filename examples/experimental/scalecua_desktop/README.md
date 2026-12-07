@@ -62,12 +62,14 @@ On ScaleCUA's 178 authors-verified RL task files, run untouched through the same
 
 | | VM home (default) | `--no-vm-home` |
 | --- | --- | --- |
-| Same setup and score as the VM, of the 176 the VM runs cleanly | 176 | 176 |
-| … of the 35 that drive Chrome over DevTools | 35 | 35 |
+| Same setup and score as the VM, of the 176 the VM runs cleanly | 173, and the other 3 on rerun | 174, and the other 2 on rerun |
+| … of the 35 that drive Chrome over DevTools | 34, and the other 1 on rerun | 35 |
 | Hand-solved tasks the VM scores 1.0, scored 1.0 | 5 of 5 | 5 of 5 |
-| Judge inputs (every getter's result) identical to the VM's | 156 | 137 |
+| Judge inputs (every getter's result) identical to the VM's | 153 | 136 |
 
-The VM home is the VM's `/home/user` without its baked guest server, whose `/run_bash_script` is broken, and without caches and shell history. It is the default because judges that read prior app state (Chrome bookmarks, `vlcrc`, Thunderbird and VS Code files) then see what they see on the VM. Of the 20 that still differ, 8 are judges whose getter goes through the VM's broken `/run_bash_script`, 3 read a live page or the accessibility tree, and 9 read app files or state (Thunderbird and Impress files, GIMP images, the dark-mode setting) that this XFCE desktop and the VM's GNOME produce differently. None changes an untouched score.
+The five that disagreed on the first pass each lost a setup step to a guest-server request that timed out (a 10 s screenshot read) or dropped, while the run kept 16 desktops busy on the shared service, and each matched the VM when rerun.
+
+The VM home is the VM's `/home/user` without its baked guest server, whose `/run_bash_script` is broken, and without caches and shell history. It is the default because judges that read prior app state (Chrome bookmarks, `vlcrc`, Thunderbird and VS Code files) then see what they see on the VM. Of the 23 that still differ, 8 are judges whose getter goes through the VM's broken `/run_bash_script`, 4 read a live page or the accessibility tree, and 11 read app files or state (Thunderbird and Impress files, GIMP images, the dark-mode setting) that this XFCE desktop and the VM's GNOME produce differently. None changes an untouched score.
 
 ## Limits
 - The bridge does not reconnect a dropped WebSocket; the connection it carried fails, as a dropped TCP connection would.
