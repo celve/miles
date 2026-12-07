@@ -10,9 +10,8 @@ saved every 10 rollouts.
 
 Needs: the ``mobilegym`` template built on AgentENV (``mobilegym_template.py``), the e2b SDK and the AgentENV endpoint
 variables (``E2B_API_URL``, ``E2B_SANDBOX_URL``, the key in ``E2B_API_KEY_FILE``), and a host near AgentENV (us-west).
-Ctrl-C or SIGTERM stops the Ray job, and once the job is confirmed stopped, however it ended, the launcher kills the
-sandboxes it left, labelled with the run's ``--run-uuid`` (``python -m miles.rollout.agentic.sandbox_run --kill-run
-<run uuid>`` by hand, e.g. after ``ray job stop``).
+Each sandbox carries the run's ``--run-uuid``, which the rollout logs; once the run's driver has exited, however the
+run stopped, a sweeper it started kills the sandboxes the run left (see ``miles.rollout.agentic.sandbox_run``).
 
 Args:
     --num-gpus-per-node: GPUs on the node, shared by the trainer and the engines (colocated).
@@ -23,7 +22,6 @@ Example:
     python examples/experimental/browser_page/recipes/mobilegym/run_mobilegym_qwen3_vl_4b.py --num-gpus-per-node 8
 """
 
-import dataclasses
 import os
 from dataclasses import dataclass, field
 from typing import Literal
@@ -31,9 +29,7 @@ from typing import Literal
 import typer
 
 from miles.rollout.agentic.credentials import PROVIDER_CREDENTIALS, provision_provider
-from miles.rollout.agentic.sandbox_run import sweep_after_job
 from miles.utils.external_utils import command_utils
-from miles.utils.run_uuid import generate_run_uuid
 
 MODEL_NAME = "Qwen3-VL-4B-Instruct"
 # Qwen3-VL's text model is Qwen3-4B's layout with its own rotary base; the bridge reads the HF checkpoint
@@ -179,18 +175,12 @@ def execute(args: ScriptArgs):
     )
 
     os.environ["MODEL_ARGS_ROTARY_BASE"] = ROTARY_BASE
-    # named here so the launcher knows the uuid its run's sandboxes carry
-    config = dataclasses.replace(args, run_uuid=args.run_uuid or generate_run_uuid())
     U.execute_train(
         train_args=train_args,
-        config=config,
         num_gpus_per_node=args.num_gpus_per_node,
         megatron_model_type=MEGATRON_MODEL_TYPE,
         megatron_path=args.megatron_path,
         extra_env_vars={"PYTHONPATH": args.megatron_path, **_sandbox_env(args)},
-        # Ctrl-C or SIGTERM then stops the job, which the sweep waits for
-        job_lifetime="launcher",
-        after_job_stopped=sweep_after_job(U, config, api_key_file=args.e2b_api_key_file or None),
     )
 
 

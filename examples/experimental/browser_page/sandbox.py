@@ -124,16 +124,31 @@ async def _create_e2b(spec: SandboxSpec):
 
     async with rollout_semaphore("browser-page-e2b-create", spec.create_concurrency):
         await _pace_create(spec.create_interval_s)
-        try:
-            return await AsyncSandbox.create(
+        create = asyncio.ensure_future(
+            AsyncSandbox.create(
                 template=spec.template,
                 timeout=spec.ttl_s,
                 metadata=sandbox_metadata(spec),
                 request_timeout=spec.create_timeout_s,
                 **build_template.api_opts(),
             )
+        )
+        try:
+            return await asyncio.shield(create)
+        except asyncio.CancelledError:
+            await _kill_created(create)
+            raise
         except Exception as e:
             raise InfraAbort("BrowserSandboxCreateFailed", f"create from {spec.template}: {e!r}") from e
+
+
+async def _kill_created(create: asyncio.Future) -> None:
+    """Kill the sandbox of a create cancelled in flight, which the service may already have made."""
+    try:
+        sandbox = await create
+    except Exception:
+        return
+    await _kill_e2b(sandbox)
 
 
 async def _pace_create(interval_s: float) -> None:

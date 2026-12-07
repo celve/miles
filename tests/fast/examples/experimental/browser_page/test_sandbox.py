@@ -54,6 +54,34 @@ async def test_no_interval_creates_at_once(page, monkeypatch, tmp_path):
     assert len(e2b.created) == 4 and time.monotonic() - start < 0.5
 
 
+async def test_a_create_cancelled_in_flight_kills_the_sandbox_it_made(page, monkeypatch, tmp_path):
+    monkeypatch.setenv("MILES_ROLLOUT_LIMITS_SCOPE", f"cancel-{tmp_path.name}")
+    e2b = install_fake_e2b(monkeypatch, page.host)
+    create = e2b.create.__func__
+    accepted = asyncio.Event()
+
+    async def slow(cls, **kwargs):
+        sandbox = await create(cls, **kwargs)
+        accepted.set()
+        await asyncio.sleep(0.2)  # the service made it but has not answered yet
+        return sandbox
+
+    monkeypatch.setattr(e2b, "create", classmethod(slow))
+
+    async def episode():
+        async with open_sandbox(SandboxSpec(template="t", create_interval_s=0)):
+            pass
+
+    task = asyncio.create_task(episode())
+    await accepted.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    [sandbox] = e2b.created
+    assert sandbox.killed
+
+
 async def test_live_sandboxes_never_exceed_max_live(page, monkeypatch, tmp_path):
     monkeypatch.setenv("MILES_ROLLOUT_LIMITS_SCOPE", f"live-{tmp_path.name}")
     e2b = install_fake_e2b(monkeypatch, page.host)
