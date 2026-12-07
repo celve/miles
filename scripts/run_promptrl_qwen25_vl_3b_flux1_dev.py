@@ -7,8 +7,11 @@ step on 8 GPUs, one optimizer step per model; 512x512, 20 steps all SDE; LR 3e-7
 (DiT) and 1e-2 (refiner, k3, to the initial model). The refiner samples one user turn at temperature 1.0 and top-k 50,
 up to 512 tokens, and scores the full vocabulary, as the release's HF generate does. The DiT's settings where the paper is
 silent are the FLUX recipe's (`scripts/run_flux1_dev_flow_grpo_ocr.py`); the refiner's are the release's: AdamW
-(0.9, 0.999) with no weight decay, gradient clip 1.0. Both LRs decay linearly to 0 over the run, as the release's one
-scheduler does. The default 500 rollouts are the paper's 32K images of its OCR runs (Fig. 5b).
+(0.9, 0.999) with no weight decay, gradient clip 1.0. Both LRs decay linearly to 0 with no warmup over 5 epochs of the
+prompt set, as the release's one HF Trainer scheduler does under its --num_train_epochs 5: 5 x ceil(19,653 / 8) =
+12,285 optimizer steps for OCR and 31,250 for GenEval at 8 prompts per rollout, whatever --num-rollout is. Each model
+steps once per rollout, so both are at the same point of their schedules. The default 500 rollouts are the paper's 32K
+images of its OCR runs (Fig. 5b).
 
 `--flow-only` trains FLUX.1-dev alone (`train.py`, one policy): 8 images from the original prompt, the same data,
 generation reward and DiT settings, and no format reward.
@@ -25,9 +28,8 @@ RAY_ADDRESS and MILES_SCRIPT_EXTERNAL_RAY=1, and pass --graceful-ray-stop, which
 Args:
     --task: ocr or geneval, the prompts and the generation reward.
     --flow-only: train FLUX.1-dev alone, without the refiner.
-    --num-rollout: rollouts to train, and the LR schedules' length; each is --rollout-batch-size prompts x 8 images and
-        one optimizer step per model.
-    --rollout-batch-size: prompts per rollout, 8 in the paper.
+    --num-rollout: rollouts to train; each is --rollout-batch-size prompts x 8 images and one optimizer step per model.
+    --rollout-batch-size: prompts per rollout, 8 in the paper; the LR horizon is 5 epochs of the prompt set at it.
     --num-gpus: GPUs of the one node, shared by every trainer and engine.
     --refiner-path, --flux-path: local model directories; downloaded under --model-dir when empty.
     --geneval-urls: comma-separated geneval_server.py URLs, for --task geneval.
@@ -40,6 +42,7 @@ Args:
 """
 
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -54,6 +57,9 @@ FLUX = "black-forest-labs/FLUX.1-dev"
 FLOW_GRPO_REPO = "https://github.com/yifan123/flow_grpo.git"
 FLOW_GRPO_COMMIT = "879042c"
 TASK_SOURCES = {"ocr": "dataset/ocr/train.txt", "geneval": "dataset/geneval/train_metadata.jsonl"}
+# The prompts make_data.py writes from each source, and the release's epochs over them.
+TRAIN_PROMPTS = {"ocr": 19_653, "geneval": 50_000}
+LR_DECAY_EPOCHS = 5
 RECIPE = "examples.experimental.promptrl"
 JOINT = f"{RECIPE}.joint"
 REFINER_ID, FLUX_ID = "refiner", "flux"
@@ -106,6 +112,10 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     def run_dir(self) -> str:
         return f"{self.output_dir}/{self.run_id}"
 
+    @property
+    def lr_decay_iters(self) -> int:
+        return LR_DECAY_EPOCHS * math.ceil(TRAIN_PROMPTS[self.task] / self.rollout_batch_size)
+
 
 def prepare(args: ScriptArgs) -> None:
     U = args.create_backend()
@@ -144,7 +154,7 @@ def execute(args: ScriptArgs) -> None:
 def _train_args(args: ScriptArgs) -> str:
     policy_args = _flow_only_policy_args(args) if args.flow_only else _joint_policy_args(args)
     return (
-        f"{policy_args} {_image_args()} {_reward_args(args)} {_dit_args()} {_optimizer_args()} {_misc_args(args)} "
+        f"{policy_args} {_image_args()} {_reward_args(args)} {_dit_args()} {_optimizer_args(args)} {_misc_args(args)} "
         f"{args.extra_args}"
     )
 
@@ -266,8 +276,11 @@ def _dit_args() -> str:
     )
 
 
-def _optimizer_args() -> str:
-    return "--lr 1e-6 --lr-decay-style linear --adam-beta1 0.9 --adam-beta2 0.999 --weight-decay 0.0 --clip-grad 1.0 "
+def _optimizer_args(args: ScriptArgs) -> str:
+    return (
+        f"--lr 1e-6 --lr-decay-style linear --lr-decay-iters {args.lr_decay_iters} "
+        "--adam-beta1 0.9 --adam-beta2 0.999 --weight-decay 0.0 --clip-grad 1.0 "
+    )
 
 
 def _misc_args(args: ScriptArgs) -> str:
