@@ -59,7 +59,7 @@ for _ in $(seq 1 600); do {READY_CMD} >/dev/null 2>&1 && break; sleep 0.2; done
 
 
 def _tar_b64(src: Path) -> str:
-    # fixed owner and mtime keep the RUN text, and so the alias digest, stable across checkouts
+    # fixed owner, mode and mtime keep the image and the alias digest independent of the checkout's umask
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.GNU_FORMAT) as tar:
         for path in sorted(src.rglob("*")):
@@ -67,6 +67,7 @@ def _tar_b64(src: Path) -> str:
             info.uid = info.gid = 0
             info.uname = info.gname = "root"
             info.mtime = 0
+            info.mode = 0o755 if path.is_dir() or path.stat().st_mode & 0o100 else 0o644
             if path.is_file():
                 with path.open("rb") as fh:
                     tar.addfile(info, fh)

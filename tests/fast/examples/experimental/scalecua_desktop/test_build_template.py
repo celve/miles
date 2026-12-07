@@ -27,12 +27,29 @@ def test_alias_is_stable_and_follows_every_input(tmp_path, monkeypatch):
     assert bt.template_alias() != first
 
 
+def test_inlined_files_do_not_take_the_checkouts_umask(tmp_path, monkeypatch):
+    first = bt.template_alias()
+    copy = tmp_path / "template"
+    shutil.copytree(bt.TEMPLATE_DIR, copy)
+    monkeypatch.setattr(bt, "TEMPLATE_DIR", copy)
+    (copy / "files/etc").chmod(0o700)  # a clone under umask 077 made /etc unreadable to `user` in the image
+    (copy / "files/etc/asound.conf").chmod(0o600)
+    assert bt.template_alias() == first
+    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(_files_layer(bt.inlined_dockerfile())))) as tar:
+        modes = {member.name: member.mode for member in tar.getmembers()}
+    assert modes["etc"] == 0o755 and modes["etc/asound.conf"] == 0o644
+    assert modes["opt/scalecua-desktop/start.sh"] == 0o755
+
+
+def _files_layer(text: str) -> bytes:
+    payload = re.search(r"^RUN mkdir -p / && echo (\S+) \| base64 -d \| tar -xz", text, flags=re.M).group(1)
+    return base64.b64decode(payload)
+
+
 def test_inlined_dockerfile_has_no_copy_and_carries_the_files():
     text = bt.inlined_dockerfile()
     assert not re.search(r"^(COPY|ADD)\s", text, flags=re.M)
-    payload = re.search(r"^RUN mkdir -p / && echo (\S+) \| base64 -d \| tar -xz", text, flags=re.M).group(1)
-    raw = base64.b64decode(payload)
-    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(raw))) as tar:
+    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(_files_layer(text)))) as tar:
         names = set(tar.getnames())
         start = tar.extractfile("opt/scalecua-desktop/start.sh").read()
     assert "home/user/.config/google-chrome/First Run" in names
