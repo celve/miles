@@ -621,10 +621,12 @@ def _compute_rollout_function_config(args: BaseLeafConfig, function: CustomFunct
 def compute_policy_args(args) -> dict[str, Any]:
     """Each policy's view of the run's args, under the `--megatron-config` overrides the rollout side reads too,
     such as its own global batch size, by which its share is trimmed, converted and split."""
+    # A custom function's ImmutableNamespace declares no fields: it holds every one as an extra.
+    fields = type(args).model_fields.keys() | (args.model_extra or {}).keys()
     views = {}
     for trainer in args.raw_megatron.trainers:
         if trainer.model_id is not None and (
-            update := {k: v for k, v in trainer.overrides.items() if k in type(args).model_fields}
+            update := {k: v for k, v in trainer.overrides.items() if k in fields}
         ):
             views[trainer.model_id] = args.model_copy(update=update)
     return views

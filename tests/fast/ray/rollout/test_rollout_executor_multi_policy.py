@@ -456,3 +456,18 @@ class TestPolicyArgs:
 
         assert list(views) == ["b"]
         assert (views["b"].global_batch_size, config.global_batch_size) == (64, 48)
+
+    def test_a_custom_function_sees_each_policy_view(self):
+        import yaml
+        from tests.fast.fixtures.megatron_config_fixtures import encode_pseudo_file
+        from tests.fast.ray.rollout.conftest import make_rollout_config
+
+        megatron = yaml.dump(
+            {"trainers": [{"model_id": "a"}, {"model_id": "b", "overrides": {"global_batch_size": 64}}]}
+        )
+        config = make_rollout_config(megatron_config=encode_pseudo_file(megatron), global_batch_size=48)
+        fn_args = rollout_executor_module._compute_rollout_function_config(config, config.rollout_function_path)
+
+        views = rollout_executor_module.compute_policy_args(fn_args)
+
+        assert (views["b"].global_batch_size, fn_args.global_batch_size) == (64, 48)
