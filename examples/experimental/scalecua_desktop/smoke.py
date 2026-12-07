@@ -213,6 +213,15 @@ def run_task(desktop_env, local: _ThreadState, template: str, task: SmokeTask, c
     return row
 
 
+def _poll(check, seconds: float) -> bool:
+    deadline = time.time() + seconds
+    while not check():
+        if time.time() > deadline:
+            return False
+        time.sleep(2)
+    return True
+
+
 def run_probe(desktop_env, template: str) -> dict:
     """Checks on one fresh sandbox: its starting state, hostname, Chrome's version and sandbox, the a11y address bar."""
     from desktop_env.controllers.python import PythonController
@@ -231,21 +240,20 @@ def run_probe(desktop_env, template: str) -> dict:
                 sh("test ! -e /tmp/vm-files && ! pgrep -x chrome && echo clean") == "clean"
             )
             checks["hostname user-virtual-machine"] = sh("hostname") == "user-virtual-machine"
-            checks[f"Chrome {CHROME_VERSION}"] = sh("google-chrome --version").startswith(
-                f"Google Chrome {CHROME_VERSION} "
-            )
+            checks[f"Chrome {CHROME_VERSION}"] = sh("google-chrome --version") == f"Google Chrome {CHROME_VERSION}"
             sh(
                 "setsid google-chrome --remote-debugging-port=1337 --no-first-run https://example.com/ >/tmp/probe-chrome.log 2>&1 &"
             )
             sh("for _ in $(seq 1 60); do curl -sf localhost:1337/json/version >/dev/null && break; sleep 0.5; done")
+            # before the sandbox page opens a tab of its own: the getter reads the active tab
+            ip, port = bridge.vm_ip.split(":")[:2]
+            env = type("Env", (), {"controller": PythonController("Ubuntu", ip, int(port))})()
+            checks["active-URL judge reads the address bar"] = _poll(
+                lambda: "example.com" in (get_active_url_from_accessTree(env, {"goto_prefix": "https://"}) or ""), 30
+            )
             checks["Chrome adequately sandboxed, no --no-sandbox"] = "You are adequately sandboxed" in sh(
                 _SANDBOX_PAGE
             ) and "--no-sandbox" not in sh("pgrep -a chrome || true")
-            time.sleep(5)
-            ip, port = bridge.vm_ip.split(":")[:2]
-            env = type("Env", (), {"controller": PythonController("Ubuntu", ip, int(port))})()
-            url = get_active_url_from_accessTree(env, {"goto_prefix": "https://"})
-            checks["active-URL judge reads the address bar"] = bool(url) and "example.com" in url
     finally:
         sbx.kill()
     return checks
