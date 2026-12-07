@@ -147,6 +147,9 @@ def ocr(images_dir: Path, prompt_file: Path, out: Path, *, workers: int, jpeg: b
     items = [(index, str(path), prompt, jpeg) for index, path, prompt in images]
     with multiprocessing.get_context("spawn").Pool(workers) as pool:
         rewards = dict(pool.imap_unordered(_score_ocr, items, chunksize=4))
+        # Leaving the block terminates the workers, and PaddleOCR's SIGTERM handler can deadlock a worker forever.
+        pool.close()
+        pool.join()
     rows = []
     for index, path, prompt in images:
         thinking = path.with_name(f"{index:05d}_thinking.txt")
