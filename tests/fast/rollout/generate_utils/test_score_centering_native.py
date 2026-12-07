@@ -49,6 +49,7 @@ def test_filtered_native_generation_records_post_filter_distribution(candidate_c
         rollout_top_k=3,
         rollout_sampling_logprobs_mode="support",
         use_sampling_support_replay=True,
+        sampling_support_replay=True,
         rollout_max_response_len=20,
         max_seq_len=None,
         use_rollout_routing_replay=False,

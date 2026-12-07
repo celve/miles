@@ -48,6 +48,7 @@ def _args(**overrides: object) -> Namespace:
         rollout_top_p=1.0,
         rollout_top_k=-1,
         use_sampling_support_replay=False,
+        sampling_support_replay=True,
         use_rollout_routing_replay=False,
         use_rollout_indexer_replay=False,
         advantage_estimator="grpo",
