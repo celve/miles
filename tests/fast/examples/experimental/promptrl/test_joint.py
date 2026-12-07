@@ -14,6 +14,7 @@ from tests.fast.fixtures.args_fixtures import parse_fsdp_test_config
 from transformers import Qwen2_5_VLConfig
 
 from miles.ray.rollout import train_data_conversion as text_conversion
+from miles.ray.rollout.rollout_executor import _compute_rollout_function_config
 from miles.rollout.base_types import RolloutFnTrainInput
 from miles.rollout.diffusion_rollout import conversion as diffusion_conversion
 from miles.rollout.diffusion_rollout.client import ImageClient
@@ -40,6 +41,12 @@ def config(tmp_path_factory):
     parsed = _parse(tmp_path_factory.mktemp("joint"), dump_train_data=True)
     routers = {recipe.REFINER_ID: ("refiner-host", 1), recipe.FLUX_ID: ("flux-host", 2)}
     return parsed.model_copy(update=dict(sglang_model_routers=routers))
+
+
+@pytest.fixture(scope="module")
+def fn_args(config):
+    """The args the rollout executor hands the rollout function: a namespace holding every field as an extra."""
+    return _compute_rollout_function_config(config, config.rollout_function_path)
 
 
 class _Scorer:
@@ -96,7 +103,7 @@ def _rollout(brightness: float) -> DiffusionRollout:
 
 
 @pytest.fixture
-def run(config, monkeypatch):
+def run(fn_args, monkeypatch):
     """The joint rollout of one rollout id over two prompts, against stand-in engines and scorers."""
     monkeypatch.setattr(joint, "generate_text", _refine)
     requests = []
@@ -106,8 +113,8 @@ def run(config, monkeypatch):
         return [_rollout(brightness=(body["seed"] % 8) / 10)]
 
     fn = object.__new__(joint.PromptRLRolloutFn)
-    fn.refiner_id, fn.generator_id = joint.joint_policy_ids(config)
-    fn.image_args = joint.compute_image_args(config, generator_id=fn.generator_id)
+    fn.refiner_id, fn.generator_id = joint.joint_policy_ids(fn_args)
+    fn.image_args = joint.compute_image_args(fn_args, generator_id=fn.generator_id)
     fn.image_params = build_sampling_params(fn.image_args)
     fn.client = ImageClient(fn.image_args, {})
     monkeypatch.setattr(fn.client.dispatcher, "_request", request)
@@ -116,7 +123,7 @@ def run(config, monkeypatch):
     fn.data_source = _Prompts()
     scorers = {"format": _Scorer(lambda png, text: format_reward(text)), "ocr": _Scorer(_brightness)}
     fn.state = SimpleNamespace(
-        args=config.model_copy(update=dict(rollout_batch_size=NUM_GROUPS)),
+        args=fn_args.model_copy(update=dict(rollout_batch_size=NUM_GROUPS)),
         sampling_params={"temperature": 1.0},
         generate_fn_semaphore=asyncio.Semaphore(4),
         reward_kwargs=scorers,
@@ -265,8 +272,8 @@ def test_the_joint_launch_trains_the_refiner_on_its_rewrites_only(config):
     )
 
 
-def test_several_images_per_request_are_refused(config):
+def test_several_images_per_request_are_refused(fn_args):
     with pytest.raises(AssertionError, match="its own prompt"):
         joint.compute_image_args(
-            config.model_copy(update=dict(diffusion_microgroup_size=8)), generator_id=recipe.FLUX_ID
+            fn_args.model_copy(update=dict(diffusion_microgroup_size=8)), generator_id=recipe.FLUX_ID
         )
