@@ -71,7 +71,7 @@ def extract(qcow2: Path, out: Path) -> None:
                 "partition": part,
                 "hostname": (mount / "etc/hostname").read_text().strip(),
                 "chrome_deb_version": next(
-                    (l.split()[1] for l in chrome_deb.splitlines() if l.startswith("Version:")), ""
+                    (line.split()[1] for line in chrome_deb.splitlines() if line.startswith("Version:")), ""
                 ),
                 "chrome130.tar sha256": _sha256(out / "chrome130.tar"),
                 "home-user.tar sha256": _sha256(out / "home-user.tar"),
