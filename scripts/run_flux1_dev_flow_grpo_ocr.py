@@ -4,13 +4,17 @@
 Paper: 512x512, 20 steps all SDE, LR 3e-7, KL 4e-3, 8 prompts x 8 images per step, FlowGRPO's OCR prompts and
 reward. Where the paper is silent, PromptRL's release (G-U-N/UniRL@53c28c9): SDE noise 0.8, embedded guidance 3.5
 with no true CFG, PPO clip 1e-4, KL over the transition's noise variance, population-std group advantages clamped
-to +-5, AdamW (0.9, 0.999) with no weight decay, gradient clip 1.0, bf16 forward.
+to +-5, AdamW (0.9, 0.999) with no weight decay, gradient clip 1.0, bf16 forward. Each rollout is one optimizer
+step, as in the release, so the ratio's old log-prob is the trainer's own and the ratio is 1, as the release's is:
+the engine's log-probs, from another DiT implementation and against bf16-rounded latents, sit about 1e-4 away.
 
 FLUX.1-dev is gated on the Hugging Face Hub, so export HF_TOKEN or pass --model-path to a local copy. `prepare`
 installs the OCR reward's PaddleOCR (CPU) when the image lacks it.
 
 Args:
-    --num-rollout: rollouts to train; each is 8 prompts x 8 images and one optimizer step.
+    --num-rollout: rollouts to train; each is --rollout-batch-size prompts x 8 images and one optimizer step.
+    --rollout-batch-size: prompts per rollout, 8 in the paper.
+    --num-gpus: GPUs of the one node, shared by the FSDP trainer and one engine each.
     --model-path: a local FLUX.1-dev diffusers directory; downloaded to --model-dir when empty.
     --save-interval: rollouts between checkpoints; 0 saves none.
     --extra-args: appended to the train argv.
@@ -26,12 +30,14 @@ from scripts.run_sd35_medium_flow_grpo_ocr import _OCR_DEPS_INSTALL, _REWARD_POO
 from miles.utils.external_utils import command_utils
 
 MODEL = "black-forest-labs/FLUX.1-dev"
-NUM_GPUS = 8
+IMAGES_PER_PROMPT = 8
 
 
 @dataclass
 class ScriptArgs(command_utils.ExecuteTrainConfig):
     num_rollout: int = 100
+    rollout_batch_size: int = 8
+    num_gpus: int = 8
     model_path: str = ""
     data_dir: str = "/root/datasets"
     model_dir: str = "/root/models"
@@ -73,10 +79,10 @@ def execute(args: ScriptArgs) -> None:
     rollout_args = (
         f"--prompt-data {args.dataset_dir}/{DATASET_SUBSET}/train.jsonl "
         "--input-key input "
-        "--rollout-batch-size 8 "
-        "--n-samples-per-prompt 8 "
+        f"--rollout-batch-size {args.rollout_batch_size} "
+        f"--n-samples-per-prompt {IMAGES_PER_PROMPT} "
         f"--num-rollout {args.num_rollout} "
-        "--global-batch-size 64 "
+        f"--global-batch-size {args.rollout_batch_size * IMAGES_PER_PROMPT} "
         "--diffusion-microgroup-size 8 "
         "--diffusion-num-steps 20 "
         "--diffusion-guidance-scale 3.5 "
@@ -95,6 +101,7 @@ def execute(args: ScriptArgs) -> None:
         "--eps-clip 1e-4 "
         "--diffusion-kl-beta 4e-3 "
         "--diffusion-kl-std noise_std "
+        "--diffusion-old-log-prob trainer "
     )
 
     optimizer_args = "--lr 3e-7 --adam-beta1 0.9 --adam-beta2 0.999 --weight-decay 0.0 --clip-grad 1.0 "
@@ -117,9 +124,9 @@ def execute(args: ScriptArgs) -> None:
 
     misc_args = (
         "--actor-num-nodes 1 "
-        f"--actor-num-gpus-per-node {NUM_GPUS} "
+        f"--actor-num-gpus-per-node {args.num_gpus} "
         "--rollout-num-gpus-per-engine 1 "
-        f"--num-gpus-per-node {NUM_GPUS} "
+        f"--num-gpus-per-node {args.num_gpus} "
         "--colocate "
     )
 
@@ -128,7 +135,7 @@ def execute(args: ScriptArgs) -> None:
             f"{ckpt_args} {rollout_args} {grpo_args} {optimizer_args} {sglang_args} "
             f"{train_args} {misc_args} {args.extra_args}"
         ),
-        num_gpus_per_node=NUM_GPUS,
+        num_gpus_per_node=args.num_gpus,
         megatron_model_type=None,
         extra_env_vars={"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"},
     )

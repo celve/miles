@@ -234,6 +234,12 @@ def validate_diffusion_batch_size(args) -> None:
         raise ValueError("--num-steps-per-rollout must divide --rollout-batch-size x --n-samples-per-prompt")
     if num_images % args.global_batch_size:
         raise ValueError("--global-batch-size must divide --rollout-batch-size x --n-samples-per-prompt")
+    if args.diffusion_old_log_prob == "trainer" and args.global_batch_size != num_images:
+        # Past the first step the policy has moved, and the trainer's forward is no longer the rollout policy's.
+        raise ValueError(
+            "--diffusion-old-log-prob trainer needs one optimizer step per rollout: --global-batch-size "
+            f"{args.global_batch_size} must equal --rollout-batch-size x --n-samples-per-prompt ({num_images})"
+        )
     # FSDP is pure data parallel: each rank takes every dp-th image and trains its share of each step's batch.
     dp_size = args.actor_num_nodes * args.actor_num_gpus_per_node
     if args.global_batch_size % dp_size:

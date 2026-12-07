@@ -39,7 +39,8 @@ export no_proxy=127.0.0.1 && export PYTHONUNBUFFERED=1 && ray job submit
   --diffusion-population-reward-std
   --eps-clip 1e-4
   --diffusion-kl-beta 4e-3
-  --diffusion-kl-std noise_std 
+  --diffusion-kl-std noise_std
+  --diffusion-old-log-prob trainer 
   --lr 3e-7
   --adam-beta1 0.9
   --adam-beta2 0.999
