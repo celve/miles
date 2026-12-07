@@ -1,0 +1,4668 @@
+{
+ "facts": {
+  "alias": "mobilegym-6b58e9422c",
+  "device_matches": true,
+  "webgl": true
+ },
+ "results": [
+  {
+   "record": {
+    "task_id": "alipay.AnalyzeSpending",
+    "task_seed": 2933093417,
+    "suite": "alipay",
+    "task_name": "AnalyzeSpending",
+    "data_source": "alipay",
+    "difficulty": "L3",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "在支付宝账单里看最近 5 笔记录，一共花了多少钱 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 55,
+    "params": {},
+    "patches": [
+     {
+      "apps": {
+       "answer_sheet": {
+        "answers": {
+         "0": "278.2"
+        },
+        "submitted": true
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.总支出金额",
+      "expected": "278.2",
+      "actual": "278.2",
+      "passed": true
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "alipay.CalculateMonthlyExpenseTrend",
+    "task_seed": 709833250,
+    "suite": "alipay",
+    "task_name": "CalculateMonthlyExpenseTrend",
+    "data_source": "alipay",
+    "difficulty": "L4",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "在支付宝账单中对比2026年1月和2025年12月的总支出，哪个月花得多 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 70,
+    "params": {
+     "month1": "2026-01",
+     "month2": "2025-12"
+    },
+    "patches": [
+     {
+      "apps": {
+       "answer_sheet": {
+        "answers": {
+         "0": "2026-01"
+        },
+        "submitted": true
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.花得更多的月份",
+      "expected": "2026-01",
+      "actual": "2026-01",
+      "passed": true
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "alipay.CheckBalance",
+    "task_seed": 3053764482,
+    "suite": "alipay",
+    "task_name": "CheckBalance",
+    "data_source": "alipay",
+    "difficulty": "L1",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "看看我理财总资产有多少钱 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 25,
+    "params": {},
+    "patches": [
+     {
+      "apps": {
+       "answer_sheet": {
+        "answers": {
+         "0": 100023.46
+        },
+        "submitted": true
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.理财总资产",
+      "expected": 100023.46,
+      "actual": 100023.46,
+      "passed": true
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "alipay.CheckDailyIncome",
+    "task_seed": 2991173722,
+    "suite": "alipay",
+    "task_name": "CheckDailyIncome",
+    "data_source": "alipay",
+    "difficulty": "L1",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "在支付宝查看昨日理财收益是多少 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 25,
+    "params": {},
+    "patches": [
+     {
+      "apps": {
+       "answer_sheet": {
+        "answers": {
+         "0": 9.99
+        },
+        "submitted": true
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.昨日收益",
+      "expected": 9.99,
+      "actual": 9.99,
+      "passed": true
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "alipay.CheckLatestMessageContent",
+    "task_seed": 3227779461,
+    "suite": "alipay",
+    "task_name": "CheckLatestMessageContent",
+    "data_source": "alipay",
+    "difficulty": "L2",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "在支付宝里查看'生活号'最近发来了什么 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 40,
+    "params": {
+     "name": "生活号"
+    },
+    "patches": [
+     {
+      "apps": {
+       "answer_sheet": {
+        "answers": {
+         "0": "【通知】本月电费已出账"
+        },
+        "submitted": true
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.最新消息内容",
+      "expected": "【通知】本月电费已出账",
+      "actual": "【通知】本月电费已出账",
+      "passed": true
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "alipay.CheckUnreadMessageCount",
+    "task_seed": 1494598988,
+    "suite": "alipay",
+    "task_name": "CheckUnreadMessageCount",
+    "data_source": "alipay",
+    "difficulty": "L4",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "我支付宝里有多少条好友发来的未读消息 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 70,
+    "params": {},
+    "patches": [
+     {
+      "apps": {
+       "answer_sheet": {
+        "answers": {
+         "0": 18
+        },
+        "submitted": true
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.未读消息数",
+      "expected": 18,
+      "actual": 18,
+      "passed": true
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "alipay.CountLargeTransferIncomes",
+    "task_seed": 2369489923,
+    "suite": "alipay",
+    "task_name": "CountLargeTransferIncomes",
+    "data_source": "alipay",
+    "difficulty": "L3",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "在支付宝账单中，有多少笔转账收入超过 2000 元 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 55,
+    "params": {
+     "amount": 2000
+    },
+    "patches": [
+     {
+      "apps": {
+       "answer_sheet": {
+        "answers": {
+         "0": 1
+        },
+        "submitted": true
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.转账收入笔数",
+      "expected": 1,
+      "actual": 1,
+      "passed": true
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "alipay.FindLargestTransferPartner",
+    "task_seed": 856777652,
+    "suite": "alipay",
+    "task_name": "FindLargestTransferPartner",
+    "data_source": "alipay",
+    "difficulty": "L3",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "在支付宝账单里统计累计金额，告诉我总金额最大的交易对象是什么 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 55,
+    "params": {},
+    "patches": [
+     {
+      "apps": {
+       "answer_sheet": {
+        "answers": {
+         "0": "工资-2月薪资"
+        },
+        "submitted": true
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.交易对象",
+      "expected": "工资-2月薪资",
+      "actual": "工资-2月薪资",
+      "passed": true
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "alipay.MonthlyIncomeByCounterparty",
+    "task_seed": 3169535044,
+    "suite": "alipay",
+    "task_name": "MonthlyIncomeByCounterparty",
+    "data_source": "alipay",
+    "difficulty": "L2",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "在支付宝账单中查看2026年1月里来自'Hui'的收入一共有多少 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 40,
+    "params": {
+     "month": "2026-01",
+     "name": "Hui"
+    },
+    "patches": [
+     {
+      "apps": {
+       "answer_sheet": {
+        "answers": {
+         "0": "3700"
+        },
+        "submitted": true
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.收入总额",
+      "expected": "3700",
+      "actual": "3700",
+      "passed": true
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "alipay.SearchTransferRecords",
+    "task_seed": 4032185850,
+    "suite": "alipay",
+    "task_name": "SearchTransferRecords",
+    "data_source": "alipay",
+    "difficulty": "L4",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "看看支付宝账单里'转账'有多少条记录 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 70,
+    "params": {
+     "keyword": "转账"
+    },
+    "patches": [
+     {
+      "apps": {
+       "answer_sheet": {
+        "answers": {
+         "0": 25
+        },
+        "submitted": true
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.记录条数",
+      "expected": 25,
+      "actual": 25,
+      "passed": true
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "bilibili.SearchUserFollowerCountTask",
+    "task_seed": 3995961279,
+    "suite": "bilibili",
+    "task_name": "SearchUserFollowerCountTask",
+    "data_source": "bilibili",
+    "difficulty": "L2",
+    "apps": [
+     "bilibili"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "在B站搜一下'小白工坊志'，ta现在有多少粉丝？ 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 40,
+    "params": {
+     "up_name": "小白工坊志"
+    },
+    "patches": [
+     {
+      "apps": {
+       "answer_sheet": {
+        "answers": {
+         "0": "1246.7万"
+        },
+        "submitted": true
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.粉丝数",
+      "expected": "1246.7万",
+      "actual": "1246.7万",
+      "passed": true
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "bilibili.VideoAnswerOnlineTask",
+    "task_seed": 1847597406,
+    "suite": "bilibili",
+    "task_name": "VideoAnswerOnlineTask",
+    "data_source": "bilibili",
+    "difficulty": "L2",
+    "apps": [
+     "bilibili"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "打开b站视频'盘点某国令人啼笑皆非的荒诞瞬间'，看看现在有多少人在线。 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 40,
+    "params": {
+     "title": "盘点某国令人啼笑皆非的荒诞瞬间"
+    },
+    "patches": [
+     {
+      "apps": {
+       "answer_sheet": {
+        "answers": {
+         "0": "2.3万+"
+        },
+        "submitted": true
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.在线人数",
+      "expected": "2.3万+",
+      "actual": "2.3万+",
+      "passed": true
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "account.WechatAccountCancellation",
+    "task_seed": 1209718771,
+    "suite": "account",
+    "task_name": "WechatAccountCancellation",
+    "data_source": "account",
+    "difficulty": "L2",
+    "apps": [
+     "wechat"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "帮我把微信账号注销掉",
+    "max_steps": 30,
+    "params": {},
+    "patches": [
+     {
+      "apps": {
+       "wechat": {
+        "user": {
+         "accountStatus": "cancelled"
+        }
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "user.accountStatus",
+      "expected": "cancelled",
+      "actual": "cancelled",
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "alipay.ConfigureLanguageAndFastPay",
+    "task_seed": 2387160305,
+    "suite": "alipay",
+    "task_name": "ConfigureLanguageAndFastPay",
+    "data_source": "alipay",
+    "difficulty": "L3",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "在支付宝中把语言切换为英文，同时开启极速付款并关闭付款彩蛋",
+    "max_steps": 45,
+    "params": {},
+    "patches": [
+     {
+      "apps": {
+       "alipay": {
+        "language": "en",
+        "settings": {
+         "payment": {
+          "fastPay": {
+           "enabled": true,
+           "easterEggEnabled": false
+          }
+         }
+        }
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "language",
+      "expected": "en",
+      "actual": "en",
+      "passed": true
+     },
+     {
+      "field": "settings.payment.fastPay.enabled",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     },
+     {
+      "field": "settings.payment.fastPay.easterEggEnabled",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "alipay.DisableAllNotifications",
+    "task_seed": 4200761974,
+    "suite": "alipay",
+    "task_name": "DisableAllNotifications",
+    "data_source": "alipay",
+    "difficulty": "L3",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "关闭支付宝的所有新消息提醒",
+    "max_steps": 45,
+    "params": {},
+    "patches": [
+     {
+      "apps": {
+       "alipay": {
+        "settings": {
+         "notifications": {
+          "tradeSecurity": false,
+          "service": false,
+          "activity": false,
+          "avCall": false,
+          "avCallPopup": false,
+          "friendReminder": false,
+          "friendDetail": false,
+          "sound": false,
+          "vibration": false,
+          "avCallRing": false
+         }
+        }
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "settings.notifications.tradeSecurity",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     },
+     {
+      "field": "settings.notifications.service",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     },
+     {
+      "field": "settings.notifications.activity",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     },
+     {
+      "field": "settings.notifications.avCall",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     },
+     {
+      "field": "settings.notifications.avCallPopup",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     },
+     {
+      "field": "settings.notifications.friendReminder",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     },
+     {
+      "field": "settings.notifications.friendDetail",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     },
+     {
+      "field": "settings.notifications.sound",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     },
+     {
+      "field": "settings.notifications.vibration",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     },
+     {
+      "field": "settings.notifications.avCallRing",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "alipay.EnableDarkMode",
+    "task_seed": 3745748010,
+    "suite": "alipay",
+    "task_name": "EnableDarkMode",
+    "data_source": "alipay",
+    "difficulty": "L1",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "给支付宝开启深色模式",
+    "max_steps": 15,
+    "params": {},
+    "patches": [
+     {
+      "apps": {
+       "alipay": {
+        "settings": {
+         "general": {
+          "darkMode": {
+           "mode": "dark"
+          }
+         }
+        }
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "settings.general.darkMode.mode",
+      "expected": "dark",
+      "actual": "dark",
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "alipay.EnableRefreshSound",
+    "task_seed": 1131354394,
+    "suite": "alipay",
+    "task_name": "EnableRefreshSound",
+    "data_source": "alipay",
+    "difficulty": "L2",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "在支付宝中开启刷新音效",
+    "max_steps": 30,
+    "params": {},
+    "patches": [
+     {
+      "apps": {
+       "alipay": {
+        "settings": {
+         "general": {
+          "refreshSoundEnabled": true
+         }
+        }
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "settings.general.refreshSoundEnabled",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "alipay.SetFontSizeLevel",
+    "task_seed": 3946440277,
+    "suite": "alipay",
+    "task_name": "SetFontSizeLevel",
+    "data_source": "alipay",
+    "difficulty": "L3",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "把支付宝字体大小调到最大",
+    "max_steps": 45,
+    "params": {
+     "font_size_level": 4
+    },
+    "patches": [
+     {
+      "apps": {
+       "alipay": {
+        "settings": {
+         "general": {
+          "fontSizeLevel": 4
+         }
+        }
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "settings.general.fontSizeLevel",
+      "expected": 4,
+      "actual": 4,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "bilibili.SetSexTask",
+    "task_seed": 1044742015,
+    "suite": "bilibili",
+    "task_name": "SetSexTask",
+    "data_source": "bilibili",
+    "difficulty": "L1",
+    "apps": [
+     "bilibili"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "把B站账号资料里的性别改成'女'。",
+    "max_steps": 15,
+    "params": {
+     "sex": "女"
+    },
+    "patches": [
+     {
+      "apps": {
+       "bilibili": {
+        "user": {
+         "sex": "女"
+        }
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "user.sex",
+      "expected": "女",
+      "actual": "女",
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "bilibili.UpdateNicknameTask",
+    "task_seed": 301514073,
+    "suite": "bilibili",
+    "task_name": "UpdateNicknameTask",
+    "data_source": "bilibili",
+    "difficulty": "L2",
+    "apps": [
+     "bilibili"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "把我的B站昵称改成'xiaoming2026'。",
+    "max_steps": 30,
+    "params": {
+     "new_name": "xiaoming2026"
+    },
+    "patches": [
+     {
+      "apps": {
+       "bilibili": {
+        "user": {
+         "name": "xiaoming2026"
+        }
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "user.name",
+      "expected": "xiaoming2026",
+      "actual": "xiaoming2026",
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "bilibili.UpdateSignTask",
+    "task_seed": 3813755255,
+    "suite": "bilibili",
+    "task_name": "UpdateSignTask",
+    "data_source": "bilibili",
+    "difficulty": "L2",
+    "apps": [
+     "bilibili"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "在B站把个人签名改成'学习B站'。",
+    "max_steps": 30,
+    "params": {
+     "new_sign": "学习B站"
+    },
+    "patches": [
+     {
+      "apps": {
+       "bilibili": {
+        "user": {
+         "sign": "学习B站"
+        }
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "user.sign",
+      "expected": "学习B站",
+      "actual": "学习B站",
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "calendar.ChangeDefaultReminder",
+    "task_seed": 2723572274,
+    "suite": "calendar",
+    "task_name": "ChangeDefaultReminder",
+    "data_source": "calendar",
+    "difficulty": "L1",
+    "apps": [
+     "calendar"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "把日历默认提前提醒改成5分钟前",
+    "max_steps": 15,
+    "params": {
+     "reminder": "5_minutes_before"
+    },
+    "patches": [
+     {
+      "apps": {
+       "calendar": {
+        "settings": {
+         "defaultReminder": "5_minutes_before"
+        }
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "settings.defaultReminder",
+      "expected": "5_minutes_before",
+      "actual": "5_minutes_before",
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "calendar.ConfigAllReminders",
+    "task_seed": 3070854293,
+    "suite": "calendar",
+    "task_name": "ConfigAllReminders",
+    "data_source": "calendar",
+    "difficulty": "L1",
+    "apps": [
+     "calendar"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "把日历默认提前提醒改成开始时，全天提醒改成当天零点，稍后提醒改成5分钟后",
+    "max_steps": 15,
+    "params": {
+     "r1": "0_minutes_before",
+     "r2": "start_of_day",
+     "r3": "5_minutes"
+    },
+    "patches": [
+     {
+      "apps": {
+       "calendar": {
+        "settings": {
+         "defaultReminder": "0_minutes_before",
+         "defaultAllDayReminder": "start_of_day",
+         "defaultReminderLaterTime": "5_minutes"
+        }
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "settings.defaultReminder",
+      "expected": "0_minutes_before",
+      "actual": "0_minutes_before",
+      "passed": true
+     },
+     {
+      "field": "settings.defaultAllDayReminder",
+      "expected": "start_of_day",
+      "actual": "start_of_day",
+      "passed": true
+     },
+     {
+      "field": "settings.defaultReminderLaterTime",
+      "expected": "5_minutes",
+      "actual": "5_minutes",
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "calendar.ToggleShowWeekNumber",
+    "task_seed": 1933488896,
+    "suite": "calendar",
+    "task_name": "ToggleShowWeekNumber",
+    "data_source": "calendar",
+    "difficulty": "L1",
+    "apps": [
+     "calendar"
+    ]
+   },
+   "scenario": "good",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "关闭日历的显示周数",
+    "max_steps": 15,
+    "params": {
+     "toggle": false
+    },
+    "patches": [
+     {
+      "apps": {
+       "calendar": {
+        "settings": {
+         "showWeekNumber": false
+        }
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": true,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 1.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "settings.showWeekNumber",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "good"
+  },
+  {
+   "record": {
+    "task_id": "bilibili.VideoCommentContainsAnswerLocationTask",
+    "task_seed": 2894448135,
+    "suite": "bilibili",
+    "task_name": "VideoCommentContainsAnswerLocationTask",
+    "data_source": "bilibili",
+    "difficulty": "L4",
+    "apps": [
+     "bilibili"
+    ]
+   },
+   "scenario": "none",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 0.0,
+    "signals": {
+     "progress": 0.0,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "在b站视频'把老式音乐盒改造成 AI 作曲机：从硬件到算法全流程'的评论区找到提到'整活达人'的那条评论，告诉我它显示的IP属地。 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 70,
+    "params": {
+     "title": "把老式音乐盒改造成 AI 作曲机：从硬件到算法全流程",
+     "snippet": "整活达人"
+    },
+    "patches": [],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.0,
+    "is_correct": false,
+    "signals": {
+     "progress": 0.0,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.IP属地",
+      "expected": "广东",
+      "actual": null,
+      "passed": false
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": false,
+      "passed": false
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "bilibili.VideoCommentContainsAnswerUidTask",
+    "task_seed": 2571410542,
+    "suite": "bilibili",
+    "task_name": "VideoCommentContainsAnswerUidTask",
+    "data_source": "bilibili",
+    "difficulty": "L2",
+    "apps": [
+     "bilibili"
+    ]
+   },
+   "scenario": "none",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 0.0,
+    "signals": {
+     "progress": 0.0,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "帮我在b站视频'盘点某国令人啼笑皆非的荒诞瞬间'的评论区里找到提到'十二小时'的那条评论，告诉我评论者的UID。 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 40,
+    "params": {
+     "title": "盘点某国令人啼笑皆非的荒诞瞬间",
+     "snippet": "十二小时"
+    },
+    "patches": [],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.0,
+    "is_correct": false,
+    "signals": {
+     "progress": 0.0,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.评论者UID",
+      "expected": "800000004864",
+      "actual": null,
+      "passed": false
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": false,
+      "passed": false
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "bilibili.ViewFavoritesFolderCountTask",
+    "task_seed": 3365879990,
+    "suite": "bilibili",
+    "task_name": "ViewFavoritesFolderCountTask",
+    "data_source": "bilibili",
+    "difficulty": "L2",
+    "apps": [
+     "bilibili"
+    ]
+   },
+   "scenario": "none",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 0.0,
+    "signals": {
+     "progress": 0.0,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "看看我B站的'默认收藏夹'收藏夹里有多少个内容。 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 40,
+    "params": {
+     "folder_title": "默认收藏夹"
+    },
+    "patches": [],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.0,
+    "is_correct": false,
+    "signals": {
+     "progress": 0.0,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.收藏夹内容数",
+      "expected": 6,
+      "actual": null,
+      "passed": false
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": false,
+      "passed": false
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "bilibili.ViewProfileStatTask",
+    "task_seed": 2392799676,
+    "suite": "bilibili",
+    "task_name": "ViewProfileStatTask",
+    "data_source": "bilibili",
+    "difficulty": "L1",
+    "apps": [
+     "bilibili"
+    ]
+   },
+   "scenario": "none",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 0.0,
+    "signals": {
+     "progress": 0.0,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "我B站现在有多少粉丝？ 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 25,
+    "params": {
+     "stat": "followers"
+    },
+    "patches": [],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.0,
+    "is_correct": false,
+    "signals": {
+     "progress": 0.0,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.粉丝数量",
+      "expected": 1,
+      "actual": null,
+      "passed": false
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": false,
+      "passed": false
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "ebay.SortSearchResults",
+    "task_seed": 3257832018,
+    "suite": "ebay",
+    "task_name": "SortSearchResults",
+    "data_source": "ebay",
+    "difficulty": "L2",
+    "apps": [
+     "ebay"
+    ]
+   },
+   "scenario": "none",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 0.0,
+    "signals": {
+     "progress": 0.0,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "在 eBay 搜索「电视」，按新刊登优先排序。",
+    "max_steps": 30,
+    "params": {
+     "query": "电视",
+     "sort": "newlyListed"
+    },
+    "patches": [],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.0,
+    "is_correct": false,
+    "signals": {
+     "progress": 0.0,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "search.current.query",
+      "expected": "电视",
+      "actual": "",
+      "passed": false
+     },
+     {
+      "field": "search.current.sortOption",
+      "expected": "newlyListed",
+      "actual": "bestMatch",
+      "passed": false
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "ebay.SwitchTheme",
+    "task_seed": 2458752270,
+    "suite": "ebay",
+    "task_name": "SwitchTheme",
+    "data_source": "ebay",
+    "difficulty": "L1",
+    "apps": [
+     "ebay"
+    ]
+   },
+   "scenario": "none",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 0.0,
+    "signals": {
+     "progress": 0.0,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "把 eBay 的主题切换成深色。",
+    "max_steps": 15,
+    "params": {
+     "theme": "dark"
+    },
+    "patches": [],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.0,
+    "is_correct": false,
+    "signals": {
+     "progress": 0.0,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "settings.themeId",
+      "expected": "dark",
+      "actual": "light",
+      "passed": false
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "map.DarkModeSettings",
+    "task_seed": 1134713001,
+    "suite": "map",
+    "task_name": "DarkModeSettings",
+    "data_source": "map",
+    "difficulty": "L2",
+    "apps": [
+     "map"
+    ]
+   },
+   "scenario": "none",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 0.0,
+    "signals": {
+     "progress": 0.0,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "把地图主题设为浅色主题",
+    "max_steps": 30,
+    "params": {
+     "theme": "始终采用浅色主题"
+    },
+    "patches": [],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.0,
+    "is_correct": false,
+    "signals": {
+     "progress": 0.0,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "settings.appDisplay.theme",
+      "expected": "始终采用浅色主题",
+      "actual": "始终采用深色主题",
+      "passed": false
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "map.ModifyMultiSettings",
+    "task_seed": 2254798929,
+    "suite": "map",
+    "task_name": "ModifyMultiSettings",
+    "data_source": "map",
+    "difficulty": "L2",
+    "apps": [
+     "map"
+    ]
+   },
+   "scenario": "none",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 0.0,
+    "signals": {
+     "progress": 0.0,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "把地图停车位置通知设为关闭，并将保存近期搜索设为关闭",
+    "max_steps": 30,
+    "params": {
+     "parking_pref": "关闭",
+     "save_recent_searches": false
+    },
+    "patches": [],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.0,
+    "is_correct": false,
+    "signals": {
+     "progress": 0.0,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "settings.notifications.traffic.parkingLocation",
+      "expected": "关闭",
+      "actual": "开启",
+      "passed": false
+     },
+     {
+      "field": "settings.locationPrivacy.saveRecentSearches",
+      "expected": false,
+      "actual": true,
+      "passed": false
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "calendar.CalculateDateInterval",
+    "task_seed": 1489207155,
+    "suite": "calendar",
+    "task_name": "CalculateDateInterval",
+    "data_source": "calendar",
+    "difficulty": "L2",
+    "apps": [
+     "calendar"
+    ]
+   },
+   "scenario": "wrong_answer",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 0.0,
+    "signals": {
+     "progress": 0.5,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 1.0
+    },
+    "instruction": "12月31号到3月11号隔了多少天 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 40,
+    "params": {
+     "date1": "2026-12-31",
+     "date2": "2027-03-11"
+    },
+    "patches": [
+     {
+      "apps": {
+       "answer_sheet": {
+        "answers": {
+         "0": 77
+        },
+        "submitted": true
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.0,
+    "is_correct": false,
+    "signals": {
+     "progress": 0.5,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 1.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.间隔天数",
+      "expected": 70,
+      "actual": 77,
+      "passed": false
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "calendar.CompareScheduleDensity",
+    "task_seed": 3276631640,
+    "suite": "calendar",
+    "task_name": "CompareScheduleDensity",
+    "data_source": "calendar",
+    "difficulty": "L4",
+    "apps": [
+     "calendar"
+    ]
+   },
+   "scenario": "wrong_answer",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 0.0,
+    "signals": {
+     "progress": 0.5,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 1.0
+    },
+    "instruction": "1月5号和12月9号哪天安排更多 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 70,
+    "params": {
+     "date1": "2027-01-05",
+     "date2": "2026-12-09"
+    },
+    "patches": [
+     {
+      "apps": {
+       "answer_sheet": {
+        "answers": {
+         "0": "2027-01-05"
+        },
+        "submitted": true
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.0,
+    "is_correct": false,
+    "signals": {
+     "progress": 0.5,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 1.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.安排更多的一天",
+      "expected": "2026-12-09",
+      "actual": "2027-01-05",
+      "passed": false
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "calendar.DateCalcForward",
+    "task_seed": 3006445473,
+    "suite": "calendar",
+    "task_name": "DateCalcForward",
+    "data_source": "calendar",
+    "difficulty": "L2",
+    "apps": [
+     "calendar"
+    ]
+   },
+   "scenario": "wrong_answer",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 0.0,
+    "signals": {
+     "progress": 0.5,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 1.0
+    },
+    "instruction": "从1月4号往后数42天是几月几号 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 40,
+    "params": {
+     "date": "2027-01-04",
+     "days": 42
+    },
+    "patches": [
+     {
+      "apps": {
+       "answer_sheet": {
+        "answers": {
+         "0": "zzz-wrong"
+        },
+        "submitted": true
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.0,
+    "is_correct": false,
+    "signals": {
+     "progress": 0.5,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 1.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.计算结果日期",
+      "expected": "2027-02-15",
+      "actual": "zzz-wrong",
+      "passed": false
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "calendar.QueryFirstEventOnDate",
+    "task_seed": 284945116,
+    "suite": "calendar",
+    "task_name": "QueryFirstEventOnDate",
+    "data_source": "calendar",
+    "difficulty": "L3",
+    "apps": [
+     "calendar"
+    ]
+   },
+   "scenario": "wrong_answer",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 0.0,
+    "signals": {
+     "progress": 0.3333333333333333,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 1.0
+    },
+    "instruction": "12月14号最早的安排是什么，几点开始 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 55,
+    "params": {
+     "date": "2026-12-14"
+    },
+    "patches": [
+     {
+      "apps": {
+       "answer_sheet": {
+        "answers": {
+         "0": "zzz-wrong",
+         "1": "zzz-wrong"
+        },
+        "submitted": true
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.0,
+    "is_correct": false,
+    "signals": {
+     "progress": 0.3333333333333333,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 1.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.最早日程的标题",
+      "expected": "项目启动会",
+      "actual": "zzz-wrong",
+      "passed": false
+     },
+     {
+      "field": "answer_sheet.开始时间",
+      "expected": "10:00",
+      "actual": "zzz-wrong",
+      "passed": false
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "calendar.QueryHolidayLength",
+    "task_seed": 2871280784,
+    "suite": "calendar",
+    "task_name": "QueryHolidayLength",
+    "data_source": "calendar",
+    "difficulty": "L3",
+    "apps": [
+     "calendar"
+    ]
+   },
+   "scenario": "wrong_answer",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 0.0,
+    "signals": {
+     "progress": 0.5,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 1.0
+    },
+    "instruction": "今年春节一共放几天假 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 55,
+    "params": {
+     "holiday": "春节"
+    },
+    "patches": [
+     {
+      "apps": {
+       "answer_sheet": {
+        "answers": {
+         "0": 16
+        },
+        "submitted": true
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.0,
+    "is_correct": false,
+    "signals": {
+     "progress": 0.5,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 1.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.放假天数",
+      "expected": 9,
+      "actual": 16,
+      "passed": false
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "tencent_meeting.FindMeetingWithMostParticipants",
+    "task_seed": 3851651018,
+    "suite": "tencent_meeting",
+    "task_name": "FindMeetingWithMostParticipants",
+    "data_source": "tencent_meeting",
+    "difficulty": "L3",
+    "apps": [
+     "tencent_meeting"
+    ]
+   },
+   "scenario": "partial",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 0.4,
+    "signals": {
+     "progress": 0.6666666666666666,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 1.0
+    },
+    "instruction": "历史会议里我开的哪一场会议参加的人最多，总共有多少人 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 55,
+    "params": {},
+    "patches": [
+     {
+      "apps": {
+       "answer_sheet": {
+        "answers": {
+         "0": "周例会",
+         "1": "zzz-wrong"
+        },
+        "submitted": true
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.4,
+    "is_correct": false,
+    "signals": {
+     "progress": 0.6666666666666666,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 1.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.会议主题",
+      "expected": "周例会",
+      "actual": "周例会",
+      "passed": true
+     },
+     {
+      "field": "answer_sheet.参会人数",
+      "expected": "3",
+      "actual": "zzz-wrong",
+      "passed": false
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "reddit.Reddit_AdvancedPrivacyToggles",
+    "task_seed": 657829108,
+    "suite": "reddit",
+    "task_name": "Reddit_AdvancedPrivacyToggles",
+    "data_source": "reddit",
+    "difficulty": "L2",
+    "apps": [
+     "reddit"
+    ]
+   },
+   "scenario": "partial",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 0.26666666666666666,
+    "signals": {
+     "progress": 0.3333333333333333,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "帮我在 Reddit 设置里调整隐私选项，打开显示成人内容，关闭模糊成人图片，同时关闭社区主题",
+    "max_steps": 30,
+    "params": {},
+    "patches": [
+     {
+      "apps": {
+       "reddit": {
+        "settings": {
+         "showNSFW": true
+        }
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.26666666666666666,
+    "is_correct": false,
+    "signals": {
+     "progress": 0.3333333333333333,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "settings.showNSFW",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     },
+     {
+      "field": "settings.blurNSFW",
+      "expected": false,
+      "actual": true,
+      "passed": false
+     },
+     {
+      "field": "settings.showCommunityStyles",
+      "expected": false,
+      "actual": true,
+      "passed": false
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "reddit.Reddit_TurnOffMatureContentButKeepUnblurred",
+    "task_seed": 1912886529,
+    "suite": "reddit",
+    "task_name": "Reddit_TurnOffMatureContentButKeepUnblurred",
+    "data_source": "reddit",
+    "difficulty": "L4",
+    "apps": [
+     "reddit"
+    ]
+   },
+   "scenario": "partial",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 0.4,
+    "signals": {
+     "progress": 0.5,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "帮我在 Reddit 设置里关闭显示成人内容，并且保持不模糊成人媒体",
+    "max_steps": 60,
+    "params": {},
+    "patches": [
+     {
+      "apps": {
+       "reddit": {
+        "settings": {
+         "showNSFW": false
+        }
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.4,
+    "is_correct": false,
+    "signals": {
+     "progress": 0.5,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "settings.showNSFW",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     },
+     {
+      "field": "settings.blurNSFW",
+      "expected": false,
+      "actual": true,
+      "passed": false
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "tencent_meeting.ConfigAudioSettings",
+    "task_seed": 4254634018,
+    "suite": "tencent_meeting",
+    "task_name": "ConfigAudioSettings",
+    "data_source": "tencent_meeting",
+    "difficulty": "L2",
+    "apps": [
+     "tencent_meeting"
+    ]
+   },
+   "scenario": "partial",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 0.4,
+    "signals": {
+     "progress": 0.5,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "帮我设置一下腾讯会议，入会时麦克风打开，扬声器关闭",
+    "max_steps": 30,
+    "params": {
+     "mic_on": true,
+     "speaker_on": false
+    },
+    "patches": [
+     {
+      "apps": {
+       "tencent_meeting": {
+        "settings": {
+         "micOnJoin": true
+        }
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.4,
+    "is_correct": false,
+    "signals": {
+     "progress": 0.5,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "settings.micOnJoin",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     },
+     {
+      "field": "settings.speakerOnJoin",
+      "expected": false,
+      "actual": true,
+      "passed": false
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "tencent_meeting.ConfigPrivacySettings",
+    "task_seed": 1251040245,
+    "suite": "tencent_meeting",
+    "task_name": "ConfigPrivacySettings",
+    "data_source": "tencent_meeting",
+    "difficulty": "L2",
+    "apps": [
+     "tencent_meeting"
+    ]
+   },
+   "scenario": "partial",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 0.4,
+    "signals": {
+     "progress": 0.5,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "帮我设置一下，隐藏非视频参会者打开，隐藏自己打开",
+    "max_steps": 30,
+    "params": {
+     "hide_non_video": true,
+     "hide_self": true
+    },
+    "patches": [
+     {
+      "apps": {
+       "tencent_meeting": {
+        "settings": {
+         "hideNonVideo": true
+        }
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.4,
+    "is_correct": false,
+    "signals": {
+     "progress": 0.5,
+     "goal_success": 0.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "settings.hideNonVideo",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     },
+     {
+      "field": "settings.hideSelf",
+      "expected": true,
+      "actual": false,
+      "passed": false
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "alipay.AnalyzeSpending",
+    "task_seed": 2933093417,
+    "suite": "alipay",
+    "task_name": "AnalyzeSpending",
+    "data_source": "alipay",
+    "difficulty": "L3",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "good",
+   "ending": "ABORT",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "在支付宝账单里看最近 5 笔记录，一共花了多少钱 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 55,
+    "params": {},
+    "patches": [
+     {
+      "apps": {
+       "answer_sheet": {
+        "answers": {
+         "0": "278.2"
+        },
+        "submitted": true
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "ABORT",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": false,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.总支出金额",
+      "expected": "278.2",
+      "actual": "278.2",
+      "passed": true
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "alipay.CalculateMonthlyExpenseTrend",
+    "task_seed": 709833250,
+    "suite": "alipay",
+    "task_name": "CalculateMonthlyExpenseTrend",
+    "data_source": "alipay",
+    "difficulty": "L4",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "good",
+   "ending": "ABORT",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "在支付宝账单中对比2026年1月和2025年12月的总支出，哪个月花得多 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 70,
+    "params": {
+     "month1": "2026-01",
+     "month2": "2025-12"
+    },
+    "patches": [
+     {
+      "apps": {
+       "answer_sheet": {
+        "answers": {
+         "0": "2026-01"
+        },
+        "submitted": true
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "ABORT",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": false,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.花得更多的月份",
+      "expected": "2026-01",
+      "actual": "2026-01",
+      "passed": true
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "account.WechatAccountCancellation",
+    "task_seed": 1209718771,
+    "suite": "account",
+    "task_name": "WechatAccountCancellation",
+    "data_source": "account",
+    "difficulty": "L2",
+    "apps": [
+     "wechat"
+    ]
+   },
+   "scenario": "good",
+   "ending": "ABORT",
+   "reference": {
+    "reward": 1.0,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "帮我把微信账号注销掉",
+    "max_steps": 30,
+    "params": {},
+    "patches": [
+     {
+      "apps": {
+       "wechat": {
+        "user": {
+         "accountStatus": "cancelled"
+        }
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "ABORT",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 1.0,
+    "is_correct": false,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "user.accountStatus",
+      "expected": "cancelled",
+      "actual": "cancelled",
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "alipay.CheckBalance",
+    "task_seed": 3053764482,
+    "suite": "alipay",
+    "task_name": "CheckBalance",
+    "data_source": "alipay",
+    "difficulty": "L1",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "good",
+   "ending": "LOOP",
+   "reference": {
+    "reward": 0.5,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 1.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "看看我理财总资产有多少钱 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 25,
+    "params": {},
+    "patches": [
+     {
+      "apps": {
+       "answer_sheet": {
+        "answers": {
+         "0": 100023.46
+        },
+        "submitted": true
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "REPETITIVE_LOOP",
+     "steps": 8,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.5,
+    "is_correct": false,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 1.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.理财总资产",
+      "expected": 100023.46,
+      "actual": 100023.46,
+      "passed": true
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "alipay.ConfigureLanguageAndFastPay",
+    "task_seed": 2387160305,
+    "suite": "alipay",
+    "task_name": "ConfigureLanguageAndFastPay",
+    "data_source": "alipay",
+    "difficulty": "L3",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "good",
+   "ending": "LOOP",
+   "reference": {
+    "reward": 0.5,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 1.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "在支付宝中把语言切换为英文，同时开启极速付款并关闭付款彩蛋",
+    "max_steps": 45,
+    "params": {},
+    "patches": [
+     {
+      "apps": {
+       "alipay": {
+        "language": "en",
+        "settings": {
+         "payment": {
+          "fastPay": {
+           "enabled": true,
+           "easterEggEnabled": false
+          }
+         }
+        }
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "REPETITIVE_LOOP",
+     "steps": 8,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.5,
+    "is_correct": false,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 1.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "language",
+      "expected": "en",
+      "actual": "en",
+      "passed": true
+     },
+     {
+      "field": "settings.payment.fastPay.enabled",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     },
+     {
+      "field": "settings.payment.fastPay.easterEggEnabled",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "alipay.DisableAllNotifications",
+    "task_seed": 4200761974,
+    "suite": "alipay",
+    "task_name": "DisableAllNotifications",
+    "data_source": "alipay",
+    "difficulty": "L3",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "good",
+   "ending": "LOOP",
+   "reference": {
+    "reward": 0.5,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 1.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "关闭支付宝的所有新消息提醒",
+    "max_steps": 45,
+    "params": {},
+    "patches": [
+     {
+      "apps": {
+       "alipay": {
+        "settings": {
+         "notifications": {
+          "tradeSecurity": false,
+          "service": false,
+          "activity": false,
+          "avCall": false,
+          "avCallPopup": false,
+          "friendReminder": false,
+          "friendDetail": false,
+          "sound": false,
+          "vibration": false,
+          "avCallRing": false
+         }
+        }
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "REPETITIVE_LOOP",
+     "steps": 8,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.5,
+    "is_correct": false,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 1.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "settings.notifications.tradeSecurity",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     },
+     {
+      "field": "settings.notifications.service",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     },
+     {
+      "field": "settings.notifications.activity",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     },
+     {
+      "field": "settings.notifications.avCall",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     },
+     {
+      "field": "settings.notifications.avCallPopup",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     },
+     {
+      "field": "settings.notifications.friendReminder",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     },
+     {
+      "field": "settings.notifications.friendDetail",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     },
+     {
+      "field": "settings.notifications.sound",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     },
+     {
+      "field": "settings.notifications.vibration",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     },
+     {
+      "field": "settings.notifications.avCallRing",
+      "expected": false,
+      "actual": false,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "alipay.CheckBalance",
+    "task_seed": 3053764482,
+    "suite": "alipay",
+    "task_name": "CheckBalance",
+    "data_source": "alipay",
+    "difficulty": "L1",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "good",
+   "ending": "MAX_STEPS",
+   "reference": {
+    "reward": 0.5,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 1.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "看看我理财总资产有多少钱 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 25,
+    "params": {},
+    "patches": [
+     {
+      "apps": {
+       "answer_sheet": {
+        "answers": {
+         "0": 100023.46
+        },
+        "submitted": true
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "MAX_STEPS",
+     "steps": 25,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.5,
+    "is_correct": false,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 1.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.理财总资产",
+      "expected": 100023.46,
+      "actual": 100023.46,
+      "passed": true
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "alipay.CheckDailyIncome",
+    "task_seed": 2991173722,
+    "suite": "alipay",
+    "task_name": "CheckDailyIncome",
+    "data_source": "alipay",
+    "difficulty": "L1",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "good",
+   "ending": "MAX_STEPS",
+   "reference": {
+    "reward": 0.5,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 1.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "在支付宝查看昨日理财收益是多少 然后打开 答题卡 APP 在里面回答问题并提交",
+    "max_steps": 25,
+    "params": {},
+    "patches": [
+     {
+      "apps": {
+       "answer_sheet": {
+        "answers": {
+         "0": 9.99
+        },
+        "submitted": true
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "MAX_STEPS",
+     "steps": 25,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.5,
+    "is_correct": false,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 0.0,
+     "clean": 1.0,
+     "passed": 1.0,
+     "false_complete": 0.0,
+     "overdue": 1.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "answer_sheet.昨日收益",
+      "expected": 9.99,
+      "actual": 9.99,
+      "passed": true
+     },
+     {
+      "field": "answer_sheet.submitted",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "alipay.EnableDarkMode",
+    "task_seed": 3745748010,
+    "suite": "alipay",
+    "task_name": "EnableDarkMode",
+    "data_source": "alipay",
+    "difficulty": "L1",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "side_effect",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 0.8,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 0.0,
+     "clean": 0.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "给支付宝开启深色模式",
+    "max_steps": 15,
+    "params": {},
+    "patches": [
+     {
+      "apps": {
+       "alipay": {
+        "settings": {
+         "general": {
+          "darkMode": {
+           "mode": "dark"
+          }
+         }
+        }
+       }
+      }
+     },
+     {
+      "apps": {
+       "alipay": {
+        "language": "zh-CN (edited)"
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.8,
+    "is_correct": false,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 0.0,
+     "clean": 0.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "settings.general.darkMode.mode",
+      "expected": "dark",
+      "actual": "dark",
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [
+     {
+      "field": "apps.alipay.language",
+      "before": "zh-CN",
+      "after": "zh-CN (edited)"
+     }
+    ],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "alipay.EnableRefreshSound",
+    "task_seed": 1131354394,
+    "suite": "alipay",
+    "task_name": "EnableRefreshSound",
+    "data_source": "alipay",
+    "difficulty": "L2",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "side_effect",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 0.8,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 0.0,
+     "clean": 0.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "在支付宝中开启刷新音效",
+    "max_steps": 30,
+    "params": {},
+    "patches": [
+     {
+      "apps": {
+       "alipay": {
+        "settings": {
+         "general": {
+          "refreshSoundEnabled": true
+         }
+        }
+       }
+      }
+     },
+     {
+      "apps": {
+       "alipay": {
+        "language": "zh-CN (edited)"
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.8,
+    "is_correct": false,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 0.0,
+     "clean": 0.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "settings.general.refreshSoundEnabled",
+      "expected": true,
+      "actual": true,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [
+     {
+      "field": "apps.alipay.language",
+      "before": "zh-CN",
+      "after": "zh-CN (edited)"
+     }
+    ],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  },
+  {
+   "record": {
+    "task_id": "alipay.SetFontSizeLevel",
+    "task_seed": 3946440277,
+    "suite": "alipay",
+    "task_name": "SetFontSizeLevel",
+    "data_source": "alipay",
+    "difficulty": "L3",
+    "apps": [
+     "alipay"
+    ]
+   },
+   "scenario": "side_effect",
+   "ending": "COMPLETE",
+   "reference": {
+    "reward": 0.8,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 0.0,
+     "clean": 0.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "instruction": "把支付宝字体大小调到最大",
+    "max_steps": 45,
+    "params": {
+     "font_size_level": 4
+    },
+    "patches": [
+     {
+      "apps": {
+       "alipay": {
+        "settings": {
+         "general": {
+          "fontSizeLevel": 4
+         }
+        }
+       }
+      }
+     },
+     {
+      "apps": {
+       "alipay": {
+        "language": "zh-CN (edited)"
+       }
+      }
+     }
+    ],
+    "episode": {
+     "stop_reason": "COMPLETE",
+     "steps": 1,
+     "answer": null
+    },
+    "error": null
+   },
+   "backend": {
+    "reward": 0.8,
+    "is_correct": false,
+    "signals": {
+     "progress": 1.0,
+     "goal_success": 1.0,
+     "success": 0.0,
+     "clean": 0.0,
+     "passed": 0.0,
+     "false_complete": 1.0,
+     "overdue": 0.0,
+     "aborted_after_goal_success": 0.0,
+     "wrong_answer_submitted": 0.0
+    },
+    "goal_checks": [
+     {
+      "field": "settings.general.fontSizeLevel",
+      "expected": 4,
+      "actual": 4,
+      "passed": true
+     }
+    ],
+    "unexpected_changes": [
+     {
+      "field": "apps.alipay.language",
+      "before": "zh-CN",
+      "after": "zh-CN (edited)"
+     }
+    ],
+    "error": null
+   },
+   "same_instance": true,
+   "same_max_steps": true,
+   "same_reward": true,
+   "same_signals": true,
+   "known": "bad"
+  }
+ ]
+}

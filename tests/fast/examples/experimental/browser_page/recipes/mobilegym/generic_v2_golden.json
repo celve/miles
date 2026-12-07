@@ -1,0 +1,4220 @@
+{
+ "mobilegym_commit": "5fbd3f34be0e9780ae4b1e9d5089963ddbd05d38",
+ "system_prompt": "你是一个手机 GUI-Agent 操作专家。你需要根据用户下发的任务、手机屏幕截图以及历史操作记录，分析当前界面并输出一个动作来与手机交互，从而完成任务。\n\n坐标系：左上角为原点，x 向右，y 向下，取值范围均为 0-1000（归一化坐标）。\n\n可用动作（JSON 格式）：\n\n1. 点击：{\"action\": \"CLICK\", \"point\": [x, y]}\n2. 双击：{\"action\": \"DOUBLE_TAP\", \"point\": [x, y]}\n3. 长按：{\"action\": \"LONGPRESS\", \"point\": [x, y]}\n4. 输入：{\"action\": \"TYPE\", \"value\": \"文本内容\"}  // 可选 \"point\": [x, y] 指定输入位置；可选 \"clear\": true 先清空输入框再输入（默认追加到已有文本后面）\n5. 滑动：{\"action\": \"SWIPE\", \"point1\": [x1, y1], \"point2\": [x2, y2]}\n6. 拖拽：{\"action\": \"DRAG\", \"point1\": [x1, y1], \"point2\": [x2, y2]}  // 按住起点拖动到终点\n7. 返回：{\"action\": \"BACK\"}\n8. 回到桌面：{\"action\": \"HOME\"}\n9. 打开最近任务：{\"action\": \"RECENT\"}\n10. 输入回车：{\"action\": \"ENTER\"}\n11. 等待：{\"action\": \"WAIT\", \"value\": 秒数}\n12. 打开应用：{\"action\": \"AWAKE\", \"value\": \"应用名称\"}\n13. 提交答案：{\"action\": \"ANSWER\", \"value\": \"纯答案文本\"}\n14. 任务完成：{\"action\": \"COMPLETE\", \"return\": \"完成说明\"} // 所有任务完成后使用，给出简短的说明\n15. 中止任务：{\"action\": \"ABORT\", \"value\": \"中止原因\"}  // 任务无法完成时使用，需要说明原因\n\n\n你必须按以下格式输出：\n\n<THINK>\n在这里描述你对当前屏幕的理解、分析和决策过程。\n包括：\n1. 当前屏幕显示的内容是什么\n2. 为了完成任务，下一步应该做什么\n3. 具体要点击/操作哪个元素\n</THINK>\n<ANSWER>\n{\n  \"action\": \"动作类型\",\n  // 根据动作类型填写相应参数\n}\n</ANSWER>\n\n\n要求：\n- 坐标必须为数字，范围 0-1000\n- JSON 必须是有效格式\n- 仔细观察屏幕截图，根据视觉信息做出判断\n- 需要回答问题时，必须使用 ANSWER 提交答案\n- COMPLETE 只用于结束任务，需要在执行完任务后使用\n",
+ "app_name_map": {
+  "设置": "settings",
+  "Settings": "settings",
+  "相册": "gallery",
+  "Gallery": "gallery",
+  "文件": "file_manager",
+  "文件管理": "file_manager",
+  "File Manager": "file_manager",
+  "计算器": "calculator",
+  "Calculator": "calculator",
+  "计算器2": "calculator2",
+  "时钟": "clock",
+  "Clock": "clock",
+  "通讯录": "contacts",
+  "联系人": "contacts",
+  "Contacts": "contacts",
+  "笔记": "notes",
+  "备忘录": "notes",
+  "Notes": "notes",
+  "指南针": "compass",
+  "Compass": "compass",
+  "电话": "phone",
+  "Phone": "phone",
+  "浏览器": "browser",
+  "Browser": "browser",
+  "相机": "camera",
+  "Camera": "camera",
+  "微信": "wechat",
+  "WeChat": "wechat",
+  "天气": "weather",
+  "Weather": "weather",
+  "微信读书": "wechat_reading",
+  "WeChat Reading": "wechat_reading",
+  "哔哩哔哩": "bilibili",
+  "B站": "bilibili",
+  "Bilibili": "bilibili",
+  "腾讯会议": "tencent_meeting",
+  "Tencent Meeting": "tencent_meeting",
+  "QQ音乐": "qqmusic",
+  "QQMusic": "qqmusic",
+  "QQ Music": "qqmusic",
+  "支付宝": "alipay",
+  "Alipay": "alipay",
+  "地图": "map",
+  "Map": "map",
+  "谷歌地图": "map",
+  "Google Maps": "map",
+  "小红书": "redbook",
+  "RedNote": "redbook",
+  "Spotify": "spotify",
+  "X": "x",
+  "Twitter": "x",
+  "Reddit": "reddit",
+  "短信": "sms",
+  "SMS": "sms",
+  "日历": "calendar",
+  "Calendar": "calendar",
+  "主题商店": "theme_store",
+  "Theme Store": "theme_store",
+  "铁路12306": "railway12306",
+  "12306": "railway12306",
+  "eBay": "ebay",
+  "Ebay": "ebay",
+  "答题卡": "answer_sheet",
+  "Answer Sheet": "answer_sheet",
+  "AnswerSheet": "answer_sheet"
+ },
+ "task_description": "打开设置",
+ "replies": [
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [500, 500]}\n</ANSWER>",
+   "parsed": {
+    "type": "CLICK",
+    "data": {
+     "point": [
+      500,
+      500
+     ]
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"DOUBLE_TAP\", \"point\": [120, 880]}\n</ANSWER>",
+   "parsed": {
+    "type": "DOUBLE_TAP",
+    "data": {
+     "point": [
+      120,
+      880
+     ]
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"LONGPRESS\", \"point\": [333, 667]}\n</ANSWER>",
+   "parsed": {
+    "type": "LONG_PRESS",
+    "data": {
+     "point": [
+      333,
+      667
+     ]
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"TYPE\", \"value\": \"你好 world\"}\n</ANSWER>",
+   "parsed": {
+    "type": "TYPE",
+    "data": {
+     "value": "你好 world",
+     "clear": false
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"TYPE\", \"value\": \"abc\", \"point\": [500, 90], \"clear\": true}\n</ANSWER>",
+   "parsed": {
+    "type": "TYPE",
+    "data": {
+     "value": "abc",
+     "point": [
+      500,
+      90
+     ],
+     "clear": true
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"SWIPE\", \"point1\": [500, 800], \"point2\": [500, 200]}\n</ANSWER>",
+   "parsed": {
+    "type": "SWIPE",
+    "data": {
+     "point1": [
+      500,
+      800
+     ],
+     "point2": [
+      500,
+      200
+     ]
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"DRAG\", \"point1\": [100, 100], \"point2\": [900, 900]}\n</ANSWER>",
+   "parsed": {
+    "type": "DRAG",
+    "data": {
+     "point1": [
+      100,
+      100
+     ],
+     "point2": [
+      900,
+      900
+     ]
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"BACK\"}\n</ANSWER>",
+   "parsed": {
+    "type": "BACK",
+    "data": {}
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"HOME\"}\n</ANSWER>",
+   "parsed": {
+    "type": "HOME",
+    "data": {}
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"RECENT\"}\n</ANSWER>",
+   "parsed": {
+    "type": "RECENT",
+    "data": {}
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ENTER\"}\n</ANSWER>",
+   "parsed": {
+    "type": "ENTER",
+    "data": {}
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 2}\n</ANSWER>",
+   "parsed": {
+    "type": "WAIT",
+    "data": {
+     "value": 2.0
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"AWAKE\", \"value\": \"设置\"}\n</ANSWER>",
+   "parsed": {
+    "type": "AWAKE",
+    "data": {
+     "value": "设置"
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"AWAKE\", \"value\": \"WeChat\"}\n</ANSWER>",
+   "parsed": {
+    "type": "AWAKE",
+    "data": {
+     "value": "WeChat"
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"AWAKE\", \"value\": \"alipay\"}\n</ANSWER>",
+   "parsed": {
+    "type": "AWAKE",
+    "data": {
+     "value": "alipay"
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"AWAKE\", \"value\": \"不存在的应用\"}\n</ANSWER>",
+   "parsed": {
+    "type": "AWAKE",
+    "data": {
+     "value": "不存在的应用"
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ANSWER\", \"value\": \"42\"}\n</ANSWER>",
+   "parsed": {
+    "type": "ANSWER",
+    "data": {
+     "value": "42"
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"COMPLETE\", \"return\": \"已完成\"}\n</ANSWER>",
+   "parsed": {
+    "type": "COMPLETE",
+    "data": {
+     "return": "已完成"
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ABORT\", \"value\": \"无法完成\"}\n</ANSWER>",
+   "parsed": {
+    "type": "ABORT",
+    "data": {
+     "value": "无法完成"
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"tap\", \"point\": [10, 20]}\n</ANSWER>",
+   "parsed": {
+    "type": "CLICK",
+    "data": {
+     "point": [
+      10,
+      20
+     ]
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action_type\": \"click\", \"point\": [10, 20]}\n</ANSWER>",
+   "parsed": {
+    "type": "CLICK",
+    "data": {
+     "point": [
+      10,
+      20
+     ]
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"SLIDE\", \"start\": [1, 2], \"end\": [3, 4]}\n</ANSWER>",
+   "parsed": {
+    "type": "SWIPE",
+    "data": {
+     "point1": [
+      1,
+      2
+     ],
+     "point2": [
+      3,
+      4
+     ]
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"LAUNCH\", \"app\": \"Calendar\"}\n</ANSWER>",
+   "parsed": {
+    "type": "AWAKE",
+    "data": {
+     "value": "Calendar"
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"FINISH\", \"message\": \"done\"}\n</ANSWER>",
+   "parsed": {
+    "type": "COMPLETE",
+    "data": {
+     "return": "done"
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"TYPE\", \"text\": \"via text\"}\n</ANSWER>",
+   "parsed": {
+    "type": "TYPE",
+    "data": {
+     "value": "via text",
+     "clear": false
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"duration\": 0.5}\n</ANSWER>",
+   "parsed": {
+    "type": "WAIT",
+    "data": {
+     "value": 0.5
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\"}\n</ANSWER>",
+   "parsed": {
+    "type": "WAIT",
+    "data": {
+     "value": 1.0
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ABORT\", \"reason\": \"why\"}\n</ANSWER>",
+   "parsed": {
+    "type": "ABORT",
+    "data": {
+     "value": "why"
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"DOUBLETAP\", \"point\": [5, 5]}\n</ANSWER>",
+   "parsed": {
+    "type": "DOUBLE_TAP",
+    "data": {
+     "point": [
+      5,
+      5
+     ]
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"LONG_PRESS\", \"point\": [5, 5]}\n</ANSWER>",
+   "parsed": {
+    "type": "LONG_PRESS",
+    "data": {
+     "point": [
+      5,
+      5
+     ]
+    }
+   }
+  },
+  {
+   "reply": "",
+   "parsed": {
+    "type": "ABORT",
+    "data": {
+     "value": "empty_response"
+    }
+   }
+  },
+  {
+   "reply": "   ",
+   "parsed": {
+    "type": "ABORT",
+    "data": {
+     "value": "empty_response"
+    }
+   }
+  },
+  {
+   "reply": "no json here",
+   "parsed": {
+    "type": "ABORT",
+    "data": {
+     "value": "invalid_json"
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\nnot json at all\n</ANSWER>",
+   "parsed": {
+    "type": "ABORT",
+    "data": {
+     "value": "invalid_json"
+    }
+   }
+  },
+  {
+   "reply": "{\"action\": \"BACK\"}",
+   "parsed": {
+    "type": "BACK",
+    "data": {}
+   }
+  },
+  {
+   "reply": "<think>x</think>{\"action\": \"HOME\"} trailing",
+   "parsed": {
+    "type": "HOME",
+    "data": {}
+   }
+  },
+  {
+   "reply": "<think>x</think><answer>{\"action\": \"CLICK\", \"point\": [1, 2]}</answer>",
+   "parsed": {
+    "type": "CLICK",
+    "data": {
+     "point": [
+      1,
+      2
+     ]
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"TYPE\", \"value\": \"has } brace and \\\" quote\"} trailing text\n</ANSWER>",
+   "parsed": {
+    "type": "TYPE",
+    "data": {
+     "value": "has } brace and \" quote",
+     "clear": false
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n// comment\n{\"action\": \"CLICK\", \"point\": [7, 8]}\n</ANSWER>",
+   "parsed": {
+    "type": "CLICK",
+    "data": {
+     "point": [
+      7,
+      8
+     ]
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"UNKNOWN_THING\", \"point\": [1, 1]}\n</ANSWER>",
+   "parsed": {
+    "type": "NOOP",
+    "data": {
+     "unknown_action": "UNKNOWN_THING"
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"\"}\n</ANSWER>",
+   "parsed": {
+    "type": "NOOP",
+    "data": {
+     "unknown_action": ""
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"point\": [1, 1]}\n</ANSWER>",
+   "parsed": {
+    "type": "NOOP",
+    "data": {
+     "unknown_action": ""
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n[1, 2, 3]\n</ANSWER>",
+   "parsed": {
+    "type": "ABORT",
+    "data": {
+     "value": "invalid_json"
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\"}\n</ANSWER>",
+   "parsed": {
+    "type": "CLICK",
+    "data": {}
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": null}\n</ANSWER>",
+   "parsed": {
+    "type": "CLICK",
+    "data": {}
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [1200, -50]}\n</ANSWER>",
+   "parsed": {
+    "type": "CLICK",
+    "data": {
+     "point": [
+      1200,
+      -50
+     ]
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [\"300\", \"400\"]}\n</ANSWER>",
+   "parsed": {
+    "type": "CLICK",
+    "data": {
+     "point": [
+      "300",
+      "400"
+     ]
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [\"a\", \"b\"]}\n</ANSWER>",
+   "parsed": {
+    "type": "CLICK",
+    "data": {
+     "point": [
+      "a",
+      "b"
+     ]
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [1]}\n</ANSWER>",
+   "parsed": {
+    "type": "CLICK",
+    "data": {
+     "point": [
+      1
+     ]
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": \"500,500\"}\n</ANSWER>",
+   "parsed": {
+    "type": "CLICK",
+    "data": {
+     "point": "500,500"
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [[1], 2]}\n</ANSWER>",
+   "parsed": {
+    "type": "CLICK",
+    "data": {
+     "point": [
+      [
+       1
+      ],
+      2
+     ]
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [NaN, Infinity]}\n</ANSWER>",
+   "parsed": {
+    "type": "CLICK",
+    "data": {
+     "point": [
+      NaN,
+      Infinity
+     ]
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [500.5, 999.9, 3]}\n</ANSWER>",
+   "parsed": {
+    "type": "CLICK",
+    "data": {
+     "point": [
+      500.5,
+      999.9,
+      3
+     ]
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"SWIPE\", \"point1\": [500, 800]}\n</ANSWER>",
+   "parsed": {
+    "type": "SWIPE",
+    "data": {
+     "point1": [
+      500,
+      800
+     ]
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"TYPE\", \"value\": 123, \"clear\": 1}\n</ANSWER>",
+   "parsed": {
+    "type": "TYPE",
+    "data": {
+     "value": 123,
+     "clear": 1
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"TYPE\", \"value\": \"x\", \"point\": []}\n</ANSWER>",
+   "parsed": {
+    "type": "TYPE",
+    "data": {
+     "value": "x",
+     "point": [],
+     "clear": false
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": \"abc\"}\n</ANSWER>",
+   "parsed": {
+    "raises": "ValueError"
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": null}\n</ANSWER>",
+   "parsed": {
+    "raises": "TypeError"
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": -3}\n</ANSWER>",
+   "parsed": {
+    "type": "WAIT",
+    "data": {
+     "value": -3.0
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"AWAKE\", \"value\": \"  Settings  \"}\n</ANSWER>",
+   "parsed": {
+    "type": "AWAKE",
+    "data": {
+     "value": "  Settings  "
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"AWAKE\", \"value\": 7}\n</ANSWER>",
+   "parsed": {
+    "type": "AWAKE",
+    "data": {
+     "value": 7
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ANSWER\", \"value\": 3.5}\n</ANSWER>",
+   "parsed": {
+    "type": "ANSWER",
+    "data": {
+     "value": 3.5
+    }
+   }
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"COMPLETE\"}\n</ANSWER>",
+   "parsed": {
+    "type": "COMPLETE",
+    "data": {
+     "return": ""
+    }
+   }
+  },
+  {
+   "reply": "<THINK>a</THINK><ANSWER>{\"action\": \"CLICK\", \"point\": [1, 1]}</ANSWER><ANSWER>{\"action\": \"BACK\"}</ANSWER>",
+   "parsed": {
+    "type": "CLICK",
+    "data": {
+     "point": [
+      1,
+      1
+     ]
+    }
+   }
+  },
+  {
+   "reply": "<ANSWER></ANSWER>{\"action\": \"BACK\"}",
+   "parsed": {
+    "type": "BACK",
+    "data": {}
+   }
+  }
+ ],
+ "actions": [
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [500, 500]}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 180.0,
+      "y": 400.0
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"DOUBLE_TAP\", \"point\": [120, 880]}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.doubleTap) { window.__SIM_INPUT__.doubleTap(x,y); return true; } return false; }",
+     {
+      "x": 43.199999999999996,
+      "y": 704.0
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"LONGPRESS\", \"point\": [333, 667]}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "async ({x,y,d}) => { if (window.__SIM_INPUT__?.longPress) { await window.__SIM_INPUT__.longPress(x,y,d); return true; } return false; }",
+     {
+      "x": 119.88000000000001,
+      "y": 533.6,
+      "d": 800
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"TYPE\", \"value\": \"你好 world\"}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "async ({t, clear}) => { if (window.__SIM_INPUT__?.type) { await window.__SIM_INPUT__.type(t, {clear}); return true; } return false; }",
+     {
+      "t": "你好 world",
+      "clear": false
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"TYPE\", \"value\": \"abc\", \"point\": [500, 90], \"clear\": true}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 180.0,
+      "y": 72.0
+     }
+    ],
+    [
+     "evaluate",
+     "async ({t, clear}) => { if (window.__SIM_INPUT__?.type) { await window.__SIM_INPUT__.type(t, {clear}); return true; } return false; }",
+     {
+      "t": "abc",
+      "clear": true
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"SWIPE\", \"point1\": [500, 800], \"point2\": [500, 200]}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "async ({sx,sy,ex,ey,d}) => { if (window.__SIM_INPUT__?.swipe) { await window.__SIM_INPUT__.swipe({x:sx,y:sy},{x:ex,y:ey},{ms:d}); return true; } return false; }",
+     {
+      "sx": 180.0,
+      "sy": 640.0,
+      "ex": 180.0,
+      "ey": 160.0,
+      "d": 400
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"DRAG\", \"point1\": [100, 100], \"point2\": [900, 900]}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "async ({sx,sy,ex,ey,d}) => { if (window.__SIM_INPUT__?.drag) { await window.__SIM_INPUT__.drag({x:sx,y:sy},{x:ex,y:ey},{ms:d}); return true; } return false; }",
+     {
+      "sx": 36.0,
+      "sy": 80.0,
+      "ex": 324.0,
+      "ey": 720.0,
+      "d": 400
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"BACK\"}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "() => { if (window.__OS__?.handleBack) { window.__OS__.handleBack(); return; } history.back(); }",
+     null
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"HOME\"}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "() => { if (window.__OS__?.goHome) { window.__OS__.goHome(); return true; } return false; }",
+     null
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"RECENT\"}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "() => { if (window.__SIM_INPUT__?.recent) { window.__SIM_INPUT__.recent(); return; } if (window.__OS__?.showRecents) { window.__OS__.showRecents(); } }",
+     null
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ENTER\"}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "() => { if (window.__SIM_INPUT__?.enter) { window.__SIM_INPUT__.enter(); return; } const el = document.activeElement || document.body; el.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',code:'Enter',bubbles:true,cancelable:true})); el.dispatchEvent(new KeyboardEvent('keyup', {key:'Enter',code:'Enter',bubbles:true,cancelable:true})); }",
+     null
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 2}\n</ANSWER>",
+   "calls": []
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"AWAKE\", \"value\": \"设置\"}\n</ANSWER>",
+   "calls": [
+    [
+     "wait_for_function",
+     "() => Boolean(window.__OS__?.openApp)"
+    ],
+    [
+     "evaluate",
+     "({a}) => { window.__OS__.openApp(a); }",
+     {
+      "a": "settings"
+     }
+    ],
+    [
+     "wait_for_function",
+     "() => window.__OS__?.getAppRoute?.()?.app"
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"AWAKE\", \"value\": \"WeChat\"}\n</ANSWER>",
+   "calls": [
+    [
+     "wait_for_function",
+     "() => Boolean(window.__OS__?.openApp)"
+    ],
+    [
+     "evaluate",
+     "({a}) => { window.__OS__.openApp(a); }",
+     {
+      "a": "wechat"
+     }
+    ],
+    [
+     "wait_for_function",
+     "() => window.__OS__?.getAppRoute?.()?.app"
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"AWAKE\", \"value\": \"alipay\"}\n</ANSWER>",
+   "calls": [
+    [
+     "wait_for_function",
+     "() => Boolean(window.__OS__?.openApp)"
+    ],
+    [
+     "evaluate",
+     "({a}) => { window.__OS__.openApp(a); }",
+     {
+      "a": "alipay"
+     }
+    ],
+    [
+     "wait_for_function",
+     "() => window.__OS__?.getAppRoute?.()?.app"
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"AWAKE\", \"value\": \"不存在的应用\"}\n</ANSWER>",
+   "calls": []
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ANSWER\", \"value\": \"42\"}\n</ANSWER>",
+   "calls": []
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"COMPLETE\", \"return\": \"已完成\"}\n</ANSWER>",
+   "calls": []
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ABORT\", \"value\": \"无法完成\"}\n</ANSWER>",
+   "calls": []
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"tap\", \"point\": [10, 20]}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 3.6,
+      "y": 16.0
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action_type\": \"click\", \"point\": [10, 20]}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 3.6,
+      "y": 16.0
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"SLIDE\", \"start\": [1, 2], \"end\": [3, 4]}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "async ({sx,sy,ex,ey,d}) => { if (window.__SIM_INPUT__?.swipe) { await window.__SIM_INPUT__.swipe({x:sx,y:sy},{x:ex,y:ey},{ms:d}); return true; } return false; }",
+     {
+      "sx": 0.36000000000000004,
+      "sy": 1.5999999999999999,
+      "ex": 1.08,
+      "ey": 3.1999999999999997,
+      "d": 400
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"LAUNCH\", \"app\": \"Calendar\"}\n</ANSWER>",
+   "calls": [
+    [
+     "wait_for_function",
+     "() => Boolean(window.__OS__?.openApp)"
+    ],
+    [
+     "evaluate",
+     "({a}) => { window.__OS__.openApp(a); }",
+     {
+      "a": "calendar"
+     }
+    ],
+    [
+     "wait_for_function",
+     "() => window.__OS__?.getAppRoute?.()?.app"
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"FINISH\", \"message\": \"done\"}\n</ANSWER>",
+   "calls": []
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"TYPE\", \"text\": \"via text\"}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "async ({t, clear}) => { if (window.__SIM_INPUT__?.type) { await window.__SIM_INPUT__.type(t, {clear}); return true; } return false; }",
+     {
+      "t": "via text",
+      "clear": false
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"duration\": 0.5}\n</ANSWER>",
+   "calls": []
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\"}\n</ANSWER>",
+   "calls": []
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ABORT\", \"reason\": \"why\"}\n</ANSWER>",
+   "calls": []
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"DOUBLETAP\", \"point\": [5, 5]}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.doubleTap) { window.__SIM_INPUT__.doubleTap(x,y); return true; } return false; }",
+     {
+      "x": 1.8,
+      "y": 4.0
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"LONG_PRESS\", \"point\": [5, 5]}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "async ({x,y,d}) => { if (window.__SIM_INPUT__?.longPress) { await window.__SIM_INPUT__.longPress(x,y,d); return true; } return false; }",
+     {
+      "x": 1.8,
+      "y": 4.0,
+      "d": 800
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "",
+   "calls": []
+  },
+  {
+   "reply": "   ",
+   "calls": []
+  },
+  {
+   "reply": "no json here",
+   "calls": []
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\nnot json at all\n</ANSWER>",
+   "calls": []
+  },
+  {
+   "reply": "{\"action\": \"BACK\"}",
+   "calls": [
+    [
+     "evaluate",
+     "() => { if (window.__OS__?.handleBack) { window.__OS__.handleBack(); return; } history.back(); }",
+     null
+    ]
+   ]
+  },
+  {
+   "reply": "<think>x</think>{\"action\": \"HOME\"} trailing",
+   "calls": [
+    [
+     "evaluate",
+     "() => { if (window.__OS__?.goHome) { window.__OS__.goHome(); return true; } return false; }",
+     null
+    ]
+   ]
+  },
+  {
+   "reply": "<think>x</think><answer>{\"action\": \"CLICK\", \"point\": [1, 2]}</answer>",
+   "calls": [
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 0.36,
+      "y": 1.6
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"TYPE\", \"value\": \"has } brace and \\\" quote\"} trailing text\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "async ({t, clear}) => { if (window.__SIM_INPUT__?.type) { await window.__SIM_INPUT__.type(t, {clear}); return true; } return false; }",
+     {
+      "t": "has } brace and \" quote",
+      "clear": false
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n// comment\n{\"action\": \"CLICK\", \"point\": [7, 8]}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 2.52,
+      "y": 6.4
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"UNKNOWN_THING\", \"point\": [1, 1]}\n</ANSWER>",
+   "calls": []
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"\"}\n</ANSWER>",
+   "calls": []
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"point\": [1, 1]}\n</ANSWER>",
+   "calls": []
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n[1, 2, 3]\n</ANSWER>",
+   "calls": []
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\"}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 166.66666666666666,
+      "y": 166.66666666666669
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": null}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 166.66666666666666,
+      "y": 166.66666666666669
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [1200, -50]}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 359.6666666666667,
+      "y": 0.0
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [\"300\", \"400\"]}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 108.0,
+      "y": 320.0
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [\"a\", \"b\"]}\n</ANSWER>",
+   "format_error": "ValueError",
+   "calls": []
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [1]}\n</ANSWER>",
+   "format_error": "ValueError",
+   "calls": []
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": \"500,500\"}\n</ANSWER>",
+   "format_error": "ValueError",
+   "calls": []
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [[1], 2]}\n</ANSWER>",
+   "format_error": "TypeError",
+   "calls": []
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [NaN, Infinity]}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 359.6666666666667,
+      "y": 799.6666666666667
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [500.5, 999.9, 3]}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 180.17999999999998,
+      "y": 799.6666666666667
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"SWIPE\", \"point1\": [500, 800]}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "async ({sx,sy,ex,ey,d}) => { if (window.__SIM_INPUT__?.swipe) { await window.__SIM_INPUT__.swipe({x:sx,y:sy},{x:ex,y:ey},{ms:d}); return true; } return false; }",
+     {
+      "sx": 180.0,
+      "sy": 640.0,
+      "ex": 166.66666666666666,
+      "ey": 166.66666666666666,
+      "d": 400
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"TYPE\", \"value\": 123, \"clear\": 1}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "async ({t, clear}) => { if (window.__SIM_INPUT__?.type) { await window.__SIM_INPUT__.type(t, {clear}); return true; } return false; }",
+     {
+      "t": "123",
+      "clear": true
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"TYPE\", \"value\": \"x\", \"point\": []}\n</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "async ({t, clear}) => { if (window.__SIM_INPUT__?.type) { await window.__SIM_INPUT__.type(t, {clear}); return true; } return false; }",
+     {
+      "t": "x",
+      "clear": false
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": -3}\n</ANSWER>",
+   "calls": []
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"AWAKE\", \"value\": \"  Settings  \"}\n</ANSWER>",
+   "calls": [
+    [
+     "wait_for_function",
+     "() => Boolean(window.__OS__?.openApp)"
+    ],
+    [
+     "evaluate",
+     "({a}) => { window.__OS__.openApp(a); }",
+     {
+      "a": "settings"
+     }
+    ],
+    [
+     "wait_for_function",
+     "() => window.__OS__?.getAppRoute?.()?.app"
+    ]
+   ]
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"AWAKE\", \"value\": 7}\n</ANSWER>",
+   "calls": []
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ANSWER\", \"value\": 3.5}\n</ANSWER>",
+   "calls": []
+  },
+  {
+   "reply": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"COMPLETE\"}\n</ANSWER>",
+   "calls": []
+  },
+  {
+   "reply": "<THINK>a</THINK><ANSWER>{\"action\": \"CLICK\", \"point\": [1, 1]}</ANSWER><ANSWER>{\"action\": \"BACK\"}</ANSWER>",
+   "calls": [
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 0.36,
+      "y": 0.8
+     }
+    ]
+   ]
+  },
+  {
+   "reply": "<ANSWER></ANSWER>{\"action\": \"BACK\"}",
+   "calls": [
+    [
+     "evaluate",
+     "() => { if (window.__OS__?.handleBack) { window.__OS__.handleBack(); return; } history.back(); }",
+     null
+    ]
+   ]
+  }
+ ],
+ "episodes": [
+  {
+   "name": "complete_with_answer",
+   "max_steps": 10,
+   "replies": [
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [500, 500]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"TYPE\", \"value\": \"上海\"}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ANSWER\", \"value\": \"first\"}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ANSWER\", \"value\": \"second\"}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"COMPLETE\", \"return\": \"ok\"}\n</ANSWER>"
+   ],
+   "stop_reason": "COMPLETE",
+   "steps": 5,
+   "answer": "second",
+   "requests": [
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [500, 500]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [500, 500]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"TYPE\", \"value\": \"上海\"}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [500, 500]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"TYPE\", \"value\": \"上海\"}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ANSWER\", \"value\": \"first\"}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 4]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [500, 500]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"TYPE\", \"value\": \"上海\"}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ANSWER\", \"value\": \"first\"}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 4]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ANSWER\", \"value\": \"second\"}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 5]"
+       }
+      ]
+     }
+    ]
+   ],
+   "page_calls": [
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 180.0,
+      "y": 400.0
+     }
+    ],
+    [
+     "evaluate",
+     "async ({t, clear}) => { if (window.__SIM_INPUT__?.type) { await window.__SIM_INPUT__.type(t, {clear}); return true; } return false; }",
+     {
+      "t": "上海",
+      "clear": false
+     }
+    ]
+   ]
+  },
+  {
+   "name": "unreadable_reply_aborts",
+   "max_steps": 10,
+   "replies": [
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [1, 2]}\n</ANSWER>",
+    "garbage"
+   ],
+   "stop_reason": "ABORT",
+   "steps": 2,
+   "answer": null,
+   "requests": [
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [1, 2]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     }
+    ]
+   ],
+   "page_calls": [
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 0.36,
+      "y": 1.6
+     }
+    ]
+   ]
+  },
+  {
+   "name": "explicit_abort",
+   "max_steps": 10,
+   "replies": [
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"ABORT\", \"value\": \"stuck\"}\n</ANSWER>"
+   ],
+   "stop_reason": "ABORT",
+   "steps": 1,
+   "answer": null,
+   "requests": [
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     }
+    ]
+   ],
+   "page_calls": []
+  },
+  {
+   "name": "repetitive_loop",
+   "max_steps": 20,
+   "replies": [
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+   ],
+   "stop_reason": "REPETITIVE_LOOP",
+   "steps": 8,
+   "answer": null,
+   "requests": [
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 4]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 4]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 5]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 4]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 5]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 6]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 4]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 5]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 6]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 7]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 4]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 5]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 6]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 7]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 8]"
+       }
+      ]
+     }
+    ]
+   ],
+   "page_calls": [
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 1.8,
+      "y": 4.0
+     }
+    ],
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 1.8,
+      "y": 4.0
+     }
+    ],
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 1.8,
+      "y": 4.0
+     }
+    ],
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 1.8,
+      "y": 4.0
+     }
+    ],
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 1.8,
+      "y": 4.0
+     }
+    ],
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 1.8,
+      "y": 4.0
+     }
+    ],
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 1.8,
+      "y": 4.0
+     }
+    ]
+   ]
+  },
+  {
+   "name": "wait_loop_ignores_duration",
+   "max_steps": 20,
+   "replies": [
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 0}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 1}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 2}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 3}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 4}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 5}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 6}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 7}\n</ANSWER>"
+   ],
+   "stop_reason": "REPETITIVE_LOOP",
+   "steps": 8,
+   "answer": null,
+   "requests": [
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 0}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 0}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 1}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 0}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 1}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 2}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 4]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 0}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 1}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 2}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 4]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 3}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 5]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 0}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 1}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 2}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 4]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 3}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 5]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 4}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 6]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 0}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 1}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 2}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 4]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 3}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 5]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 4}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 6]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 5}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 7]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 0}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 1}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 2}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 4]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 3}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 5]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 4}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 6]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 5}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 7]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"WAIT\", \"value\": 6}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 8]"
+       }
+      ]
+     }
+    ]
+   ],
+   "page_calls": []
+  },
+  {
+   "name": "almost_loop_then_cap",
+   "max_steps": 10,
+   "replies": [
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [6, 6]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+   ],
+   "stop_reason": "MAX_STEPS",
+   "steps": 10,
+   "answer": null,
+   "requests": [
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 4]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 4]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 5]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 4]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 5]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 6]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 4]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 5]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 6]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 7]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 4]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 5]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 6]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 7]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 8]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 4]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 5]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 6]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 7]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 8]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [6, 6]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 9]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 4]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 5]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 6]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 7]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 8]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [6, 6]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 9]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 10]"
+       }
+      ]
+     }
+    ]
+   ],
+   "page_calls": [
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 1.8,
+      "y": 4.0
+     }
+    ],
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 1.8,
+      "y": 4.0
+     }
+    ],
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 1.8,
+      "y": 4.0
+     }
+    ],
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 1.8,
+      "y": 4.0
+     }
+    ],
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 1.8,
+      "y": 4.0
+     }
+    ],
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 1.8,
+      "y": 4.0
+     }
+    ],
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 1.8,
+      "y": 4.0
+     }
+    ],
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 2.16,
+      "y": 4.8
+     }
+    ],
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 1.8,
+      "y": 4.0
+     }
+    ],
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 1.8,
+      "y": 4.0
+     }
+    ]
+   ]
+  },
+  {
+   "name": "format_error",
+   "max_steps": 10,
+   "replies": [
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [\"x\", \"y\"]}\n</ANSWER>"
+   ],
+   "stop_reason": "FORMAT_ERROR",
+   "steps": 2,
+   "answer": null,
+   "requests": [
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"CLICK\", \"point\": [5, 5]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     }
+    ]
+   ],
+   "page_calls": [
+    [
+     "evaluate",
+     "({x,y}) => { if (window.__SIM_INPUT__?.tap) { window.__SIM_INPUT__.tap(x,y); return true; } return false; }",
+     {
+      "x": 1.8,
+      "y": 4.0
+     }
+    ]
+   ]
+  },
+  {
+   "name": "max_steps",
+   "max_steps": 3,
+   "replies": [
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"SWIPE\", \"point1\": [500, 800], \"point2\": [500, 200]}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"BACK\"}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"HOME\"}\n</ANSWER>"
+   ],
+   "stop_reason": "MAX_STEPS",
+   "steps": 3,
+   "answer": null,
+   "requests": [
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"SWIPE\", \"point1\": [500, 800], \"point2\": [500, 200]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"SWIPE\", \"point1\": [500, 800], \"point2\": [500, 200]}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"BACK\"}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     }
+    ]
+   ],
+   "page_calls": [
+    [
+     "evaluate",
+     "async ({sx,sy,ex,ey,d}) => { if (window.__SIM_INPUT__?.swipe) { await window.__SIM_INPUT__.swipe({x:sx,y:sy},{x:ex,y:ey},{ms:d}); return true; } return false; }",
+     {
+      "sx": 180.0,
+      "sy": 640.0,
+      "ex": 180.0,
+      "ey": 160.0,
+      "d": 400
+     }
+    ],
+    [
+     "evaluate",
+     "() => { if (window.__OS__?.handleBack) { window.__OS__.handleBack(); return; } history.back(); }",
+     null
+    ],
+    [
+     "evaluate",
+     "() => { if (window.__OS__?.goHome) { window.__OS__.goHome(); return true; } return false; }",
+     null
+    ]
+   ]
+  },
+  {
+   "name": "complete_on_last_step",
+   "max_steps": 2,
+   "replies": [
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"UNKNOWN\"}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"COMPLETE\"}\n</ANSWER>"
+   ],
+   "stop_reason": "COMPLETE",
+   "steps": 2,
+   "answer": null,
+   "requests": [
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"UNKNOWN\"}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     }
+    ]
+   ],
+   "page_calls": []
+  },
+  {
+   "name": "noop_and_awake",
+   "max_steps": 5,
+   "replies": [
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"AWAKE\", \"value\": \"微信\"}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"nothing\"}\n</ANSWER>",
+    "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"FINISH\"}\n</ANSWER>"
+   ],
+   "stop_reason": "COMPLETE",
+   "steps": 3,
+   "answer": null,
+   "requests": [
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"AWAKE\", \"value\": \"微信\"}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "role": "system",
+      "content": "<system_prompt>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[任务]\n打开设置"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"AWAKE\", \"value\": \"微信\"}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "[Step 2]"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "<THINK>\n屏幕上是桌面。\n</THINK>\n<ANSWER>\n{\"action\": \"nothing\"}\n</ANSWER>"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "<image>"
+        }
+       },
+       {
+        "type": "text",
+        "text": "[Step 3]"
+       }
+      ]
+     }
+    ]
+   ],
+   "page_calls": [
+    [
+     "wait_for_function",
+     "() => Boolean(window.__OS__?.openApp)"
+    ],
+    [
+     "evaluate",
+     "({a}) => { window.__OS__.openApp(a); }",
+     {
+      "a": "wechat"
+     }
+    ],
+    [
+     "wait_for_function",
+     "() => window.__OS__?.getAppRoute?.()?.app"
+    ]
+   ]
+  }
+ ]
+}
