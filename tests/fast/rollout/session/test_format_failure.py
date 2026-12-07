@@ -3,6 +3,7 @@ import json
 import pytest
 from sglang.srt.entrypoints.openai.protocol import Tool
 from sglang.srt.function_call.function_call_parser import FunctionCallParser
+from sglang.srt.parser.reasoning_parser import ReasoningParser
 from tests.fast.rollout.session.test_samples import _make_record
 
 from miles.rollout.session.samples.format_failure import is_format_failure
@@ -15,12 +16,15 @@ def tokenizer():
     return load_tokenizer("Qwen/Qwen3-0.6B", trust_remote_code=True)
 
 
-def _record(tokenizer, text, *, tools=SAMPLE_TOOLS, finish_reason="stop", max_tokens=None):
-    """A turn as the session server records it, its message parsed by SGLang's own qwen25 parser."""
+def _record(tokenizer, text, *, tools=SAMPLE_TOOLS, finish_reason="stop", max_tokens=None, thinking=False):
+    """A turn as the session server records it, its message parsed by SGLang's own parsers (qwen3 reasoning, qwen25)."""
     output_ids = tokenizer.encode(text, add_special_tokens=False)
     record = _make_record(prompt_token_ids=[1, 2], output_token_ids=output_ids)
     # SGLang parses the detokenized text, special tokens skipped
     text = tokenizer.decode(output_ids, skip_special_tokens=True)
+    reasoning = None
+    if thinking:
+        reasoning, text = ReasoningParser(model_type="qwen3", stream_reasoning=False).parse_non_stream(text)
     if tools:
         record.request["tools"] = tools
         parser = FunctionCallParser(tools=[Tool.model_validate(tool) for tool in tools], tool_call_parser="qwen25")
@@ -37,6 +41,8 @@ def _record(tokenizer, text, *, tools=SAMPLE_TOOLS, finish_reason="stop", max_to
     choice = record.response["choices"][0]
     choice["finish_reason"] = finish_reason
     choice["message"] = {"role": "assistant", "content": content, "tool_calls": tool_calls or None}
+    if reasoning:
+        choice["message"]["reasoning_content"] = reasoning
     return record
 
 
@@ -84,6 +90,19 @@ def test_classification(tokenizer, text, expected):
 def test_a_literal_opener_in_prose_is_not_a_call(tokenizer, tools):
     record = _record(tokenizer, "Qwen wraps calls in <tool_call> tags.", tools=tools)
     assert not is_format_failure(record, tokenizer=tokenizer)
+
+
+@pytest.mark.parametrize(
+    "answer,expected",
+    [(_block(_YEAR), False), (_block('{"name": "get_year"'), True)],
+    ids=["valid-call", "dropped-call"],
+)
+def test_a_call_drafted_in_the_reasoning_is_not_read_as_one(tokenizer, answer, expected):
+    record = _record(
+        tokenizer, f"<think>\nMaybe <tool_call>\n{{ like this, unfinished.\n</think>\n\n{answer}", thinking=True
+    )
+    assert record.response["choices"][0]["message"]["reasoning_content"]
+    assert is_format_failure(record, tokenizer=tokenizer) is expected
 
 
 def test_a_reply_cut_at_the_turn_cap_fails_but_one_cut_by_the_context_does_not(tokenizer):

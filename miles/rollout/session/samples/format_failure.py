@@ -34,7 +34,8 @@ def is_format_failure(record: SessionRecord, *, tokenizer) -> bool:
         return True
     declared = {tool["function"]["name"] for tool in record.request.get("tools") or [] if "function" in tool}
     # the parser reads the detokenized text, special tokens skipped
-    return bool(declared) and _has_malformed_call(tokenizer.decode(output_ids, skip_special_tokens=True), declared)
+    text = tokenizer.decode(output_ids, skip_special_tokens=True)
+    return bool(declared) and _has_malformed_call(_after_reasoning(text, message.get("reasoning_content")), declared)
 
 
 def mark_first_format_failure(merged: Sample, turns: list[Sample], records: list[SessionRecord], *, tokenizer) -> None:
@@ -55,6 +56,12 @@ def mark_first_format_failure(merged: Sample, turns: list[Sample], records: list
                 FORMAT_FAILURE_SPAN_KEY: [end - turn.response_length, end],
             }
             return
+
+
+def _after_reasoning(text: str, reasoning: str | None) -> str:
+    """The text SGLang hands its tool-call parser: what follows the reasoning its reasoning parser split off."""
+    start = text.find(reasoning) if reasoning else -1
+    return text if start == -1 else text[start + len(reasoning) :]
 
 
 def _has_malformed_call(text: str, declared: set[str]) -> bool:
