@@ -1,6 +1,8 @@
 """Score images PromptRL's release rendered (G-U-N/UniRL@53c28c9 `unified_inference.py`) with our pieces.
 
-Each refuses an incomplete set rather than average a subset: the release's script logs a failed batch and carries on.
+Each refuses an incomplete set rather than average a subset: the release's script logs a failed batch and carries on, and
+writes into an existing output folder. So each also refuses an image older than the folder's `config.json`, which the
+release rewrites when it starts: an image left there by an earlier run.
 
 `geneval-layout` links the release's GenEval output, whose folders are `<gpu>_<index on that GPU>` (which GenEval's
 `evaluate_images.py` skips, since it reads only all-digit folders), into a new folder in GenEval's layout, one folder per
@@ -40,6 +42,14 @@ from miles.rollout.rm_hub.image.ocr import OCRScorer
 _IMAGE = re.compile(r"^(\d+)\.png$")
 
 
+def _require_this_run(release_out: Path, files: list[Path]) -> None:
+    config = release_out / "config.json"
+    assert config.is_file(), f"{release_out} has no config.json, so its run cannot be told apart from an earlier one"
+    started = config.stat().st_mtime
+    stale = [str(f) for f in files if f.stat().st_mtime < started]
+    assert not stale, f"{len(stale)} files predate {config}, left by an earlier run: {stale[:5]}"
+
+
 def geneval_layout(release_out: Path, metadata_file: Path, out: Path, *, images_per_prompt: int) -> None:
     records = [json.loads(line) for line in metadata_file.read_text().splitlines() if line.strip()]
     index_of = {json.dumps(record, sort_keys=True): i for i, record in enumerate(records)}
@@ -52,6 +62,7 @@ def geneval_layout(release_out: Path, metadata_file: Path, out: Path, *, images_
         seen[index] = folder
         samples = sorted((folder / "samples").glob("*.png"))
         assert len(samples) == images_per_prompt, f"{folder} holds {len(samples)} images, not {images_per_prompt}"
+        _require_this_run(release_out, [folder / "metadata.jsonl", *samples])
         target = out / f"{index:05}"
         (target / "samples").mkdir(parents=True)
         shutil.copy(folder / "metadata.jsonl", target / "metadata.jsonl")
@@ -78,6 +89,7 @@ def geneval_per_prompt(results_file: Path, metadata_file: Path, out: Path, *, im
     counts = {i: (len(by_prompt.get(i, [])), len(files.get(i, ()))) for i in range(len(records))}
     incomplete = [i for i, count in counts.items() if count != (images_per_prompt, images_per_prompt)]
     assert not incomplete, f"prompts without {images_per_prompt} distinct results each: {incomplete[:20]}"
+    out.parent.mkdir(parents=True, exist_ok=True)
     per_prompt = [
         {"index": i, "tag": records[i]["tag"], "prompt": records[i]["prompt"], "correct": by_prompt[i]}
         for i in sorted(by_prompt)
@@ -109,6 +121,7 @@ def _ocr_images(images_dir: Path, prompt_file: Path) -> list[tuple[int, Path, st
             caption.is_file() and caption.read_text(encoding="utf-8").strip() == prompt
         ), f"{caption} is not prompt {index} of {prompt_file}"
         found.append((index, images_dir / f"{index:05d}.png", prompt))
+    _require_this_run(images_dir, [p for _, png, _ in found for p in (png, png.with_name(f"{png.stem}_caption.txt"))])
     return found
 
 
@@ -139,6 +152,7 @@ def ocr(images_dir: Path, prompt_file: Path, out: Path, *, workers: int, jpeg: b
         thinking = path.with_name(f"{index:05d}_thinking.txt")
         refined = thinking.read_text(encoding="utf-8") if thinking.is_file() else None
         rows.append({"index": index, "prompt": prompt, "refined_prompt": refined, "reward": rewards[index]})
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("".join(json.dumps(row) + "\n" for row in rows))
     unscored = [row["index"] for row in rows if row["reward"] is None]
     assert not unscored, f"OCRScorer could not score prompts {unscored[:20]}; see {out}"
