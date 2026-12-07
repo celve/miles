@@ -10,6 +10,8 @@ from miles.backends.sglang_utils.sglang_engine import (
     compute_diffusion_engine_launch_cmd,
     compute_engine_launch_cmd,
     compute_health_check_timeout_seconds,
+    compute_trained_diffusion_env_vars,
+    compute_trained_diffusion_server_args,
 )
 from miles.backends.sglang_utils.sglang_scaling_config import ServerGroupScalingConfig
 from miles.ray.utils import NOSET_VISIBLE_DEVICES_ENV_VARS_LIST
@@ -332,12 +334,19 @@ class InferenceEngineSpec(BaseCommandSpec):
         )
 
     def env_var(self, ctx: WorkerLaunchContext) -> dict[str, str]:
-        return compute_inference_engine_env_vars(
+        env_vars = compute_inference_engine_env_vars(
             ctx.args,
             tp_size=self.server_group_config.tp_size,
             pp_size=self.server_group_config.pp_size,
             health_check_timeout_seconds=self.partial_static_meta.values["health_check_timeout_seconds"],
         )
+        if self._serves_trained_dit:
+            env_vars |= compute_trained_diffusion_env_vars(ctx.args)
+        return env_vars
+
+    @property
+    def _serves_trained_dit(self) -> bool:
+        return self.server_group_config.engine_kind == EngineKind.DIFFUSION and self.model_cfg.update_weights
 
     def check_placed_gpus(self, ctx: LaunchCommandContext) -> None:
         """sglang.launch_server takes GPUs base..base+n-1 at stride 1, whatever its TP and PP split."""
@@ -363,10 +372,11 @@ class InferenceEngineSpec(BaseCommandSpec):
         interpreter_prefix = self.interpreter_prefix
         dist_init = ctx.self_addrs["dist_init"]
         if server_group_config.engine_kind == EngineKind.DIFFUSION:
+            trained = compute_trained_diffusion_server_args(args) if self._serves_trained_dit else {}
             return compute_diffusion_engine_launch_cmd(
                 interpreter_prefix=interpreter_prefix,
                 gpu_ids=ctx.local_gpu_ids,
-                sglang_overrides=server_group_config.overrides,
+                sglang_overrides=trained | server_group_config.overrides,
                 host=ctx.self_addrs["primary"].host,
                 port=ctx.self_addrs["primary"].port,
                 master_port=dist_init.port,

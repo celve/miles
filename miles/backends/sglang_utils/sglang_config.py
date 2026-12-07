@@ -347,7 +347,7 @@ class ModelConfig(FrozenStrictBaseModel):
             model_path=raw.model_path,
             server_groups=server_groups,
             update_weights=update_weights,
-            role=raw.role or _default_role(raw.name, server_groups),
+            role=raw.role or _default_role(raw.name, server_groups, update_weights=update_weights),
             request_defaults=raw.request_defaults,
             request_timeout_secs=raw.request_timeout_secs,
             max_concurrent_requests=raw.max_concurrent_requests,
@@ -508,12 +508,18 @@ def _validate_pp_layer_partition(partition: str, models: list[ModelConfig]) -> N
 def _validate_diffusion_models(raw: _RawSglangConfig, args: Namespace) -> None:
     """A diffusion model is a frozen generator beside the text policy; reject every rule it breaks at once.
 
-    Reads the YAML as written, before anything resolves it, so no generic check can preempt these rules.
+    Reads the YAML as written, before anything resolves it, so no generic check can preempt these rules. A
+    `--model-kind diffusion` run trains its diffusion model instead, which `validate_diffusion_sglang_config` checks.
     """
-    for index, model in enumerate(raw.models):
+    diffusion_models = [
+        (index, model)
+        for index, model in enumerate(raw.models)
+        if any(g.engine_kind == EngineKind.DIFFUSION for g in model.server_groups)
+    ]
+    if not diffusion_models or args.model_kind == "diffusion":
+        return
+    for index, model in diffusion_models:
         groups = model.server_groups
-        if not any(g.engine_kind == EngineKind.DIFFUSION for g in groups):
-            continue
         gpus_per_engine = [
             next(
                 n
@@ -554,10 +560,11 @@ def _validate_diffusion_models(raw: _RawSglangConfig, args: Namespace) -> None:
             raise ValueError(f"Diffusion model '{model.name}' breaks these rules: " + "; ".join(broken))
 
 
-def _default_role(name: str, server_groups: list[ServerGroupConfig]) -> ModelRole:
+def _default_role(name: str, server_groups: list[ServerGroupConfig], *, update_weights: bool) -> ModelRole:
     if name == "eval":
         return ModelRole.EVAL
-    if any(g.engine_kind == EngineKind.DIFFUSION for g in server_groups):
+    # A trained DiT (--model-kind diffusion) is the policy; a frozen one is a generator beside it.
+    if any(g.engine_kind == EngineKind.DIFFUSION for g in server_groups) and not update_weights:
         return ModelRole.DIFFUSION
     return ModelRole.POLICY
 
@@ -568,7 +575,10 @@ def _validate_roles(models: list[ModelConfig]) -> None:
         rules = [
             # The eval fleet is still found by its name, so the name and the role must agree.
             ("only the model named eval has role eval", (model.role == ModelRole.EVAL) == (model.name == "eval")),
-            ("role diffusion is for diffusion models only", (model.role == ModelRole.DIFFUSION) == is_diffusion),
+            (
+                "role diffusion is for frozen diffusion models only",
+                (model.role == ModelRole.DIFFUSION) == (is_diffusion and not model.update_weights),
+            ),
         ]
         if model.role == ModelRole.REWARD:
             rules += [
@@ -656,7 +666,11 @@ def _compute_raw_sglang_config(args) -> _RawSglangConfig:
                 _RawModelConfig(
                     name="default",
                     server_groups=[
-                        _RawServerGroupConfig(worker_type=WorkerType.REGULAR, num_gpus=args.rollout_num_gpus)
+                        _RawServerGroupConfig(
+                            worker_type=WorkerType.REGULAR,
+                            num_gpus=args.rollout_num_gpus,
+                            engine_kind=EngineKind(args.model_kind),
+                        )
                     ],
                 )
             ]

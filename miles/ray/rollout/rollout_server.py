@@ -134,6 +134,7 @@ class RolloutServer:
             provider=self.engine_provider,
             health_checker_activeness=self.health_checker_activeness.get,
             serving_registry=self.serving_registry,
+            engine_kind=self.engine_kind,
         )
         self.all_server_cells[cell_id] = cell
         if not (self.args.colocate and cell_meta.needs_offload):

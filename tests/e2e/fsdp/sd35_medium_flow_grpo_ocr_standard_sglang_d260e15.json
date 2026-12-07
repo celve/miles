@@ -1,0 +1,67 @@
+{
+  "meta": {
+    "recorded_with": "radixark/miles:latest on linpool-h200 (torch 2.14.1+cu130, sglang 0.5.24.dev20203 d260e1595, diffusers 0.37.0, paddleocr 2.9.1, paddlepaddle 2.6.2), 2x H200",
+    "recorded_from": "celve/miles fe184d6a8 (#125), this test unchanged",
+    "identical_to": "this port at a9b870789 on the same image"
+  },
+  "metrics": {
+    "rollout/reward/raw_num_samples": [
+      128.0,
+      128.0
+    ],
+    "rollout/reward/raw_mean": [
+      0.37512093782424927,
+      0.5336244106292725
+    ],
+    "rollout/reward/raw_median": [
+      0.3571428656578064,
+      0.625
+    ],
+    "rollout/reward/raw_std": [
+      0.3579716682434082,
+      0.3562680780887604
+    ],
+    "rollout/reward/norm_mean": [
+      5.122274160385132e-09,
+      -4.842877388000488e-08
+    ],
+    "rollout/reward/norm_median": [
+      -0.22353826463222504,
+      0.20744939148426056
+    ],
+    "rollout/reward/norm_std": [
+      0.7829002737998962,
+      0.852817714214325
+    ],
+    "train/log_prob_old_idx_0": [
+      -0.7209116667509079,
+      -0.7188687697052956,
+      -0.720888614654541,
+      -0.7224574312567711
+    ],
+    "train/log_prob_new_idx_0": [
+      -0.7209121808409691,
+      -0.7189437076449394,
+      -0.7208919785916805,
+      -0.7225613035261631
+    ],
+    "train/log_prob_mean_abs_diff": [
+      9.724097326397896e-05,
+      0.0011342288460582494,
+      0.00011584043968468905,
+      0.0007914249086752534
+    ],
+    "train/grad_norm": [
+      0.0018483148887753487,
+      0.003766513429582119,
+      0.0013232678174972534,
+      0.004769683349877596
+    ],
+    "train/loss": [
+      2.258196473121643e-05,
+      0.00035655570682138207,
+      4.054009914398193e-05,
+      0.0002908885478973389
+    ]
+  }
+}

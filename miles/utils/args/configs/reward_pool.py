@@ -67,7 +67,6 @@ def compute_reward_pools(args) -> tuple[list[RewardPoolConfig], RewardScalingCon
 def _read_reward_pool_config(args) -> list[RewardPoolConfig]:
     if args.reward_pool_config is None:
         return []
-    _check_run_can_host_reward_pools(args)
     entries = yaml.safe_load(resolve_file_arg(args.reward_pool_config)) or []
     assert isinstance(entries, list), f"--reward-pool-config must hold a list of pools, got {type(entries).__name__}"
     for entry in entries:
@@ -75,10 +74,11 @@ def _read_reward_pool_config(args) -> list[RewardPoolConfig]:
     pools = [RewardPoolConfig(**entry, num_gpus_per_node=args.num_gpus_per_node) for entry in entries]
     names = [pool.name for pool in pools]
     assert len(names) == len(set(names)), f"reward pool names must be unique, got {names}"
+    _check_run_can_host_reward_pools(args, pools)
     return pools
 
 
-def _check_run_can_host_reward_pools(args) -> None:
+def _check_run_can_host_reward_pools(args, pools: list[RewardPoolConfig]) -> None:
     problems = []
     if (
         args.cluster_backend != ClusterBackend.RAY.value
@@ -87,8 +87,9 @@ def _check_run_can_host_reward_pools(args) -> None:
     ):
         # The pool's workers and their client live in one Ray deployment with the rollout executor.
         problems.append("one Ray deployment (--cluster-backend ray, a Ray comm backend, --deploy-component all)")
-    if args.colocate:
-        problems.append("GPUs of their own (no --colocate)")
+    if args.colocate and any(pool.uses_gpu for pool in pools):
+        # A CPU pool holds no rollout GPU, so only a GPU pool needs the rollout view to itself.
+        problems.append("GPUs of their own for a GPU pool (no --colocate)")
     if args.rollout_external or args.debug_rollout_only or args.debug_train_only:
         problems.append("a rollout placement group (no external engines, --debug-rollout-only or --debug-train-only)")
     if use_legacy_rollout_v1():

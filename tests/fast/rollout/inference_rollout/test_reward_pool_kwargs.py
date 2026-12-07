@@ -79,7 +79,7 @@ def test_a_rollout_fn_builds_its_state_on_the_run_pools(monkeypatch, module, cls
 
     getattr(module, cls)(RolloutFnConstructorInput(args=args, data_source=None, reward_pools={"hpsv3": _POOL}))
 
-    assert built == [{"reward_pools": {"hpsv3": _POOL}}]
+    assert [kwargs["reward_pools"] for kwargs in built] == [{"hpsv3": _POOL}]
 
 
 def test_the_eval_fleet_state_scores_on_the_run_pools(monkeypatch):

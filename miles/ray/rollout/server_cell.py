@@ -11,6 +11,8 @@ from pydantic import Field
 from sglang.srt.constants import GPU_MEMORY_TYPE_WEIGHTS
 
 from miles.backends.sglang_utils.sglang_api_client import SGLangApiClient, WorkerType, probe_server_healthy
+from miles.backends.sglang_utils.sglang_config import EngineKind
+from miles.backends.sglang_utils.sglang_diffusion_api_client import DiffusionApiClient
 from miles.backends.sglang_utils.sglang_engine import build_server_url
 from miles.backends.sglang_utils.sglang_router_api_client import SGLangRouterApiClient
 from miles.ray.rollout.cell_state import (
@@ -74,6 +76,7 @@ class ServerCell:
     provider: BaseWorkerProvider
     health_checker_activeness: Callable[[], ActiveAndEpoch] = lambda: ActiveAndEpoch(active=True, epoch=0)
     serving_registry: ServingRegistry | None = None
+    engine_kind: EngineKind = EngineKind.TEXT
     _health_checker: BaseHealthChecker = dataclasses.field(init=False)
     _env_reporter: EngineEnvReporter = dataclasses.field(init=False)
     _state: CellState = dataclasses.field(default_factory=StateUninitialized)
@@ -179,7 +182,8 @@ class ServerCell:
         return self.addr_info.server_url
 
     def _build_api_client(self, server_url: str) -> SGLangApiClient:
-        return SGLangApiClient(
+        client_class = DiffusionApiClient if self.engine_kind == EngineKind.DIFFUSION else SGLangApiClient
+        return client_class(
             server_url=server_url, api_key=self.meta.sglang_api_key, admin_api_key=self.meta.sglang_admin_api_key
         )
 

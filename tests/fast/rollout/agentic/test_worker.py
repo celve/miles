@@ -19,6 +19,7 @@ from miles.rollout.agentic.credentials import provider_env_names
 from miles.rollout.agentic.rollout_limits import current_scope
 from miles.rollout.agentic.worker import create_app
 from miles.rollout.inference_rollout import inference_rollout_train
+from miles.rollout.inference_rollout.inference_rollout_common import RolloutGenerationHooks
 from miles.utils.misc import call_agent_abort_hook
 from miles.utils.retry_utils import NonRetryableError
 from miles.utils.test_utils import agent_function_stubs as stubs
@@ -329,7 +330,9 @@ def test_the_rollout_abort_entrypoint_cancels_an_agent_waiting_on_its_environmen
 
         pending = {asyncio.create_task(group())}
         await _until_exists(pid_file)
-        state = SimpleNamespace(args=_rollout_args(partial_rollout=False), aborted=False)
+        state = SimpleNamespace(
+            args=_rollout_args(partial_rollout=False), aborted=False, hooks=RolloutGenerationHooks()
+        )
         await asyncio.wait_for(inference_rollout_train.abort(state, pending, rollout_id=0), timeout=60)
         return cleaned_up
 
