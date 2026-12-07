@@ -54,6 +54,7 @@ from miles.rollout.agentic.agent_function import (
 from miles.rollout.agentic.credentials import provider_env_names
 from miles.rollout.agentic.remote import forwarded_env, worker_secret
 from miles.rollout.agentic.sandbox_reporter import push_sandbox_reports
+from miles.rollout.agentic.sandbox_run import RUN_ID_ENV_VAR
 from miles.rollout.base_types import GenerateFnInput, GenerateFnOutput
 from miles.rollout.generate_utils.openai_endpoint_utils import OpenAIEndpointTracer
 from miles.rollout.session.v2.metrics import SESSION_ROLLOUT_METRICS_KEY
@@ -253,6 +254,7 @@ def _worker_options(args) -> dict[str, Any]:
 def _worker_env_patterns(args) -> tuple[str, ...]:
     return (
         *provider_env_names(),
+        RUN_ID_ENV_VAR,
         *(load_agent_sibling(args.custom_agent_function_path, "WORKER_ENV") or ()),
     )
 

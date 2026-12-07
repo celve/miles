@@ -1,6 +1,7 @@
 """An agent worker: runs agent-function calls through ``subproc`` on this host, for rollouts on another one.
 
 A rollout with ``--custom-agent-function-mode worker`` sends each call here (protocol: ``miles.rollout.agentic.remote``).
+SIGINT or SIGTERM stops the worker once every running call's agent has run its cleanup, such as closing its sandbox.
 The agent function must be importable here under the name the rollout loaded it by, and the paths in its forwarded
 env must exist here.
 
@@ -22,7 +23,7 @@ from typing import Any
 from aiohttp import web
 
 from miles.rollout.agentic import rollout_limits
-from miles.rollout.agentic.agent_function import call_agent_function
+from miles.rollout.agentic.agent_function import call_agent_function, close_agent_processes
 from miles.rollout.agentic.errors import InfraAbort
 from miles.rollout.agentic.remote import MAX_POLL_WAIT_S, encode_report, worker_secret
 
@@ -166,9 +167,8 @@ def create_app(
         task = asyncio.create_task(reap())
         yield
         task.cancel()
-        for call in calls.values():
-            if call["task"] is not None and not call["task"].done():
-                call["task"].cancel()
+        # stopping (SIGINT/SIGTERM) waits for each agent's cleanup, since exiting first would kill its agent process
+        await close_agent_processes()
 
     app = web.Application(
         client_max_size=64 * 1024 * 1024, middlewares=[require_secret] if expected_authorization else []
