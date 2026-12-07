@@ -112,6 +112,8 @@ def execute(args: ScriptArgs):
         session_media_dir=f"{run_dir}/media",
         agent_worker=args.agent_worker,
     )
+    # OpenWebRL runs in the sandbox, which reaches the session servers from outside the cluster.
+    bind_args = "--session-server-ip 0.0.0.0 " if args.session_server_external_host else ""
     grpo_args = "--advantage-estimator grpo --entropy-coef 0.0 --eps-clip 0.2 --eps-clip-high 0.28 "
     optimizer_args = (
         "--optimizer adam "
@@ -148,7 +150,7 @@ def execute(args: ScriptArgs):
     debug_args = "--debug-rollout-only " if args.mode == "debug_rollout_only" else ""
 
     train_args = (
-        f"{ckpt_args}{rollout_args}{agent_args}{grpo_args}{optimizer_args}"
+        f"{ckpt_args}{rollout_args}{agent_args}{bind_args}{grpo_args}{optimizer_args}"
         f"{command_utils.get_default_wandb_args(__file__, run_id=args.run_id)}"
         f"{perf_args}{sglang_args}{misc_args}{debug_args}{args.extra_args}"
     )

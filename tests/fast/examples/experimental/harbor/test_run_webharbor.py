@@ -63,6 +63,7 @@ def test_screenshots_train_on_the_tree_server_in_token_space(recorded):
     assert flags["--shared-media-dir"] == "/shared/r1/media"
     assert flags["--tito-model"] == "qwen3_vl"
     assert flags["--session-server-external-host"] == "10.0.0.1"
+    assert flags["--session-server-ip"] == "0.0.0.0", "the sandboxes reach the session servers from outside"
 
 
 def test_decoding_and_lengths_are_webharbor_rls(recorded):
