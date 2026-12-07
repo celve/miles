@@ -10,6 +10,7 @@ from typing import Any
 import pydantic
 import yaml
 
+from miles.backends.megatron_utils.megatron_config import compute_policy_model_ids
 from miles.backends.sglang_utils.arguments import (
     _EVAL_SKIPPED_SERVER_ARGS,
     _SKIPPED_SERVER_ARGS,
@@ -454,9 +455,14 @@ class SglangConfig(FrozenStrictBaseModel):
         cls, raw: _RawSglangConfig, args: Namespace, *, base_args: dict[str, Any]
     ) -> tuple["SglangConfig", SglangScalingConfig]:
         offset_cursor = _OffsetCursor(gpu=0, engine=0)
-        resolved = [ModelConfig.resolve(m, args, offset_cursor) for m in raw.models]
+        resolved = []
+        for m in raw.models:
+            if args.num_colocated_policies > 1:
+                # Colocated policies each serve from all the shared GPUs, so every model starts at the first.
+                offset_cursor.gpu = 0
+            resolved.append(ModelConfig.resolve(m, args, offset_cursor))
 
-        assert offset_cursor.gpu == raw.total_num_gpus
+        assert offset_cursor.gpu == _compute_layout_num_gpus(raw, args)
         models = [config for config, _ in resolved]
         _validate_roles(models)
         if args.sglang_pp_layer_partition is not None:
@@ -509,14 +515,15 @@ def _validate_diffusion_models(raw: _RawSglangConfig, args: Namespace) -> None:
     """A diffusion model is a frozen generator beside the text policy; reject every rule it breaks at once.
 
     Reads the YAML as written, before anything resolves it, so no generic check can preempt these rules. A
-    `--model-kind diffusion` run trains its diffusion model instead, which `validate_diffusion_sglang_config` checks.
+    `--model-kind diffusion` run trains its diffusion model instead, which `validate_diffusion_sglang_config` checks,
+    and so does a colocated multi policy run, whose models are all policies (`_validate_colocated_policy_models`).
     """
     diffusion_models = [
         (index, model)
         for index, model in enumerate(raw.models)
         if any(g.engine_kind == EngineKind.DIFFUSION for g in model.server_groups)
     ]
-    if not diffusion_models or args.model_kind == "diffusion":
+    if not diffusion_models or args.model_kind == "diffusion" or args.num_colocated_policies > 1:
         return
     for index, model in diffusion_models:
         groups = model.server_groups
@@ -640,6 +647,9 @@ def _compute_raw_sglang_config(args) -> _RawSglangConfig:
     if args.sglang_config is not None:
         config = _RawSglangConfig.from_file_arg(args.sglang_config)
         _validate_diffusion_models(config, args)
+        if args.num_colocated_policies > 1:
+            _validate_colocated_policy_models(config, args)
+            return config
         expected = rollout_num_gpus + eval_num_gpus
         actual = config.total_num_gpus
         assert (
@@ -687,6 +697,34 @@ def _compute_raw_sglang_config(args) -> _RawSglangConfig:
         args,
     )
     return _RawSglangConfig(models=[*config.models, eval_model])
+
+
+def _compute_layout_num_gpus(raw: _RawSglangConfig, args) -> int:
+    """GPUs the models' groups lay out over: the shared ones when colocated policies overlap, else their sum."""
+    if args.num_colocated_policies > 1:
+        return max((m.total_num_gpus for m in raw.models), default=0)
+    return raw.total_num_gpus
+
+
+def _validate_colocated_policy_models(config: _RawSglangConfig, args) -> None:
+    """In a colocated multi policy run every model is a policy served from all of the shared GPUs."""
+    policy_ids = compute_policy_model_ids(args)
+    names = [m.name for m in config.models]
+    assert sorted(names) == sorted(policy_ids), (
+        f"a colocated multi policy run serves exactly its policies {policy_ids} from --sglang-config, got {names}; "
+        f"a frozen model or an eval fleet would need GPUs of its own"
+    )
+    assert (
+        args.eval_num_gpus == 0
+    ), "a colocated multi policy run evaluates on its policies' engines, not --eval-num-gpus"
+    for model in config.models:
+        assert model.total_num_gpus == args.rollout_num_gpus, (
+            f"--sglang-config model {model.name!r} spans {model.total_num_gpus} GPUs; each policy of a colocated "
+            f"multi policy run spans all {args.rollout_num_gpus} shared GPUs"
+        )
+        assert (
+            model.update_weights is not False
+        ), f"--sglang-config model {model.name!r} is a policy of this run, so it needs update_weights: true"
 
 
 def _eval_sglang_overrides(args) -> dict:

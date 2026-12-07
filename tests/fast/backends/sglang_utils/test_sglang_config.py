@@ -4,11 +4,13 @@ import argparse
 from argparse import Namespace
 
 import pytest
+from tests.fast.fixtures.megatron_config_fixtures import encode_megatron_config
 from tests.fast.fixtures.sglang_config_fixtures import resolve_sglang_config, resolve_sglang_config_and_scaling
 
 from miles.backends.sglang_utils.sglang_api_client import WorkerType
 from miles.backends.sglang_utils.sglang_config import (
     ModelConfig,
+    ModelRole,
     ServerGroupConfig,
     ServerGroupScalingConfig,
     SglangConfig,
@@ -43,6 +45,7 @@ def _make_args(**overrides) -> Namespace:
         use_critic=False,
         multi_lora=False,
         model_kind="text",
+        num_colocated_policies=1,
     )
     defaults.update(overrides)
     defaults.setdefault("starts_inference_engines", not defaults["debug_train_only"] or defaults["eval_num_gpus"] > 0)
@@ -883,3 +886,61 @@ def test_a_differently_sized_eval_engine_does_not_inherit_the_attention_dp_width
     args = Namespace(rollout_num_gpus_per_engine=8, eval_num_gpus_per_engine=2, **eval_overrides)
 
     assert _eval_sglang_overrides(args)["attn_dp_size"] == expected
+
+
+_COLOCATED_POLICIES_YAML = (
+    "sglang:\n"
+    "  - name: refiner\n"
+    "    update_weights: true\n"
+    "    server_groups:\n"
+    "      - worker_type: regular\n"
+    "        num_gpus: 8\n"
+    "  - name: flux\n"
+    "    model_path: /ckpt/flux\n"
+    "    update_weights: true\n"
+    "    server_groups:\n"
+    "      - worker_type: regular\n"
+    "        num_gpus: 8\n"
+    "        engine_kind: diffusion\n"
+)
+
+
+def _colocated_policy_args(*model_ids: str) -> dict:
+    return dict(
+        colocate=True,
+        offload_rollout=True,
+        num_colocated_policies=len(model_ids),
+        megatron_config=encode_megatron_config(*model_ids),
+        router="miles",
+    )
+
+
+class TestColocatedPolicies:
+    def test_every_policy_serves_from_all_the_shared_gpus(self, tmp_path):
+        """Each policy's engines sit beside its trainer, so every model starts at the first shared GPU."""
+        config, scaling = _resolve_yaml_and_scaling(
+            tmp_path, _COLOCATED_POLICIES_YAML, **_colocated_policy_args("refiner", "flux")
+        )
+
+        assert [scaling.group(model_name=name, group_index=0).gpu_offset for name in ("refiner", "flux")] == [0, 0]
+        assert [model.server_groups[0].needs_offload for model in config.models] == [True, True]
+        assert [model.role for model in config.models] == [ModelRole.POLICY, ModelRole.POLICY]
+
+    def test_a_model_that_is_no_policy_of_the_run_is_refused(self, tmp_path):
+        """A frozen model would need GPUs of its own, which a colocated run does not lay out."""
+        with pytest.raises(AssertionError, match="serves exactly its policies"):
+            _resolve_yaml(tmp_path, _COLOCATED_POLICIES_YAML, **_colocated_policy_args("refiner", "other"))
+
+    def test_a_policy_on_part_of_the_shared_gpus_is_refused(self, tmp_path):
+        yaml_text = _COLOCATED_POLICIES_YAML.replace(
+            "num_gpus: 8\n        engine_kind", "num_gpus: 4\n        engine_kind"
+        )
+        with pytest.raises(AssertionError, match="spans all 8 shared GPUs"):
+            _resolve_yaml(tmp_path, yaml_text, **_colocated_policy_args("refiner", "flux"))
+
+    def test_a_policy_left_frozen_is_refused(self, tmp_path):
+        yaml_text = _COLOCATED_POLICIES_YAML.replace(
+            "model_path: /ckpt/flux\n    update_weights: true", "model_path: /ckpt/flux\n    update_weights: false"
+        )
+        with pytest.raises(AssertionError, match="needs update_weights: true"):
+            _resolve_yaml(tmp_path, yaml_text, **_colocated_policy_args("refiner", "flux"))

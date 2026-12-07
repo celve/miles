@@ -14,6 +14,7 @@ from miles.backends.fsdp_utils.config import FsdpArgsNamespace
 from miles.backends.megatron_utils.megatron_config import (
     ACTOR_ROLE,
     CRITIC_ROLE,
+    compute_num_colocated_policies,
     has_megatron_checkpoint,
     resolve_megatron_config,
     resolve_mtp_num_layers,
@@ -62,6 +63,7 @@ from miles.utils.lora.arguments import validate_lora_args, validate_lora_args_af
 from miles.utils.lora.hf_lora_targets import unembed_lora_targets
 from miles.utils.lora.utils import is_lora_enabled, lora_sync_sends_base
 from miles.utils.megatron_args_utils import compute_megatron_world_size_except_dp, pp_layer_splits
+from miles.utils.multi_policy.model_kinds import validate_multi_policy_model_kinds
 from miles.utils.object_store_config import (
     MOONCAKE_MASTER_ADDRESS_KEY,
     ObjectStoreBackend,
@@ -437,6 +439,7 @@ def parse_args_and_get_parser(
     if args.model_kind == "diffusion":
         validate_diffusion_sglang_config(sglang)
     raw_megatron = resolve_megatron_config(args, base_args=backend_values if backend == "megatron" else {})
+    validate_multi_policy_model_kinds(args, sglang=sglang, megatron=raw_megatron)
     check_output_store_args(args, sglang=sglang, megatron=raw_megatron)
     _check_stop_token_replace_streaming_session(args, sglang=sglang)
     _check_multimodal_token_space_processing_args(args, sglang=sglang)
@@ -1827,6 +1830,7 @@ def miles_validate_args(args):
                 f"* actor_num_nodes {args.actor_num_nodes}, overriding rollout_num_gpus to match actor_num_gpus_per_node * actor_num_nodes."
             )
             args.rollout_num_gpus = args.actor_num_gpus_per_node * args.actor_num_nodes
+    args.num_colocated_policies = compute_num_colocated_policies(args)
 
     if args.debug_train_only:
         args.rollout_num_gpus = 0

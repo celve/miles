@@ -65,6 +65,9 @@ PER_POLICY_ARGS: frozenset[str] = frozenset(
         "entropy_coef",
         "eps_clip",
         "eps_clip_high",
+        # A run can train a text policy beside a diffusion one (validate_multi_policy_model_kinds).
+        "model_kind",
+        "loss_type",
     }
 )
 
@@ -326,6 +329,18 @@ def _compute_critic_overrides(args: Namespace) -> dict[str, Any]:
     return overrides
 
 
+def compute_policy_model_ids(args: Namespace) -> list[str]:
+    """The policy model ids --megatron-config declares, read before the config resolves; [] without one."""
+    if (raw := _resolve_raw_megatron_config(args.megatron_config)) is None:
+        return []
+    return list(dict.fromkeys(t.model_id for t in raw.trainers))
+
+
+def compute_num_colocated_policies(args: Namespace) -> int:
+    """Policies sharing every GPU: each one's trainer and engines in a colocated multi policy run, else 1."""
+    return max(len(compute_policy_model_ids(args)), 1) if args.colocate else 1
+
+
 def _resolve_raw_megatron_config(value: str | None) -> "_RawMegatronConfig | None":
     if value is None:
         return None
@@ -351,12 +366,6 @@ _ROLLOUT_SHARED_ARGS: frozenset[str] = frozenset(
 
 
 def compute_trainer_args(args: Namespace, trainer: MegatronTrainerConfig) -> Namespace:
-    # TODO: support policies with different global batch sizes.
-    assert "global_batch_size" not in trainer.overrides, (
-        f"--megatron-config trainer {trainer.trainer_id!r} overrides global_batch_size; every policy has to "
-        f"share the run's"
-    )
-
     # TODO: let policies differ in these once the rollout side reads per-trainer arguments.
     forbidden = _ROLLOUT_SHARED_ARGS & set(trainer.overrides)
     assert not forbidden, (
@@ -416,7 +425,9 @@ def _resolve_trainer_init_expected_num_cells(
 
 def _apply_critical_derived_overrides(ans: Namespace, *, base: Namespace, trainer: MegatronTrainerConfig) -> None:
     # TODO: most derived defaults are still computed from the base args; revisit after the arguments refactor
-    if "hf_checkpoint" in trainer.overrides and base.tokenizer_model == base.hf_checkpoint:
+    # --tokenizer-model is Megatron's; the other backends load the tokenizer from the checkpoint itself.
+    repoints_tokenizer = "tokenizer_model" in vars(base) and base.tokenizer_model == base.hf_checkpoint
+    if "hf_checkpoint" in trainer.overrides and repoints_tokenizer:
         ans.tokenizer_model = ans.hf_checkpoint
     if "mtp_num_layers" in trainer.overrides:
         resolve_mtp_num_layers(ans)

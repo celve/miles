@@ -82,7 +82,9 @@ class TestValidateMultiPolicyArgs:
         "overrides, message",
         [
             (dict(colocate=True), "does not support --colocate"),
-            (dict(fully_async=False), "only supported for --fully-async"),
+            (dict(fully_async=False), "pass --colocate"),
+            (dict(fully_async=False, colocate=True, update_weights_interval=2), "--update-weights-interval"),
+            (dict(fully_async=False, colocate=True, colocate_memory_peak_device="gpu"), "peak-device"),
             (dict(use_critic=True), "does not support --use-critic"),
             (dict(debug_rollout_only=True), "does not support --debug-rollout-only"),
             (dict(async_unused_samples_handler="retry"), "retry"),
@@ -96,6 +98,12 @@ class TestValidateMultiPolicyArgs:
         """Each of these silently breaks a different assumption the one-loop-per-policy driver makes."""
         with pytest.raises(AssertionError, match=message):
             self._validate(_make_args("a", "b", **overrides, sglang=_sglang_models(("a", True), ("b", True))))
+
+    def test_a_synchronous_colocated_run_is_accepted(self):
+        """Without --fully-async every policy trains in turn on the GPUs they share."""
+        self._validate(
+            _make_args("a", "b", fully_async=False, colocate=True, sglang=_sglang_models(("a", True), ("b", True)))
+        )
 
     def test_a_run_saving_rollout_data_is_accepted(self):
         """Rollout dumps are keyed per policy since the executor stamps the trainer model id into the stem."""

@@ -595,12 +595,30 @@ class TestComputeTrainerArgs:
         with pytest.raises(AssertionError, match="rollout arguments"):
             _model_args(_make_args(path), model_id="a")
 
-    def test_a_policy_that_overrides_the_global_batch_size_is_refused(self, tmp_path):
-        """Every policy trains at the run's global batch size, so an override cannot be honored."""
-        path = _write_yaml({"trainers": [{"model_id": "a", "overrides": {"global_batch_size": 128}}]}, tmp_path)
+    def test_a_policy_trains_at_its_own_global_batch_size(self, tmp_path):
+        """The rollout side trims and splits each policy's share with that policy's own arguments."""
+        path = _write_yaml(
+            {"trainers": [{"model_id": "a", "overrides": {"global_batch_size": 128}}, {"model_id": "b"}]}, tmp_path
+        )
+        args = _make_args(path, global_batch_size=64)
 
-        with pytest.raises(AssertionError, match="global_batch_size"):
-            _model_args(_make_args(path), model_id="a")
+        assert _model_args(args, model_id="a").global_batch_size == 128
+        assert _model_args(args, model_id="b").global_batch_size == 64
+
+    def test_a_policy_sets_its_own_model_kind_and_loss(self, tmp_path):
+        path = _write_yaml(
+            {
+                "trainers": [
+                    {"model_id": "a"},
+                    {"model_id": "b", "overrides": {"model_kind": "diffusion", "loss_type": "flow_grpo"}},
+                ]
+            },
+            tmp_path,
+        )
+
+        b = _model_args(_make_args(path), model_id="b")
+        assert (b.model_kind, b.loss_type) == ("diffusion", "flow_grpo")
+        assert _model_args(_make_args(path), model_id="a").model_kind == "text"
 
 
 class TestTrainerCheckpointDirs:
@@ -760,6 +778,17 @@ class TestPerPolicyDerivedDefaults:
 
         assert _model_args(args, model_id="a").tokenizer_model == "/models/a"
         assert _model_args(args, model_id="b").tokenizer_model == "/models/base"
+
+    def test_a_backend_without_a_tokenizer_flag_takes_a_policy_checkpoint(self, tmp_path):
+        """FSDP has no --tokenizer-model; its trainers load the tokenizer from the policy's own checkpoint."""
+        path = _write_yaml(
+            {"trainers": [{"model_id": "a", "overrides": {"hf_checkpoint": "/models/a"}}, {"model_id": "b"}]},
+            tmp_path,
+        )
+        args = _make_args(path)
+        del args.tokenizer_model
+
+        assert _model_args(args, model_id="a").hf_checkpoint == "/models/a"
 
     def test_a_tokenizer_named_on_the_command_line_is_left_alone(self, tmp_path):
         """That tokenizer was chosen rather than derived, so no policy may re-point it at its own checkpoint."""

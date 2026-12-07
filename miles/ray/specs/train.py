@@ -178,17 +178,20 @@ class TrainerSpec(BaseServeSpec):
         is_critic = config.trainer_role == CRITIC_ROLE
         total_gpus = compute_trainer_total_gpus(scaling, role=config.trainer_role)
         num_cells = compute_trainer_num_cells(config, total_gpus=total_gpus)
+        # Colocated policies all start at slot 0 and split the Ray GPU share each GPU's trainers get.
+        shares_gpus = config.num_colocated_policies > 1
+        gpu_share = _NUM_GPUS_PER_TRAINER_WORKER / config.num_colocated_policies
         return SchedulingSpec(
             num_cells=num_cells,
             num_workers_per_cell=exact_div(total_gpus, num_cells),
-            num_gpus_per_worker=_NUM_GPUS_PER_TRAINER_WORKER,
-            num_cpus_per_worker=_NUM_GPUS_PER_TRAINER_WORKER,
+            num_gpus_per_worker=gpu_share,
+            num_cpus_per_worker=gpu_share,
             num_gpu_slots_per_worker=1,
             num_gpus_per_node=scaling.critic_num_gpus_per_node if is_critic else scaling.actor_num_gpus_per_node,
             pg_name="actor",
             pg_slot_offset=(
                 0
-                if (i := config.trainer_actor_index) is None
+                if (i := config.trainer_actor_index) is None or shares_gpus
                 else i * scaling.actor_num_nodes * scaling.actor_num_gpus_per_node
             ),
         )

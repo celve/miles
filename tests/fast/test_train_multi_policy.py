@@ -28,6 +28,7 @@ from miles.utils.orchestration_utils import ArgvOrchestratorStartupInfo
 def _make_args(**overrides: Any) -> Namespace:
     defaults = dict(
         megatron_config=encode_megatron_config("a", "b"),
+        fully_async=True,
         num_rollout=2,
         update_weights_interval=1,
         save=None,
@@ -62,13 +63,14 @@ async def _run(
     trainers: dict[str, AsyncMock] | None = None,
     start_rollout_ids: dict[str, int] | None = None,
     rollout_executor: AsyncMock | None = None,
+    inference_controller: AsyncMock | None = None,
     lifecycle_events: list[str] | None = None,
 ) -> dict[str, Any]:
     """Drive the whole driver with every out-of-process dependency stubbed out."""
     infos = _make_trainers(model_ids, handles=trainers, start_rollout_ids=start_rollout_ids)
     context = dict(
         trainers={model_id: info.handle for model_id, info in infos.items()},
-        inference_controller=AsyncMock(),
+        inference_controller=AsyncMock() if inference_controller is None else inference_controller,
         rollout_executor=AsyncMock() if rollout_executor is None else rollout_executor,
     )
     if lifecycle_events is not None:
@@ -534,3 +536,111 @@ class TestEvalDispatch:
 
         eval_rollout_ids = [call.args[0] for call in context["rollout_executor"].eval.await_args_list]
         assert eval_rollout_ids == [1]
+
+
+def _record_lockstep(events: list[str]) -> tuple[dict[str, AsyncMock], AsyncMock, AsyncMock]:
+    trainers = {model_id: AsyncMock() for model_id in ("a", "b")}
+    for model_id, trainer in trainers.items():
+        trainer.train.side_effect = lambda rollout_id, pack, model_id=model_id: events.append(
+            f"train {model_id} {rollout_id} {pack}"
+        )
+        trainer.save_model.side_effect = lambda rollout_id, model_id=model_id, **kw: events.append(
+            f"save {model_id} {rollout_id}"
+        )
+        trainer.offload.side_effect = lambda model_id=model_id: events.append(f"offload {model_id}")
+    executor = AsyncMock()
+    executor.get.side_effect = lambda rollout_id, trainer_model_id: f"{trainer_model_id}{rollout_id}"
+    executor.release.side_effect = lambda rollout_id: events.append(f"release {rollout_id}")
+    executor.save.side_effect = lambda rollout_id, **kw: events.append(f"executor save {rollout_id}")
+    controller = AsyncMock()
+    controller.offload.side_effect = lambda **kw: events.append("engines offload")
+    controller.onload_weights.side_effect = lambda: events.append("engines onload weights")
+    controller.onload_kv.side_effect = lambda: events.append("engines onload kv")
+    multi_policy_driver.update_weights.side_effect = lambda *a, rollout_id=None, trainer_model_id, **kw: events.append(
+        f"sync {trainer_model_id} {rollout_id}"
+    )
+    return trainers, executor, controller
+
+
+def _lockstep_args(**overrides: Any) -> Namespace:
+    return _make_args(
+        **dict(fully_async=False, colocate=True, offload_train=True, offload_rollout=True, num_rollout=2) | overrides
+    )
+
+
+class TestLockstep:
+    async def test_each_rollout_trains_every_policy_in_turn_then_syncs_every_engine(self):
+        """The policies share the GPUs, so the engines sleep while each trainer wakes, trains and sleeps again."""
+        events: list[str] = []
+        trainers, executor, controller = _record_lockstep(events)
+        await _run(_lockstep_args(), trainers=trainers, rollout_executor=executor, inference_controller=controller)
+
+        assert events == [
+            "sync a None",
+            "sync b None",
+            "engines onload kv",
+            "engines offload",
+            "train a 0 a0",
+            "offload a",
+            "train b 0 b0",
+            "offload b",
+            "release 0",
+            "engines onload weights",
+            "sync a 0",
+            "sync b 0",
+            "engines onload kv",
+            "engines offload",
+            "train a 1 a1",
+            "offload a",
+            "train b 1 b1",
+            "offload b",
+            "release 1",
+        ]
+
+    async def test_a_save_writes_every_trainer_before_it_sleeps_then_the_shared_state(self, tmp_path):
+        events: list[str] = []
+        trainers, executor, controller = _record_lockstep(events)
+        await _run(
+            _lockstep_args(num_rollout=1, save=str(tmp_path), save_interval=1),
+            trainers=trainers,
+            rollout_executor=executor,
+            inference_controller=controller,
+        )
+
+        trained = events[events.index("train a 0 a0") :]
+        assert trained[:7] == [
+            "train a 0 a0",
+            "save a 0",
+            "offload a",
+            "train b 0 b0",
+            "save b 0",
+            "offload b",
+            "release 0",
+        ]
+        assert trained[7] == "executor save 0"
+        state = MultiPolicyCheckpointState.load(tmp_path, leader_rollout_id=0)
+        assert state.rollout_ids == {"a": 0, "b": 0}
+
+    async def test_the_last_rollout_syncs_nothing_unless_an_eval_reads_the_engines(self):
+        events: list[str] = []
+        trainers, executor, controller = _record_lockstep(events)
+        await _run(
+            _lockstep_args(num_rollout=1),
+            trainers=trainers,
+            rollout_executor=executor,
+            inference_controller=controller,
+        )
+
+        assert not [event for event in events if event.startswith("sync") and not event.endswith("None")]
+
+    async def test_policies_resuming_at_different_rollouts_are_refused(self):
+        events: list[str] = []
+        trainers, executor, controller = _record_lockstep(events)
+        with pytest.raises(AssertionError, match="start at"):
+            await _run(
+                _lockstep_args(),
+                trainers=trainers,
+                rollout_executor=executor,
+                inference_controller=controller,
+                start_rollout_ids=dict(a=1, b=0),
+            )

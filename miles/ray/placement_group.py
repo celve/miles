@@ -158,7 +158,9 @@ def _get_placement_group_layout(args) -> tuple[int, int]:
 
 def _compute_trainer_num_gpus(args) -> int:
     num_policies = len([config for config in compute_trainer_configs(args) if config.role == ACTOR_ROLE])
-    return args.actor_num_nodes * args.actor_num_gpus_per_node * num_policies
+    # Colocated policies share one set of GPUs.
+    num_gpu_sets = 1 if args.colocate else num_policies
+    return args.actor_num_nodes * args.actor_num_gpus_per_node * num_gpu_sets
 
 
 def create_placement_groups(args) -> dict[str, PlacementGroupInfo]:

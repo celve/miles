@@ -44,6 +44,7 @@ def _make_args(**overrides) -> Namespace:
         router="miles",
         starts_inference_engines=True,
         model_kind="text",
+        num_colocated_policies=1,
     )
     return Namespace(**(defaults | overrides))
 
