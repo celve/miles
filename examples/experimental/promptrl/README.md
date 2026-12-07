@@ -17,7 +17,12 @@ The rewards of PromptRL ([paper](https://arxiv.org/abs/2602.01382), [code](https
 | `make_data.py` | Converts FlowGRPO's GenEval train set (50,000), official GenEval (553), FlowGRPO's OCR train set (19,653) and OCR-1k (1,018) into Miles prompt data with the refiner's request and the tag, prompt and spec. |
 | `reward_pools.yaml`, `scorers.yaml` | `--reward-pool-config` and `--scorer-config` for the three rewards. |
 | `geneval_server.py`, `geneval_rules.py`, `geneval_object_names.txt` | GenEval over HTTP, in GenEval's own venv; the rules are numpy only. |
+| `joint.py` | The joint step on `train_multi_policy.py`: the rollout that renders 2 original and 6 rewritten images per prompt, the shared advantages, each policy's converter, the step's dump and the generation-reward metrics. |
 | `eval_release.py` | Scores the release's own renders: GenEval's layout and per-prompt results for the official evaluator, and OCR-1k with `OCRScorer`. Each refuses a render set that is not every prompt's images. |
+
+## Training
+
+`scripts/run_promptrl_qwen25_vl_3b_flux1_dev.py` trains the refiner and FLUX.1-dev together on 8 colocated GPUs at the paper's settings; `--flow-only` trains FLUX.1-dev alone on the same prompts and generation reward. Each step logs the generation reward alone as `rollout/reward/generation_mean` over its images (and `generation_refined_mean`, `generation_num_samples`), and the refiner's `rollout/reward/format_mean`; `rollout/reward/raw_*` is the total the advantages come from. `--dump-train-data` writes, per policy and rollout, what each sample trains on.
 
 ## Parity with the references
 
