@@ -76,6 +76,15 @@ def test_a_diffusion_policy_beside_a_text_one_resolves_its_family_into_the_run()
     assert args.diffusion_model_family == "flux"
 
 
+def test_the_text_policy_s_reference_checkpoint_is_not_the_diffusion_policy_s():
+    """--ref-load is the refiner's KL reference; the DiT loads its own frozen copy and never reads it."""
+    args = _text_run(ref_load="/models/Qwen2.5-VL-3B-Instruct")
+
+    validate_multi_policy_model_kinds(
+        args, sglang=_sglang(flux=True), megatron=_megatron(("refiner", {}), ("flux", _FLUX))
+    )
+
+
 def test_a_run_of_text_policies_is_left_alone():
     args = _text_run()
 

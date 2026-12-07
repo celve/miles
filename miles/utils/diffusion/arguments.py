@@ -39,10 +39,7 @@ _UNSUPPORTED = [
     ),
     ("a router other than --router miles", lambda a: a.router != RouterKind.MILES),
     ("an advantage estimator other than grpo, including a critic", lambda a: a.advantage_estimator != "grpo"),
-    (
-        "a separate reference model or token KL (--ref-load, --use-kl-loss, --kl-coef)",
-        lambda a: a.ref_load is not None or a.use_kl_loss or a.kl_coef != 0,
-    ),
+    ("a token KL to a reference model (--use-kl-loss, --kl-coef)", lambda a: a.use_kl_loss or a.kl_coef != 0),
     ("on-policy distillation (--use-opd)", lambda a: a.use_opd),
     (
         "a dedicated checkpoint eval fleet (--eval-num-gpus); use the colocated engines for eval",
@@ -88,6 +85,8 @@ _UNSUPPORTED = [
 
 # What the diffusion rollout cannot do; a diffusion policy of a multi policy run has the run's own rollout instead.
 _UNSUPPORTED_ROLLOUT = [
+    # In a multi policy run --ref-load is the text policy's; the DiT keeps its own frozen reference either way.
+    ("a separate reference model (--ref-load)", lambda a: a.ref_load is not None),
     ("fully async or partial rollout", lambda a: a.fully_async or a.partial_rollout),
     ("--over-sampling-batch-size without diffusion engine abort", lambda a: a.over_sampling_batch_size is not None),
     (
