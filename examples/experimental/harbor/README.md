@@ -106,6 +106,13 @@ Every remaining knob — timeouts and their layering, failure semantics, the
 full env-var reference — is documented in `harbor_agent_function.py`'s header,
 next to the code that reads it.
 
+For WildAWM's adaptive groups (`--feedback-adaptive-group`), add
+`--session-mark-format-failures` with the policy's `--sglang-tool-call-parser`:
+the session server marks the first turn whose tool call broke the format, the
+reward function scores that trajectory -1, and only that turn trains. What
+counts as a format failure is in
+[Feedback-driven task sampling](../../../docs/advanced/algorithms/feedback-task-sampling.md).
+
 ## Validation
 
 This README's command has been run end to end: 8×H200, real training mode with

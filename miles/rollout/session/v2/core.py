@@ -148,6 +148,7 @@ class SessionCoreV2(SessionCore):
                 # The latest generation is always a leaf; its mismatch is already in the session metadata.
                 # A copy: hooks may edit the session metadata, which must not reach that leaf's sample.
                 computed_mismatch={session.latest().seq: deepcopy(metadata.get("tito_session_mismatch"))},
+                format_failure_opener=None if session.evaluation else self.format_failure_opener,
             )
         except StorePlanError as exc:
             # Not a 422: the rollout raises it again and stops, as it does for one from /generate.

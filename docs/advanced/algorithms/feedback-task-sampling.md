@@ -118,9 +118,23 @@ kind of pool. The generate or reward function decides what a format failure is:
 it marks that turn's row with `metadata["format_failure"] = True`, and narrows a
 row holding several turns with `metadata["format_failure_token_span"] = [start,
 end)` in response tokens. Other rows of that trajectory are removed from the
-loss; a flagged row without a span trains whole. No shipped integration marks
-format failures yet, the Harbor agent function included, so until one does every
-pool is classified by reward alone.
+loss; a flagged row without a span trains whole. Without marks, every pool is
+classified by reward alone.
+
+Agents served through the session server, such as the Harbor agent function
+with OpenCode, are marked by `--session-mark-format-failures`. The session
+server flags a trajectory's sample at its first turn that broke WildAWM's
+format, with that turn's span: a tool call the `--sglang-tool-call-parser`
+dropped (it did not parse, or named a tool the request did not declare, so the
+agent saw plain text), arguments that are not a JSON object, an empty reply, or
+a reply cut at the request's per-turn token cap. A reply cut because the context
+ran out is not a format failure. The Harbor reward function scores a flagged
+sample -1, WildAWM's format-failure reward, and keeps the verifier's in
+`metadata["reward"]`. The agent is not stopped at the failing turn, as WildAWM
+stops it, so later turns still run but are left out of the loss; a malformed
+reasoning block is not detected. Under `--use-session-server v2` the agent's
+reward is assigned before the reward function runs, so the sample keeps the
+verifier's reward there.
 
 Mastered and exhausted groups are dropped for the step, and the loop draws
 replacements as it does for a dynamic filter. Once

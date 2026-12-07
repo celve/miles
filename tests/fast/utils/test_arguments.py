@@ -33,6 +33,7 @@ from miles.utils.arguments import (
     CAKE_BACKEND_ARGS,
     FULLY_ASYNC_ROLLOUT_PATH,
     _check_multimodal_token_space_processing_args,
+    _check_session_format_failure_marking,
     _check_stop_token_replace_streaming_session,
     _compute_custom_inference_engine_provider_path,
     _compute_rollout_external,
@@ -2635,6 +2636,31 @@ class TestAllowStopTokenReplaceResolution:
 
         with pytest.raises(ValueError, match="cannot be combined with --sglang-enable-streaming-session"):
             _check_stop_token_replace_streaming_session(args, sglang=sglang)
+
+
+class TestSessionFormatFailureMarking:
+    @pytest.mark.parametrize(
+        "use_session_server,parser,error",
+        [
+            pytest.param(True, "qwen25", None, id="session-server-and-parser"),
+            pytest.param(False, "qwen25", "requires --use-session-server", id="no-session-server"),
+            pytest.param(True, None, "needs --sglang-tool-call-parser", id="no-parser"),
+            pytest.param(True, "pythonic", "no fixed tool-call opener", id="parser-without-an-opener"),
+        ],
+    )
+    def test_marking_needs_a_session_server_and_a_countable_parser(self, use_session_server, parser, error):
+        args = argparse.Namespace(session_mark_format_failures=True, use_session_server=use_session_server)
+        sglang = make_sglang_config(tool_call_parser=parser)
+
+        if error is None:
+            _check_session_format_failure_marking(args, sglang=sglang)
+        else:
+            with pytest.raises(ValueError, match=error):
+                _check_session_format_failure_marking(args, sglang=sglang)
+
+    def test_marking_off_checks_nothing(self):
+        args = argparse.Namespace(session_mark_format_failures=False, use_session_server=False)
+        _check_session_format_failure_marking(args, sglang=make_sglang_config())
 
 
 def test_the_full_parse_rejects_glm_with_a_streaming_session(monkeypatch: pytest.MonkeyPatch) -> None:

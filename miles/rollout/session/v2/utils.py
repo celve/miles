@@ -5,6 +5,7 @@ from typing import Any
 from miles.rollout.generate_utils.sample_utils import merge_samples
 from miles.rollout.session.errors import TokenizationError
 from miles.rollout.session.request_args import filter_turn_args
+from miles.rollout.session.samples.format_failure import mark_first_format_failure
 from miles.rollout.session.samples.merge import (
     adopt_session_records,
     compute_samples_from_openai_records,
@@ -52,6 +53,7 @@ def build_leaf_material(
     max_seq_len: int | None,
     use_addition_r3: bool = False,
     computed_mismatch: dict[int, list[dict] | None] | None = None,
+    format_failure_opener: str | None = None,
 ) -> list[Sample]:
     """Merge each leaf's root-to-leaf node records into one raw sample, in commit order.
 
@@ -63,6 +65,8 @@ def build_leaf_material(
     With ``use_addition_r3``, each record along a path carries only its
     additional R3 rows; the per-leaf assembler materializes the required prefix
     because a path is the linear record chain its offsets were computed on.
+
+    With ``format_failure_opener``, each sample is flagged at its first turn that broke the tool-call format.
 
     ``computed_mismatch`` maps a leaf's ``seq`` to the ``tito_session_mismatch``
     already computed for its path, so that path is not re-rendered and re-tokenized.
@@ -89,6 +93,10 @@ def build_leaf_material(
         else:
             sample = merge_samples(turns, registry.tokenizer)
         adopt_session_records(sample, records)
+        if format_failure_opener is not None:
+            mark_first_format_failure(
+                sample, turns, records, tokenizer=registry.tokenizer, opener=format_failure_opener
+            )
         flat: dict[str, Any] = {
             "accumulated_token_ids": list(leaf.token_ids),
             "turn_args": filter_turn_args(leaf.turn_args),

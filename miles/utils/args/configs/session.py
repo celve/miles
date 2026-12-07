@@ -117,3 +117,16 @@ class SessionConfig(BaseConfig):
             )
         ),
     ] = "miles.rollout.session.v2.postprocessor_hub.default_postprocess"
+    session_mark_format_failures: A[
+        bool,
+        Arg(
+            help=(
+                "Flag each collected training sample at its first turn whose output broke the tool-call format "
+                "(a call --sglang-tool-call-parser dropped, an undeclared tool, arguments that are not a JSON "
+                "object, an empty reply, or a reply cut at the per-turn token cap), setting "
+                "metadata['format_failure'] and the turn's metadata['format_failure_token_span'], which "
+                "WildAWM's adaptive groups (--feedback-adaptive-group) train alone. Needs --use-session-server "
+                "and --sglang-tool-call-parser."
+            ),
+        ),
+    ] = False
