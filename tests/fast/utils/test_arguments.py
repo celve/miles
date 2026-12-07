@@ -1293,6 +1293,15 @@ def test_top_k_without_support_replay_refuses_correcting_towards_the_engine(corr
         miles_validate_args(args)
 
 
+def test_top_k_without_support_replay_refuses_the_session_server():
+    parser = get_megatron_arg_parser()
+    argv = ["--rollout-top-k", "50", "--disable-sampling-support-replay", "--use-session-server", "--num-rollout", "1"]
+    args = parser.parse_args(argv + REQUIRED_ARGS)
+
+    with pytest.raises(ValueError, match="does not reach the session server"):
+        miles_validate_args(args)
+
+
 @pytest.mark.parametrize(
     ("extra", "vocab_size", "message"),
     [

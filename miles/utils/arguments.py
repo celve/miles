@@ -1374,6 +1374,11 @@ def miles_validate_args(args):
             "--disable-sampling-support-replay trains on full-vocabulary log-probs, which differ from the bounded "
             "engine's, so --use-tis and --use-rollout-logprobs would correct towards another distribution"
         )
+    if bounded_sampling and not args.sampling_support_replay and args.use_session_server:
+        raise ValueError(
+            "--disable-sampling-support-replay does not reach the session server, which would refuse every bounded "
+            "training request"
+        )
     if args.use_sampling_support_replay:
         if args.rollout_top_k == -1:
             raise ValueError(
