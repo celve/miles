@@ -344,13 +344,21 @@ def test_release_ocr_refuses_a_mean_over_unscored_prompts(tmp_path, monkeypatch)
 
     class _Pool:
         def __init__(self, workers):
-            pass
+            self.joined = False
 
         def __enter__(self):
             return self
 
         def __exit__(self, *exc):
+            # A real pool's exit terminates its workers, which can deadlock PaddleOCR's SIGTERM handler.
+            assert exc[0] is not None or self.joined, "the pool was left to terminate its workers"
             return False
+
+        def close(self):
+            pass
+
+        def join(self):
+            self.joined = True
 
         def imap_unordered(self, fn, items, chunksize):
             return map(fn, items)
