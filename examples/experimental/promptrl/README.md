@@ -38,12 +38,12 @@ GenEval needs mmcv-full 1.7.2 and mmdet 2.27, which need torch 2.1, and Pillow b
 uv venv /root/venv-geneval --python 3.10
 export VIRTUAL_ENV=/root/venv-geneval PATH=/root/venv-geneval/bin:$CUDA12_HOME/bin:$PATH CUDA_HOME=$CUDA12_HOME
 uv pip install torch==2.1.2 torchvision==0.16.2 --index-url https://download.pytorch.org/whl/cu121
-uv pip install "numpy<2" "setuptools<70" wheel ninja packaging "opencv-python-headless<4.11" "pillow<11" \
+uv pip install "numpy<2" "setuptools<70" wheel ninja packaging "opencv-python-headless<4.11" "pillow<11" pandas \
   open-clip-torch==2.26.1 clip-benchmark==1.6.1 mmdet==2.27.0 addict yapf==0.40.1 terminaltables pycocotools
 git clone --depth 1 --branch v1.7.2 https://github.com/open-mmlab/mmcv.git && sed -i s/c++14/c++17/g mmcv/setup.py
 (cd mmcv && CC=gcc-12 CXX=g++-12 MMCV_WITH_OPS=1 FORCE_CUDA=1 TORCH_CUDA_ARCH_LIST=9.0 MMCV_CUDA_ARGS=-ccbin=g++-12 \
   uv pip install --no-build-isolation .)
-wget -O /root/models/mask2former_swin-s-p4-w7-224_lsj_8x2_50e_coco.pth \
+mkdir -p /root/models && wget -O /root/models/mask2former_swin-s-p4-w7-224_lsj_8x2_50e_coco.pth \
   https://download.openmmlab.com/mmdetection/v2.0/mask2former/mask2former_swin-s-p4-w7-224_lsj_8x2_50e_coco/mask2former_swin-s-p4-w7-224_lsj_8x2_50e_coco_20220504_001756-743b7d99.pth
 ```
 
