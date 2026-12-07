@@ -57,7 +57,15 @@ CUDA_VISIBLE_DEVICES=7 /root/venv-geneval/bin/python -m examples.experimental.pr
 
 ## OCR's packages
 
-The OCR pool's workers import PaddleOCR 2.x into Miles' own environment: `pip install paddleocr==2.9.1 paddlepaddle==2.6.2 python-Levenshtein`, then put back the image's numpy and headless OpenCV, which paddleocr's resolver downgrades. PaddleOCR downloads its English models on first use; fetch them once before a run, so the pool's workers don't race on a cold cache.
+The OCR pool's workers import PaddleOCR 2.x into Miles' own environment. Install it, remove the two OpenCV builds it pulls in (they share the `cv2` folder with the image's headless build, so remove them before putting that back), then put back the image's numpy and headless OpenCV:
+
+```bash
+pip install paddleocr==2.9.1 paddlepaddle==2.6.2 python-Levenshtein setuptools
+pip uninstall -y opencv-python opencv-contrib-python
+pip install --force-reinstall --no-deps "numpy==<image's>" "opencv-python-headless==<image's>"
+```
+
+On numpy 2 a bare `import paddleocr` fails (its imgaug reads `np.sctypes`); `OCRScorer` patches that before importing it. Checked on the Miles image (Python 3.12, numpy 2.3.5, opencv-python-headless 4.10.0.84): `OCRScorer` gives FlowGRPO's `OcrScorer` rewards on the same rendered text images. PaddleOCR downloads its English models on first use; fetch them once before a run, so the pool's workers don't race on a cold cache.
 
 ## Scoring the released checkpoints
 
