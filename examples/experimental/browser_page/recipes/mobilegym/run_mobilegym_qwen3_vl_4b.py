@@ -10,8 +10,8 @@ saved every 10 rollouts.
 
 Needs: the ``mobilegym`` template built on AgentENV (``mobilegym_template.py``), the e2b SDK and the AgentENV endpoint
 variables (``E2B_API_URL``, ``E2B_SANDBOX_URL``, the key in ``E2B_API_KEY_FILE``), and a host near AgentENV (us-west).
-A run stopped by hand leaves its in-flight sandboxes until their TTL; kill them with
-``python -m examples.experimental.browser_page.sandbox --kill-run <run id>``.
+Ctrl-C or SIGTERM stops the Ray job, and once the job has stopped, however it ended, the launcher kills the sandboxes
+it left (``python -m miles.rollout.agentic.sandbox_run --kill-run <run id>``, which also works by hand).
 
 Args:
     --num-gpus-per-node: GPUs on the node, shared by the trainer and the engines (colocated).
@@ -29,6 +29,7 @@ from typing import Literal
 import typer
 
 from miles.rollout.agentic.credentials import PROVIDER_CREDENTIALS, provision_provider
+from miles.rollout.agentic.sandbox_run import RUN_ID_ENV_VAR, kill_run_command
 from miles.utils.external_utils import command_utils
 
 MODEL_NAME = "Qwen3-VL-4B-Instruct"
@@ -175,18 +176,24 @@ def execute(args: ScriptArgs):
     )
 
     os.environ["MODEL_ARGS_ROTARY_BASE"] = ROTARY_BASE
-    U.execute_train(
-        train_args=train_args,
-        num_gpus_per_node=args.num_gpus_per_node,
-        megatron_model_type=MEGATRON_MODEL_TYPE,
-        megatron_path=args.megatron_path,
-        extra_env_vars={"PYTHONPATH": args.megatron_path, **_sandbox_env(args)},
-    )
+    try:
+        U.execute_train(
+            train_args=train_args,
+            num_gpus_per_node=args.num_gpus_per_node,
+            megatron_model_type=MEGATRON_MODEL_TYPE,
+            megatron_path=args.megatron_path,
+            extra_env_vars={"PYTHONPATH": args.megatron_path, **_sandbox_env(args)},
+            # so a stopped launcher stops the job before the sweep below
+            job_lifetime="launcher",
+        )
+    finally:
+        sweep = kill_run_command(args.run_id, api_key_file=args.e2b_api_key_file or None)
+        U.exec_command_cpu(f"cd {command_utils.repo_base_dir} && {sweep}")
 
 
 def _sandbox_env(args: ScriptArgs) -> dict[str, str]:
     """The agent processes' AgentENV access (the key by file path) and the labels a cleanup selects by."""
-    env = {"BROWSER_PAGE_RUN_ID": args.run_id, "MOBILEGYM_MAX_SANDBOXES": str(args.max_sandboxes)}
+    env = {RUN_ID_ENV_VAR: args.run_id, "MOBILEGYM_MAX_SANDBOXES": str(args.max_sandboxes)}
     if args.template:
         env["MOBILEGYM_TEMPLATE"] = args.template
     provision_provider(env, PROVIDER_CREDENTIALS["e2b"], arg_path=args.e2b_api_key_file)

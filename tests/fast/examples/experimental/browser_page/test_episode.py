@@ -256,11 +256,11 @@ async def test_open_sandbox_refuses_an_unknown_provider():
 
 def test_sandbox_metadata_names_owner_and_run(monkeypatch):
     monkeypatch.setenv("BROWSER_PAGE_OWNER", "alice")
-    monkeypatch.setenv("BROWSER_PAGE_RUN_ID", "run-7")
+    monkeypatch.setenv("MILES_SANDBOX_RUN_ID", "run-7")
 
     assert sandbox_metadata(SandboxSpec(metadata={"task": "t1"})) == {
         "browser-page-owner": "alice",
-        "browser-page-run": "run-7",
+        "miles-run": "run-7",
         "task": "t1",
     }
 

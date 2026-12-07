@@ -25,6 +25,7 @@ from examples.experimental.browser_page.recipes.mobilegym.mobilegym_agent import
 
 from miles.rollout.agentic.errors import InfraAbort
 from miles.rollout.agentic.rollout_limits import SCOPE_ENV_VAR
+from miles.rollout.agentic.sandbox_run import RUN_ID_ENV_VAR, sweep_on_exit
 
 TASKS_DIR = Path(__file__).resolve().parent / "tasks"
 
@@ -132,24 +133,26 @@ def _line(name: str, rows: list[dict]) -> str:
 
 def main(argv=None) -> None:
     args = parse_args(argv)
-    run_id = os.environ.setdefault("BROWSER_PAGE_RUN_ID", f"mobilegym-eval-{os.getpid()}")
+    run_id = os.environ.setdefault(RUN_ID_ENV_VAR, f"mobilegym-eval-{os.getpid()}")
     # the driver processes share one create limit and one pacing slot, as a rollout's agent processes do
     os.environ[SCOPE_ENV_VAR] = f"browser-page-{run_id}"
-    records = load_tasks(args.split, args.limit)
-    shares = split_concurrency(args.concurrency, args.processes, len(records))
-    processes = len(shares)
-    chunks = [records[i::processes] for i in range(processes)]
-    if processes == 1:
-        rows = _score_chunk(records, args, shares[0])
-    else:
-        with ProcessPoolExecutor(processes) as pool:
-            rows = [row for chunk in pool.map(_score_chunk, chunks, [args] * processes, shares) for row in chunk]
+    with sweep_on_exit(run_id):
+        rows = _score(load_tasks(args.split, args.limit), args)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     with open(args.out, "w") as f:
         f.writelines(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
     print(summarize(rows))
-    print(f"sandboxes are labelled browser-page-run={run_id}")
     sys.exit(0 if rows and not all("aborted" in row for row in rows) else 1)
+
+
+def _score(records: list[dict], args: argparse.Namespace) -> list[dict]:
+    shares = split_concurrency(args.concurrency, args.processes, len(records))
+    processes = len(shares)
+    chunks = [records[i::processes] for i in range(processes)]
+    if processes == 1:
+        return _score_chunk(records, args, shares[0])
+    with ProcessPoolExecutor(processes) as pool:
+        return [row for chunk in pool.map(_score_chunk, chunks, [args] * processes, shares) for row in chunk]
 
 
 if __name__ == "__main__":
