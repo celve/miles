@@ -106,6 +106,18 @@ Every remaining knob — timeouts and their layering, failure semantics, the
 full env-var reference — is documented in `harbor_agent_function.py`'s header,
 next to the code that reads it.
 
+For WildAWM's adaptive groups (`--feedback-adaptive-group`), add
+`--session-mark-format-failures` with `--sglang-tool-call-parser qwen25` and the
+v1 session server (`--use-session-server`): the session server marks the first
+turn whose tool call broke the format, the reward function scores that
+trajectory -1, and only that turn trains. What counts as a format failure is in
+[Feedback-driven task sampling](../../../docs/advanced/algorithms/feedback-task-sampling.md).
+OpenCode also sends its title, summary and compaction requests, and its
+subagents', to the model it is given; on the session URL they rewrite the
+trained session's history, and collection finds no trajectory to mark. Route
+them to another endpoint, as `HARBOR_OPENCODE_CONFIG` in
+https://github.com/celve/miles/pull/169 does.
+
 ## Validation
 
 This README's command has been run end to end: 8×H200, real training mode with

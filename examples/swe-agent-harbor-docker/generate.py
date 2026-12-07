@@ -12,7 +12,8 @@ Dynamic filter uses the general-purpose ``check_no_aborted`` from
 ``miles.rollout.filter_hub.dynamic_sampling_filters``.
 
 Components:
-  - reward_func: reads pre-computed reward from sample metadata
+  - reward_func: reads pre-computed reward from sample metadata; -1 for a
+    trajectory the session server flagged as a format failure
   - aggregate_agent_metrics: aggregates agent timing/count metrics
   - RolloutFn: InferenceRolloutFn subclass that logs agent metrics
 """
@@ -20,6 +21,7 @@ Components:
 import logging
 
 from miles.rollout.base_types import RolloutFnTrainInput, RolloutFnTrainOutput
+from miles.rollout.feedback_sampling.group_outcome import FORMAT_FAILURE_KEY
 from miles.rollout.filter_hub.base_types import iter_samples
 from miles.rollout.inference_rollout.inference_rollout_common import InferenceRolloutFn
 from miles.utils.types import Sample
@@ -37,8 +39,19 @@ async def reward_func(args, samples: Sample | list[Sample], **kwargs) -> float |
     (from ``batched_async_rm`` when ``--custom-rm-path`` is set).
     """
     if isinstance(samples, list):
-        return [s.metadata.get("reward", 0.0) for s in samples]
-    return samples.metadata.get("reward", 0.0)
+        return [_reward(s) for s in samples]
+    return _reward(samples)
+
+
+# WildAWM's reward for a rollout that broke the tool-call format (arXiv 2610.26828, §3.3).
+FORMAT_FAILURE_REWARD = -1.0
+
+
+def _reward(sample: Sample) -> float:
+    # set only under --session-mark-format-failures; the verifier's verdict stays in metadata["reward"]
+    if sample.metadata.get(FORMAT_FAILURE_KEY):
+        return FORMAT_FAILURE_REWARD
+    return sample.metadata.get("reward", 0.0)
 
 
 # -- Agent Metrics Aggregation --

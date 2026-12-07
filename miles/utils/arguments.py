@@ -28,6 +28,7 @@ from miles.dashboard.args import validate_dashboard_args
 from miles.ray.specs.train import external_trainer_controller_addrs
 from miles.rollout.checkpoint_eval import is_checkpoint_eval_fn
 from miles.rollout.reward_shaping import validate_length_penalty_args
+from miles.rollout.session.samples.format_failure import SUPPORTED_TOOL_CALL_PARSERS
 from miles.router.backend import RouterKind
 from miles.utils.args.configs.data import DataConfig
 from miles.utils.args.configs.fault_tolerance import _DEFAULT_FT_API_SERVER_PORT
@@ -413,6 +414,7 @@ def parse_args_and_get_parser(
     raw_megatron = resolve_megatron_config(args, base_args=backend_values if backend == "megatron" else {})
     check_output_store_args(args, sglang=sglang, megatron=raw_megatron)
     _check_stop_token_replace_streaming_session(args, sglang=sglang)
+    _check_session_format_failure_marking(args, sglang=sglang)
     _check_multimodal_token_space_processing_args(args, sglang=sglang)
     values = {name: value for name, value in vars(args).items() if name in AllConfig.model_fields} | {
         "raw_megatron": raw_megatron,
@@ -1021,6 +1023,23 @@ def _resolve_allow_stop_token_replace(args: argparse.Namespace) -> bool:
     )
     logger.info(f"Session server stop-token replacement {'allowed' if allowed else 'rejected'} ({source})")
     return allowed
+
+
+def _check_session_format_failure_marking(args: argparse.Namespace, *, sglang: SglangConfig) -> None:
+    if not args.session_mark_format_failures:
+        return
+    if args.use_session_server not in (True, "v1"):
+        # v2 assigns the agent's reward server-side, so the Harbor reward never scores a marked trajectory
+        raise ValueError(
+            "--session-mark-format-failures requires the v1 session server (--use-session-server or "
+            f"--use-session-server v1), got {args.use_session_server!r}"
+        )
+    parser = sglang.actor_value("tool_call_parser")
+    if parser not in SUPPORTED_TOOL_CALL_PARSERS:
+        raise ValueError(
+            f"--session-mark-format-failures reads the tool calls of --sglang-tool-call-parser "
+            f"{' or '.join(SUPPORTED_TOOL_CALL_PARSERS)}, got {parser!r}"
+        )
 
 
 def _check_stop_token_replace_streaming_session(args: argparse.Namespace, *, sglang: SglangConfig) -> None:
