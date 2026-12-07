@@ -279,10 +279,12 @@ ARG SGL_ROUTER_USE_WHEELS=1
 ARG SGL_ROUTER_REPO=https://github.com/radixark/sgl-router-for-miles.git
 ARG SGL_ROUTER_BRANCH=main
 
+# --no-deps: requirements.txt already installed the router's dependencies, and re-resolving them here undoes its pins
+# (opentelemetry-api<1.46: 1.46 against the base's SDK 1.45 stops Ray's dashboard agent, so `ray start` fails).
 RUN --mount=type=cache,target=/root/.cache/pip \
     set -eux; \
     if [ "${SGL_ROUTER_USE_WHEELS}" = "1" ]; then \
-      pip install --force-reinstall /tmp/wheels/sglang_router-*.whl && \
+      pip install --force-reinstall --no-deps /tmp/wheels/sglang_router-*.whl && \
       tar xzf /tmp/wheels/sgl-model-gateway-linux-*.tar.gz -C /usr/local/bin/ && \
       chmod +x /usr/local/bin/sgl-model-gateway; \
     elif [ "${SGL_ROUTER_USE_WHEELS}" = "0" ]; then \
@@ -297,7 +299,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
       cargo build --release --bin sgl-model-gateway --features vendored-openssl && \
       cp target/release/sgl-model-gateway /usr/local/bin/sgl-model-gateway && \
       chmod +x /usr/local/bin/sgl-model-gateway && \
-      pip install --force-reinstall /build/gateway_wheels/sglang_router-*.whl && \
+      pip install --force-reinstall --no-deps /build/gateway_wheels/sglang_router-*.whl && \
       rm -rf /root/.cargo /root/.rustup /build/sgl-model-gateway /build/gateway_wheels; \
     fi
 
