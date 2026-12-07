@@ -15,10 +15,10 @@ with the e2b SDK and the AgentENV endpoint variables the launcher needs.
 import argparse
 import asyncio
 import json
+import multiprocessing
 import os
 import sys
 from collections import defaultdict
-from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from examples.experimental.browser_page.recipes.mobilegym.mobilegym_agent import dataset_row, run
@@ -151,8 +151,13 @@ def _score(records: list[dict], args: argparse.Namespace) -> list[dict]:
     chunks = [records[i::processes] for i in range(processes)]
     if processes == 1:
         return _score_chunk(records, args, shares[0])
-    with ProcessPoolExecutor(processes) as pool:
-        return [row for chunk in pool.map(_score_chunk, chunks, [args] * processes, shares) for row in chunk]
+    # leaving the block terminates the scoring processes, so a SIGTERM sweeps at once rather than after every chunk
+    with multiprocessing.Pool(processes) as pool:
+        return [
+            row
+            for chunk in pool.starmap(_score_chunk, zip(chunks, [args] * processes, shares, strict=True))
+            for row in chunk
+        ]
 
 
 if __name__ == "__main__":

@@ -1,53 +1,84 @@
-"""The MobileGym launcher labels the run's sandboxes and sweeps them once its job has stopped, however it ended."""
+"""The MobileGym launcher sweeps its run's sandboxes once the job is confirmed stopped, and only then.
 
-import json
-import shlex
+The job runs through the real launcher-owned path, its signal handling included; only Ray's job client and the
+``ray job stop`` command are fakes.
+"""
+
+import signal
+import subprocess
 
 import pytest
 from examples.experimental.browser_page.recipes.mobilegym import run_mobilegym_qwen3_vl_4b as launcher
 from tests.fast.utils.command_recorder import record_commands
+from tests.fast.utils.external_utils.conftest import FakeJobSubmissionClient
 
 import miles.utils.external_utils.ray_job as ray_job
 
+_RUN_LAUNCHER_OWNED_JOB = ray_job._run_launcher_owned_job
+_STOP = "[ray job stop]"
 
-def _args(tmp_path) -> launcher.ScriptArgs:
+
+@pytest.fixture
+def launch(monkeypatch, tmp_path):
+    commands = record_commands(monkeypatch)
+    monkeypatch.setattr(ray_job, "_run_launcher_owned_job", _RUN_LAUNCHER_OWNED_JOB)
+    client = FakeJobSubmissionClient()
+    monkeypatch.setattr(ray_job, "JobSubmissionClient", client.connect)
+
+    def stop(argv, **kwargs):
+        commands.append(_STOP)
+        return client.stop(argv, **kwargs)
+
+    monkeypatch.setattr(ray_job.subprocess, "run", stop)
     key = tmp_path / "e2b_key"
     key.write_text("e2b_" + "0" * 40)
-    return launcher.ScriptArgs(run_id="run-7", e2b_api_key_file=str(key), template="mobilegym-t")
+    args = launcher.ScriptArgs(run_id="run-7", e2b_api_key_file=str(key), template="mobilegym-t")
+    return args, client, commands
 
 
-def _submit_and_sweep(commands: list[str]) -> tuple[dict, int, int]:
-    [submit] = [i for i, command in enumerate(commands) if command.startswith("[launcher lifetime] ray job submit")]
-    [sweep] = [
-        i for i, command in enumerate(commands) if "miles.rollout.agentic.sandbox_run --kill-run run-7" in command
-    ]
-    runtime_env = json.loads(shlex.split(commands[submit].split("--runtime-env-json=", 1)[1])[0])
-    return runtime_env["env_vars"], submit, sweep
+def _sweeps(commands):
+    return [i for i, command in enumerate(commands) if "miles.rollout.agentic.sandbox_run --kill-run" in command]
 
 
-def test_the_job_carries_the_run_id_and_the_sweep_follows_it(monkeypatch, tmp_path):
-    commands = record_commands(monkeypatch)
-
-    launcher.execute(_args(tmp_path))
-
-    env, submit, sweep = _submit_and_sweep(commands)
-    assert env["MILES_SANDBOX_RUN_ID"] == "run-7"
-    assert sweep > submit
-    assert f"E2B_API_KEY_FILE={tmp_path}/e2b_key python3 -m" in commands[sweep]
+def _run_uuid(client):
+    argv = client.submitted[0]["entrypoint"].split()
+    return argv[argv.index("--run-uuid") + 1]
 
 
-def test_a_launcher_stopped_by_a_signal_still_sweeps(monkeypatch, tmp_path):
-    commands = record_commands(monkeypatch)
-    submit = ray_job._run_launcher_owned_job
+@pytest.mark.parametrize("stopped_by", [None, signal.SIGTERM, signal.SIGINT])
+def test_the_sweep_kills_the_runs_uuid_once_the_job_is_stopped(launch, stopped_by):
+    args, client, commands = launch
+    client.signal_while_following = stopped_by
 
-    def stopped_by_sigterm(**kwargs):
-        submit(**kwargs)
-        raise SystemExit(143)
+    if stopped_by is None:
+        launcher.execute(args)
+    else:
+        with pytest.raises(SystemExit) as exit_info:
+            launcher.execute(args)
+        assert exit_info.value.code == 128 + stopped_by
 
-    monkeypatch.setattr(ray_job, "_run_launcher_owned_job", stopped_by_sigterm)
+    [sweep] = _sweeps(commands)
+    assert sweep > commands.index(_STOP)
+    assert f"--kill-run {_run_uuid(client)} " in commands[sweep]
+    assert f"E2B_API_KEY_FILE={args.e2b_api_key_file} python3 -m" in commands[sweep]
 
-    with pytest.raises(SystemExit):
-        launcher.execute(_args(tmp_path))
 
-    _, submit_index, sweep = _submit_and_sweep(commands)
-    assert sweep > submit_index
+def test_a_job_that_could_not_be_stopped_is_not_swept(launch):
+    args, client, commands = launch
+    client.signal_while_following = signal.SIGTERM
+    client.stop_error = subprocess.CalledProcessError(1, "ray job stop")
+
+    with pytest.raises(subprocess.CalledProcessError):
+        launcher.execute(args)
+
+    assert _STOP in commands and _sweeps(commands) == []
+
+
+def test_a_named_run_uuid_is_the_one_swept(launch):
+    args, client, commands = launch
+    args.run_uuid = "0123456789abcdef"
+
+    launcher.execute(args)
+
+    assert _run_uuid(client) == "0123456789abcdef"
+    assert "--kill-run 0123456789abcdef " in commands[_sweeps(commands)[0]]
