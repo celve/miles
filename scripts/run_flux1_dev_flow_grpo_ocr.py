@@ -6,7 +6,9 @@ reward. Where the paper is silent, PromptRL's release (G-U-N/UniRL@53c28c9): SDE
 with no true CFG, PPO clip 1e-4, KL over the transition's noise variance, population-std group advantages clamped
 to +-5, AdamW (0.9, 0.999) with no weight decay, gradient clip 1.0, bf16 forward. Each rollout is one optimizer
 step, as in the release, so the ratio's old log-prob is the trainer's own and the ratio is 1, as the release's is:
-the engine's log-probs, from another DiT implementation and against bf16-rounded latents, sit about 1e-4 away.
+the engine's log-probs, from another DiT implementation and against bf16-rounded latents, sit as far off as the clip.
+Deterministic kernels, as in the SD3.5 recipe, keep the KL reference equal to the step-1 policy bit for bit; they
+cost about 10% of training time on 2 H200s.
 
 FLUX.1-dev is gated on the Hugging Face Hub, so export HF_TOKEN or pass --model-path to a local copy. `prepare`
 installs the OCR reward's PaddleOCR (CPU) when the image lacks it.
@@ -120,6 +122,7 @@ def execute(args: ScriptArgs) -> None:
         "--gradient-checkpointing "
         "--diffusion-micro-batch-size-sample 2 "
         "--diffusion-micro-batch-size-tstep 4 "
+        "--deterministic-mode "
     )
 
     misc_args = (

@@ -55,7 +55,8 @@ export no_proxy=127.0.0.1 && export PYTHONUNBUFFERED=1 && ray job submit
   --diffusion-forward-dtype bf16
   --gradient-checkpointing
   --diffusion-micro-batch-size-sample 2
-  --diffusion-micro-batch-size-tstep 4 
+  --diffusion-micro-batch-size-tstep 4
+  --deterministic-mode 
   --actor-num-nodes 1
   --actor-num-gpus-per-node 8
   --rollout-num-gpus-per-engine 1
