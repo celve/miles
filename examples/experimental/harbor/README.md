@@ -112,13 +112,13 @@ optimizer state is several hundred GB, and the end-of-run save will fill
 whatever is there.
 
 Ctrl-C or SIGTERM to the launcher stops the Ray job. Each trial runs under a
-Harbor job id derived from the run id (`MILES_SANDBOX_RUN_ID`), which Harbor's
-E2B writes on its sandboxes as `harbor.job_id`. On an E2B-compatible backend,
-once the job has stopped, however it ended, the launcher kills the sandboxes the
-run left. A run stopped any other way, such as `ray job stop`, leaves them until
-their timeout; `python -m miles.rollout.agentic.sandbox_run --kill-run <run id>`
-kills them. The label needs a Harbor whose `Trial` passes its `job_id` to its
-environments.
+Harbor job id derived from the run's `--run-uuid`, which the rollout logs and
+Harbor's E2B writes on its sandboxes as `harbor.job_id`. On an E2B-compatible
+backend without an agent worker, once the job is confirmed stopped, however it
+ended, the launcher kills the sandboxes the run left. A run stopped any other
+way, such as `ray job stop`, leaves them until their timeout;
+`python -m miles.rollout.agentic.sandbox_run --kill-run <run uuid>` kills them.
+The label needs a Harbor whose `Trial` passes its `job_id` to its environments.
 
 `HARBOR_ENV_TYPE` has no default: the backend decides whose quota a run spends.
 Backend-specific settings go in `HARBOR_ENV_KWARGS` as a JSON object (Harbor's
@@ -269,7 +269,9 @@ Then launch with `--agent-worker http://<cpu-box>:11100`, which passes `--custom
 `--custom-agent-function-worker`.
 Each trial still runs this example's agent function through the `subproc` path, now as a child of the worker. Its
 reports and verdict come back to the rollout, and cancelling the rollout's call cancels the trial. SIGINT or SIGTERM
-cancels every running trial and stops the worker once each has torn its sandbox down.
+cancels every running trial and stops the worker once each has torn its sandbox down. A run that stops, however it
+stops, stops polling its calls, and the worker cancels them after `--orphan-timeout` (120 s), so each trial tears its
+sandbox down there; the launcher, which holds no key in this setup, sweeps nothing.
 
 - **Environment.** Each call carries the sandbox providers' key-file and address vars, this example's `HARBOR_*` and
   `AGENT_*`, and the `WORKER_ENV` tuple of each module `HARBOR_AGENT_IMPORT_PATH` and `HARBOR_VERIFIER_IMPORT_PATH`

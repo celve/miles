@@ -91,10 +91,10 @@ Env vars (read on the rollout worker):
     HARBOR_CUA_KEEP_SCREENSHOTS
                          most screenshots one request carries, the current
                          one included (default: Harbor's own trimming)
-  MILES_SANDBOX_RUN_ID   the run's id: every trial runs under the Harbor job
-                         id ``sandbox_run.harbor_job_id`` derives from it, which
-                         Harbor's E2B labels each sandbox with, so a stopped
-                         run's sandboxes can be swept
+  MILES_SANDBOX_RUN_ID   the run's uuid, which the rollout sets: every trial
+                         runs under the Harbor job id ``sandbox_run.harbor_job_id``
+                         derives from it, which Harbor's E2B labels each sandbox
+                         with, so a stopped run's sandboxes can be swept
 
 Failure semantics: a verdict is returned as-is. A trial the policy cannot have
 failed is discarded with ``InfraAbort``: one that failed before its agent

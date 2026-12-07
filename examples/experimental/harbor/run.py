@@ -4,14 +4,17 @@ cloud sandbox backend (no agent server).
 Usage:
     HARBOR_ENV_TYPE=e2b python run.py --harbor-tasks-dir /path/to/harbor_tasks ...
 
-Ctrl-C or SIGTERM stops the Ray job. On an E2B-compatible backend, once the job has stopped, however it ended, the
-launcher kills the sandboxes the run left (``python -m miles.rollout.agentic.sandbox_run --kill-run <run id>``).
+Ctrl-C or SIGTERM stops the Ray job. On an E2B-compatible backend without an agent worker, once the job is confirmed
+stopped, however it ended, the launcher kills the sandboxes the run left, labelled with its ``--run-uuid``
+(``python -m miles.rollout.agentic.sandbox_run --kill-run <run uuid>`` by hand). An agent worker cancels the calls of a
+run that stopped polling and tears their sandboxes down itself.
 
 The trainer side is examples/swe-agent-harbor-docker/run.py with the agent
 server swapped for harbor_agent_function.run; the reward hook and metrics come
 from that example (generate.py), which this launcher puts on PYTHONPATH.
 """
 
+import dataclasses
 import os
 import subprocess
 import time
@@ -28,8 +31,9 @@ from launch_common import (
 )
 
 from miles.rollout.agentic.credentials import resolve_provider
-from miles.rollout.agentic.sandbox_run import RUN_ID_ENV_VAR, kill_run_command
+from miles.rollout.agentic.sandbox_run import sweep_after_job
 from miles.utils.external_utils import command_utils
+from miles.utils.run_uuid import generate_run_uuid
 
 
 @dataclass
@@ -202,26 +206,25 @@ def execute(args: ScriptArgs):
     extra_env_vars = {
         "PYTHONPATH": ":".join([args.megatron_path, *agentic_pythonpath_dirs(), str(command_utils.repo_base_dir)]),
         **harbor_env_vars(args, agent_worker=bool(args.agent_worker)),
-        RUN_ID_ENV_VAR: args.run_id,
     }
     if args.miles_host_ip:
         extra_env_vars["MILES_HOST_IP"] = args.miles_host_ip
 
-    try:
-        U.execute_train(
-            train_args=train_args,
-            config=args,
-            num_gpus_per_node=args.num_gpus_per_node,
-            megatron_model_type=args.megatron_model_type,
-            megatron_path=args.megatron_path,
-            extra_env_vars=extra_env_vars,
-            # so a stopped launcher stops the job before the sweep below
-            job_lifetime="launcher",
-        )
-    finally:
-        if resolve_provider(args.harbor_env_type.strip().lower()) == "e2b":
-            sweep = kill_run_command(args.run_id, api_key_file=args.e2b_api_key_file or None)
-            U.exec_command_cpu(f"cd {command_utils.repo_base_dir} && {sweep}")
+    # named here so the launcher knows the uuid its run's sandboxes carry
+    config = dataclasses.replace(args, run_uuid=args.run_uuid or generate_run_uuid())
+    # with an agent worker the key lives on the worker host, which cleans up its own calls
+    sweeps = resolve_provider(args.harbor_env_type.strip().lower()) == "e2b" and not args.agent_worker
+    U.execute_train(
+        train_args=train_args,
+        config=config,
+        num_gpus_per_node=args.num_gpus_per_node,
+        megatron_model_type=args.megatron_model_type,
+        megatron_path=args.megatron_path,
+        extra_env_vars=extra_env_vars,
+        # Ctrl-C or SIGTERM then stops the job, which the sweep waits for
+        job_lifetime="launcher",
+        after_job_stopped=sweep_after_job(U, config, api_key_file=args.e2b_api_key_file or None) if sweeps else None,
+    )
 
 
 @command_utils.dataclass_cli
