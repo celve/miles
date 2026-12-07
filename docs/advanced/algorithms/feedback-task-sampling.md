@@ -76,5 +76,52 @@ and draws every task by weight:
 ```
 
 OS-Helix's step-balanced GSPO loss is separate from its sampler and is not part
-of this data source. Every flag's full description is in
+of this data source.
+
+## Adaptive groups (WildAWM)
+
+`--feedback-adaptive-group` sizes each task's pool of attempts instead of its
+selection. It combines with either selector, or with neither when only adaptive
+groups are wanted (`--feedback-task-selector gaussian --feedback-min-weight 1`
+draws uniformly). With group size `G` (`--n-samples-per-prompt`), chunk `C`
+(`--feedback-adaptive-chunk-size`, 8) and cap `3G`
+(`--feedback-adaptive-max-multiple`, 3), a visit launches
+
+```text
+min(3G, G + C (round(kappa) - 1))
+```
+
+attempts, where `kappa` is the task's remembered multiplier (1 at first). After
+each finished attempt, the pool is
+
+- **ready** once at least `G` attempts have finished with two different rewards,
+  or every finished attempt broke the required format;
+- **mastered** when `G` attempts finished and all succeeded;
+- otherwise extended by `C` attempts once nothing is running, up to the cap,
+  and **exhausted** when the cap is reached without either.
+
+Unfinished attempts are cancelled as soon as the pool resolves. An attempt the
+sandbox or engine lost is retried in place (`--feedback-adaptive-max-retries`)
+and left out of the pool if every retry fails.
+
+A ready pool of `K` attempts keeps `G`: two from each half of the reward-sorted
+pool, redrawn until the kept rewards differ. Each keeps the advantage
+`(r - mean) / std` over all `K` attempts (population std), which reward
+normalization uses as is rather than renormalizing over the `G` kept. For an
+all-format-failure pool it keeps `G` at random with advantage `-1/sqrt(K)`, and
+only the failing turn stays in the loss: a generate or reward function marks
+that row with `metadata["format_failure"] = True`, and may narrow it to
+`metadata["format_failure_token_span"] = [start, end)` in response tokens. Other
+rows of that trajectory are removed from the loss.
+
+Mastered and exhausted groups are dropped for the step, and the loop draws
+replacements as it does for a dynamic filter. After each visit, `kappa` becomes
+`0.2 kappa + 0.8 ceil(K / G)` for a ready pool, 1 for a mastered task and 3 for
+an exhausted one, and is saved with the other estimates.
+
+Adaptive groups need GRPO or GSPO advantages with reward normalization, and
+refuse `--custom-reward-post-process-path`, `--length-penalty-coeff`,
+`--group-rm` and `--partial-rollout`, each of which would lose or rewrite the
+pool's advantages. A zero-std dynamic filter would drop an all-format-failure
+pool, whose kept rewards are equal by construction. Every flag's full description is in
 `FeedbackSamplingConfig` (`miles/rollout/feedback_sampling/data_source.py`).

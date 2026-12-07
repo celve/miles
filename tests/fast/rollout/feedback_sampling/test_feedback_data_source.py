@@ -158,6 +158,7 @@ def _settings(**overrides):
         feedback_frontier_explore_fraction=0.2,
         feedback_frontier_shortlist_factor=3,
         partial_rollout=False,
+        feedback_adaptive_group=False,
     )
     return SimpleNamespace(**(defaults | overrides))
 

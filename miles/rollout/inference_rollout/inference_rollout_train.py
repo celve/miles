@@ -6,6 +6,8 @@ from collections.abc import Callable
 from tqdm import tqdm
 
 from miles.rollout.base_types import RolloutFnTrainOutput, stamp_kv_cache_namespace
+from miles.rollout.feedback_sampling.adaptive_group import generate_and_rm_adaptive_group
+from miles.rollout.feedback_sampling.group_outcome import read_plan
 from miles.rollout.filter_hub.base_types import MetricGatherer
 from miles.rollout.filter_hub.common_filters import apply_preput_filters
 from miles.rollout.generate_utils.prefill_logprobs import recompute_samples_rollout_logprobs_via_prefill
@@ -94,11 +96,20 @@ def submit_generate_tasks(
     state: GenerateState,
     samples: list[list[Sample]],
     sample_done_callback: Callable[[], None] | None = None,
+    extra_samples_callback: Callable[[int], None] | None = None,
 ):
+    # submit a group of samples as a single task.
     return [
         asyncio.create_task(
-            # submit a group of samples as a single task.
-            generate_and_rm_group(
+            generate_and_rm_adaptive_group(
+                state,
+                group,
+                sampling_params=state.sampling_params.copy(),
+                sample_done_callback=sample_done_callback,
+                extra_samples_callback=extra_samples_callback,
+            )
+            if read_plan(group) is not None
+            else generate_and_rm_group(
                 state,
                 group,
                 sampling_params=state.sampling_params.copy(),
@@ -145,7 +156,14 @@ async def generate_rollout_async(
             samples = data_source(args.over_sampling_batch_size)
             stamp_kv_cache_namespace(samples, namespace=kv_cache_namespace)
             scheduler.on_submit(samples)
-            pendings.update(submit_generate_tasks(state, samples, scheduler.sample_done_callback))
+            pendings.update(
+                submit_generate_tasks(
+                    state,
+                    samples,
+                    scheduler.sample_done_callback,
+                    extra_samples_callback=scheduler.extra_samples_callback,
+                )
+            )
 
         # wait for the generation to finish
         logger.debug(f"[rollout] Waiting on {len(pendings)} pending tasks, data={len(data)}/{target_data_size}")

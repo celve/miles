@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Literal
 
 from miles.rollout.data_source import RolloutDataResumeMismatch, RolloutDataSource
+from miles.rollout.feedback_sampling.group_outcome import AdaptiveGroupPlan, read_outcome, stamp_plan
 from miles.rollout.feedback_sampling.selection import frontier_select, gaussian_select
 from miles.rollout.feedback_sampling.tracker import TaskOutcomeTracker
 from miles.rollout.inference_rollout.inference_rollout_common import InferenceRolloutFn
@@ -82,6 +83,25 @@ class FeedbackSamplingConfig(BaseConfig):
             )
         ),
     ] = None
+    feedback_adaptive_group: A[
+        bool,
+        Arg(
+            help=(
+                "WildAWM: size each task's pool of attempts by its reward contrast, keep --n-samples-per-prompt "
+                "of a pool whose rewards differ, with advantages over the whole pool, and drop mastered and "
+                "exhausted tasks for the step."
+            )
+        ),
+    ] = False
+    feedback_adaptive_chunk_size: A[
+        int, Arg(help="Attempts added each time an adaptive pool has no reward contrast yet (WildAWM C=8).")
+    ] = 8
+    feedback_adaptive_max_multiple: A[
+        int, Arg(help="An adaptive pool holds at most this many times --n-samples-per-prompt attempts (WildAWM 3).")
+    ] = 3
+    feedback_adaptive_max_retries: A[
+        int, Arg(help="Retries of an adaptive attempt that the sandbox or engine lost before it is left out.")
+    ] = 2
 
 
 class FeedbackDataSource(RolloutDataSource):
@@ -109,17 +129,37 @@ class FeedbackDataSource(RolloutDataSource):
     def get_samples(self, num_samples: int) -> list[list[Sample]]:
         rows = self._next_probe_rows(num_samples) if self.args.feedback_probe_unseen_tasks else []
         rows += self._select_rows(num_samples - len(rows))
-        return [self._make_group(self.dataset.origin_samples[row]) for row in rows]
+        groups = [self._make_group(self.dataset.origin_samples[row]) for row in rows]
+        if self.args.feedback_adaptive_group:
+            for group in groups:
+                stamp_plan(group, self._adaptive_plan(group[0].metadata[TASK_ID_KEY]))
+        return groups
 
     def record_group(self, group: list[Sample | list[Sample]]) -> None:
         task_id = _first_sample(group).metadata[TASK_ID_KEY]
         self.probing.discard(task_id)
-        successes = [
-            reward > self.args.feedback_success_threshold
-            for trajectory in group
-            if (reward := _scored_reward(self.args, trajectory)) is not None
-        ]
-        self.tracker.record(task_id, successes)
+        if (outcome := read_outcome(group)) is not None:
+            rewards = outcome.pool_rewards
+            self.tracker.record_adaptive_group(
+                task_id,
+                status=outcome.status,
+                pool_size=len(rewards),
+                group_size=self.args.n_samples_per_prompt,
+                max_multiple=self.args.feedback_adaptive_max_multiple,
+            )
+        else:
+            rewards = [reward for trajectory in group if (reward := _scored_reward(self.args, trajectory)) is not None]
+        self.tracker.record(task_id, [reward > self.args.feedback_success_threshold for reward in rewards])
+
+    def _adaptive_plan(self, task_id: str) -> AdaptiveGroupPlan:
+        return AdaptiveGroupPlan.for_multiplier(
+            self.tracker.multiplier(task_id),
+            group_size=self.args.n_samples_per_prompt,
+            chunk_size=self.args.feedback_adaptive_chunk_size,
+            max_multiple=self.args.feedback_adaptive_max_multiple,
+            max_retries=self.args.feedback_adaptive_max_retries,
+            success_threshold=self.args.feedback_success_threshold,
+        )
 
     def save(self, directory: Path) -> None:
         super().save(directory)
@@ -192,6 +232,30 @@ def _check_args(args) -> None:
         raise ValueError("--feedback-frontier-explore-fraction must be in [0, 1]")
     if args.feedback_frontier_shortlist_factor < 1:
         raise ValueError("--feedback-frontier-shortlist-factor must be at least 1")
+    if args.feedback_adaptive_group:
+        _check_adaptive_args(args)
+
+
+def _check_adaptive_args(args) -> None:
+    """The pool's advantages reach training only through the default GRPO/GSPO reward normalization."""
+    if args.n_samples_per_prompt < 2:
+        raise ValueError("--feedback-adaptive-group needs --n-samples-per-prompt of at least 2")
+    if args.advantage_estimator not in ("grpo", "gspo") or not args.rewards_normalization:
+        raise ValueError(
+            "--feedback-adaptive-group needs --advantage-estimator grpo or gspo with reward normalization"
+        )
+    conflicts = {
+        "--custom-reward-post-process-path": args.custom_reward_post_process_path is not None,
+        "--length-penalty-coeff": args.length_penalty_coeff > 0,
+        "--group-rm": args.group_rm,
+        "--partial-rollout": args.partial_rollout,
+    }
+    if clashing := [flag for flag, set_ in conflicts.items() if set_]:
+        raise ValueError(f"--feedback-adaptive-group cannot be combined with {', '.join(clashing)}")
+    if args.feedback_adaptive_chunk_size < 1 or args.feedback_adaptive_max_multiple < 1:
+        raise ValueError("--feedback-adaptive-chunk-size and --feedback-adaptive-max-multiple must be at least 1")
+    if args.feedback_adaptive_max_retries < 0:
+        raise ValueError("--feedback-adaptive-max-retries must be non-negative")
 
 
 def _task_id(sample: Sample, row: int, key: str | None) -> str:
