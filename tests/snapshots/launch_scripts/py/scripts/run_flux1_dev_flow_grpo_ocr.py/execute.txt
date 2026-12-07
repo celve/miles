@@ -40,7 +40,8 @@ export no_proxy=127.0.0.1 && export PYTHONUNBUFFERED=1 && ray job submit
   --eps-clip 1e-4
   --diffusion-kl-beta 4e-3
   --diffusion-kl-std noise_std
-  --diffusion-train-next-latent sampled 
+  --diffusion-train-next-latent sampled
+  --diffusion-old-log-prob trainer 
   --lr 3e-7
   --lr-decay-style linear
   --adam-beta1 0.9

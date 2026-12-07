@@ -5,9 +5,10 @@ Paper: 512x512, 20 steps all SDE, LR 3e-7, KL 4e-3, 8 prompts x 8 images per ste
 reward. Where the paper is silent, PromptRL's release (G-U-N/UniRL@53c28c9): SDE noise 0.8, embedded guidance 3.5
 with no true CFG, PPO clip 1e-4, KL over the transition's noise variance, population-std group advantages clamped
 to +-5, AdamW (0.9, 0.999) with no weight decay, gradient clip 1.0, LR decayed linearly to 0 over the run, bf16
-forward. Each rollout is one optimizer step, as in the release. The ratio's old log-prob is the engine's, and the
-trainer scores each transition at the fp32 draw that log-prob was taken at, as the release does, not at the bf16
-latent the engine keeps. Deterministic kernels, as in the SD3.5 recipe, keep the KL reference equal to the step-1
+forward. Each rollout is one optimizer step, as in the release. The trainer scores each transition at the fp32 draw
+the engine's log-prob was taken at, as the release does, not at the bf16 latent the engine keeps, and its own
+detached score is the ratio's old log-prob, so the ratio is 1 on that one step, as the release's is; the engine's
+log-prob is logged against it. Deterministic kernels, as in the SD3.5 recipe, keep the KL reference equal to the step-1
 policy bit for bit; they cost about 10% of training time on 2 H200s. The default 500 rollouts are the paper's 32K
 images of the flow-only OCR line (Fig. 5b).
 
@@ -110,6 +111,7 @@ def execute(args: ScriptArgs) -> None:
         "--diffusion-kl-beta 4e-3 "
         "--diffusion-kl-std noise_std "
         "--diffusion-train-next-latent sampled "
+        "--diffusion-old-log-prob trainer "
     )
 
     optimizer_args = (

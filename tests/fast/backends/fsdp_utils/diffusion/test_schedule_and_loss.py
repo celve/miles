@@ -188,3 +188,51 @@ def test_the_default_kl_scale_is_flow_grpos_std_dev_t():
     )
     # sigma 0.5 -> 0.25: the transition's noise variance is std_dev_t^2 * 0.25
     torch.testing.assert_close(noise_std_loss, loss / 0.25)
+
+
+def test_a_trainer_old_log_prob_makes_the_ratio_one_and_logs_the_engine_gap(monkeypatch):
+    monkeypatch.setattr(torch.distributed, "get_world_size", lambda group=None: 1)
+    pred = torch.ones(2, 2)
+    on_policy = float(_on_policy_log_prob(pred[:1]))
+    batch = _batch([1.0, -3.0], [on_policy + 3e-4, on_policy - 5e-5])
+    metrics = MetricBuffer(group=None, device=torch.device("cpu"))
+
+    loss = flow_grpo_loss(
+        batch,
+        new_pred=pred,
+        ref_pred=None,
+        noise_level=0.7,
+        clip_range=1e-4,
+        kl_beta=0.0,
+        metrics=metrics,
+        old_log_prob="trainer",
+    )
+
+    torch.testing.assert_close(loss, torch.tensor(2.0))
+    reduced = metrics.reduce()
+    assert reduced["clipfrac"] == 0.0 and reduced["ratio_abs_minus_1"] == 0.0
+    assert reduced["log_prob_mean_abs_diff"] == pytest.approx(1.75e-4, rel=1e-3)
+    assert reduced["log_prob_max_abs_diff"] == pytest.approx(3e-4, rel=1e-3)
+    assert reduced["engine_ratio_clipfrac"] == 0.5
+
+
+def test_the_engine_gap_max_spans_micro_batches(monkeypatch):
+    monkeypatch.setattr(torch.distributed, "get_world_size", lambda group=None: 1)
+    pred = torch.ones(1, 2)
+    on_policy = float(_on_policy_log_prob(pred))
+    metrics = MetricBuffer(group=None, device=torch.device("cpu"))
+    for gap in (2e-4, -7e-4, 1e-5):
+        flow_grpo_loss(
+            _batch([1.0], [on_policy + gap]),
+            new_pred=pred,
+            ref_pred=None,
+            noise_level=0.7,
+            clip_range=1e-4,
+            kl_beta=0.0,
+            metrics=metrics,
+        )
+
+    reduced = metrics.reduce()
+    assert reduced["log_prob_max_abs_diff"] == pytest.approx(7e-4, rel=1e-3)
+    assert reduced["engine_ratio_clipfrac"] == pytest.approx(2 / 3)
+    assert reduced["clipfrac"] == reduced["engine_ratio_clipfrac"]

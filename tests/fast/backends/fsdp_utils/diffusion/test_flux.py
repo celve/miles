@@ -1,5 +1,6 @@
 """The FLUX.1 train forward feeds the DiT what PromptRL's release does (unirl/qwenflux/flux_pipeline.py sde_sampling
-and geneval_grpo_trainer.py diffusion_loss_computation): packed latents, sigma timesteps, embedded guidance, no CFG."""
+and geneval_grpo_trainer.py diffusion_loss_computation): packed latents, sigma timesteps, embedded guidance, no CFG;
+its time embedding sees the engine's fp32 timestep, as SGLang's FLUX embeds it."""
 
 from types import SimpleNamespace
 
@@ -52,12 +53,21 @@ def _pair(timestep):
     }
 
 
-def test_the_train_forward_is_the_releases_dit_call():
-    model, config = _tiny_flux(), _config()
-    pairs = [_pair(1000.0), _pair(731.25)]
+def _batch(config, timesteps):
+    pairs = [_pair(t) for t in timesteps]
     batch = collate_pairs(
         pairs, config=config, use_cfg=config.uses_cfg(3.5), adv_clip_max=5.0, device=torch.device("cpu")
     )
+    return pairs, batch
+
+
+def _engine_timestep(model, timesteps):
+    return model.time_text_embed.register_forward_pre_hook(lambda module, inputs: (timesteps, *inputs[1:]))
+
+
+def test_the_train_forward_is_the_releases_dit_call():
+    model, config = _tiny_flux(), _config()
+    pairs, batch = _batch(config, [1000.0, 731.25])
 
     with torch.no_grad():
         got = config.compute_noise_pred(
@@ -70,6 +80,7 @@ def test_the_train_forward_is_the_releases_dit_call():
         )
         # The release: timestep t / 1000, guidance 3.5 per image, ids from diffusers' FluxPipeline.
         rows, cols = HEIGHT // 16, WIDTH // 16
+        hook = _engine_timestep(model, batch.timesteps)
         want = model(
             hidden_states=batch.latents,
             timestep=batch.timesteps / 1000.0,
@@ -82,8 +93,31 @@ def test_the_train_forward_is_the_releases_dit_call():
             img_ids=FluxPipeline._prepare_latent_image_ids(2, rows, cols, "cpu", torch.float32),
             return_dict=False,
         )[0]
+        hook.remove()
     assert batch.neg_cond is None
     torch.testing.assert_close(got, want, rtol=0.0, atol=0.0)
+
+
+def test_under_bf16_autocast_the_time_embedding_sees_the_engines_timestep():
+    model, config = _tiny_flux(), _config()
+    _, batch = _batch(config, [1000.0, 914.0909])
+    seen = []
+    model.time_text_embed.time_proj.register_forward_pre_hook(lambda module, inputs: seen.append(inputs[0].clone()))
+
+    with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16):
+        config.compute_noise_pred(
+            model=model,
+            latents=batch.latents,
+            timesteps=batch.timesteps,
+            pos_cond=batch.pos_cond,
+            neg_cond=None,
+            guidance_scale=3.5,
+        )
+
+    timestep, guidance = seen
+    torch.testing.assert_close(timestep, batch.timesteps, rtol=0.0, atol=0.0)
+    torch.testing.assert_close(guidance, torch.full((2,), 3504.0, dtype=torch.bfloat16), rtol=0.0, atol=0.0)
+    assert not model.time_text_embed._forward_pre_hooks
 
 
 def test_image_ids_are_diffusers_row_and_column_ids():

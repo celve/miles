@@ -420,4 +420,11 @@ def test_the_flux_recipe_argv_parses_and_passes_startup(monkeypatch):
     assert config.diffusion_model_family == "flux" and config.diffusion_lora_rank == 0
     assert (config.diffusion_kl_std, config.diffusion_population_reward_std) == ("noise_std", True)
     assert config.global_batch_size == config.rollout_batch_size * config.n_samples_per_prompt == 64
-    assert (config.diffusion_train_next_latent, config.raw_fsdp.lr_decay_style) == ("sampled", "linear")
+    assert (config.diffusion_train_next_latent, config.diffusion_old_log_prob) == ("sampled", "trainer")
+    assert config.raw_fsdp.lr_decay_style == "linear"
+
+
+def test_a_trainer_old_log_prob_needs_one_optimizer_step_per_rollout():
+    validate_diffusion_batch_size(_supported(diffusion_old_log_prob="trainer", global_batch_size=128))
+    with pytest.raises(ValueError, match="one optimizer step per rollout"):
+        validate_diffusion_batch_size(_supported(diffusion_old_log_prob="trainer", global_batch_size=64))
