@@ -98,10 +98,8 @@ def start_exit_sweeper(run_id: str, *, delay_s: float = _SWEEP_DELAY_S) -> None:
         return
     log_path = os.path.join(tempfile.gettempdir(), f"miles-sandbox-sweep-{run_id}.log")
     command = [sys.executable, "-m", __spec__.name, "--kill-run", run_id, "--delay", str(delay_s)]
-    command += ["--after-exit-of", str(os.getpid())]
-    if (started_at := _start_time(os.getpid())) is not None:
-        command += ["--started-at", repr(started_at)]
     try:
+        command += ["--after-exit-of", str(os.getpid()), "--started-at", repr(_start_time(os.getpid()))]
         with open(log_path, "ab") as log:
             # the intermediate process exits at once, so the sweeper is orphaned out of the driver's process tree
             subprocess.run(
@@ -129,19 +127,23 @@ def _key_lookup() -> tuple[str, str, str]:
     return spec["key_env_vars"][0], spec["file_env_var"], spec["default_path"]
 
 
-def _start_time(pid: int) -> float | None:
+def _start_time(pid: int) -> float:
+    """``pid``'s start time, which tells it from a later process reusing the id; raises if there is no such process."""
     import psutil  # a ray dependency, so present wherever a driver runs
 
-    try:
-        return psutil.Process(pid).create_time()
-    except psutil.Error:
-        return None
+    return psutil.Process(pid).create_time()
 
 
 def _wait_for_exit(pid: int, started_at: float | None, delay_s: float) -> None:
-    """Wait until ``pid`` (the process that started at ``started_at``, not a later one reusing the id) is gone."""
-    while (now := _start_time(pid)) is not None and now == started_at:
-        time.sleep(_PARENT_POLL_S)
+    """Wait until ``pid``, the process that started at ``started_at`` (by default, the one running now), is gone."""
+    import psutil
+
+    try:
+        started_at = started_at if started_at is not None else _start_time(pid)
+        while _start_time(pid) == started_at:
+            time.sleep(_PARENT_POLL_S)
+    except psutil.NoSuchProcess:
+        pass
     time.sleep(delay_s)
 
 
@@ -177,7 +179,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--kill-run", required=True, metavar="RUN_ID", help=f"the run's {RUN_ID_ENV_VAR}")
     parser.add_argument("--dry-run", action="store_true", help="list the run's sandboxes without killing them")
     parser.add_argument("--after-exit-of", type=int, metavar="PID", help="first wait until this process exits")
-    parser.add_argument("--started-at", type=float, help="that process's start time, so a reused pid is not waited on")
+    parser.add_argument("--started-at", type=float, help="that process's start time (default: read now)")
     parser.add_argument("--delay", type=float, default=_SWEEP_DELAY_S, help="seconds to wait after that exit")
     args = parser.parse_args(argv)
     if args.after_exit_of is not None:
