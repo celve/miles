@@ -236,16 +236,18 @@ def _live(tmp_path) -> list[str]:
     return sorted(set(json.loads((tmp_path / "state.json").read_text())) - gone)
 
 
-@pytest.mark.parametrize("ending", ["exit", "sigkill"])
+@pytest.mark.parametrize("ending", ["exit", "sigkill", "ray_job_stop"])
 def test_the_exit_sweeper_kills_the_runs_sandboxes_once_the_driver_is_gone_however_it_went(tmp_path, ending):
     (tmp_path / "state.json").write_text(
         json.dumps({"mine": {"miles-run": "run-7"}, "trial": _harbor_label("run-7"), "theirs": {"miles-run": "run-8"}})
     )
-    end = "sys.exit(0)" if ending == "exit" else "os.kill(os.getpid(), signal.SIGKILL)"
-    driver = _driver(tmp_path, f"sandbox_run.start_exit_sweeper('run-7', delay_s=0)\ntime.sleep(2)\n{end}\n")
+    end = {"exit": "sys.exit(0)", "sigkill": "os.kill(os.getpid(), signal.SIGKILL)", "ray_job_stop": "time.sleep(60)"}
+    driver = _driver(tmp_path, f"sandbox_run.start_exit_sweeper('run-7', delay_s=0)\ntime.sleep(2)\n{end[ending]}\n")
 
     time.sleep(1)
     assert _live(tmp_path) == ["mine", "theirs", "trial"], "swept while the driver still ran"
+    if ending == "ray_job_stop":
+        _stop_as_ray_does(driver.pid)
     driver.wait(timeout=30)
     deadline = time.monotonic() + 30
     while _live(tmp_path) != ["theirs"] and time.monotonic() < deadline:
@@ -255,9 +257,38 @@ def test_the_exit_sweeper_kills_the_runs_sandboxes_once_the_driver_is_gone_howev
     assert "killed 2 sandbox(es)" in (tmp_path / "miles-sandbox-sweep-run-7.log").read_text()
 
 
+def _stop_as_ray_does(pid: int) -> None:
+    """``ray job stop``: SIGTERM, then SIGKILL, to the driver and every descendant (ray's JobSupervisor._kill_processes)."""
+    import psutil
+
+    time.sleep(1)  # the sweeper's launch has finished
+    driver = psutil.Process(pid)
+    processes = [driver, *driver.children(recursive=True)]
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for process in processes:
+            try:
+                process.send_signal(sig)
+            except psutil.NoSuchProcess:
+                pass
+
+
 def test_a_driver_without_the_services_key_starts_no_sweeper(tmp_path, monkeypatch):
     for name in ("E2B_API_KEY", "E2B_API_KEY_FILE"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("a sweeper started"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("a sweeper started"))
 
     sandbox_run.start_exit_sweeper("run-7")
+
+
+def test_a_sweeper_that_cannot_start_never_fails_the_driver(monkeypatch, caplog):
+    monkeypatch.setenv("E2B_API_KEY", "e2b_" + "0" * 40)
+
+    def broken(*args, **kwargs):
+        raise OSError("no such file")
+
+    monkeypatch.setattr(subprocess, "run", broken)
+
+    sandbox_run.start_exit_sweeper("run-7")
+
+    assert "no sweeper for run run-7" in caplog.text

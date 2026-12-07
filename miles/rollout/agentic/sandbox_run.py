@@ -62,8 +62,7 @@ def kill_run(run_id: str, *, dry_run: bool = False) -> list[str]:
     """Kill every sandbox carrying one of the run's labels; return their ids. Raises if any kill failed."""
     from e2b import Sandbox, SandboxQuery  # optional dependency: only runs with e2b-backed sandboxes have any
 
-    spec = PROVIDER_CREDENTIALS["e2b"]
-    opts = {"api_key": resolve_provider_api_key(spec["key_env_vars"][0], spec["file_env_var"], spec["default_path"])}
+    opts = {"api_key": resolve_provider_api_key(*_key_lookup())}
     found: set[str] = set()
     for metadata in run_queries(run_id):
         paginator = Sandbox.list(query=SandboxQuery(metadata=metadata), **opts)
@@ -90,36 +89,58 @@ def _kill(sandbox_cls, sandbox_id: str, opts: dict) -> Exception | None:
 def start_exit_sweeper(run_id: str, *, delay_s: float = _SWEEP_DELAY_S) -> None:
     """Start a process that kills the run's sandboxes once this one, the run's driver, has exited, however it exits.
 
-    It runs in a session of its own, so stopping the driver's process group, as ``ray job stop`` does, leaves it
-    running. Started only where the run was handed the sandbox service's key."""
-    spec = PROVIDER_CREDENTIALS["e2b"]
-    if not any(os.environ.get(name) for name in (*spec["key_env_vars"], spec["file_env_var"])):
+    It is not a descendant of the driver and runs in a session of its own, so ``ray job stop``, which signals the
+    driver and all its descendants, and a kill of the driver's process group both leave it running. Started only where
+    the sandbox service's key can be read; a sweeper that cannot start is logged, never fatal to the run."""
+    try:
+        resolve_provider_api_key(*_key_lookup())
+    except Exception:
         return
     log_path = os.path.join(tempfile.gettempdir(), f"miles-sandbox-sweep-{run_id}.log")
-    with open(log_path, "ab") as log:
-        subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                __spec__.name,
-                "--kill-run",
-                run_id,
-                "--after-exit-of",
-                str(os.getpid()),
-                "--delay",
-                str(delay_s),
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=log,
-            start_new_session=True,
-            env={**os.environ, "PYTHONPATH": os.pathsep.join(path for path in sys.path if path)},
+    command = [sys.executable, "-m", __spec__.name, "--kill-run", run_id, "--delay", str(delay_s)]
+    command += ["--after-exit-of", str(os.getpid())]
+    if (started_at := _start_time(os.getpid())) is not None:
+        command += ["--started-at", repr(started_at)]
+    try:
+        with open(log_path, "ab") as log:
+            # the intermediate process exits at once, so the sweeper is orphaned out of the driver's process tree
+            subprocess.run(
+                [sys.executable, "-c", _DETACH, *command],
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=log,
+                env={**os.environ, "PYTHONPATH": os.pathsep.join(path for path in sys.path if path)},
+                check=True,
+                timeout=30,
+            )
+    except Exception as e:
+        logger.warning(
+            f"no sweeper for run {run_id}'s sandboxes; after it stops, run `{kill_run_command(run_id)}`: {e!r}"
         )
+        return
     logger.info(f"once this driver exits, {log_path} logs the sweep of run {run_id}'s sandboxes")
 
 
-def _wait_for_parent_exit(parent_pid: int, delay_s: float) -> None:
-    while os.getppid() == parent_pid:
+_DETACH = "import subprocess, sys; subprocess.Popen(sys.argv[1:], start_new_session=True, stdin=subprocess.DEVNULL)"
+
+
+def _key_lookup() -> tuple[str, str, str]:
+    spec = PROVIDER_CREDENTIALS["e2b"]
+    return spec["key_env_vars"][0], spec["file_env_var"], spec["default_path"]
+
+
+def _start_time(pid: int) -> float | None:
+    import psutil  # a ray dependency, so present wherever a driver runs
+
+    try:
+        return psutil.Process(pid).create_time()
+    except psutil.Error:
+        return None
+
+
+def _wait_for_exit(pid: int, started_at: float | None, delay_s: float) -> None:
+    """Wait until ``pid`` (the process that started at ``started_at``, not a later one reusing the id) is gone."""
+    while (now := _start_time(pid)) is not None and now == started_at:
         time.sleep(_PARENT_POLL_S)
     time.sleep(delay_s)
 
@@ -155,11 +176,12 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--kill-run", required=True, metavar="RUN_ID", help=f"the run's {RUN_ID_ENV_VAR}")
     parser.add_argument("--dry-run", action="store_true", help="list the run's sandboxes without killing them")
-    parser.add_argument("--after-exit-of", type=int, metavar="PID", help="first wait until this parent process exits")
+    parser.add_argument("--after-exit-of", type=int, metavar="PID", help="first wait until this process exits")
+    parser.add_argument("--started-at", type=float, help="that process's start time, so a reused pid is not waited on")
     parser.add_argument("--delay", type=float, default=_SWEEP_DELAY_S, help="seconds to wait after that exit")
     args = parser.parse_args(argv)
     if args.after_exit_of is not None:
-        _wait_for_parent_exit(args.after_exit_of, args.delay)
+        _wait_for_exit(args.after_exit_of, args.started_at, args.delay)
     try:
         ids = kill_run(args.kill_run, dry_run=args.dry_run)
     except Exception as e:
