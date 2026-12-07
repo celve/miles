@@ -216,6 +216,38 @@ def test_a_trainer_old_log_prob_makes_the_ratio_one_and_logs_the_engine_gap(monk
     assert reduced["engine_ratio_clipfrac"] == 0.5
 
 
+def test_a_trainer_old_log_prob_keeps_the_score_function_gradient():
+    from miles.backends.fsdp_utils.diffusion.sde import sde_step_log_prob
+
+    pred = torch.tensor([[1.0, -0.5], [0.3, 2.0]], requires_grad=True)
+    batch = _batch([1.0, -3.0], [0.0, 0.0])
+
+    loss = flow_grpo_loss(
+        batch,
+        new_pred=pred,
+        ref_pred=None,
+        noise_level=0.7,
+        clip_range=1e-4,
+        kl_beta=0.0,
+        metrics=MetricBuffer(group=None, device=torch.device("cpu")),
+        old_log_prob="trainer",
+    )
+    (got,) = torch.autograd.grad(loss, pred)
+
+    log_prob, _, _ = sde_step_log_prob(
+        pred,
+        batch.latents,
+        prev_sample=batch.next_latents,
+        noise_level=0.7,
+        sigmas=batch.sigmas,
+        next_sigmas=batch.next_sigmas,
+        sigma_max=batch.sigma_max,
+    )
+    (want,) = torch.autograd.grad(-(batch.advantage * log_prob.reshape(-1)).sum(), pred)
+    assert want.abs().sum() > 0
+    torch.testing.assert_close(got, want)
+
+
 def test_the_engine_gap_max_spans_micro_batches(monkeypatch):
     monkeypatch.setattr(torch.distributed, "get_world_size", lambda group=None: 1)
     pred = torch.ones(1, 2)
