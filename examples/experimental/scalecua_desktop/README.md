@@ -1,0 +1,62 @@
+# ScaleCUA desktop on AgentENV
+
+An AgentENV sandbox template that stands in for OSWorld's KVM VM in [ScaleCUA](https://github.com/THUDM/SCALE-CUA)'s online RL, so its tasks run on the shared sandbox service instead of bare-metal KVM. It is the container desktop [LIN-3727](https://github.com/softlash/LIN-3727/blob/main/plans/experiment.md) checked against the VM: on ScaleCUA's 178 authors-verified RL task files it gave the same setup and judge result on all 176 the VM runs cleanly, 35 of them driving Chrome over DevTools, and full credit on the 5 hand-solved tasks the VM scores 1.0.
+
+## What the template holds
+
+LIN-2125's `cuagym-desktop` (Ubuntu 22.04 with OSWorld's app versions and settings, XFCE on Xvfb `:0`, the checkers' Python packages) with ScaleCUA's guest server on `:5000`, and the fixes LIN-3727 needed:
+
+| LIN-3727 fix | Here |
+| --- | --- |
+| Chrome 130.0.6723.58 copied from the VM image | The same tar (SHA-256 `ca23dece…cbe6d`), copied out of OSWorld's `Ubuntu.qcow2` by `extract_vm_files.py` and installed by `build_template.py`. Chrome 136+ refuses DevTools on the default profile, and Google no longer serves 130. |
+| A seccomp profile letting Chrome's sandbox run | Not needed: AgentENV runs each sandbox as a Firecracker VM with no seccomp filter on namespaces. The smoke checks `chrome://sandbox` reads "adequately sandboxed". |
+| Hostname `user-virtual-machine` | Set by the start script. |
+| GNOME `toolkit-accessibility=true` | A dconf system default, so Chrome publishes its address bar to the judges' accessibility-tree getters. |
+
+## Build
+
+1. On a Linux host with `sudo` and `qemu-utils`, get the VM's files once:
+
+   ```bash
+   curl -fLO https://huggingface.co/datasets/xlangai/ubuntu_osworld/resolve/main/Ubuntu.qcow2.zip && unzip Ubuntu.qcow2.zip
+   python examples/experimental/scalecua_desktop/extract_vm_files.py Ubuntu.qcow2 vm-files
+   ```
+
+2. On a machine on the tailnet, with the AgentENV key as the `sandbox-service` playbook describes:
+
+   ```bash
+   export E2B_API_URL=https://sandbox-service-control-plane.tail134ba0.ts.net E2B_SANDBOX_URL=http://sandbox-service-control-plane
+   python -m examples.experimental.scalecua_desktop.build_template --chrome-tar vm-files/chrome130.tar
+   ```
+
+   It prints the template's name, `scalecua-desktop-<digest>`. The build has two steps, because AgentENV builds cannot `COPY` and the Chrome tar is too large to inline: a Dockerfile template `scalecua-desktop-files-<digest>`, then a sandbox of it that receives the VM's Chrome, starts the desktop and is snapshotted under the final name. Sandboxes created from it resume that running desktop. The digests cover every input, so rerunning on an unchanged tree reuses both, and any change builds new ones.
+
+## Use
+
+```python
+from e2b import Sandbox
+from examples.experimental.scalecua_desktop.bridge import SandboxBridge
+
+sbx = Sandbox.create("scalecua-desktop-<digest>", timeout=3600)
+with SandboxBridge(sbx) as bridge:
+    vm_ip = bridge.vm_ip   # "127.0.0.1:<server>:<chromium>:5900:<vlc>", what ScaleCUA's provider returns
+    ...                    # ScaleCUA's desktop_env controllers, setup and judges, unchanged
+sbx.kill()
+```
+
+ScaleCUA's controllers dial one address at several ports with plain HTTP and Playwright. AgentENV's gateway serves each port on its own host name, wants the sandbox's traffic token on every request, and rewrites the `Host` header, which breaks Chrome's DevTools URLs. So the template runs websockify on `15000`, `19222` and `18080` for the guest server, Chrome's DevTools port and VLC, and `SandboxBridge` tunnels raw TCP to them over WebSockets from local ports.
+
+## Smoke test
+
+```bash
+hf download extreme1228/ScaleCUA --repo-type dataset --revision ca4266e614883a8bed5b8e9caf4f0fcbccb6a023 --include 'osworld/*' --local-dir scalecua-data
+python -m examples.experimental.scalecua_desktop.smoke --template scalecua-desktop-<digest> \
+    --scalecua <SCALE-CUA checkout at 3929e2f> --dataset scalecua-data --out smoke-out
+```
+
+The host needs SCALE-CUA's `osworld_eval/requirements.txt` and `e2b`. The smoke first checks a fresh sandbox (no build leftovers, hostname, Chrome's version and sandbox, the active-URL judge reading the address bar). Then it runs seven tasks through SCALE-CUA's own `desktop_env` and ScaleCUA's released judges: the hostname task, two tabs read over DevTools, Chrome's Do Not Track preference, a gsettings change and a file count, each with a hand solution, plus two untouched tasks whose setup drives Chrome over DevTools. It passes when every check holds and every score equals LIN-3727's VM score.
+
+## Limits
+
+- The template's home directory is cuagym-desktop's, not the VM's lived-in one, so judges that read prior app state (Chrome bookmarks, `vlcrc`, Thunderbird and VS Code settings) see fresh defaults, as in LIN-3727. `build_template.py --vm-home` lays the VM's `/home/user` over it, without the VM's broken guest server.
+- The bridge does not reconnect a dropped WebSocket; the connection it carried fails, as a dropped TCP connection would.
