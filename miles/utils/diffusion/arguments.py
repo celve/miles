@@ -5,6 +5,8 @@ a LoRA adapter on FSDP, colocated single-GPU engines and the synchronous loop. E
 rejected here, before any worker starts, rather than failing inside one.
 """
 
+import math
+
 from miles.backends.fsdp_utils.arguments import FSDPArgs
 from miles.backends.sglang_utils.sglang_api_client import WorkerType
 from miles.backends.sglang_utils.sglang_config import EngineKind
@@ -185,6 +187,9 @@ def validate_diffusion_args(args) -> None:
     _derive_hooks(args)
     if args.diffusion_lora_rank <= 0 or args.diffusion_num_sde_steps <= 0:
         raise ValueError("--diffusion-lora-rank and --diffusion-num-sde-steps must be positive")
+    # The SDE log-prob divides by the noise's standard deviation, which scales with this level.
+    if not (math.isfinite(args.diffusion_noise_level) and args.diffusion_noise_level > 0):
+        raise ValueError(f"--diffusion-noise-level must be finite and positive, got {args.diffusion_noise_level}")
 
     # Local: shared code reaches into the trainer package only from inside a function (tests/fast/utils/diffusion/test_layout.py).
     from miles.backends.fsdp_utils.diffusion.pipeline_config import get_train_pipeline_config, resolve_model_family
@@ -205,6 +210,18 @@ def validate_diffusion_batch_size(args) -> None:
         raise ValueError("--num-steps-per-rollout must divide --rollout-batch-size x --n-samples-per-prompt")
     if num_images % args.global_batch_size:
         raise ValueError("--global-batch-size must divide --rollout-batch-size x --n-samples-per-prompt")
+    # FSDP is pure data parallel: each rank takes every dp-th image and trains its share of each step's batch.
+    dp_size = args.actor_num_nodes * args.actor_num_gpus_per_node
+    if args.global_batch_size % dp_size:
+        raise ValueError(
+            f"--global-batch-size {args.global_batch_size} must be a multiple of the {dp_size} trainer ranks"
+        )
+    images_per_rank_step = args.global_batch_size // dp_size
+    if images_per_rank_step % min(args.diffusion_micro_batch_size_sample, images_per_rank_step):
+        raise ValueError(
+            f"--diffusion-micro-batch-size-sample {args.diffusion_micro_batch_size_sample} does not tile the "
+            f"{images_per_rank_step} images each trainer rank takes per optimizer step"
+        )
 
 
 def _derive_hooks(args) -> None:

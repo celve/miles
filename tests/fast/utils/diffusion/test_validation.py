@@ -244,6 +244,22 @@ def test_a_step_count_that_does_not_divide_the_images_is_rejected():
         _parse_diffusion_run("--num-steps-per-rollout", "48")
 
 
+def test_an_optimizer_batch_the_trainer_ranks_cannot_share_is_rejected():
+    with pytest.raises(ValueError, match="multiple of the 2 trainer ranks"):
+        _parse_diffusion_run("--rollout-batch-size", "3", "--n-samples-per-prompt", "2", "--global-batch-size", "3")
+
+
+def test_a_sample_micro_batch_that_does_not_tile_a_rank_step_is_rejected():
+    with pytest.raises(ValueError, match="--diffusion-micro-batch-size-sample 12 does not tile the 32 images"):
+        _parse_diffusion_run("--global-batch-size", "64", "--diffusion-micro-batch-size-sample", "12")
+
+
+@pytest.mark.parametrize("noise_level", ["0", "-0.1", "nan", "inf"])
+def test_the_sde_noise_level_must_be_finite_and_positive(noise_level):
+    with pytest.raises(ValueError, match="--diffusion-noise-level"):
+        _parse_diffusion_run("--global-batch-size", "64", "--diffusion-noise-level", noise_level)
+
+
 @pytest.mark.parametrize("global_batch_size,message", [(None, "num-steps-per-rollout"), (48, "must divide")])
 def test_the_batch_size_must_be_set_and_divide_the_rollout(global_batch_size, message):
     with pytest.raises(ValueError, match=message):
