@@ -4,10 +4,10 @@ A run's id is its ``--run-uuid``; ``agentic_tool_call`` hands it to every agent 
 a driver outside a run, such as an evaluator, sets itself. The browser-page backend labels its sandboxes
 ``miles-run=<id>``, and Harbor labels its own ``harbor.job_id=<harbor_job_id(id)>``, since Miles runs each trial
 under that job id. An agent tears its sandbox down when it is cancelled, but a process that is killed tears down
-nothing, so a launcher sweeps the run's labels once its job has stopped, and a run stopped any other way is swept by
-hand::
+nothing. So a Ray run's driver starts a sweeper that outlives it and kills the run's labelled sandboxes once the driver
+has exited, however the run stopped; by hand::
 
-    python -m miles.rollout.agentic.sandbox_run --kill-run <run id>
+    python -m miles.rollout.agentic.sandbox_run --kill-run <run uuid>
 """
 
 import argparse
@@ -16,10 +16,13 @@ import logging
 import os
 import shlex
 import signal
+import subprocess
 import sys
+import tempfile
 import threading
+import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 
 from miles.rollout.agentic.credentials import PROVIDER_CREDENTIALS, resolve_provider_api_key
@@ -31,6 +34,9 @@ RUN_LABEL = "miles-run"
 HARBOR_JOB_LABEL = "harbor.job_id"
 _HARBOR_JOB_NAMESPACE = uuid.UUID("5f0b8f53-2f1e-4b8e-9a51-6d3c0e6b1a72")
 _KILL_CONCURRENCY = 16
+# after the driver exits: Ray ends the job's other processes, and a create the service accepted finishes
+_SWEEP_DELAY_S = 30.0
+_PARENT_POLL_S = 1.0
 
 
 def current_run_id() -> str | None:
@@ -81,22 +87,45 @@ def _kill(sandbox_cls, sandbox_id: str, opts: dict) -> Exception | None:
     return None
 
 
-def sweep_after_job(backend, config, *, api_key_file: str | None) -> Callable[[], None] | None:
-    """``execute_train``'s ``after_job_stopped`` for a launcher whose host holds the sandbox service's key.
+def start_exit_sweeper(run_id: str, *, delay_s: float = _SWEEP_DELAY_S) -> None:
+    """Start a process that kills the run's sandboxes once this one, the run's driver, has exited, however it exits.
 
-    None on kubernetes, whose launcher detaches on Ctrl-C and so never sees its job stop."""
-    from miles.utils.external_utils.command_utils import repo_base_dir
+    It runs in a session of its own, so stopping the driver's process group, as ``ray job stop`` does, leaves it
+    running. Started only where the run was handed the sandbox service's key."""
+    spec = PROVIDER_CREDENTIALS["e2b"]
+    if not any(os.environ.get(name) for name in (*spec["key_env_vars"], spec["file_env_var"])):
+        return
+    log_path = os.path.join(tempfile.gettempdir(), f"miles-sandbox-sweep-{run_id}.log")
+    with open(log_path, "ab") as log:
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                __spec__.name,
+                "--kill-run",
+                run_id,
+                "--after-exit-of",
+                str(os.getpid()),
+                "--delay",
+                str(delay_s),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            start_new_session=True,
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(path for path in sys.path if path)},
+        )
+    logger.info(f"once this driver exits, {log_path} logs the sweep of run {run_id}'s sandboxes")
 
-    if config.cluster_backend.value != "ray":
-        return None
-    command = f"cd {repo_base_dir} && {kill_run_command(config.run_uuid, api_key_file=api_key_file)}"
-    return lambda: backend.exec_command_cpu(command)
+
+def _wait_for_parent_exit(parent_pid: int, delay_s: float) -> None:
+    while os.getppid() == parent_pid:
+        time.sleep(_PARENT_POLL_S)
+    time.sleep(delay_s)
 
 
-def kill_run_command(run_id: str, *, api_key_file: str | None = None) -> str:
-    """The shell command a launcher runs once its job has stopped; a failed sweep never fails the launcher."""
-    key = f"{PROVIDER_CREDENTIALS['e2b']['file_env_var']}={shlex.quote(api_key_file)} " if api_key_file else ""
-    return f"{key}python3 -m {__spec__.name} --kill-run {shlex.quote(run_id)} || true"
+def kill_run_command(run_id: str) -> str:
+    return f"python -m {__spec__.name} --kill-run {shlex.quote(run_id)}"
 
 
 @contextlib.contextmanager
@@ -115,7 +144,7 @@ def sweep_on_exit(run_id: str) -> Iterator[None]:
             killed = kill_run(run_id)
             logger.info(f"killed {len(killed)} sandbox(es) left by run {run_id}")
         except Exception as e:
-            logger.warning(f"sweeping run {run_id}'s sandboxes failed; rerun `{kill_run_command(run_id)}`: {e!r}")
+            logger.warning(f"sweeping run {run_id}'s sandboxes failed; run `{kill_run_command(run_id)}`: {e!r}")
 
 
 def _exit_on_sigterm(signum, frame) -> None:
@@ -126,7 +155,11 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--kill-run", required=True, metavar="RUN_ID", help=f"the run's {RUN_ID_ENV_VAR}")
     parser.add_argument("--dry-run", action="store_true", help="list the run's sandboxes without killing them")
+    parser.add_argument("--after-exit-of", type=int, metavar="PID", help="first wait until this parent process exits")
+    parser.add_argument("--delay", type=float, default=_SWEEP_DELAY_S, help="seconds to wait after that exit")
     args = parser.parse_args(argv)
+    if args.after_exit_of is not None:
+        _wait_for_parent_exit(args.after_exit_of, args.delay)
     try:
         ids = kill_run(args.kill_run, dry_run=args.dry_run)
     except Exception as e:

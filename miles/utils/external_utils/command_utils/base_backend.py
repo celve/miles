@@ -124,7 +124,6 @@ class ExecuteTrainRequest(FrozenStrictBaseModel):
     megatron_path: str
     before_ray_job_submit: Callable[[], None] | None
     job_lifetime: Literal["independent", "launcher"] = "independent"
-    after_job_stopped: Callable[[], None] | None = None
     prepare_cmd: dict[str, str]
     extra_manifests: list[str]
 
@@ -167,7 +166,6 @@ class BaseCommandBackend(ABC):
         extra_env_vars: dict[str, str] | None = None,
         megatron_path: str = "/root/Megatron-LM",
         job_lifetime: Literal["independent", "launcher"] = "independent",
-        after_job_stopped: Callable[[], None] | None = None,
         prepare_cmd: dict[str, str] | None = None,
         extra_manifests: list[str] | None = None,
         config: ExecuteTrainConfig | None = None,
@@ -233,7 +231,6 @@ class BaseCommandBackend(ABC):
                 megatron_path=megatron_path,
                 before_ray_job_submit=before_ray_job_submit,
                 job_lifetime=job_lifetime,
-                after_job_stopped=after_job_stopped,
                 prepare_cmd=prepare_cmd,
                 extra_manifests=extra_manifests if extra_manifests is not None else [],
             ),

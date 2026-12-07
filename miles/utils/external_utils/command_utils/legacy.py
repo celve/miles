@@ -78,7 +78,6 @@ def execute_train(
     config: ExecuteTrainConfig | None = None,
     megatron_path: str = "/root/Megatron-LM",
     job_lifetime: Literal["independent", "launcher"] = "independent",
-    after_job_stopped: Callable[[], None] | None = None,
 ) -> None:
     if config is None:
         config = ExecuteTrainConfig()
@@ -93,7 +92,6 @@ def execute_train(
         extra_env_vars=extra_env_vars,
         megatron_path=megatron_path,
         job_lifetime=job_lifetime,
-        after_job_stopped=after_job_stopped,
     )
 
 

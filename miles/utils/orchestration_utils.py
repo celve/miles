@@ -7,6 +7,7 @@ from functools import partial
 from typing_extensions import Self
 
 from miles.ray.wiring import compute_backend_capability, launch_worker_manager, shutdown_worker_manager
+from miles.rollout.agentic.sandbox_run import start_exit_sweeper
 from miles.utils import object_store, observers
 from miles.utils.args.runtime import AllConfig, OrchestratorConfig
 from miles.utils.arguments import parse_args
@@ -80,6 +81,9 @@ def init_orchestration_script(startup_info: OrchestratorStartupInfo, *, disposer
             "run's workers, so they will not see these variables"
         )
     observers.start_process("driver")
+    if ClusterBackend(args.cluster_backend) == ClusterBackend.RAY:
+        # a kubernetes pod takes its processes with it, the sweeper included
+        start_exit_sweeper(args.run_uuid)
     # registered before the worker manager, so it runs after the workers are gone
     disposer.add_exit(_end_observed_run)
 
