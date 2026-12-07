@@ -24,12 +24,12 @@ class _PeftDiT(torch.nn.Module):
         return SimpleNamespace(_no_split_modules=["Linear"])
 
 
-def _load(monkeypatch, *, cpu_offload=False):
+def _load(monkeypatch, *, cpu_offload=False, lora_rank=32, frozen=False, gradient_checkpointing=False):
     calls = []
     monkeypatch.setattr(fsdp, "fully_shard", lambda module, **kwargs: calls.append((module, kwargs)))
     monkeypatch.setattr(dit_model.dist, "get_rank", lambda: 1)
-    monkeypatch.setattr(dit_model, "_load_component", lambda *a, **k: _PeftDiT())
-    monkeypatch.setattr(dit_model, "_apply_lora", lambda model, args, materialize: model)
+    monkeypatch.setattr(dit_model, "_load_component", lambda *a, **k: _PeftDiT() if lora_rank else _PlainDiT())
+    monkeypatch.setattr(dit_model, "_apply_lora", lambda model, args, materialize: setattr(model, "lora", 1) or model)
     monkeypatch.setattr(dit_model, "_sync_dtypes_from_rank0", lambda model: None)
     loaded = []
     monkeypatch.setattr(
@@ -40,11 +40,14 @@ def _load(monkeypatch, *, cpu_offload=False):
     args = SimpleNamespace(
         hf_checkpoint="/ckpt",
         diffusion_forward_dtype="fp16",
-        backend=SimpleNamespace(gradient_checkpointing=False, fp16=False, optimizer_cpu_offload=cpu_offload),
+        diffusion_lora_rank=lora_rank,
+        backend=SimpleNamespace(
+            gradient_checkpointing=gradient_checkpointing, fp16=False, optimizer_cpu_offload=cpu_offload
+        ),
     )
 
     with pytest.raises(AttributeError, match="_get_fsdp_state"):
-        dit_model.load_fsdp_dit(args, mesh="mesh")
+        dit_model.load_fsdp_dit(args, mesh="mesh", frozen=frozen)
     return calls, loaded
 
 
@@ -62,6 +65,35 @@ def test_the_dit_is_sharded_by_miles_apply_fsdp2_without_casting_inputs(monkeypa
         for _, kwargs in calls
     )
     assert loaded == [cpu_offload]
+
+
+class _PlainDiT(torch.nn.Module):
+    _no_split_modules = ["Linear"]
+
+    def __init__(self):
+        super().__init__()
+        self.block = torch.nn.Linear(2, 2)
+        self.checkpointing = False
+
+    def enable_gradient_checkpointing(self):
+        self.checkpointing = True
+
+
+def test_a_full_parameter_dit_trains_every_weight_without_lora(monkeypatch):
+    calls, _ = _load(monkeypatch, lora_rank=0, gradient_checkpointing=True)
+
+    ((block, _), (model, _)) = calls
+    assert not hasattr(model, "lora")
+    assert type(block).__name__ == "Linear" and model.checkpointing and model.training
+    assert all(p.requires_grad for p in model.parameters())
+
+
+def test_the_frozen_reference_dit_has_no_grad_lora_or_checkpointing(monkeypatch):
+    calls, _ = _load(monkeypatch, lora_rank=0, frozen=True, gradient_checkpointing=True)
+
+    model = calls[-1][0]
+    assert not hasattr(model, "lora") and not model.checkpointing and not model.training
+    assert not any(p.requires_grad for p in model.parameters())
 
 
 @pytest.mark.parametrize(

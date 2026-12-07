@@ -17,6 +17,7 @@ class _Args:
     n_samples_per_prompt = 2
     grpo_std_normalization = True
     diffusion_globalize_reward_std = True
+    diffusion_population_reward_std = False
     rewards_normalization = True
     reward_key = None
     custom_reward_post_process_path = None
@@ -90,6 +91,19 @@ def test_grpo_advantages_center_per_prompt_and_scale_by_the_rollout_std():
 
     std = torch.tensor(raw).std().item()
     torch.testing.assert_close(torch.tensor(advantages), torch.tensor([0.5, -0.5, 0.0, 0.0]) / (std + 1e-4))
+
+
+def test_population_std_per_group_is_the_promptrl_release_advantage():
+    raw = [1.0, 0.0, 0.25, 0.75, 0.5, 0.5, 0.0, 0.0]
+    args = _fn_args(n_samples_per_prompt=4, diffusion_globalize_reward_std=False, diffusion_population_reward_std=True)
+
+    advantages = compute_grpo_advantages(args, raw_rewards=raw)
+
+    # unirl/trainer/geneval_grpo_trainer.py compute_advantages, before its +-5 clamp (Miles clamps in the loss).
+    grouped = torch.tensor(raw).view(-1, 4)
+    mean = grouped.mean(dim=1).repeat_interleave(4)
+    std = grouped.std(dim=1, unbiased=False).repeat_interleave(4)
+    torch.testing.assert_close(torch.tensor(advantages), (torch.tensor(raw) - mean) / (std + 1e-4))
 
 
 def test_rows_are_images_and_the_dp_split_strides_them():

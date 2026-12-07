@@ -1,5 +1,5 @@
 """Load a diffusers DiT component for training: rank 0 reads the checkpoint, the others build on meta and
-receive their FSDP2 shards by broadcast; LoRA (PEFT) wraps the model before sharding."""
+receive their FSDP2 shards by broadcast; LoRA (PEFT) wraps the model before sharding unless every weight trains."""
 
 import importlib
 import warnings
@@ -20,18 +20,25 @@ def load_fsdp_dit(
     *,
     mesh,
     master_dtype: torch.dtype = torch.float32,
+    frozen: bool = False,
 ) -> torch.nn.Module:
+    """The trained DiT, or with ``frozen`` a no-grad copy of the checkpoint's DiT for the KL reference."""
     is_source = dist.get_rank() == 0
     with _init_context(materialize=is_source):
         model = _load_component(args.hf_checkpoint, "transformer", master_dtype=master_dtype, materialize=is_source)
-    if args.backend.gradient_checkpointing:
-        model.enable_gradient_checkpointing()
-    model = _apply_lora(model, args, materialize=is_source)
-    model.train(True)
+    if frozen:
+        model.requires_grad_(False)
+    else:
+        if args.backend.gradient_checkpointing:
+            model.enable_gradient_checkpointing()
+        if args.diffusion_lora_rank > 0:
+            model = _apply_lora(model, args, materialize=is_source)
+    model.train(not frozen)
 
     _sync_dtypes_from_rank0(model)
     full_state = model.state_dict() if is_source else {}
     cpu_offload = args.backend.optimizer_cpu_offload
+    base = model.get_base_model() if args.diffusion_lora_rank > 0 and not frozen else model
     model = apply_fsdp2(
         model,
         mesh=mesh,
@@ -39,7 +46,7 @@ def load_fsdp_dit(
         args=args,
         param_dtype=DTYPES[args.diffusion_forward_dtype],
         reduce_dtype=torch.float32,
-        block_classes=model.get_base_model()._no_split_modules,
+        block_classes=base._no_split_modules,
         # Inputs keep their dtype: autocast owns compute, so gradient-checkpoint recompute stays consistent.
         cast_forward_inputs=False,
     )

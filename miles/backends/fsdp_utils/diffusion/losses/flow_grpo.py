@@ -63,8 +63,13 @@ def flow_grpo_loss(
     clip_range: float,
     kl_beta: float,
     metrics: MetricBuffer,
+    kl_std: str = "std_dev_t",
 ) -> torch.Tensor:
-    """Summed loss of the micro-batch; the caller normalizes by the optimizer step's pair count."""
+    """Summed loss of the micro-batch; the caller normalizes by the optimizer step's pair count.
+
+    ``kl_std`` is the KL's per-step scale: flow_grpo's ``std_dev_t``, or the transition's ``noise_std``
+    (std_dev_t * sqrt(-dt)), PromptRL's release.
+    """
     sigmas = dict(sigmas=batch.sigmas, next_sigmas=batch.next_sigmas, sigma_max=batch.sigma_max)
     log_prob_new, prev_mean_new, std_dev_t = sde_step_log_prob(
         new_pred.float(), batch.latents, prev_sample=batch.next_latents, noise_level=noise_level, **sigmas
@@ -81,9 +86,12 @@ def flow_grpo_loss(
         _, prev_mean_ref, _ = sde_step_log_prob(
             ref_pred.float(), batch.latents, prev_sample=batch.next_latents, noise_level=noise_level, **sigmas
         )
+        scale = std_dev_t
+        if kl_std == "noise_std":
+            scale = std_dev_t * torch.sqrt(batch.sigmas - batch.next_sigmas).view_as(std_dev_t)
         kl_per_pair = ((prev_mean_new - prev_mean_ref) ** 2).mean(
             dim=tuple(range(1, prev_mean_new.ndim)), keepdim=True
-        ) / (2 * std_dev_t**2)
+        ) / (2 * scale**2)
         kl_sum = kl_per_pair.sum()
         loss_sum = loss_sum + kl_beta * kl_sum
 
@@ -113,14 +121,14 @@ def microbatch_loss(actor, pairs: list[dict], *, rollout_id: int, microbatch_id:
     batch = collate_pairs(
         pairs,
         config=actor.pipeline_config,
-        use_cfg=args.diffusion_guidance_scale > 1.0,
+        use_cfg=actor.pipeline_config.uses_cfg(args.diffusion_guidance_scale),
         adv_clip_max=args.diffusion_adv_clip_max,
         device=torch.device("cuda", torch.cuda.current_device()),
     )
     new_pred = actor.noise_pred(batch.latents, batch.timesteps, batch.pos_cond, batch.neg_cond)
     ref_pred = None
     if args.diffusion_kl_beta > 0:
-        ref_pred = actor.lora_base_noise_pred(batch.latents, batch.timesteps, batch.pos_cond, batch.neg_cond)
+        ref_pred = actor.reference_noise_pred(batch.latents, batch.timesteps, batch.pos_cond, batch.neg_cond)
     return flow_grpo_loss(
         batch,
         new_pred=new_pred,
@@ -129,4 +137,5 @@ def microbatch_loss(actor, pairs: list[dict], *, rollout_id: int, microbatch_id:
         clip_range=args.eps_clip,
         kl_beta=args.diffusion_kl_beta,
         metrics=metrics,
+        kl_std=args.diffusion_kl_std,
     )

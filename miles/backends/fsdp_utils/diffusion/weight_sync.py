@@ -1,7 +1,8 @@
-"""Colocated LoRA weight sync to sglang.multimodal_gen, driven by the common `WeightUpdater`.
+"""Colocated weight sync to sglang.multimodal_gen, driven by the common `WeightUpdater`.
 
-Each training rank all-gathers the adapter's A/B pairs and hands its own engine CUDA-IPC handles; the engine
-merges ``W + alpha/r * B @ A`` into its ``transformer`` weights (``weight_update_mode=lora_merge``).
+Each training rank all-gathers what it syncs and hands its own engine CUDA-IPC handles. A LoRA run sends the
+adapter's A/B pairs, which the engine merges as ``W + alpha/r * B @ A`` into its ``transformer`` weights
+(``weight_update_mode=lora_merge``); a full-parameter run sends every weight, which the engine copies in.
 """
 
 import logging
@@ -61,16 +62,29 @@ class DiffusionLoraWeightIterator(HfWeightIteratorBase):
         assert not halves, f"LoRA modules missing an A or B half: {sorted(halves)}"
 
 
-class DiffusionLoraFromTensor(WeightTransferProtocol):
+class DiffusionFullWeightIterator(HfWeightIteratorBase):
+    """Streams every parameter of the FSDP2 DiT under its diffusers name, one unit each, gathered in the master
+    dtype; the engine's copy into its own parameters rounds to the dtype it serves in."""
+
+    def _iter_hf_param_units(self, weights, *, materialize: bool):
+        for name, param in self.model.named_parameters():
+            full = gather_full_param(param)
+            if materialize:
+                yield [(name, full)]
+
+    def _iter_hf_adapter_units(self, adapter, *, materialize: bool):
+        raise NotImplementedError("a full-parameter DiT has no adapter")
+
+
+class _DiffusionFromTensor(WeightTransferProtocol):
     """Each rank sends to the one engine whose GPUs it shares.
 
     sglang.multimodal_gen serves no pause/flush/begin/end session and reports no weight version, so the session
     frame is off. A failed bucket marks its cell errored, which without fault tolerance stops the run instead of
-    serving a partly merged adapter.
+    serving partly updated weights.
     """
 
     required_placement = WeightUpdatePlacement(gather_pp=True)
-    supports_lora = True
     use_weight_update_session = False
 
     def __init__(self, args: Namespace) -> None:
@@ -131,12 +145,11 @@ class DiffusionLoraFromTensor(WeightTransferProtocol):
             async_utils.wait_futures(
                 [
                     updater.submit_client_call(
-                        "update_lora_weights_from_tensor",
+                        self.client_call,
                         serialized_named_tensors=[tensors[index] for _, tensors in gathered],
                         payload_gpu_uuids=[gpu_uuid for gpu_uuid, _ in gathered],
                         target_module=TARGET_COMPONENT,
-                        lora_rank=self.args.diffusion_lora_rank,
-                        lora_alpha=self.args.diffusion_lora_alpha,
+                        **self.call_kwargs(),
                     )
                     for index in range(len(serialized))
                 ]
@@ -148,3 +161,18 @@ class DiffusionLoraFromTensor(WeightTransferProtocol):
     def after_engines_resumed(self) -> None:
         torch.cuda.ipc_collect()
         torch.cuda.empty_cache()
+
+
+class DiffusionLoraFromTensor(_DiffusionFromTensor):
+    supports_lora = True
+    client_call = "update_lora_weights_from_tensor"
+
+    def call_kwargs(self) -> dict:
+        return dict(lora_rank=self.args.diffusion_lora_rank, lora_alpha=self.args.diffusion_lora_alpha)
+
+
+class DiffusionFullFromTensor(_DiffusionFromTensor):
+    client_call = "update_weights_from_tensor"
+
+    def call_kwargs(self) -> dict:
+        return {}

@@ -18,7 +18,13 @@ class DiffusionConfig(BaseConfig):
     diffusion_eval_num_steps: A[
         int | None, Arg(help="Denoising steps per eval image. Defaults to --diffusion-num-steps.")
     ] = None
-    diffusion_guidance_scale: A[float, Arg(help="Classifier-free guidance scale, used in rollout and training.")] = 4.5
+    diffusion_guidance_scale: A[
+        float,
+        Arg(
+            help="Guidance scale, used in rollout and training: classifier-free, or for a family with embedded "
+            "guidance (FLUX.1) the value the DiT takes as input."
+        ),
+    ] = 4.5
     diffusion_negative_prompt: A[str | None, Arg(help="Negative prompt for classifier-free guidance.")] = None
     diffusion_height: A[int, Arg(help="Rollout image height.")] = 512
     diffusion_width: A[int, Arg(help="Rollout image width.")] = 512
@@ -47,15 +53,31 @@ class DiffusionConfig(BaseConfig):
         str, Arg(choices=["fp16", "bf16", "fp32"], help="DiT forward dtype; fp32 master weights are kept regardless.")
     ] = "bf16"
     diffusion_kl_beta: A[
-        float, Arg(help="KL coefficient against the LoRA base model (adapter disabled); 0 disables it.")
+        float,
+        Arg(
+            help="KL coefficient against the reference DiT: the LoRA base (adapter disabled), or with "
+            "--diffusion-lora-rank 0 a frozen copy of the checkpoint's; 0 disables it."
+        ),
     ] = 0.0
+    diffusion_kl_std: A[
+        str,
+        Arg(
+            choices=["std_dev_t", "noise_std"],
+            help="The KL's per-step scale, ||mu - mu_ref||^2 / (2 s^2): flow_grpo's SDE std_dev_t, or the "
+            "transition's noise std std_dev_t * sqrt(-dt), as PromptRL's release divides.",
+        ),
+    ] = "std_dev_t"
     diffusion_adv_clip_max: A[float, Arg(help="Advantages are clamped to +-this value.")] = 5.0
     diffusion_globalize_reward_std: A[
         bool, Arg(help="GRPO: divide by the rollout-wide reward std instead of each prompt group's.")
     ] = False
+    diffusion_population_reward_std: A[
+        bool,
+        Arg(help="GRPO: divide by the population std (ddof 0), as PromptRL's release does, not the unbiased one."),
+    ] = False
     diffusion_micro_batch_size_sample: A[int, Arg(help="Images per micro-batch tile.")] = 16
     diffusion_micro_batch_size_tstep: A[int, Arg(help="SDE steps per micro-batch tile.")] = 5
-    diffusion_lora_rank: A[int, Arg(help="Rank of the trained LoRA adapter.")] = 32
+    diffusion_lora_rank: A[int, Arg(help="Rank of the trained LoRA adapter; 0 trains every DiT weight.")] = 32
     diffusion_lora_alpha: A[int, Arg(help="LoRA alpha; the adapter is scaled by alpha / rank.")] = 64
     diffusion_lora_init: A[
         str, Arg(choices=["gaussian", "kaiming-uniform"], help="PEFT LoRA initialization of the trained adapter.")

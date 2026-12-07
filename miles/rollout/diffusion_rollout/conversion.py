@@ -66,7 +66,12 @@ def compute_grpo_advantages(args, *, raw_rewards: list[float]) -> list[float]:
     grouped = flat.view(-1, args.n_samples_per_prompt)
     centered = grouped - grouped.mean(dim=-1, keepdim=True)
     if args.grpo_std_normalization:
-        std = flat.std() if args.diffusion_globalize_reward_std else grouped.std(dim=-1, keepdim=True)
+        unbiased = not args.diffusion_population_reward_std
+        std = (
+            flat.std(unbiased=unbiased)
+            if args.diffusion_globalize_reward_std
+            else grouped.std(dim=-1, keepdim=True, unbiased=unbiased)
+        )
         # flow_grpo's `+ 1e-4`
         centered = centered / (std + 1e-4)
     return centered.flatten().tolist()

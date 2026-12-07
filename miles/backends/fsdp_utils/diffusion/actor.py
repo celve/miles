@@ -1,4 +1,4 @@
-"""FSDP2 trainer of `--model-kind diffusion` runs: Flow-GRPO on a diffusers DiT with a LoRA adapter."""
+"""FSDP2 trainer of `--model-kind diffusion` runs: Flow-GRPO on a diffusers DiT, with a LoRA adapter or every weight."""
 
 import logging
 
@@ -15,7 +15,12 @@ from miles.backends.fsdp_utils.diffusion.metric_buffer import MetricBuffer
 from miles.backends.fsdp_utils.diffusion.model import DTYPES, load_fsdp_dit
 from miles.backends.fsdp_utils.diffusion.pipeline_config import get_train_pipeline_config
 from miles.backends.fsdp_utils.diffusion.schedule import tile_train_pairs
-from miles.backends.fsdp_utils.diffusion.weight_sync import DiffusionLoraFromTensor, DiffusionLoraWeightIterator
+from miles.backends.fsdp_utils.diffusion.weight_sync import (
+    DiffusionFullFromTensor,
+    DiffusionFullWeightIterator,
+    DiffusionLoraFromTensor,
+    DiffusionLoraWeightIterator,
+)
 from miles.backends.fsdp_utils.lr_scheduler import get_lr_scheduler
 from miles.backends.fsdp_utils.parallel import create_fsdp_parallel_state
 from miles.backends.training_utils.parallel import get_parallel_state, set_parallel_state
@@ -50,7 +55,7 @@ class DiffusionFSDPTrainRayActor(TorchNativeTrainRayActor):
         indep_dp_store_addr: str | None,
     ) -> int | None:  # type: ignore[override]
         assert ckpt_load_config is None and recv_ckpt_src_rank is None and indep_dp_store_addr is None
-        assert not with_ref and not with_opd_teacher, "the diffusion trainer's KL reference is its LoRA base"
+        assert not with_ref and not with_opd_teacher, "the diffusion trainer loads its own KL reference"
         super()._init_common(args, role, with_ref, with_opd_teacher=with_opd_teacher)
         set_parallel_state(create_fsdp_parallel_state(args))
         if args.backend.deterministic_mode:
@@ -65,9 +70,16 @@ class DiffusionFSDPTrainRayActor(TorchNativeTrainRayActor):
 
         self.prof = TrainProfiler(args)
         self.forward_dtype = DTYPES[args.diffusion_forward_dtype]
-        self.pipeline_config = get_train_pipeline_config(args.diffusion_model_family)
+        self.pipeline_config = get_train_pipeline_config(args.diffusion_model_family, args)
         self.loss_function = get_diffusion_loss_function(args.loss_type)
-        self.model = load_fsdp_dit(args, mesh=get_parallel_state().get_mesh("fsdp"))
+        mesh = get_parallel_state().get_mesh("fsdp")
+        self.model = load_fsdp_dit(args, mesh=mesh)
+        # A LoRA run's reference is its own base with the adapter off; a full-parameter run keeps a frozen copy.
+        self.ref_model = None
+        if args.diffusion_lora_rank == 0 and args.diffusion_kl_beta > 0:
+            self.ref_model = load_fsdp_dit(
+                args, mesh=mesh, master_dtype=DTYPES[args.diffusion_forward_dtype], frozen=True
+            )
         self.optimizer = build_optimizer(args, (p for p in self.model.parameters() if p.requires_grad))
         # fp16 policy gradients underflow unscaled; the sharded scaler agrees on found_inf across ranks.
         self.scaler = ShardedGradScaler(enabled=self.forward_dtype == torch.float16)
@@ -75,7 +87,7 @@ class DiffusionFSDPTrainRayActor(TorchNativeTrainRayActor):
         self.global_step = 0
         self.micro_step = 0
         checkpoint_payload = checkpoint.load(self)
-        self.model_parts = [self.model]
+        self.model_parts = [self.model] + ([self.ref_model] if self.ref_model is not None else [])
         self.optimizers = [self.optimizer]
         self.weight_updater = self._build_diffusion_weight_updater()
         checkpoint.finalize_load(self, checkpoint_payload)
@@ -155,10 +167,10 @@ class DiffusionFSDPTrainRayActor(TorchNativeTrainRayActor):
             logger.info(f"[train step {self.global_step}] rollout={rollout_id} {reduced}")
             log_metrics(self.args, reduced, step_key="train/step")
 
-    def noise_pred(self, latents, timesteps, pos_cond: dict, neg_cond: dict | None) -> torch.Tensor:
+    def noise_pred(self, latents, timesteps, pos_cond: dict, neg_cond: dict | None, *, model=None) -> torch.Tensor:
         with torch.autocast("cuda", dtype=self.forward_dtype, enabled=self.forward_dtype != torch.float32):
             return self.pipeline_config.compute_noise_pred(
-                model=self.model,
+                model=self.model if model is None else model,
                 latents=latents,
                 timesteps=timesteps,
                 pos_cond=pos_cond,
@@ -167,8 +179,10 @@ class DiffusionFSDPTrainRayActor(TorchNativeTrainRayActor):
             )
 
     @torch.no_grad()
-    def lora_base_noise_pred(self, latents, timesteps, pos_cond: dict, neg_cond: dict | None) -> torch.Tensor:
-        """The KL reference: the same forward with the adapter disabled."""
+    def reference_noise_pred(self, latents, timesteps, pos_cond: dict, neg_cond: dict | None) -> torch.Tensor:
+        """The KL reference: the frozen copy, or for LoRA the same forward with the adapter disabled."""
+        if self.ref_model is not None:
+            return self.noise_pred(latents, timesteps, pos_cond, neg_cond, model=self.ref_model)
         with self.model.disable_adapter():
             pred = self.noise_pred(latents, timesteps, pos_cond, neg_cond)
             # PEFT re-enables adapter grads on exit; reshard first so that lands on the shards.
@@ -181,17 +195,29 @@ class DiffusionFSDPTrainRayActor(TorchNativeTrainRayActor):
 
     def _build_diffusion_weight_updater(self) -> WeightUpdater:
         self._published_weight_version = 0
-        return WeightUpdater(
-            self.args,
-            self.model,
+        common = dict(
             weights_getter=lambda: None,
             model_name=self.pipeline_config.model_family,
             quantization_config=None,
-            iterator_factory=DiffusionLoraWeightIterator.build,
             parallel_state=get_parallel_state(),
+        )
+        if self.args.diffusion_lora_rank == 0:
+            return WeightUpdater(
+                self.args,
+                self.model,
+                iterator_factory=DiffusionFullWeightIterator.build,
+                is_lora=False,
+                protocol=DiffusionFullFromTensor(self.args),
+                **common,
+            )
+        return WeightUpdater(
+            self.args,
+            self.model,
+            iterator_factory=DiffusionLoraWeightIterator.build,
             is_lora=True,
             lora_sync_config=dict(r=self.args.diffusion_lora_rank, lora_alpha=self.args.diffusion_lora_alpha),
             protocol=DiffusionLoraFromTensor(self.args),
+            **common,
         )
 
     def _save_checkpoint(self, rollout_id: int) -> None:
