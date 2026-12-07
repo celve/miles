@@ -69,6 +69,13 @@ async def scripted_reward(args, sample: Sample, **kwargs) -> float:
         await asyncio.sleep(0.3)
     call = _calls[label]
     _calls[label] += 1
+    if label in ("abort_flat_full", "abort_flat_partial"):
+        # the abort lands while the capped pool scores; a partial pool also loses attempts to it
+        _current["state"].aborted = True
+        _finished[label] += 1
+        if label == "abort_flat_partial" and call >= G:
+            raise RuntimeError("sandbox torn down by the abort")
+        return 0
     if label == "abort_mid":
         # two attempts score at once; the other two are still scoring when the step aborts
         if call >= 2:
@@ -330,6 +337,24 @@ def test_attempts_that_finish_scoring_after_the_abort_still_resolve_the_pool(rol
     assert sorted(outcome.pool_rewards) == [0, 0, 1, 1]
 
 
+@pytest.mark.parametrize("rollout_env", [pytest.param(_env("abort_flat_full"), id="abort_flat_full")], indirect=True)
+def test_a_capped_flat_pool_fully_scored_during_the_abort_is_exhausted(rollout_env):
+    _, _, outcome = _run_one_group(rollout_env, kappa=3.0)
+
+    assert outcome is not None and outcome.status == GroupStatus.EXHAUSTED
+    assert len(outcome.pool_rewards) == 3 * G
+
+
+@pytest.mark.parametrize(
+    "rollout_env", [pytest.param(_env("abort_flat_partial"), id="abort_flat_partial")], indirect=True
+)
+def test_a_capped_flat_pool_that_lost_attempts_to_the_abort_is_cut_short_not_exhausted(rollout_env):
+    _, kept, outcome = _run_one_group(rollout_env, kappa=3.0)
+
+    assert outcome is None
+    assert all(sample.reward is None for sample in kept)
+
+
 @pytest.mark.parametrize(
     "rollout_env",
     [
@@ -525,3 +550,47 @@ def test_adaptive_groups_reject_settings_that_would_lose_the_pool_advantages(ove
 
     with pytest.raises(ValueError, match=message):
         _check_adaptive_args(SimpleNamespace(**(settings | overrides)))
+
+
+@pytest.mark.parametrize(
+    "rollout_env",
+    [
+        pytest.param(
+            _env(
+                "never",
+                "slow:mixed",
+                extra=[
+                    "--rollout-batch-size",
+                    "2",
+                    "--over-sampling-batch-size",
+                    "2",
+                    "--rollout-submission-granularity",
+                    "sample",
+                    "--feedback-probe-unseen-tasks",
+                    "--feedback-adaptive-max-consecutive-drops",
+                    "1",
+                ],
+            ),
+            id="sample_granularity",
+        )
+    ],
+    indirect=True,
+)
+def test_an_empty_draw_waits_for_a_group_instead_of_polling_the_source(rollout_env):
+    source = rollout_env.data_source
+    draw = source.get_samples
+    empty_draws = []
+
+    def counting_draw(num_samples):
+        groups = draw(num_samples)
+        if not groups:
+            empty_draws.append(num_samples)
+        return groups
+
+    source.get_samples = counting_draw
+
+    out = load_and_call_train(rollout_env.args, source)
+
+    assert [group[0].label for group in out.samples] == ["slow:mixed", "slow:mixed"]
+    # one empty draw per dropped flat group at most; polling would retry it on every freed sample slot
+    assert 1 <= len(empty_draws) <= 4

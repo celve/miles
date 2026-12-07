@@ -132,7 +132,8 @@ forever, as no task left in the catalog has the reward contrast to fill it.
 
 When the step aborts, attempts already running still settle and count toward
 their pool, so a pool resolved by an attempt that was scoring at the abort keeps
-its outcome; a pool cut short before it resolved is discarded. After each visit, `kappa` becomes
+its outcome. A pool that had not resolved is discarded, unless every attempt up
+to the cap was launched and scored, which is a real exhaustion. After each visit, `kappa` becomes
 `0.2 kappa + 0.8 ceil(K / G)` for a ready pool, 1 for a mastered task and 3 for
 an exhausted one, and is saved with the other estimates.
 

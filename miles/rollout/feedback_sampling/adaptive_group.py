@@ -85,6 +85,8 @@ class _PoolRunner:
         self.base_rewards: dict[int, float] = {}
         self.next_slot = 0
         self.launches = 0
+        # an attempt left unscored after the abort: the pool lost work it would otherwise have had
+        self.cut_short = False
 
     async def run(self) -> GroupStatus | None:
         """The pool's resolution, or None when the step aborted before it resolved.
@@ -108,11 +110,10 @@ class _PoolRunner:
                 return status
             if not self.pending and not self.state.aborted:
                 self._launch_new(min(self.plan.chunk_size, self.plan.max_launch - self.next_slot))
-        enough = len(self.pool) >= len(self.group)
-        # aborted, only a pool that reached the cap with enough scored attempts is a real exhaustion
-        if self.state.aborted and not (enough and self.next_slot >= self.plan.max_launch):
+        # aborted, only a pool whose every capped attempt was scored is a real exhaustion
+        if self.state.aborted and (self.cut_short or self.next_slot < self.plan.max_launch):
             return None
-        return GroupStatus.EXHAUSTED if enough else GroupStatus.FAILED
+        return GroupStatus.EXHAUSTED if len(self.pool) >= len(self.group) else GroupStatus.FAILED
 
     async def cancel_pending(self) -> None:
         tasks = list(self.pending)
@@ -166,7 +167,9 @@ class _PoolRunner:
         if trajectory is not None:
             record_dropped_samples([trajectory])
         # sandbox and engine failures are retried in the same slot, and left out of the pool if retries run out
-        if attempt.retries_left > 0 and not self.state.aborted:
+        if self.state.aborted:
+            self.cut_short = True
+        elif attempt.retries_left > 0:
             self._launch(_Attempt(slot=attempt.slot, retries_left=attempt.retries_left - 1))
 
 
