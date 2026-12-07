@@ -1,0 +1,17 @@
+# --scorer-config: the format scorer, and each generation scorer named by the reward tag it serves
+# (miles.rollout.rm_hub.promptrl.RewardTag).
+- name: format
+  backend: worker
+  target: format
+  zero_on_failure: false
+  timeout_secs: 60
+- name: geneval
+  backend: worker
+  target: geneval
+  zero_on_failure: false
+  timeout_secs: 600
+- name: ocr
+  backend: worker
+  target: ocr
+  zero_on_failure: false
+  timeout_secs: 600
