@@ -6,16 +6,16 @@ hostname ``user-virtual-machine`` and GNOME's ``toolkit-accessibility``. It is b
 
 1. ``scalecua-desktop-files-<digest>``: ``template/Dockerfile`` with every ``COPY`` inlined as a base64
    ``RUN`` (AgentENV builds have no context upload, AgentENV#23). No start command, so nothing runs yet.
-2. ``scalecua-desktop-<digest>``: a sandbox of step 1 receives the VM's ``/opt/google/chrome`` (Google
-   no longer serves 130, and the tar is too large for a ``RUN``), installs it, starts the desktop, and
-   is snapshotted under that name. Sandboxes created from it resume the running desktop.
+2. ``scalecua-desktop-home-<digest>``: a sandbox of step 1 receives the VM's ``/opt/google/chrome`` (Google
+   no longer serves 130, and the tar is too large for a ``RUN``) and the VM's ``/home/user``, installs them,
+   starts the desktop, and is snapshotted under that name. Sandboxes created from it resume the running
+   desktop. ``--no-vm-home`` keeps cuagym-desktop's fresh home instead (``scalecua-desktop-<digest>``).
 
 The digests cover every input, so an unchanged tree reuses both templates and any change builds new ones.
 
-    python -m examples.experimental.scalecua_desktop.build_template --chrome-tar chrome130.tar   # from the repo root
-    python -m examples.experimental.scalecua_desktop.build_template --chrome-tar chrome130.tar --vm-home home-user.tar
+    python -m examples.experimental.scalecua_desktop.build_template vm-files   # from the repo root
 
-``extract_vm_files.py`` makes the tars from OSWorld's ``Ubuntu.qcow2``. Endpoint and key: E2B_API_URL and
+``extract_vm_files.py`` writes ``vm-files`` from OSWorld's ``Ubuntu.qcow2``. Endpoint and key: E2B_API_URL and
 E2B_SANDBOX_URL (read by the SDK), and E2B_API_KEY or E2B_API_KEY_FILE (default ~/.config/e2b/api_key).
 """
 
@@ -33,8 +33,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TEMPLATE_DIR = HERE / "template"
 
-# The tar LIN-3727 copied out of OSWorld's Ubuntu.qcow2 and verified on 176/176 tasks.
-VM_CHROME_TAR_SHA256 = "ca23dece719e3249e3be739d60d302e7a854c729835e2d1062141a752decbe6d"
+# extract_vm_files.py's output from OSWorld's Ubuntu.qcow2; the Chrome tar is the one LIN-3727 verified on 176/176 tasks.
+VM_FILES_SHA256 = {
+    "chrome130.tar": "ca23dece719e3249e3be739d60d302e7a854c729835e2d1062141a752decbe6d",
+    "home-user.tar": "4f8333e5798fbc456cec017be78b3867f100d13455cf0a7ac9a1ffd4fb531680",
+}
 CHROME_VERSION = "130.0.6723.58"
 DEFAULT_CPU_COUNT = 4
 DEFAULT_MEMORY_MB = 8192
@@ -59,9 +62,10 @@ for _ in $(seq 1 600); do {READY_CMD} >/dev/null 2>&1 && break; sleep 0.2; done
 
 
 def _tar_b64(src: Path) -> str:
-    # fixed owner, mode and mtime keep the image and the alias digest independent of the checkout's umask
+    # Fixed owner, mode and mtime keep the image and the alias digest independent of the checkout's umask;
+    # no compression, since zlib builds differ in their output and the digest covers these bytes.
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.GNU_FORMAT) as tar:
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.GNU_FORMAT) as tar:
         for path in sorted(src.rglob("*")):
             info = tar.gettarinfo(path, arcname=str(path.relative_to(src)))
             info.uid = info.gid = 0
@@ -73,10 +77,7 @@ def _tar_b64(src: Path) -> str:
                     tar.addfile(info, fh)
             else:
                 tar.addfile(info)
-    # gzip stamps the time into its header; zero it so the payload is byte-for-byte stable
-    data = bytearray(buf.getvalue())
-    data[4:8] = b"\0\0\0\0"
-    return base64.b64encode(bytes(data)).decode()
+    return base64.b64encode(buf.getvalue()).decode()
 
 
 def inlined_dockerfile() -> str:
@@ -87,7 +88,7 @@ def inlined_dockerfile() -> str:
         if src.is_file():
             data = base64.b64encode(src.read_bytes()).decode()
             return f"RUN mkdir -p {Path(dest).parent} && echo {data} | base64 -d > {dest}"
-        return f"RUN mkdir -p {dest} && echo {_tar_b64(src)} | base64 -d | tar -xz --no-same-owner -C {dest}"
+        return f"RUN mkdir -p {dest} && echo {_tar_b64(src)} | base64 -d | tar -x --no-same-owner -C {dest}"
 
     text = (TEMPLATE_DIR / "Dockerfile").read_text()
     # some e2b releases print a line to stdout for every comment they parse
@@ -107,8 +108,8 @@ def files_alias(cpu_count: int = DEFAULT_CPU_COUNT, memory_mb: int = DEFAULT_MEM
 
 
 def template_alias(
-    chrome_sha256: str = VM_CHROME_TAR_SHA256,
-    home_sha256: str | None = None,
+    chrome_sha256: str = VM_FILES_SHA256["chrome130.tar"],
+    home_sha256: str | None = VM_FILES_SHA256["home-user.tar"],
     cpu_count: int = DEFAULT_CPU_COUNT,
     memory_mb: int = DEFAULT_MEMORY_MB,
 ) -> str:
@@ -155,26 +156,40 @@ def ensure_files_template(
     return alias
 
 
+def _checked_uploads(vm_files: Path, names: tuple[str, ...], allow_other: bool) -> dict[str, tuple[Path, str]]:
+    uploads = {}
+    for name in names:
+        sha = sha256_file(vm_files / name)
+        if sha != VM_FILES_SHA256[name] and not allow_other:
+            raise ValueError(
+                f"{vm_files / name} has SHA-256 {sha}, not the one this template was verified with ({VM_FILES_SHA256[name]})"
+            )
+        uploads[name] = (vm_files / name, sha)
+    return uploads
+
+
 def ensure_template(
-    chrome_tar: Path,
-    vm_home_tar: Path | None = None,
+    vm_files: Path,
     *,
+    vm_home: bool = True,
     cpu_count: int = DEFAULT_CPU_COUNT,
     memory_mb: int = DEFAULT_MEMORY_MB,
-    allow_other_chrome: bool = False,
+    allow_other_vm_files: bool = False,
     on_logs: Callable | None = None,
     log: Callable[[str], None] = print,
 ) -> str:
-    """Build the template unless its name already exists; return the name sandboxes are created from."""
+    """Build the template from extract_vm_files.py's directory unless its name exists; return that name.
+
+    ``vm_home`` lays the VM's ``/home/user`` over the template's: the census matched the VM's judge inputs on
+    155 of 176 tasks with it and 135 without, at the same agreement (LIN-3736).
+    """
     from e2b import Sandbox, Template
 
-    chrome_sha = sha256_file(chrome_tar)
-    if chrome_sha != VM_CHROME_TAR_SHA256 and not allow_other_chrome:
-        raise ValueError(
-            f"{chrome_tar} has SHA-256 {chrome_sha}, not the VM tar LIN-3727 verified ({VM_CHROME_TAR_SHA256})"
-        )
-    home_sha = sha256_file(vm_home_tar) if vm_home_tar else None
-    alias = template_alias(chrome_sha, home_sha, cpu_count, memory_mb)
+    uploads = _checked_uploads(
+        Path(vm_files), ("chrome130.tar", "home-user.tar")[: 2 if vm_home else 1], allow_other_vm_files
+    )
+    home = uploads.get("home-user.tar")
+    alias = template_alias(uploads["chrome130.tar"][1], home[1] if home else None, cpu_count, memory_mb)
     if Template.alias_exists(alias, **api_opts()):
         return alias
 
@@ -182,9 +197,6 @@ def ensure_template(
     log(f"installing the VM's files into a sandbox of {base}")
     sbx = Sandbox.create(base, timeout=1800, metadata={"purpose": "scalecua-desktop-build"}, **api_opts())
     try:
-        uploads = {"chrome130.tar": (chrome_tar, chrome_sha)}
-        if vm_home_tar:
-            uploads["home-user.tar"] = (vm_home_tar, home_sha)
         sums = "".join(f"{sha}  {name}\n" for name, (_, sha) in uploads.items())
         sbx.files.write(f"{STAGE_DIR}/sums", sums, user="root")
         sbx.files.write(f"{STAGE_DIR}/install.sh", INSTALL_SCRIPT, user="root")
@@ -203,20 +215,20 @@ def ensure_template(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("vm_files", type=Path, help="extract_vm_files.py's output directory")
     parser.add_argument(
-        "--chrome-tar", type=Path, required=True, help="the VM's /opt/google/chrome, from extract_vm_files.py"
+        "--no-vm-home", action="store_true", help="keep cuagym-desktop's fresh home instead of the VM's"
     )
-    parser.add_argument("--vm-home", type=Path, help="also lay the VM's /home/user over the template's")
-    parser.add_argument("--allow-other-chrome", action="store_true", help="accept a Chrome tar other than LIN-3727's")
+    parser.add_argument("--allow-other-vm-files", action="store_true", help="accept tars other than the verified ones")
     parser.add_argument("--cpu-count", type=int, default=DEFAULT_CPU_COUNT)
     parser.add_argument("--memory-mb", type=int, default=DEFAULT_MEMORY_MB)
     args = parser.parse_args()
     alias = ensure_template(
-        args.chrome_tar,
-        args.vm_home,
+        args.vm_files,
+        vm_home=not args.no_vm_home,
         cpu_count=args.cpu_count,
         memory_mb=args.memory_mb,
-        allow_other_chrome=args.allow_other_chrome,
+        allow_other_vm_files=args.allow_other_vm_files,
         on_logs=lambda entry: print(f"  | {entry}", flush=True),
         log=lambda line: print(line, flush=True),
     )
