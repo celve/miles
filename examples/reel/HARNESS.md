@@ -27,7 +27,7 @@ Each shot is one fresh conversation: REEL's system prompt with its tool block, t
 
 The agent sends no `tools` to the session server: REEL's tool block is already in the system message, byte for byte as the SFT data rendered it, and the template would reorder the schema's keys.
 
-The episode's trajectory is REEL's `storymem.memory-policy.rl-rollout.v2` record, whose path goes to the reward in `metadata["reel_trajectory_path"]`. Clips, frames and the trajectory live in the run's media directory, which Miles removes at exit; the launcher also keeps every trajectory under `<output-dir>/<run-id>/episodes` (`REEL_RECORD_DIR`).
+The episode's trajectory is REEL's `storymem.memory-policy.rl-rollout.v2` record, whose path goes to the reward in `metadata["reel_trajectory_path"]`. Clips, frames and the trajectory live in the run's media directory, which Miles removes at exit; the launcher also keeps every trajectory under `<output-dir>/<run-id>/episodes` (`REEL_RECORD_DIR`), with each finished shot's clip beside it, and that copy is the one the reward gets.
 
 ## Where it departs from REEL
 

@@ -75,8 +75,15 @@ async def test_run_hands_the_reward_reels_trajectory(session, engines, tmp_path,
     )
     (shot,) = trajectory["shots"]
     assert (shot["shot_index"], shot["shot_requirement"], shot["completed"]) == (3, REQUEST, True)
-    assert trajectory["shot_video_paths"] == [shot["output_video_path"]]
-    assert shot["output_video_path"].startswith(str(tmp_path / "media"))
+    assert (
+        trajectory["shot_video_paths"] == [shot["output_video_path"]] == [str(tmp_path / "records/sess-7/shot_3.mp4")]
+    )
+    (media_trajectory,) = (tmp_path / "media" / "reel").glob("*/trajectory.json")
+    (clip,) = json.loads(media_trajectory.read_text())["shot_video_paths"]
+    assert (
+        clip.startswith(str(tmp_path / "media"))
+        and open(clip, "rb").read() == open(shot["output_video_path"], "rb").read()
+    )
     assert result["reel"]["completed"] and result["agent_metrics"]["total_tool_time"] >= 0
     _, state = session
     assert "tools" not in state["bodies"][0] and state["bodies"][0]["max_tokens"] == 4096
