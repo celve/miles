@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from examples.reel.agent import ChatRefused
 
@@ -57,13 +58,23 @@ class ScriptedPolicy:
             # ends the shot as a refused turn would, keeping its record
             raise ChatRefused("the script ended")
         step = self.steps.pop(0)
+        finish_reason = "stop"
+        if isinstance(step, Cut):
+            step, finish_reason = step.reply, "length"
         text = step if isinstance(step, str) else step(Observed(messages))
         usage = {
             "prompt_tokens": 100 * len(self.requests),
             "completion_tokens": 10,
             "total_tokens": 100 * len(self.requests) + 10,
         }
-        return {"role": "assistant", "content": text}, "stop", usage
+        return {"role": "assistant", "content": text}, finish_reason, usage
+
+
+@dataclass
+class Cut:
+    """A reply the engine cut at its length limit."""
+
+    reply: Step | str
 
 
 def registry(observed: Observed) -> str:
@@ -168,7 +179,16 @@ def view_created(observed: Observed) -> str:
     return xml_call("view_memories", {"snapshot_id": observed.registry["snapshot_id"], "items": [item]})
 
 
-def plan(*, bind: bool = True, authorization: str | None = None, version: int = 1, parent: bool = False) -> Step:
+def plan(
+    *,
+    bind: bool = True,
+    authorization: str | None = None,
+    version: int = 1,
+    parent: bool = False,
+    effect: str | None = None,
+    timeline: str | None = None,
+    fallback: str = "allow_as_reference",
+) -> Step:
     def step(observed: Observed) -> str:
         registry_result = observed.registry
         bindings = []
@@ -186,12 +206,12 @@ def plan(*, bind: bool = True, authorization: str | None = None, version: int = 
                     "modality": "image",
                     "semantic_roles": ["identity", "scene"],
                     "subject_ids": [],
-                    "intended_effect": "exact_opening_state" if version == 1 else "identity_reference",
-                    "timeline_role": "opening" if version == 1 else "timeless",
+                    "intended_effect": effect or ("exact_opening_state" if version == 1 else "identity_reference"),
+                    "timeline_role": timeline or ("opening" if version == 1 else "timeless"),
                     "rank": 1,
                     "priority": 90,
                     "required": True,
-                    "fallback": "allow_as_reference",
+                    "fallback": fallback,
                 }
             )
         requirement = {
