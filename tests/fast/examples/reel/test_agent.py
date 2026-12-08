@@ -11,7 +11,7 @@ if reel_root() is None:
     pytest.skip(f"needs REEL's checkout: set {ROOT_ENV_VAR}", allow_module_level=True)
 
 from examples.reel import agent
-from examples.reel.agent import default_state_seed, run_shot
+from examples.reel.agent import run_shot, state_seed
 from examples.reel.reel_bridge import inherit_online_state
 
 from . import scripted_policy as sp
@@ -31,7 +31,7 @@ async def _shot(engines, tmp_path, steps, *, index: int = 0, seed: dict | None =
         story_id="fable",
         episode_id="episode",
         shot_spec={"shot_index": index, "episode_position": index, "shot_requirement": REQUEST},
-        state_seed=seed or default_state_seed(),
+        state_seed=seed or state_seed(),
         **kwargs,
     )
     return result, policy
@@ -66,8 +66,11 @@ async def test_an_episode_runs_all_nine_tools_to_a_finished_shot(engines, tmp_pa
     (clip_request,) = engines.video_engine.submissions
     assert clip_request["prompt"] == "A red fox runs through deep snow across a wide field in morning light."
     assert clip_request["target"] == {"short_edge": 480, "aspect_ratio": "16:9", "duration_seconds": 5.0}
-    (reference,) = clip_request["conditions"]
-    assert reference["uri"].removeprefix("file://").startswith(str(tmp_path))
+    opening, reference = clip_request["conditions"]
+    assert (opening["role"], opening["frame_index"], reference["role"]) == ("keyframe", 0, "reference")
+    assert opening["uri"] == reference["uri"] and opening["uri"].removeprefix("file://").startswith(str(tmp_path))
+    (outcome,) = record["host_events"][0]["observation"]["binding_outcomes"]
+    assert (outcome["outcome"], outcome["applied_effect"]) == ("applied_as_requested", "exact_opening_state")
     assert result.output_video_path == record["output_video_path"] and record["output_video_sha256"]
     tail = result.carry["previous_evidence"]
     assert [row["source_kind"] for row in tail.values()] == ["sequence_context"]
@@ -174,7 +177,7 @@ async def test_a_plan_with_no_image_goes_back_to_the_policy_as_h3_compiler_feedb
     (event,) = result.record["host_events"]
     assert event["name"] == "attach_compilation_feedback" and result.record["phase"] == "planning"
     assert event["observation"]["remaining_condition_revisions"] == 0
-    assert result.record["miles"]["host"]["compilation_feedback"][0]["reason_code"] == "condition.unsupported"
+    assert event["observation"]["reason_code"] == "condition.unsupported"
     assert engines.video_engine.submissions == []
 
 
@@ -200,15 +203,15 @@ async def test_a_second_condition_revision_is_refused(engines, tmp_path):
 async def test_the_turn_budget_ends_a_shot_at_48_turns(engines, tmp_path):
     result, policy = await _shot(engines, tmp_path, [sp.registry] + [sp.search] * 60)
 
-    assert result.record["assistant_turns"] == agent.MAX_TURNS == 48
-    assert result.record["protocol_error"] == "turn budget of 48 exhausted" and not result.record["completed"]
+    assert result.record["assistant_turns"] == agent.MAX_TURNS == 48 and len(result.record["tool_calls"]) == 47
+    assert result.record["protocol_error"].startswith("turn 48 ended") and not result.record["completed"]
 
 
 async def test_more_than_six_rejected_calls_end_the_shot(engines, tmp_path):
     result, _ = await _shot(engines, tmp_path, [sp.registry] + [sp.inspect_unknown] * 10)
 
     assert sum(not ok for _, ok, _ in _calls(result.record)) == 7
-    assert result.record["protocol_error"] == "runtime rejection budget exhausted"
+    assert result.record["protocol_error"] == "7 rejected tool calls, past the limit of 6"
 
 
 async def test_a_malformed_reply_gets_reels_repair_observation_three_times(engines, tmp_path):
@@ -220,6 +223,61 @@ async def test_a_malformed_reply_gets_reels_repair_observation_three_times(engin
     host = json.loads(policy.requests[2][-1]["content"][0]["text"])["trusted_runtime_observation"]
     assert host["name"] == "tool_call_format_rejection" and host["result"]["error"] == "invalid_tool_call_format"
     assert "instruction" in host["result"]["repair_contract"]
+
+
+async def test_a_retry_needs_a_turn_below_the_cap_as_reels_rule_has_it(engines, tmp_path):
+    malformed = "I will search now."
+
+    result, _ = await _shot(engines, tmp_path, [sp.registry] + [sp.search] * 44 + [malformed, malformed])
+
+    (last_eligible, first_ineligible) = result.record["format_rejections"]
+    assert (last_eligible["assistant_turn"], last_eligible["retry_allowed"]) == (46, True)
+    assert (first_ineligible["assistant_turn"], first_ineligible["retry_allowed"]) == (47, False)
+    assert result.record["protocol_error"].startswith("rollout turn budget cannot accommodate a format retry")
+
+
+async def test_a_reply_cut_at_its_length_is_repaired_if_malformed_and_ends_the_shot_if_valid(engines, tmp_path):
+    result, policy = await _shot(engines, tmp_path, [sp.registry, sp.Cut("I will sea"), sp.Cut(sp.search)])
+
+    (rejection,) = result.record["format_rejections"]
+    assert rejection["retry_allowed"] and len(result.record["tool_calls"]) == 1
+    assert result.record["protocol_error"] == "turn 3 ended by length before its call ran"
+
+
+async def test_h3_ends_on_an_ending_keyframe(engines, tmp_path):
+    steps = [*sp.happy_path()[:6], sp.plan(effect="exact_ending_state", timeline="ending")]
+
+    result, _ = await _shot(engines, tmp_path, steps)
+
+    (clip_request,) = engines.video_engine.submissions
+    assert [(c["role"], c.get("frame_index")) for c in clip_request["conditions"]] == [
+        ("keyframe", -1),
+        ("reference", None),
+    ]
+    (outcome,) = result.record["host_events"][0]["observation"]["binding_outcomes"]
+    assert (outcome["outcome"], outcome["applied_effect"]) == ("applied_as_requested", "exact_ending_state")
+
+
+async def test_a_middle_keyframe_h3_cannot_take_falls_back_to_a_reference_when_the_plan_allows(engines, tmp_path):
+    steps = [*sp.happy_path()[:6], sp.plan(effect="composition_anchor", timeline="middle")]
+
+    result, _ = await _shot(engines, tmp_path, steps)
+
+    (clip_request,) = engines.video_engine.submissions
+    assert [c["role"] for c in clip_request["conditions"]] == ["reference"]
+    (outcome,) = result.record["host_events"][0]["observation"]["binding_outcomes"]
+    assert (outcome["outcome"], outcome["applied_effect"]) == ("allowed_fallback", "visual_reference")
+
+
+async def test_a_middle_keyframe_without_a_fallback_goes_back_as_compiler_feedback(engines, tmp_path):
+    steps = [*sp.happy_path()[:6], sp.plan(effect="composition_anchor", timeline="middle", fallback="forbidden")]
+
+    result, _ = await _shot(engines, tmp_path, steps)
+
+    (event,) = result.record["host_events"]
+    assert event["name"] == "attach_compilation_feedback"
+    assert event["observation"]["reason_code"] == "condition.unsupported"
+    assert engines.video_engine.submissions == []
 
 
 async def test_a_refused_clip_ends_the_shot_as_an_infrastructure_failure(engines, tmp_path):
@@ -245,7 +303,7 @@ async def test_an_unavailable_image_engine_is_an_infrastructure_failure(engines,
 
 async def test_the_next_shot_starts_from_the_carry_with_the_tail_frame_and_the_memory(engines, tmp_path):
     first, _ = await _shot(engines, tmp_path, sp.happy_path())
-    seed = inherit_online_state(default_state_seed(), first.carry)
+    seed = inherit_online_state(state_seed(), first.carry)
 
     second, policy = await _shot(engines, tmp_path, [sp.registry], index=1, seed=seed)
 
