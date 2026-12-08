@@ -1,0 +1,55 @@
+# REEL's nine-tool memory policy on Miles
+
+[REEL](https://arxiv.org/abs/2610.16632) trains a Qwen3.5-9B policy to make a story's shots with nine memory tools: it searches and inspects a memory registry, creates reference images, plans a clip from the references it has viewed, inspects the candidate clip, stages memories and finishes the shot. This example runs REEL's released runtime as a Miles agent function, with the run's frozen engines behind its host: Z-Image-Turbo makes the reference images and MiniMax-H3 (ref2va) renders the clip. The policy is REEL's SFT checkpoint (`redflash6/sft`, step 1,034), and the launcher runs REEL's single-shot GRPO stage on it.
+
+REEL's code is under the LTX-2 Community License, so this example holds none of it: it imports REEL's runtime from a checkout of [REEL](https://github.com/xuhang07/REEL) at `e9778ec114af`, outside this repository, which `REEL_DIR` names wherever the agent runs. The launcher's `prepare` clones one and passes `REEL_DIR` to the job; REEL's reward (`examples/reel`) reads the same checkout. Only `<REEL_DIR>/tools` joins `sys.path`, appended: REEL's root would shadow Miles' own `tools` package.
+
+```bash
+git clone https://github.com/xuhang07/REEL.git /root/datasets/reel/REEL && git -C /root/datasets/reel/REEL checkout e9778ec114af
+export REEL_DIR=/root/datasets/reel/REEL
+```
+
+## Files
+
+| File | What it does |
+|---|---|
+| `paths.py` | REEL's pin and the variables naming its checkout (`REEL_DIR`) and where trajectories are kept (`REEL_RECORD_DIR`). |
+| `reel_bridge.py` | REEL's system prompt and tool schemas (checked against the SFT profile's SHA-256s at import), and what this example calls from REEL's veRL recipe, loaded from its source: the strict Qwen3.5 tool-call parser and repair contract, the infrastructure-rejection rule, the state seed, the runtime's setup and the shot-to-shot carry. |
+| `agent.py` | `run`, the agent function: one single-shot episode per call, through the session server's chat endpoint. `run_shot` is one shot, and returns the state the next shot inherits. |
+| `host.py` | REEL's host on the run's engines: `ZImageCreator` for `generate_image`, and `H3Host`, which does what REEL's H3 collector does when the runtime waits on it. |
+| `prepare_data.py` | Turns LIN-3507's single-shot requests (421 train, 64 held out) into rows with REEL's state seed. |
+| `reward.py` | `completion_reward`: 1 for a finished shot, 0 for one that stopped, `None` for an infrastructure failure. A smoke reward for checking the harness, not REEL's. |
+| `run_reel_qwen35_9b.py` | The launcher. |
+
+## An episode
+
+Each shot is one fresh conversation: REEL's system prompt with its tool block, then the shot's request. Every turn the policy answers with one Qwen3.5 XML tool call. REEL's parser reads it and REEL's `MemoryPolicyRuntime`, set up by REEL's own `_create_runtime` from the row's state seed, executes it, keeping its state in a file in the shot's directory, so the budgets, view-to-authorize and candidate obligations are REEL's own. A row without a seed starts from REEL's collector defaults. The observation goes back as a `tool` message (`trusted_tool_observation` JSON, then any images or clip REEL attaches). When the runtime waits on the host, the host renders the clip or derives the final frames and a `user` message carries its event (`trusted_runtime_observation`). The loop's limits are REEL's: 48 turns, 3 malformed calls (each answered with REEL's repair contract) and 6 rejected ones.
+
+The agent sends no `tools` to the session server: REEL's tool block is already in the system message, byte for byte as the SFT data rendered it, and the template would reorder the schema's keys.
+
+The episode's trajectory is REEL's `storymem.memory-policy.rl-rollout.v2` record, whose path goes to the reward in `metadata["reel_trajectory_path"]`. Clips, frames and the trajectory live in the run's media directory, which Miles removes at exit; the launcher also keeps every trajectory under `<output-dir>/<run-id>/episodes` (`REEL_RECORD_DIR`).
+
+## Where it departs from REEL
+
+- **Prompt enhancement.** REEL's H3 path rewrites the policy's `generation_prompt` with Gemini; here H3 gets it unchanged, and every authorized image binding goes to H3 as a plain reference.
+- **Images.** Z-Image-Turbo is text-to-image, so `generate_image` ignores its input images (REEL used Seedream). The receipt says so.
+- **Clip size.** H3 renders REEL's 5 s at a 480 short edge with 10 steps (REEL: 768, 30).
+- **Failures.** An infrastructure failure drops the sample; REEL retries the episode up to 3 times.
+- **Template.** Miles' Qwen3.5 template keeps the newline after each `<|im_end|>`, as REEL's SFT data does; REEL's RL loop drops it.
+- **Data.** REEL's RL requests are not released; the rows are LIN-3507's REEL-style single shots from public-domain fables.
+- **KL.** 0, since Miles refuses top-p/top-k sampling with a reference KL.
+
+## Run
+
+On one 8-GPU node the job holds 2 trainer GPUs, 1 policy engine, 1 Z-Image engine and 4 H3 engines. Put the SFT checkpoint at `<model-dir>/redflash6-sft`, `Z-Image-Turbo` and `MiniMax-H3` beside it, and the rows under `<data-dir>/reel`:
+
+```bash
+python -m examples.experimental.reel.prepare_data --source <LIN-3507>/docs/data/rows --output /root/datasets/reel
+python examples/experimental/reel/run_reel_qwen35_9b.py --rollout-only --num-rollout 1
+```
+
+`--rollout-only` runs episodes without training and gives the trainer's GPUs to H3; otherwise `prepare` also converts the checkpoint. REEL's own reward goes in with `--reward-path`, its judge with `--judge` and `--judge-gpus` and its scorers with `--scorer-config`.
+
+## Tests
+
+`tests/fast/examples/experimental/reel` drives the agent with a scripted policy against mock Z-Image and H3 engines: every tool, the budgets, view-to-authorize, compiler feedback, the loop's limits, the carry between shots, the first turn's tokens against the template and the launcher's parsed arguments. They need REEL's checkout in `REEL_DIR` and skip without it.
