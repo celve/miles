@@ -25,7 +25,7 @@ Args:
     --reel-dir: REEL's checkout (default <data-dir>/reel/REEL), kept outside this repository for its license.
 
 Example:
-    python examples/reel/run_reel_qwen35_9b.py --rollout-only --num-rollout 1
+    python -m examples.reel.run_reel_qwen35_9b --rollout-only --num-rollout 1  # from the Miles root
 """
 
 import json
@@ -47,6 +47,8 @@ MM_PROCESS_CONFIG = {
     "video": {"fps": 2, "min_frames": 4, "max_frames": 12, "min_pixels": 4096, "max_pixels": 65536},
     "video_preprocessing_device": "cpu",
 }
+# The judge samples clips more densely than the policy: the settings its scores on REEL episodes were checked with.
+JUDGE_MM_PROCESS_CONFIG = {"video": {"fps": 8, "min_frames": 16, "max_frames": 32}}
 H3_DEFAULTS = {
     "task": "ref2va",
     "target": {"short_edge": 480, "aspect_ratio": "16:9"},
@@ -179,7 +181,11 @@ def _sglang_config(args: ScriptArgs) -> str:
             "worker_type": "regular",
             "num_gpus": args.judge_gpus,
             "num_gpus_per_engine": args.judge_gpus,
-            "overrides": {"mem_fraction_static": 0.8, "enable_token_space_processor": False},
+            "overrides": {
+                "mem_fraction_static": 0.8,
+                "enable_token_space_processor": False,
+                "mm_process_config": JUDGE_MM_PROCESS_CONFIG,
+            },
         }
         models.append(
             {
