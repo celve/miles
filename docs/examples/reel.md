@@ -26,7 +26,7 @@ Serve the judge as a frozen model with `role: reward` in `--sglang-config` (name
 --scorer-config examples/reel/scorer_config.yaml
 ```
 
-The launcher does both when it is given a judge: `python examples/reel/run_reel_qwen35_9b.py --judge <model under --model-dir> --judge-gpus 1`.
+The launcher does both when it is given a judge, run from the Miles root: `python -m examples.reel.run_reel_qwen35_9b --judge <model under --model-dir> --judge-gpus 1`. Its judge samples each clip at 8 fps, 16 to 32 frames (the policy's engine: 2 fps, 4 to 12), the settings this reward was checked with.
 
 `reward.py` reads each episode from `metadata["reel_trajectory_path"]`, REEL's single-shot trajectory file, which the REEL harness's agent function leaves. It writes `<trajectory name>.reward_review.json` beside that file, since the harness keeps a run's trajectories in one directory. The judge gets the clip as a path, so the clip must be where every judge engine's node can read it. Two cases give None, which drops the group, where REEL retries the rollout instead: a trajectory REEL would refuse as an infrastructure fault, and a judge that fails every attempt.
 
