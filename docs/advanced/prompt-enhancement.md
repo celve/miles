@@ -31,16 +31,17 @@ sglang:
       - {worker_type: regular, engine_kind: diffusion, num_gpus: 5}
 ```
 
-Each GPU of the group runs one engine. A group's `overrides` reach
-`sglang.multimodal_gen` as its own server options (for example
-`batching_max_size`); Miles sets the engine's GPU and ports itself.
+Each engine takes the group's `num_gpus_per_engine` GPUs (one by default) on
+one node. A group's `overrides` reach `sglang.multimodal_gen` as its own server
+options (for example `batching_max_size`, or `ulysses_degree` to split an engine
+over its GPUs); Miles sets the engine's GPUs and ports itself.
 
 Argument parsing rejects a diffusion model that breaks any of these rules:
 
 - `update_weights: false`; weight updates skip the generator.
 - It is not the first model, and not named `eval`.
 - Every server group sets `engine_kind: diffusion` and `worker_type: regular`.
-- One GPU per engine, and no `--colocate`.
+- An engine's GPUs fit on one node, and no `--colocate`.
 - `--router miles`, the router with an image route.
 - `overrides` do not set `num_gpus`, `master_port` or `scheduler_port`.
 
@@ -230,7 +231,7 @@ A scorer that falls behind shows as a growing `rollout/pe/score_tail_secs`.
   group with a `None` reward.
 - In-run eval shares the training generator's engines.
 - A diffusion cell's restart under fault tolerance is untested.
-- Out of scope: multi-GPU diffusion engines, training the diffusion model,
+- Out of scope: diffusion engines spanning nodes, training the diffusion model,
   video and multi-turn image environments, and batching that keeps rollout
   trajectories.
 - A 200 answer that breaks SGLang's format in one of two ways is not stopped as

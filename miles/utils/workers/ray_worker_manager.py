@@ -489,8 +489,13 @@ class _BaseActorManager(Generic[SpecT]):
         if (pg_name := scheduling.pg_name) is None:
             return []
         pg = self.manager.pgs[pg_name]
-        base_gpu_id = int(pg.pg_reordered_gpu_ids[self.gpu_slot_index])
-        return list(range(base_gpu_id, base_gpu_id + scheduling.num_gpu_slots_per_worker))
+        slots = list(range(self.gpu_slot_index, self.gpu_slot_index + scheduling.num_gpu_slots_per_worker))
+        gpu_ids = [int(pg.pg_reordered_gpu_ids[slot]) for slot in slots]
+        nodes = sorted({pg.pg_reordered_node_ips[slot] for slot in slots}) if pg.pg_reordered_node_ips else []
+        # The worker runs on its first slot's node, so a GPU on another node would name one of that node's GPUs.
+        if len(nodes) > 1:
+            raise ValueError(f"worker {self.name} holds placement slots {slots}, GPUs {gpu_ids} on nodes {nodes}")
+        return gpu_ids
 
     @property
     def master_mode_addrs(self) -> NamedHostAndPorts:
@@ -513,6 +518,7 @@ class _CommandActorManager(_BaseActorManager[BaseCommandSpec]):
             pool_addrs=self.manager.get_addrs(),
             local_gpu_ids=self.local_gpu_ids,
         )
+        self.spec.check_placed_gpus(ctx)
         launch_cmd = self.spec.launch_command(ctx)
         # exec lets the command replace /bin/sh, so parent death and Ray's child cleanup kill the
         # command itself rather than a shell that would leave it orphaned with its ports.
