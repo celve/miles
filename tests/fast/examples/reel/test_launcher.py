@@ -13,7 +13,15 @@ if reel_root() is None:
     pytest.skip(f"needs REEL's checkout: set {ROOT_ENV_VAR}", allow_module_level=True)
 
 from examples.reel.paths import REEL_COMMIT
-from examples.reel.run_reel_qwen35_9b import H3_DEFAULTS, ScriptArgs, _train_args, execute, prepare
+from examples.reel.run_reel_qwen35_9b import (
+    H3_DEFAULTS,
+    MM_PROCESS_CONFIG,
+    ScriptArgs,
+    _train_args,
+    execute,
+    prepare,
+)
+from tests.fast.backends.sglang_utils.test_compute_server_args import compute
 
 from miles.backends.sglang_utils.sglang_config import EngineKind
 
@@ -102,6 +110,15 @@ def test_a_judge_alone_brings_reels_v1_reward_and_its_scorers(tmp_path, monkeypa
     assert config.custom_rm_path.path == "examples.reel.reward.reward"
     assert args.scorer_config == "examples/reel/scorer_config.yaml"
     assert config.sglang.models[-1].name == "judge"
+
+
+def test_the_judge_samples_clips_as_reels_reward_was_checked_and_the_policy_as_trained(tmp_path, monkeypatch):
+    _, config = _parse(tmp_path, monkeypatch, judge="Qwen3.8-27B", judge_gpus=1)
+
+    policy, judge = config.sglang.models[0], config.sglang.models[-1]
+    launched = {m.name: compute(config, sglang_overrides=m.server_groups[0].overrides) for m in (policy, judge)}
+    assert launched["judge"]["mm_process_config"] == {"video": {"fps": 8, "min_frames": 16, "max_frames": 32}}
+    assert launched["policy"]["mm_process_config"] == MM_PROCESS_CONFIG
 
 
 def test_a_judge_needs_its_gpus():
