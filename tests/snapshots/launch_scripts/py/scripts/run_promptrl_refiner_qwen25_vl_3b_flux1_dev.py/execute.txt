@@ -62,6 +62,8 @@ export no_proxy=127.0.0.1 && export PYTHONUNBUFFERED=1 && ray job submit
   --sglang-server-concurrency 64 
   --train-backend fsdp
   --micro-batch-size 1
+  --use-dynamic-batch-size
+  --max-tokens-per-gpu 16384
   --gradient-checkpointing
   --deterministic-mode
   --actor-num-nodes 1
