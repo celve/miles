@@ -72,6 +72,7 @@ async def test_create_reads_session_server_instance_id_from_args(monkeypatch, cr
     args = SimpleNamespace(
         session_server_instances=[SessionServerInstance(addr="127.0.0.1:12345", instance_id="server-instance-123")],
         use_sampling_support_replay=expected_payload.get("top_p", 1.0) < 1.0 or expected_payload.get("top_k", -1) > 0,
+        sampling_support_replay=True,
         use_session_server=False,
         rollout_temperature=expected_payload.get("temperature", 1.0),
         rollout_top_p=expected_payload.get("top_p", 1.0),
@@ -96,6 +97,7 @@ async def test_create_without_instance_id_on_args(monkeypatch):
     args = SimpleNamespace(
         session_server_instances=[SessionServerInstance(addr="127.0.0.1:12345")],
         use_sampling_support_replay=False,
+        sampling_support_replay=True,
         use_session_server=False,
         rollout_temperature=1.0,
     )
@@ -128,6 +130,7 @@ async def test_create_distributes_sessions_across_port_range(monkeypatch):
     args = SimpleNamespace(
         session_server_instances=[SessionServerInstance(addr=f"127.0.0.1:{port}") for port in ports],
         use_sampling_support_replay=False,
+        sampling_support_replay=True,
         use_session_server=False,
         rollout_temperature=1.0,
     )
@@ -174,6 +177,7 @@ class TestOpenAIEndpointTracerCreate:
                 SessionServerInstance(addr="10.0.0.2:5005", instance_id="instance-b"),
             ],
             use_sampling_support_replay=False,
+            sampling_support_replay=True,
             use_session_server=False,
             rollout_temperature=1.0,
         )
@@ -211,6 +215,7 @@ class TestOpenAIEndpointTracerCreate:
             SimpleNamespace(
                 session_server_instances=[SessionServerInstance(addr="127.0.0.1:12345")],
                 use_sampling_support_replay=False,
+                sampling_support_replay=True,
                 use_session_server=False,
                 rollout_temperature=1.0,
             ),
@@ -240,6 +245,7 @@ class TestOpenAIEndpointTracerCreate:
                 SessionServerInstance(addr="10.0.0.2:5005", external_addr="100.64.0.2:5005"),
             ],
             use_sampling_support_replay=False,
+            sampling_support_replay=True,
             use_session_server=False,
             rollout_temperature=1.0,
         )
@@ -262,6 +268,7 @@ class TestOpenAIEndpointTracerCreate:
         args = SimpleNamespace(
             session_server_instances=[SessionServerInstance(addr="10.0.0.1:5005")],
             use_sampling_support_replay=False,
+            sampling_support_replay=True,
             use_session_server=False,
             rollout_temperature=1.0,
         )
@@ -300,6 +307,7 @@ class TestOpenAIEndpointTracerCreate:
         args = SimpleNamespace(
             session_server_instances=[SessionServerInstance(addr="127.0.0.1:12345")],
             use_sampling_support_replay=True,
+            sampling_support_replay=True,
             use_session_server=False,
             rollout_temperature=1.0,
             rollout_top_p=0.95,
@@ -748,6 +756,7 @@ async def test_create_selects_wire_fields_by_session_server_version(monkeypatch)
             session_server_instances=[SessionServerInstance(addr="127.0.0.1:7000")],
             use_session_server=version,
             use_sampling_support_replay=top_p < 1.0 or top_k > 0,
+            sampling_support_replay=True,
             rollout_temperature=1.0,
             rollout_top_p=top_p,
             rollout_top_k=top_k,

@@ -193,7 +193,7 @@ def test_validate_hf_config_rejects_fp8_checkpoints():
         validate_hf_config(cfg, verified=True, rank=0)
 
 
-@pytest.mark.parametrize("model_type", ["glm4_moe_lite", "nemotron_h", "qwen3", "qwen3_moe", "qwen3_vl"])
+@pytest.mark.parametrize("model_type", ["glm4_moe_lite", "nemotron_h", "qwen2_5_vl", "qwen3", "qwen3_moe", "qwen3_vl"])
 def test_verified_model_types_validate_silently(model_type, caplog):
     from miles.backends.fsdp_utils.adaptations.config_checks import validate_hf_config
 
@@ -205,7 +205,7 @@ def test_verified_model_types_validate_silently(model_type, caplog):
 
 def test_verified_model_types_match_recorded_validation():
     verified = {model_type for adapter in _ADAPTERS if adapter.verified for model_type in adapter.model_types}
-    assert verified == {"glm4_moe_lite", "nemotron_h", "qwen3", "qwen3_moe", "qwen3_vl"}
+    assert verified == {"glm4_moe_lite", "nemotron_h", "qwen2_5_vl", "qwen3", "qwen3_moe", "qwen3_vl"}
 
 
 def test_unverified_model_type_warns_once_on_rank_zero(caplog):
@@ -375,7 +375,7 @@ def test_each_arch_passes_the_packing_kwargs_its_modeling_reads():
     for model_type in ("qwen3_5", "qwen3_5_text", "qwen3_5_moe", "qwen3_5_moe_text", "qwen3_next"):
         assert "seq_idx" in _adapter(model_type).packing_kwargs(**boundaries), model_type
     # stock HF attention: varlen boundaries, max_length an int
-    for model_type in ("glm4_moe_lite", "qwen3", "qwen3_moe", "qwen3_vl"):
+    for model_type in ("glm4_moe_lite", "qwen2_5_vl", "qwen3", "qwen3_moe", "qwen3_vl"):
         kwargs = _adapter(model_type).packing_kwargs(**boundaries)
         assert set(kwargs) == {"cu_seq_lens_q", "cu_seq_lens_k", "max_length_q", "max_length_k"}, model_type
         assert type(kwargs["max_length_q"]) is int and kwargs["max_length_q"] == 3, model_type
@@ -442,6 +442,107 @@ def test_qwen3_vl_keeps_packing_kwargs_out_of_its_vision_tower():
 
     model.model.visual(None, grid_thw=1, **adapter.packing_kwargs(**_packed_boundaries(3, 2)))
     assert calls == [{"grid_thw": 1}]
+
+
+def test_qwen2_5_vl_text_documents_packed_into_one_row_score_as_they_do_alone(monkeypatch):
+    """PromptRL's refiner trains Qwen2.5-VL on text only: packed refinements must not attend to one another."""
+    from transformers import AttentionInterface
+    from transformers.models.qwen2_5_vl.configuration_qwen2_5_vl import Qwen2_5_VLConfig
+    from transformers.models.qwen2_5_vl.modeling_qwen2_5_vl import Qwen2_5_VLForConditionalGeneration
+
+    def varlen_attention(module, query, key, value, attention_mask, scaling=None, cu_seq_lens_q=None, **kwargs):
+        # One causal block per document, from the boundaries the adapter hands the language model.
+        length = query.shape[2]
+        boundaries = cu_seq_lens_q.tolist() if cu_seq_lens_q is not None else [0, length]
+        allowed = torch.zeros(length, length, dtype=torch.bool)
+        for start, end in itertools.pairwise(boundaries):
+            allowed[start:end, start:end] = torch.ones(end - start, end - start).tril().bool()
+        out = torch.nn.functional.scaled_dot_product_attention(
+            query, key, value, attn_mask=allowed, scale=scaling, enable_gqa=True
+        )
+        return out.transpose(1, 2), None
+
+    monkeypatch.setitem(AttentionInterface._global_mapping, "varlen_attention", varlen_attention)
+    text = dict(
+        vocab_size=64,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        rope_scaling={"type": "mrope", "mrope_section": [1, 1, 2]},
+    )
+    cfg = Qwen2_5_VLConfig(text_config=text, vision_config=dict(depth=1, hidden_size=16, out_hidden_size=32))
+    cfg._attn_implementation = "varlen_attention"
+    cfg.text_config._attn_implementation = "varlen_attention"
+    torch.manual_seed(0)
+    model = Qwen2_5_VLForConditionalGeneration(cfg).eval()
+    adapter = _adapter("qwen2_5_vl")
+    adapter.patch_model(model, None)
+    first, second = torch.tensor([[5, 9, 3]]), torch.tensor([[7, 2]])
+
+    with torch.no_grad():
+        packed = model(
+            input_ids=torch.cat([first, second], dim=1),
+            position_ids=torch.tensor([[0, 1, 2, 0, 1]]),
+            **adapter.packing_kwargs(**_packed_boundaries(3, 2)),
+        ).logits
+        alone = [
+            model(input_ids=ids, position_ids=torch.arange(ids.shape[1]).view(1, -1)).logits for ids in (first, second)
+        ]
+
+    torch.testing.assert_close(packed, torch.cat(alone, dim=1))
+
+
+
+def test_qwen2_5_vl_weight_sync_streams_the_checkpoint_names(tiny_qwen2_5_vl):
+    from unittest.mock import patch
+
+    iterator = object.__new__(hf_weight_iterator.FSDPHfWeightIterator)
+    iterator.model = tiny_qwen2_5_vl
+    iterator.args = SimpleNamespace(update_weight_buffer_size=1 << 30)
+    iterator._sync_dtypes = {}
+    iterator._arch_adapter = _adapter("qwen2_5_vl")
+    with patch.object(hf_weight_iterator, "gather_full_param", lambda t, async_op=False: t):
+        streamed = dict(pair for unit in iterator._iter_hf_param_units(None, materialize=True) for pair in unit)
+
+    state = tiny_qwen2_5_vl.state_dict()
+    assert len(streamed) == len(state)
+    # The prefixes of Qwen/Qwen2.5-VL-3B-Instruct's model.safetensors.index.json, plus the untied head.
+    checkpoint_prefixes = (
+        "visual.blocks.",
+        "visual.merger.",
+        "visual.patch_embed.",
+        "model.layers.",
+        "model.embed_tokens.",
+        "model.norm.",
+        "lm_head.",
+    )
+    assert all(name.startswith(checkpoint_prefixes) for name in streamed), sorted(streamed)
+    for checkpoint_name, hf_name in [
+        ("visual.blocks.0.mlp.gate_proj.weight", "model.visual.blocks.0.mlp.gate_proj.weight"),
+        ("model.layers.1.self_attn.q_proj.weight", "model.language_model.layers.1.self_attn.q_proj.weight"),
+        ("lm_head.weight", "lm_head.weight"),
+    ]:
+        assert streamed[checkpoint_name].data_ptr() == state[hf_name].data_ptr()
+
+
+@pytest.fixture(scope="module")
+def tiny_qwen2_5_vl():
+    from transformers.models.qwen2_5_vl.configuration_qwen2_5_vl import Qwen2_5_VLConfig
+    from transformers.models.qwen2_5_vl.modeling_qwen2_5_vl import Qwen2_5_VLForConditionalGeneration
+
+    text = dict(
+        vocab_size=64,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        rope_scaling={"type": "mrope", "mrope_section": [1, 1, 2]},
+    )
+    cfg = Qwen2_5_VLConfig(text_config=text, vision_config=dict(depth=1, hidden_size=16, out_hidden_size=32))
+    return Qwen2_5_VLForConditionalGeneration(cfg)
 
 
 _TINY_QWEN3_5_TEXT = dict(
