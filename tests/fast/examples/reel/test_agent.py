@@ -98,6 +98,15 @@ async def test_the_policy_sees_reels_observation_messages_with_their_media(engin
     assert event["name"] == "attach_generation_evidence" and event["result"]["phase"] == "generation_review"
 
 
+async def test_the_history_keeps_a_call_as_the_model_wrote_it_while_the_tool_gets_null(engines, tmp_path):
+    written = sp.xml_call("view_material_registry", {"snapshot_id": "None", "cursor": "None", "limit": 50})
+
+    result, policy = await _shot(engines, tmp_path, [written])
+
+    assert _calls(result.record) == [("view_material_registry", True, None)]
+    assert policy.requests[1][2] == {"role": "assistant", "content": written}
+
+
 async def test_a_third_image_exceeds_the_creation_budget(engines, tmp_path):
     steps = [
         sp.registry,
