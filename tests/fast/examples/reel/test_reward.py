@@ -109,6 +109,21 @@ def write_episode(tmp_path: Path, trajectory: dict) -> Sample:
     return Sample(index=0, metadata={reel.TRAJECTORY_KEY: str(tmp_path / "trajectory.json")})
 
 
+def test_each_episode_of_a_run_keeps_its_own_review(tmp_path, judge_factory):
+    trajectory, scores = CASES["clean"]
+    sample = write_episode(tmp_path, trajectory)
+    samples = []
+    for name in ("one", "two"):
+        path = (tmp_path / "trajectory.json").rename(tmp_path / f"{name}.json")
+        samples.append(Sample(index=len(samples), metadata={reel.TRAJECTORY_KEY: str(path)}))
+        sample = write_episode(tmp_path, trajectory)
+
+    rewards = asyncio.run(reel.reward(None, samples + [sample], judge=judge_factory(answer(*scores)).scorer()))
+
+    for name, value in zip(("one", "two", "trajectory"), rewards, strict=True):
+        assert json.loads((tmp_path / f"{name}.reward_review.json").read_text())["reward"] == value
+
+
 def without_sources(text: str) -> dict:
     """The payload REEL's judge sees, less the teacher source entries we do not have."""
     payload = json.loads(text[text.index("{") :])
@@ -131,7 +146,7 @@ def test_matches_reels_own_reward(name, tmp_path, judge_factory, reel_results):
     assert reel.protocol_score(trajectory["shots"][0]) == expected["protocol"]
     assert got == pytest.approx(expected["reward"], abs=1e-12)
     assert len(judge.requests) == int(expected["judge_called"])
-    record = json.loads((tmp_path / reel.REVIEW_FILE).read_text())
+    record = json.loads(reel.review_path(tmp_path / "trajectory.json").read_text())
     assert record["protocol"] == expected["protocol"] and record["reward"] == got
     if expected["judge_called"]:
         (request,) = judge.requests
