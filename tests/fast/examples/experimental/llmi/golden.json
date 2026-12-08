@@ -1,0 +1,3120 @@
+{
+ "llmi_commit": "a20e409",
+ "parse_image_tag": [
+  [
+   "{'source': 'diffusion', 'description': 'a cat', 'params': {'prompt': 'a cat on a mat'}}",
+   "{'source': 'diffusion', 'description': 'a cat', 'params': {'prompt': 'a cat on a mat'}}"
+  ],
+  [
+   "{\"source\": \"search\", \"description\": \"Eiffel\", \"params\": {\"query\": \"Eiffel Tower at night\"}}",
+   "{'source': 'search', 'description': 'Eiffel', 'params': {'query': 'Eiffel Tower at night'}}"
+  ],
+  [
+   "{'source': 'code', 'description': 'sine', 'params': {'code': 'plt.title('sin')\nplt.plot([1, 2])'}}",
+   "{'source': 'code', 'description': 'sine', 'params': {'code': \"plt.title('sin')\\nplt.plot([1, 2])\"}}"
+  ],
+  [
+   "{'source': 'code', 'description': 'it's', 'params': {'code': 'x = 1'}}",
+   "None"
+  ],
+  [
+   "{'source': 'code' , 'description': 'x', 'params': {'code': 'pass'}}",
+   "{'source': 'code', 'description': 'x', 'params': {'code': 'pass'}}"
+  ],
+  [
+   "  {'source': 'code', 'description': 'd', 'params': {'code': 'a = {1: 2}'}}  ",
+   "{'source': 'code', 'description': 'd', 'params': {'code': 'a = {1: 2}'}}"
+  ],
+  [
+   "{'source': 'code', 'description': 'd', 'params': {'code': 'print(\"\\\\n\")'}}",
+   "{'source': 'code', 'description': 'd', 'params': {'code': 'print(\"\\\\\\\\n\")'}}"
+  ],
+  [
+   "['a', 'b']",
+   "None"
+  ],
+  [
+   "{'source': 'diffusion', 'description': }",
+   "None"
+  ],
+  [
+   "{}",
+   "{}"
+  ],
+  [
+   "{'source': {'a'}}",
+   "{'source': {'a'}}"
+  ],
+  [
+   "{'source': 'edit', 'description': 'blue', 'params': {'img_index': 0, 'prompt': 'make it blue'}}",
+   "{'source': 'edit', 'description': 'blue', 'params': {'img_index': 0, 'prompt': 'make it blue'}}"
+  ]
+ ],
+ "is_image_valid": [
+  [
+   "{'source': 'diffusion', 'description': 'a cat', 'params': {'prompt': 'a cat on a mat'}}",
+   1,
+   0,
+   true
+  ],
+  [
+   "{\"source\": \"search\", \"description\": \"Eiffel\", \"params\": {\"query\": \"Eiffel Tower at night\"}}",
+   1,
+   0,
+   true
+  ],
+  [
+   "{'source': 'code', 'description': 'sine', 'params': {'code': 'plt.title('sin')\nplt.plot([1, 2])'}}",
+   1,
+   0,
+   true
+  ],
+  [
+   "{'source': 'code', 'description': 'it's', 'params': {'code': 'x = 1'}}",
+   1,
+   0,
+   false
+  ],
+  [
+   "{'source': 'code' , 'description': 'x', 'params': {'code': 'pass'}}",
+   1,
+   0,
+   true
+  ],
+  [
+   "  {'source': 'code', 'description': 'd', 'params': {'code': 'a = {1: 2}'}}  ",
+   1,
+   0,
+   true
+  ],
+  [
+   "{'source': 'code', 'description': 'd', 'params': {'code': 'print(\"\\\\n\")'}}",
+   1,
+   0,
+   true
+  ],
+  [
+   "['a', 'b']",
+   1,
+   0,
+   false
+  ],
+  [
+   "{'source': 'diffusion', 'description': }",
+   1,
+   0,
+   false
+  ],
+  [
+   "{}",
+   1,
+   0,
+   false
+  ],
+  [
+   "{'source': {'a'}}",
+   1,
+   0,
+   false
+  ],
+  [
+   "{'source': 'edit', 'description': 'blue', 'params': {'img_index': 0, 'prompt': 'make it blue'}}",
+   1,
+   0,
+   true
+  ],
+  [
+   "{'source': 'edit', 'description': 'blue', 'params': {'img_index': 0, 'prompt': 'make it blue'}}",
+   1,
+   0,
+   true
+  ],
+  [
+   "{'source': 'edit', 'description': 'blue', 'params': {'img_index': 1, 'prompt': 'make it blue'}}",
+   1,
+   0,
+   false
+  ],
+  [
+   "{'source': 'edit', 'description': 'blue', 'params': {'img_index': 1, 'prompt': 'make it blue'}}",
+   2,
+   0,
+   true
+  ],
+  [
+   "{'source': 'edit', 'description': 'blue', 'params': {'img_index': -1, 'prompt': 'make it blue'}}",
+   2,
+   0,
+   false
+  ],
+  [
+   "{'source': 'edit', 'description': 'blue', 'params': {'img_index': True, 'prompt': 'make it blue'}}",
+   1,
+   0,
+   false
+  ],
+  [
+   "{'source': 'edit', 'description': 'blue', 'params': {'img_index': '0', 'prompt': 'make it blue'}}",
+   1,
+   0,
+   false
+  ],
+  [
+   "{'source': 'edit', 'description': 'blue', 'params': {'img_index': 2.0, 'prompt': 'make it blue'}}",
+   3,
+   0,
+   false
+  ],
+  [
+   "{'source': 'edit', 'description': 'blue', 'params': {'img_index': 2, 'prompt': 'make it blue'}}",
+   1,
+   2,
+   true
+  ],
+  [
+   "{'source': 'edit', 'description': 'blue', 'params': {'img_index': 3, 'prompt': 'make it blue'}}",
+   1,
+   2,
+   false
+  ],
+  [
+   "{'source': 'edit', 'description': 'd', 'params': {'img_index': 0, 'prompt': 'p', 'extra': 1}}",
+   1,
+   0,
+   false
+  ],
+  [
+   "{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'p', 'size': 512}}",
+   1,
+   0,
+   false
+  ],
+  [
+   "{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 3}}",
+   1,
+   0,
+   false
+  ],
+  [
+   "{'source': 'diffusion', 'params': {'prompt': 'p'}}",
+   1,
+   0,
+   false
+  ],
+  [
+   "{'source': 'diffusion', 'description': 1, 'params': {'prompt': 'p'}}",
+   1,
+   0,
+   false
+  ],
+  [
+   "{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'p'}, 'size': 1}",
+   1,
+   0,
+   false
+  ],
+  [
+   "{'source': 'video', 'description': 'd', 'params': {'prompt': 'p'}}",
+   1,
+   0,
+   false
+  ],
+  [
+   "{'source': 'search', 'description': 'd', 'params': {'prompt': 'p'}}",
+   1,
+   0,
+   false
+  ],
+  [
+   "{'source': 'search', 'description': 'd', 'params': 'p'}",
+   1,
+   0,
+   false
+  ]
+ ],
+ "image_num_score": [
+  [
+   0,
+   -1,
+   1,
+   1
+  ],
+  [
+   1,
+   -1,
+   0,
+   0
+  ],
+  [
+   2,
+   -1,
+   0,
+   0
+  ],
+  [
+   3,
+   -1,
+   0,
+   0
+  ],
+  [
+   4,
+   -1,
+   0,
+   0
+  ],
+  [
+   5,
+   -1,
+   0,
+   0
+  ],
+  [
+   6,
+   -1,
+   0,
+   0
+  ],
+  [
+   7,
+   -1,
+   0,
+   0
+  ],
+  [
+   8,
+   -1,
+   0,
+   0
+  ],
+  [
+   9,
+   -1,
+   0,
+   0
+  ],
+  [
+   10,
+   -1,
+   0,
+   0
+  ],
+  [
+   11,
+   -1,
+   0,
+   0
+  ],
+  [
+   12,
+   -1,
+   0,
+   0
+  ],
+  [
+   0,
+   0,
+   1,
+   1
+  ],
+  [
+   1,
+   0,
+   1,
+   1
+  ],
+  [
+   2,
+   0,
+   1,
+   1
+  ],
+  [
+   3,
+   0,
+   1,
+   1
+  ],
+  [
+   4,
+   0,
+   1,
+   1
+  ],
+  [
+   5,
+   0,
+   1,
+   1
+  ],
+  [
+   6,
+   0,
+   1,
+   1
+  ],
+  [
+   7,
+   0,
+   1,
+   1
+  ],
+  [
+   8,
+   0,
+   1,
+   1
+  ],
+  [
+   9,
+   0,
+   1,
+   1
+  ],
+  [
+   10,
+   0,
+   1,
+   1
+  ],
+  [
+   11,
+   0,
+   1,
+   1
+  ],
+  [
+   12,
+   0,
+   1,
+   1
+  ],
+  [
+   0,
+   99,
+   0,
+   0
+  ],
+  [
+   1,
+   99,
+   1,
+   1
+  ],
+  [
+   2,
+   99,
+   1,
+   1
+  ],
+  [
+   3,
+   99,
+   1,
+   1
+  ],
+  [
+   4,
+   99,
+   1,
+   1
+  ],
+  [
+   5,
+   99,
+   1,
+   1
+  ],
+  [
+   6,
+   99,
+   1,
+   1
+  ],
+  [
+   7,
+   99,
+   1,
+   1
+  ],
+  [
+   8,
+   99,
+   1,
+   1
+  ],
+  [
+   9,
+   99,
+   1,
+   1
+  ],
+  [
+   10,
+   99,
+   1,
+   1
+  ],
+  [
+   11,
+   99,
+   1,
+   1
+  ],
+  [
+   12,
+   99,
+   1,
+   1
+  ],
+  [
+   0,
+   1,
+   0.0,
+   0
+  ],
+  [
+   1,
+   1,
+   1,
+   1
+  ],
+  [
+   2,
+   1,
+   0.7,
+   0
+  ],
+  [
+   3,
+   1,
+   0.4,
+   0
+  ],
+  [
+   4,
+   1,
+   0.10000000000000009,
+   0
+  ],
+  [
+   5,
+   1,
+   0,
+   0
+  ],
+  [
+   6,
+   1,
+   0,
+   0
+  ],
+  [
+   7,
+   1,
+   0,
+   0
+  ],
+  [
+   8,
+   1,
+   0,
+   0
+  ],
+  [
+   9,
+   1,
+   0,
+   0
+  ],
+  [
+   10,
+   1,
+   0,
+   0
+  ],
+  [
+   11,
+   1,
+   0,
+   0
+  ],
+  [
+   12,
+   1,
+   0,
+   0
+  ],
+  [
+   0,
+   2,
+   0.0,
+   0
+  ],
+  [
+   1,
+   2,
+   0.5,
+   0
+  ],
+  [
+   2,
+   2,
+   1,
+   1
+  ],
+  [
+   3,
+   2,
+   0.7,
+   0
+  ],
+  [
+   4,
+   2,
+   0.4,
+   0
+  ],
+  [
+   5,
+   2,
+   0.10000000000000009,
+   0
+  ],
+  [
+   6,
+   2,
+   0,
+   0
+  ],
+  [
+   7,
+   2,
+   0,
+   0
+  ],
+  [
+   8,
+   2,
+   0,
+   0
+  ],
+  [
+   9,
+   2,
+   0,
+   0
+  ],
+  [
+   10,
+   2,
+   0,
+   0
+  ],
+  [
+   11,
+   2,
+   0,
+   0
+  ],
+  [
+   12,
+   2,
+   0,
+   0
+  ],
+  [
+   0,
+   3,
+   0.0,
+   0
+  ],
+  [
+   1,
+   3,
+   0.3333333333333333,
+   0
+  ],
+  [
+   2,
+   3,
+   0.6666666666666666,
+   0
+  ],
+  [
+   3,
+   3,
+   1,
+   1
+  ],
+  [
+   4,
+   3,
+   0.7,
+   0
+  ],
+  [
+   5,
+   3,
+   0.4,
+   0
+  ],
+  [
+   6,
+   3,
+   0.10000000000000009,
+   0
+  ],
+  [
+   7,
+   3,
+   0,
+   0
+  ],
+  [
+   8,
+   3,
+   0,
+   0
+  ],
+  [
+   9,
+   3,
+   0,
+   0
+  ],
+  [
+   10,
+   3,
+   0,
+   0
+  ],
+  [
+   11,
+   3,
+   0,
+   0
+  ],
+  [
+   12,
+   3,
+   0,
+   0
+  ],
+  [
+   0,
+   4,
+   0.0,
+   0
+  ],
+  [
+   1,
+   4,
+   0.25,
+   0
+  ],
+  [
+   2,
+   4,
+   0.5,
+   0
+  ],
+  [
+   3,
+   4,
+   0.75,
+   0
+  ],
+  [
+   4,
+   4,
+   1,
+   1
+  ],
+  [
+   5,
+   4,
+   0.7,
+   0
+  ],
+  [
+   6,
+   4,
+   0.4,
+   0
+  ],
+  [
+   7,
+   4,
+   0.10000000000000009,
+   0
+  ],
+  [
+   8,
+   4,
+   0,
+   0
+  ],
+  [
+   9,
+   4,
+   0,
+   0
+  ],
+  [
+   10,
+   4,
+   0,
+   0
+  ],
+  [
+   11,
+   4,
+   0,
+   0
+  ],
+  [
+   12,
+   4,
+   0,
+   0
+  ],
+  [
+   0,
+   6,
+   0.0,
+   0
+  ],
+  [
+   1,
+   6,
+   0.16666666666666666,
+   0
+  ],
+  [
+   2,
+   6,
+   0.3333333333333333,
+   0
+  ],
+  [
+   3,
+   6,
+   0.5,
+   0
+  ],
+  [
+   4,
+   6,
+   0.6666666666666666,
+   0
+  ],
+  [
+   5,
+   6,
+   0.8333333333333334,
+   0
+  ],
+  [
+   6,
+   6,
+   1,
+   1
+  ],
+  [
+   7,
+   6,
+   0.7,
+   0
+  ],
+  [
+   8,
+   6,
+   0.4,
+   0
+  ],
+  [
+   9,
+   6,
+   0.10000000000000009,
+   0
+  ],
+  [
+   10,
+   6,
+   0,
+   0
+  ],
+  [
+   11,
+   6,
+   0,
+   0
+  ],
+  [
+   12,
+   6,
+   0,
+   0
+  ],
+  [
+   0,
+   7,
+   0.0,
+   0
+  ],
+  [
+   1,
+   7,
+   0.14285714285714285,
+   0
+  ],
+  [
+   2,
+   7,
+   0.2857142857142857,
+   0
+  ],
+  [
+   3,
+   7,
+   0.42857142857142855,
+   0
+  ],
+  [
+   4,
+   7,
+   0.5714285714285714,
+   0
+  ],
+  [
+   5,
+   7,
+   0.7142857142857143,
+   0
+  ],
+  [
+   6,
+   7,
+   0.8571428571428571,
+   0
+  ],
+  [
+   7,
+   7,
+   1,
+   1
+  ],
+  [
+   8,
+   7,
+   0.7,
+   0
+  ],
+  [
+   9,
+   7,
+   0.4,
+   0
+  ],
+  [
+   10,
+   7,
+   0.10000000000000009,
+   0
+  ],
+  [
+   11,
+   7,
+   0,
+   0
+  ],
+  [
+   12,
+   7,
+   0,
+   0
+  ]
+ ],
+ "r_tool": [
+  [
+   [],
+   [],
+   [],
+   0.0
+  ],
+  [
+   [],
+   [
+    "code"
+   ],
+   [
+    "code"
+   ],
+   0.0
+  ],
+  [
+   [
+    "code"
+   ],
+   [],
+   [],
+   0.0
+  ],
+  [
+   [
+    "code"
+   ],
+   [
+    "code"
+   ],
+   [],
+   0.5
+  ],
+  [
+   [
+    "code"
+   ],
+   [
+    "code"
+   ],
+   [
+    "code"
+   ],
+   1.0
+  ],
+  [
+   [
+    "code",
+    "search"
+   ],
+   [
+    "search"
+   ],
+   [
+    "search"
+   ],
+   0.3333333333333333
+  ],
+  [
+   [
+    "diffusion",
+    "edit"
+   ],
+   [
+    "diffusion",
+    "edit",
+    "code"
+   ],
+   [
+    "diffusion"
+   ],
+   0.625
+  ],
+  [
+   [
+    "search",
+    "diffusion",
+    "code",
+    "edit"
+   ],
+   [
+    "search",
+    "diffusion",
+    "code",
+    "edit"
+   ],
+   [
+    "search",
+    "code"
+   ],
+   0.8
+  ],
+  [
+   [
+    "video"
+   ],
+   [],
+   [],
+   1.0
+  ],
+  [
+   [
+    "video"
+   ],
+   [
+    "code"
+   ],
+   [],
+   0.0
+  ],
+  [
+   [
+    "search"
+   ],
+   [
+    "diffusion"
+   ],
+   [
+    "diffusion"
+   ],
+   0.0
+  ]
+ ],
+ "llm_judge": [
+  [
+   "Text: 4\nImage: 3",
+   [
+    4,
+    3
+   ]
+  ],
+  [
+   "Image Quality: 5\nTask Relevance: 4\nText-Image Relevance: 3",
+   [
+    1,
+    1
+   ]
+  ],
+  [
+   "<think>Text: 1 Image Quality: 1</think>Text: 5\nImage: 2\nImage Quality: 4\nTask Relevance: 4\nText-Image Relevance: 4",
+   [
+    5,
+    2
+   ]
+  ],
+  [
+   "Text: 10\nImage: -2",
+   [
+    10,
+    -2
+   ]
+  ],
+  [
+   "no scores here",
+   [
+    1,
+    1
+   ]
+  ],
+  [
+   "Image Quality: 2\nText-Image Relevance: 4",
+   [
+    1,
+    1
+   ]
+  ],
+  [
+   "Text:4 Image:  5 Image Quality: 3 Task Relevance: 2 Text-Image Relevance: 1",
+   [
+    4,
+    5
+   ]
+  ],
+  [
+   "",
+   [
+    1,
+    1
+   ]
+  ],
+  [
+   null,
+   [
+    1,
+    1
+   ]
+  ]
+ ],
+ "mllm_judge": [
+  [
+   "Text: 4\nImage: 3",
+   0,
+   [
+    5,
+    5,
+    5
+   ]
+  ],
+  [
+   "Text: 4\nImage: 3",
+   1,
+   [
+    1,
+    1,
+    1
+   ]
+  ],
+  [
+   "Image Quality: 5\nTask Relevance: 4\nText-Image Relevance: 3",
+   0,
+   [
+    5,
+    5,
+    5
+   ]
+  ],
+  [
+   "Image Quality: 5\nTask Relevance: 4\nText-Image Relevance: 3",
+   1,
+   [
+    5,
+    4,
+    3
+   ]
+  ],
+  [
+   "<think>Text: 1 Image Quality: 1</think>Text: 5\nImage: 2\nImage Quality: 4\nTask Relevance: 4\nText-Image Relevance: 4",
+   0,
+   [
+    5,
+    5,
+    5
+   ]
+  ],
+  [
+   "<think>Text: 1 Image Quality: 1</think>Text: 5\nImage: 2\nImage Quality: 4\nTask Relevance: 4\nText-Image Relevance: 4",
+   1,
+   [
+    1,
+    4,
+    4
+   ]
+  ],
+  [
+   "Text: 10\nImage: -2",
+   0,
+   [
+    5,
+    5,
+    5
+   ]
+  ],
+  [
+   "Text: 10\nImage: -2",
+   1,
+   [
+    1,
+    1,
+    1
+   ]
+  ],
+  [
+   "no scores here",
+   0,
+   [
+    5,
+    5,
+    5
+   ]
+  ],
+  [
+   "no scores here",
+   1,
+   [
+    1,
+    1,
+    1
+   ]
+  ],
+  [
+   "Image Quality: 2\nText-Image Relevance: 4",
+   0,
+   [
+    5,
+    5,
+    5
+   ]
+  ],
+  [
+   "Image Quality: 2\nText-Image Relevance: 4",
+   1,
+   [
+    2,
+    1,
+    4
+   ]
+  ],
+  [
+   "Text:4 Image:  5 Image Quality: 3 Task Relevance: 2 Text-Image Relevance: 1",
+   0,
+   [
+    5,
+    5,
+    5
+   ]
+  ],
+  [
+   "Text:4 Image:  5 Image Quality: 3 Task Relevance: 2 Text-Image Relevance: 1",
+   1,
+   [
+    3,
+    2,
+    1
+   ]
+  ],
+  [
+   "",
+   0,
+   [
+    5,
+    5,
+    5
+   ]
+  ],
+  [
+   "",
+   1,
+   [
+    1,
+    1,
+    1
+   ]
+  ],
+  [
+   null,
+   0,
+   [
+    5,
+    5,
+    5
+   ]
+  ],
+  [
+   null,
+   1,
+   [
+    1,
+    1,
+    1
+   ]
+  ]
+ ],
+ "code_constants": {
+  "footer_code": "\n\n\ntry:\n    buffer = io.BytesIO()\n    plt.savefig(buffer, format='png', bbox_inches='tight')\n    plt.close('all')\n    image_bytes = buffer.getvalue()\n    sys.stdout.buffer.write(image_bytes)\n    sys.stdout.flush()\n\nexcept Exception as e:\n    sys.stderr.write(f\"fail: {e}\")\n    sys.stderr.flush()\n    sys.exit(1)\n    ",
+  "head_code": "import sys\nimport io\nimport matplotlib.pyplot as plt\nimport pandas as pd\nimport seaborn as sns\nimport numpy as np\nplt.rcParams['font.sans-serif'] = ['DejaVu Sans', 'SimHei', 'Arial Unicode MS']\nplt.rcParams['axes.unicode_minus'] = False\n\n"
+ },
+ "sanitize_code": [
+  [
+   "plt.plot([1, 2, 3], [4, 5, 6])\nplt.title('line')",
+   "plt.plot([1, 2, 3], [4, 5, 6])\nplt.title('line')"
+  ],
+  [
+   "```python\nplt.bar(['a', 'b'], [1, 2])\n```",
+   "plt.bar(['a', 'b'], [1, 2])\n"
+  ],
+  [
+   "plt.plot([1, 2])\\nplt.title(\\'escaped\\')",
+   "plt.plot([1, 2])\nplt.title('escaped')"
+  ],
+  [
+   "df = pd.DataFrame({'a': [1, 2], 'b': [3, 4]})\nsns.barplot(data=df, x='a', y='b')",
+   "df = pd.DataFrame({'a': [1, 2], 'b': [3, 4]})\nsns.barplot(data=df, x='a', y='b')"
+  ],
+  [
+   "plt.title('温度')\nplt.plot([1, 2])",
+   "plt.title('æ¸©åº¦')\nplt.plot([1, 2])"
+  ],
+  [
+   "x = 1",
+   "x = 1"
+  ],
+  [
+   "plt.plot([1, 2]\n",
+   "plt.plot([1, 2]"
+  ],
+  [
+   "print('hello')\nplt.plot([1, 2])",
+   "print('hello')\nplt.plot([1, 2])"
+  ],
+  [
+   "import sys\nsys.exit(0)",
+   "import sys\nsys.exit(0)"
+  ]
+ ],
+ "interleaved": [
+  {
+   "response": "Plain text, no tags.",
+   "processed": "Plain text, no tags.",
+   "labels": [],
+   "stats": {
+    "diffusion": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "search": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "code": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "edit": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    }
+   }
+  },
+  {
+   "response": "A cat <imgen>{'source': 'diffusion', 'description': 'a cat', 'params': {'prompt': 'a cat on a mat'}}</imgen> sits.",
+   "processed": "A cat <image> sits.",
+   "labels": [
+    "diffusion:a cat on a mat"
+   ],
+   "stats": {
+    "diffusion": {
+     "total": 1,
+     "success": 1,
+     "success_rate": 1.0
+    },
+    "search": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "code": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "edit": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    }
+   }
+  },
+  {
+   "response": "Paris <imgen>{\"source\": \"search\", \"description\": \"Eiffel\", \"params\": {\"query\": \"Eiffel Tower at night\"}}</imgen> and a plot <imgen>{'source': 'code', 'description': 'sine', 'params': {'code': 'plt.title('sin')\nplt.plot([1, 2])'}}</imgen> and art <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'sunset'}}</imgen>.",
+   "processed": "Paris <image> and a plot <image> and art <image>.",
+   "labels": [
+    "search:Eiffel Tower at night",
+    "code:plt.title('sin')\nplt.plot([1, 2])",
+    "diffusion:sunset"
+   ],
+   "stats": {
+    "diffusion": {
+     "total": 1,
+     "success": 1,
+     "success_rate": 1.0
+    },
+    "search": {
+     "total": 1,
+     "success": 1,
+     "success_rate": 1.0
+    },
+    "code": {
+     "total": 1,
+     "success": 1,
+     "success_rate": 1.0
+    },
+    "edit": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    }
+   }
+  },
+  {
+   "response": "Broken <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'raise this'}}</imgen> and empty <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'none here'}}</imgen> and ok <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'ok'}}</imgen>.",
+   "processed": "Broken <fail_to_generate_image> and empty <fail_to_generate_image> and ok <image>.",
+   "labels": [
+    "diffusion:ok"
+   ],
+   "stats": {
+    "diffusion": {
+     "total": 3,
+     "success": 1,
+     "success_rate": 0.3333
+    },
+    "search": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "code": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "edit": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    }
+   }
+  },
+  {
+   "response": "Bad <imgen>{'source': }</imgen> and keys <imgen>{'source': 'diffusion'}</imgen>.",
+   "processed": "Bad <fail_to_generate_image> and keys <fail_to_generate_image>.",
+   "labels": [],
+   "stats": {
+    "diffusion": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "search": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "code": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "edit": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    }
+   }
+  },
+  {
+   "response": "Dog <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'a dog'}}</imgen> then blue <imgen>{'source': 'edit', 'description': 'blue', 'params': {'img_index': 0, 'prompt': 'make it blue'}}</imgen>.",
+   "processed": "Dog <image> then blue <image>.",
+   "labels": [
+    "diffusion:a dog",
+    "edit[diffusion:a dog]:make it blue"
+   ],
+   "stats": {
+    "diffusion": {
+     "total": 1,
+     "success": 1,
+     "success_rate": 1.0
+    },
+    "search": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "code": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "edit": {
+     "total": 1,
+     "success": 1,
+     "success_rate": 1.0
+    }
+   }
+  },
+  {
+   "response": "Edit first <imgen>{'source': 'edit', 'description': 'blue', 'params': {'img_index': 1, 'prompt': 'make it blue'}}</imgen> then dog <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'a dog'}}</imgen>.",
+   "processed": "Edit first <fail_to_generate_image> then dog <image>.",
+   "labels": [
+    "diffusion:a dog"
+   ],
+   "stats": {
+    "diffusion": {
+     "total": 1,
+     "success": 1,
+     "success_rate": 1.0
+    },
+    "search": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "code": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "edit": {
+     "total": 1,
+     "success": 0,
+     "success_rate": 0.0
+    }
+   }
+  },
+  {
+   "response": "Failed <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'none dog'}}</imgen> then edit <imgen>{'source': 'edit', 'description': 'blue', 'params': {'img_index': 0, 'prompt': 'make it blue'}}</imgen>.",
+   "processed": "Failed <fail_to_generate_image> then edit <fail_to_generate_image>.",
+   "labels": [],
+   "stats": {
+    "diffusion": {
+     "total": 1,
+     "success": 0,
+     "success_rate": 0.0
+    },
+    "search": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "code": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "edit": {
+     "total": 1,
+     "success": 0,
+     "success_rate": 0.0
+    }
+   }
+  },
+  {
+   "response": "Chain <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'a dog'}}</imgen> <imgen>{'source': 'edit', 'description': 'blue', 'params': {'img_index': 0, 'prompt': 'make it blue'}}</imgen> <imgen>{'source': 'edit', 'description': 'blue', 'params': {'img_index': 1, 'prompt': 'make it red'}}</imgen>.",
+   "processed": "Chain <image> <image> <image>.",
+   "labels": [
+    "diffusion:a dog",
+    "edit[diffusion:a dog]:make it blue",
+    "edit[edit[diffusion:a dog]:make it blue]:make it red"
+   ],
+   "stats": {
+    "diffusion": {
+     "total": 1,
+     "success": 1,
+     "success_rate": 1.0
+    },
+    "search": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "code": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "edit": {
+     "total": 2,
+     "success": 2,
+     "success_rate": 1.0
+    }
+   }
+  },
+  {
+   "response": "Out of range <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'a dog'}}</imgen> <imgen>{'source': 'edit', 'description': 'blue', 'params': {'img_index': 5, 'prompt': 'make it blue'}}</imgen>.",
+   "processed": "Out of range <image> <fail_to_generate_image>.",
+   "labels": [
+    "diffusion:a dog"
+   ],
+   "stats": {
+    "diffusion": {
+     "total": 1,
+     "success": 1,
+     "success_rate": 1.0
+    },
+    "search": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "code": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "edit": {
+     "total": 1,
+     "success": 0,
+     "success_rate": 0.0
+    }
+   }
+  },
+  {
+   "response": "String index <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'a dog'}}</imgen> <imgen>{'source': 'edit', 'description': 'blue', 'params': {'img_index': '0', 'prompt': 'make it blue'}}</imgen>.",
+   "processed": "String index <image> <fail_to_generate_image>.",
+   "labels": [
+    "diffusion:a dog"
+   ],
+   "stats": {
+    "diffusion": {
+     "total": 1,
+     "success": 1,
+     "success_rate": 1.0
+    },
+    "search": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "code": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "edit": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    }
+   }
+  },
+  {
+   "response": "Many <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'cat 0'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'cat 1'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'cat 2'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'cat 3'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'cat 4'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'cat 5'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'cat 6'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'cat 7'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'cat 8'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'cat 9'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'cat 10'}}</imgen>.",
+   "processed": "Many <image> <image> <image> <image> <image> <image> <image> <image> <image> <image> <image>.",
+   "labels": [
+    "diffusion:cat 0",
+    "diffusion:cat 1",
+    "diffusion:cat 2",
+    "diffusion:cat 3",
+    "diffusion:cat 4",
+    "diffusion:cat 5",
+    "diffusion:cat 6",
+    "diffusion:cat 7",
+    "diffusion:cat 8",
+    "diffusion:cat 9",
+    "diffusion:cat 10"
+   ],
+   "stats": {
+    "diffusion": {
+     "total": 11,
+     "success": 11,
+     "success_rate": 1.0
+    },
+    "search": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "code": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "edit": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    }
+   }
+  },
+  {
+   "response": "Literal <image> and <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'a fox'}}</imgen>.",
+   "processed": "Literal <image> and <image>.",
+   "labels": [
+    "diffusion:a fox"
+   ],
+   "stats": {
+    "diffusion": {
+     "total": 1,
+     "success": 1,
+     "success_rate": 1.0
+    },
+    "search": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "code": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "edit": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    }
+   }
+  },
+  {
+   "response": "Code none <imgen>{'source': 'code', 'description': 'c', 'params': {'code': 'none'}}</imgen>.",
+   "processed": "Code none <fail_to_generate_image>.",
+   "labels": [],
+   "stats": {
+    "diffusion": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "search": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "code": {
+     "total": 1,
+     "success": 0,
+     "success_rate": 0.0
+    },
+    "edit": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    }
+   }
+  },
+  {
+   "response": "Twice <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'same'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'same'}}</imgen>.",
+   "processed": "Twice <image> <image>.",
+   "labels": [
+    "diffusion:same",
+    "diffusion:same"
+   ],
+   "stats": {
+    "diffusion": {
+     "total": 2,
+     "success": 2,
+     "success_rate": 1.0
+    },
+    "search": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "code": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "edit": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    }
+   }
+  },
+  {
+   "response": "Video <imgen>{'source': 'video', 'description': 'v', 'params': {'prompt': 'p'}}</imgen>.",
+   "processed": "Video <fail_to_generate_image>.",
+   "labels": [],
+   "stats": {
+    "diffusion": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "search": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "code": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "edit": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    }
+   }
+  },
+  {
+   "response": "Unclosed <imgen>{'source': 'diffusion', 'description': 'a cat', 'params': {'prompt': 'a cat on a mat'}} and closed <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'a bird'}}</imgen>.",
+   "processed": "Unclosed <fail_to_generate_image>.",
+   "labels": [],
+   "stats": {
+    "diffusion": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "search": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "code": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    },
+    "edit": {
+     "total": 0,
+     "success": 0,
+     "success_rate": 1.0
+    }
+   }
+  }
+ ],
+ "rewards": [
+  {
+   "response": "Just text, as asked.",
+   "data_source": "interleaved",
+   "extra_info": {
+    "image_num": -1,
+    "question": "Explain it with pictures.",
+    "split": "train",
+    "tools": []
+   },
+   "llm_output": "Text: 5\nImage: 4",
+   "mllm_output": "Image Quality: 4\nTask Relevance: 5\nText-Image Relevance: 3",
+   "reward": 0.9625,
+   "extra": {
+    "img_num_score": 1,
+    "llm_text_score": 5,
+    "llm_image_score": 4,
+    "img_quality_score": 0,
+    "ti_rel_score": 0,
+    "tq_rel_score": 0,
+    "llm_score": 0.925,
+    "mllm_score": 0,
+    "r_tool": 0.0,
+    "score": 0.9625,
+    "stats/diffusion_total": 0,
+    "stats/diffusion_success": 0,
+    "stats/diffusion_success_rate": 1.0,
+    "stats/search_total": 0,
+    "stats/search_success": 0,
+    "stats/search_success_rate": 1.0,
+    "stats/code_total": 0,
+    "stats/code_success": 0,
+    "stats/code_success_rate": 1.0,
+    "stats/edit_total": 0,
+    "stats/edit_success": 0,
+    "stats/edit_success_rate": 1.0
+   },
+   "llm_messages": [
+    [
+     {
+      "role": "system",
+      "content": "aac9cf815dbc8f8fedda2d4b8ae9f0a9c6eae245be67ff60698662d758cc5608"
+     },
+     {
+      "role": "user",
+      "content": "Question: Explain it with pictures.\nAnswer: Just text, as asked."
+     }
+    ]
+   ],
+   "mllm_content": [],
+   "mllm_system": []
+  },
+  {
+   "response": "A cat <imgen>{'source': 'diffusion', 'description': 'a cat', 'params': {'prompt': 'a cat on a mat'}}</imgen> sits.",
+   "data_source": "interleaved",
+   "extra_info": {
+    "image_num": 1,
+    "question": "Explain it with pictures.",
+    "split": "train",
+    "tools": [
+     "diffusion"
+    ]
+   },
+   "llm_output": "Text: 5\nImage: 4",
+   "mllm_output": "Image Quality: 4\nTask Relevance: 5\nText-Image Relevance: 3",
+   "reward": 0.8875,
+   "extra": {
+    "img_num_score": 1,
+    "llm_text_score": 5,
+    "llm_image_score": 4,
+    "img_quality_score": 4,
+    "ti_rel_score": 5,
+    "tq_rel_score": 3,
+    "llm_score": 0.925,
+    "mllm_score": 0.75,
+    "r_tool": 1.0,
+    "score": 0.8875,
+    "stats/diffusion_total": 1,
+    "stats/diffusion_success": 1,
+    "stats/diffusion_success_rate": 1.0,
+    "stats/search_total": 0,
+    "stats/search_success": 0,
+    "stats/search_success_rate": 1.0,
+    "stats/code_total": 0,
+    "stats/code_success": 0,
+    "stats/code_success_rate": 1.0,
+    "stats/edit_total": 0,
+    "stats/edit_success": 0,
+    "stats/edit_success_rate": 1.0
+   },
+   "llm_messages": [
+    [
+     {
+      "role": "system",
+      "content": "aac9cf815dbc8f8fedda2d4b8ae9f0a9c6eae245be67ff60698662d758cc5608"
+     },
+     {
+      "role": "user",
+      "content": "Question: Explain it with pictures.\nAnswer: A cat <imgen>{'source': 'diffusion', 'description': 'a cat', 'params': {'prompt': 'a cat on a mat'}}</imgen> sits."
+     }
+    ]
+   ],
+   "mllm_content": [
+    [
+     [
+      "text",
+      "Question: Explain it with pictures.\nAnswer: A cat "
+     ],
+     [
+      "image"
+     ],
+     [
+      "text",
+      " sits."
+     ]
+    ]
+   ],
+   "mllm_system": [
+    "78e2feab8d01b0fed54b5fcd98d90d02ca2473e0d31c85817e95dcdc81e1f078"
+   ]
+  },
+  {
+   "response": "A cat <imgen>{'source': 'diffusion', 'description': 'a cat', 'params': {'prompt': 'a cat on a mat'}}</imgen> sits.",
+   "data_source": "interleaved",
+   "extra_info": {
+    "image_num": 1,
+    "question": "Explain it with pictures.",
+    "split": "test",
+    "tools": [
+     "diffusion"
+    ]
+   },
+   "llm_output": "Text: 5\nImage: 4",
+   "mllm_output": "Image Quality: 4\nTask Relevance: 5\nText-Image Relevance: 3",
+   "reward": 0.8875,
+   "extra": {
+    "img_num_score": 1,
+    "llm_text_score": 5,
+    "llm_image_score": 4,
+    "img_quality_score": 4,
+    "ti_rel_score": 5,
+    "tq_rel_score": 3,
+    "llm_score": 0.925,
+    "mllm_score": 0.75,
+    "r_tool": 1.0,
+    "score": 0.8875,
+    "stats/diffusion_total": 1,
+    "stats/diffusion_success": 1,
+    "stats/diffusion_success_rate": 1.0,
+    "stats/search_total": 0,
+    "stats/search_success": 0,
+    "stats/search_success_rate": 1.0,
+    "stats/code_total": 0,
+    "stats/code_success": 0,
+    "stats/code_success_rate": 1.0,
+    "stats/edit_total": 0,
+    "stats/edit_success": 0,
+    "stats/edit_success_rate": 1.0
+   },
+   "llm_messages": [
+    [
+     {
+      "role": "system",
+      "content": "aac9cf815dbc8f8fedda2d4b8ae9f0a9c6eae245be67ff60698662d758cc5608"
+     },
+     {
+      "role": "user",
+      "content": "Question: Explain it with pictures.\nAnswer: A cat <imgen>{'source': 'diffusion', 'description': 'a cat', 'params': {'prompt': 'a cat on a mat'}}</imgen> sits."
+     }
+    ]
+   ],
+   "mllm_content": [
+    [
+     [
+      "text",
+      "Question: Explain it with pictures.\nAnswer: A cat "
+     ],
+     [
+      "image"
+     ],
+     [
+      "text",
+      " sits."
+     ]
+    ]
+   ],
+   "mllm_system": [
+    "78e2feab8d01b0fed54b5fcd98d90d02ca2473e0d31c85817e95dcdc81e1f078"
+   ]
+  },
+  {
+   "response": "One <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'a cat'}}</imgen> of two.",
+   "data_source": "interleaved",
+   "extra_info": {
+    "image_num": 2,
+    "question": "Explain it with pictures.",
+    "split": "train",
+    "tools": [
+     "diffusion"
+    ]
+   },
+   "llm_output": "Text: 5\nImage: 4",
+   "mllm_output": "Image Quality: 4\nTask Relevance: 5\nText-Image Relevance: 3",
+   "reward": 0.675,
+   "extra": {
+    "img_num_score": 0.5,
+    "llm_text_score": 5,
+    "llm_image_score": 4,
+    "img_quality_score": 4,
+    "ti_rel_score": 5,
+    "tq_rel_score": 3,
+    "llm_score": 0.925,
+    "mllm_score": 0.75,
+    "r_tool": 1.0,
+    "score": 0.675,
+    "stats/diffusion_total": 1,
+    "stats/diffusion_success": 1,
+    "stats/diffusion_success_rate": 1.0,
+    "stats/search_total": 0,
+    "stats/search_success": 0,
+    "stats/search_success_rate": 1.0,
+    "stats/code_total": 0,
+    "stats/code_success": 0,
+    "stats/code_success_rate": 1.0,
+    "stats/edit_total": 0,
+    "stats/edit_success": 0,
+    "stats/edit_success_rate": 1.0
+   },
+   "llm_messages": [
+    [
+     {
+      "role": "system",
+      "content": "aac9cf815dbc8f8fedda2d4b8ae9f0a9c6eae245be67ff60698662d758cc5608"
+     },
+     {
+      "role": "user",
+      "content": "Question: Explain it with pictures.\nAnswer: One <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'a cat'}}</imgen> of two."
+     }
+    ]
+   ],
+   "mllm_content": [
+    [
+     [
+      "text",
+      "Question: Explain it with pictures.\nAnswer: One "
+     ],
+     [
+      "image"
+     ],
+     [
+      "text",
+      " of two."
+     ]
+    ]
+   ],
+   "mllm_system": [
+    "78e2feab8d01b0fed54b5fcd98d90d02ca2473e0d31c85817e95dcdc81e1f078"
+   ]
+  },
+  {
+   "response": "One <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'a cat'}}</imgen> of two.",
+   "data_source": "interleaved",
+   "extra_info": {
+    "image_num": 2,
+    "question": "Explain it with pictures.",
+    "split": "test",
+    "tools": [
+     "diffusion"
+    ]
+   },
+   "llm_output": "Text: 5\nImage: 4",
+   "mllm_output": "Image Quality: 4\nTask Relevance: 5\nText-Image Relevance: 3",
+   "reward": 0.4625,
+   "extra": {
+    "img_num_score": 0,
+    "llm_text_score": 5,
+    "llm_image_score": 4,
+    "img_quality_score": 4,
+    "ti_rel_score": 5,
+    "tq_rel_score": 3,
+    "llm_score": 0.925,
+    "mllm_score": 0.75,
+    "r_tool": 1.0,
+    "score": 0.4625,
+    "stats/diffusion_total": 1,
+    "stats/diffusion_success": 1,
+    "stats/diffusion_success_rate": 1.0,
+    "stats/search_total": 0,
+    "stats/search_success": 0,
+    "stats/search_success_rate": 1.0,
+    "stats/code_total": 0,
+    "stats/code_success": 0,
+    "stats/code_success_rate": 1.0,
+    "stats/edit_total": 0,
+    "stats/edit_success": 0,
+    "stats/edit_success_rate": 1.0
+   },
+   "llm_messages": [
+    [
+     {
+      "role": "system",
+      "content": "aac9cf815dbc8f8fedda2d4b8ae9f0a9c6eae245be67ff60698662d758cc5608"
+     },
+     {
+      "role": "user",
+      "content": "Question: Explain it with pictures.\nAnswer: One <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'a cat'}}</imgen> of two."
+     }
+    ]
+   ],
+   "mllm_content": [
+    [
+     [
+      "text",
+      "Question: Explain it with pictures.\nAnswer: One "
+     ],
+     [
+      "image"
+     ],
+     [
+      "text",
+      " of two."
+     ]
+    ]
+   ],
+   "mllm_system": [
+    "78e2feab8d01b0fed54b5fcd98d90d02ca2473e0d31c85817e95dcdc81e1f078"
+   ]
+  },
+  {
+   "response": "Three <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c0'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c1'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c2'}}</imgen>",
+   "data_source": "interleaved",
+   "extra_info": {
+    "image_num": 1,
+    "question": "Explain it with pictures.",
+    "split": "train",
+    "tools": [
+     "diffusion"
+    ]
+   },
+   "llm_output": "Text: 5\nImage: 4",
+   "mllm_output": "Image Quality: 4\nTask Relevance: 5\nText-Image Relevance: 3",
+   "reward": 0.6325000000000001,
+   "extra": {
+    "img_num_score": 0.4,
+    "llm_text_score": 5,
+    "llm_image_score": 4,
+    "img_quality_score": 4,
+    "ti_rel_score": 5,
+    "tq_rel_score": 3,
+    "llm_score": 0.925,
+    "mllm_score": 0.75,
+    "r_tool": 1.0,
+    "score": 0.6325000000000001,
+    "stats/diffusion_total": 3,
+    "stats/diffusion_success": 3,
+    "stats/diffusion_success_rate": 1.0,
+    "stats/search_total": 0,
+    "stats/search_success": 0,
+    "stats/search_success_rate": 1.0,
+    "stats/code_total": 0,
+    "stats/code_success": 0,
+    "stats/code_success_rate": 1.0,
+    "stats/edit_total": 0,
+    "stats/edit_success": 0,
+    "stats/edit_success_rate": 1.0
+   },
+   "llm_messages": [
+    [
+     {
+      "role": "system",
+      "content": "aac9cf815dbc8f8fedda2d4b8ae9f0a9c6eae245be67ff60698662d758cc5608"
+     },
+     {
+      "role": "user",
+      "content": "Question: Explain it with pictures.\nAnswer: Three <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c0'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c1'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c2'}}</imgen>"
+     }
+    ]
+   ],
+   "mllm_content": [
+    [
+     [
+      "text",
+      "Question: Explain it with pictures.\nAnswer: Three "
+     ],
+     [
+      "image"
+     ],
+     [
+      "text",
+      " "
+     ],
+     [
+      "image"
+     ],
+     [
+      "text",
+      " "
+     ],
+     [
+      "image"
+     ]
+    ]
+   ],
+   "mllm_system": [
+    "78e2feab8d01b0fed54b5fcd98d90d02ca2473e0d31c85817e95dcdc81e1f078"
+   ]
+  },
+  {
+   "response": "None at all.",
+   "data_source": "interleaved",
+   "extra_info": {
+    "image_num": 99,
+    "question": "Explain it with pictures.",
+    "split": "train",
+    "tools": [
+     "search"
+    ]
+   },
+   "llm_output": "Text: 5\nImage: 4",
+   "mllm_output": "Image Quality: 4\nTask Relevance: 5\nText-Image Relevance: 3",
+   "reward": 0.4625,
+   "extra": {
+    "img_num_score": 0,
+    "llm_text_score": 5,
+    "llm_image_score": 4,
+    "img_quality_score": 0,
+    "ti_rel_score": 0,
+    "tq_rel_score": 0,
+    "llm_score": 0.925,
+    "mllm_score": 0,
+    "r_tool": 0.0,
+    "score": 0.4625,
+    "stats/diffusion_total": 0,
+    "stats/diffusion_success": 0,
+    "stats/diffusion_success_rate": 1.0,
+    "stats/search_total": 0,
+    "stats/search_success": 0,
+    "stats/search_success_rate": 1.0,
+    "stats/code_total": 0,
+    "stats/code_success": 0,
+    "stats/code_success_rate": 1.0,
+    "stats/edit_total": 0,
+    "stats/edit_success": 0,
+    "stats/edit_success_rate": 1.0
+   },
+   "llm_messages": [
+    [
+     {
+      "role": "system",
+      "content": "aac9cf815dbc8f8fedda2d4b8ae9f0a9c6eae245be67ff60698662d758cc5608"
+     },
+     {
+      "role": "user",
+      "content": "Question: Explain it with pictures.\nAnswer: None at all."
+     }
+    ]
+   ],
+   "mllm_content": [],
+   "mllm_system": []
+  },
+  {
+   "response": "Free <imgen>{\"source\": \"search\", \"description\": \"Eiffel\", \"params\": {\"query\": \"Eiffel Tower at night\"}}</imgen>.",
+   "data_source": "interleaved",
+   "extra_info": {
+    "image_num": 0,
+    "question": "Explain it with pictures.",
+    "split": "train",
+    "tools": [
+     "search"
+    ]
+   },
+   "llm_output": "Text: 5\nImage: 4",
+   "mllm_output": "Image Quality: 4\nTask Relevance: 5\nText-Image Relevance: 3",
+   "reward": 0.8875,
+   "extra": {
+    "img_num_score": 1,
+    "llm_text_score": 5,
+    "llm_image_score": 4,
+    "img_quality_score": 4,
+    "ti_rel_score": 5,
+    "tq_rel_score": 3,
+    "llm_score": 0.925,
+    "mllm_score": 0.75,
+    "r_tool": 1.0,
+    "score": 0.8875,
+    "stats/diffusion_total": 0,
+    "stats/diffusion_success": 0,
+    "stats/diffusion_success_rate": 1.0,
+    "stats/search_total": 1,
+    "stats/search_success": 1,
+    "stats/search_success_rate": 1.0,
+    "stats/code_total": 0,
+    "stats/code_success": 0,
+    "stats/code_success_rate": 1.0,
+    "stats/edit_total": 0,
+    "stats/edit_success": 0,
+    "stats/edit_success_rate": 1.0
+   },
+   "llm_messages": [
+    [
+     {
+      "role": "system",
+      "content": "aac9cf815dbc8f8fedda2d4b8ae9f0a9c6eae245be67ff60698662d758cc5608"
+     },
+     {
+      "role": "user",
+      "content": "Question: Explain it with pictures.\nAnswer: Free <imgen>{\"source\": \"search\", \"description\": \"Eiffel\", \"params\": {\"query\": \"Eiffel Tower at night\"}}</imgen>."
+     }
+    ]
+   ],
+   "mllm_content": [
+    [
+     [
+      "text",
+      "Question: Explain it with pictures.\nAnswer: Free "
+     ],
+     [
+      "image"
+     ],
+     [
+      "text",
+      "."
+     ]
+    ]
+   ],
+   "mllm_system": [
+    "78e2feab8d01b0fed54b5fcd98d90d02ca2473e0d31c85817e95dcdc81e1f078"
+   ]
+  },
+  {
+   "response": "Judges fail <imgen>{'source': 'diffusion', 'description': 'a cat', 'params': {'prompt': 'a cat on a mat'}}</imgen>.",
+   "data_source": "interleaved",
+   "extra_info": {
+    "image_num": 1,
+    "question": "Explain it with pictures.",
+    "split": "train",
+    "tools": [
+     "diffusion"
+    ]
+   },
+   "llm_output": null,
+   "mllm_output": null,
+   "reward": 0.2,
+   "extra": {
+    "img_num_score": 1,
+    "llm_text_score": 1,
+    "llm_image_score": 1,
+    "img_quality_score": 1,
+    "ti_rel_score": 1,
+    "tq_rel_score": 1,
+    "llm_score": 0.0,
+    "mllm_score": 0.0,
+    "r_tool": 1.0,
+    "score": 0.2,
+    "stats/diffusion_total": 1,
+    "stats/diffusion_success": 1,
+    "stats/diffusion_success_rate": 1.0,
+    "stats/search_total": 0,
+    "stats/search_success": 0,
+    "stats/search_success_rate": 1.0,
+    "stats/code_total": 0,
+    "stats/code_success": 0,
+    "stats/code_success_rate": 1.0,
+    "stats/edit_total": 0,
+    "stats/edit_success": 0,
+    "stats/edit_success_rate": 1.0
+   },
+   "llm_messages": [
+    [
+     {
+      "role": "system",
+      "content": "aac9cf815dbc8f8fedda2d4b8ae9f0a9c6eae245be67ff60698662d758cc5608"
+     },
+     {
+      "role": "user",
+      "content": "Question: Explain it with pictures.\nAnswer: Judges fail <imgen>{'source': 'diffusion', 'description': 'a cat', 'params': {'prompt': 'a cat on a mat'}}</imgen>."
+     }
+    ]
+   ],
+   "mllm_content": [
+    [
+     [
+      "text",
+      "Question: Explain it with pictures.\nAnswer: Judges fail "
+     ],
+     [
+      "image"
+     ],
+     [
+      "text",
+      "."
+     ]
+    ]
+   ],
+   "mllm_system": [
+    "78e2feab8d01b0fed54b5fcd98d90d02ca2473e0d31c85817e95dcdc81e1f078"
+   ]
+  },
+  {
+   "response": "Partial <imgen>{'source': 'diffusion', 'description': 'a cat', 'params': {'prompt': 'a cat on a mat'}}</imgen>.",
+   "data_source": "interleaved",
+   "extra_info": {
+    "image_num": 1,
+    "question": "Explain it with pictures.",
+    "split": "train",
+    "tools": [
+     "diffusion"
+    ]
+   },
+   "llm_output": "Text: 3",
+   "mllm_output": "Image Quality: 2\nText-Image Relevance: 4",
+   "reward": 0.475,
+   "extra": {
+    "img_num_score": 1,
+    "llm_text_score": 3,
+    "llm_image_score": 1,
+    "img_quality_score": 2,
+    "ti_rel_score": 1,
+    "tq_rel_score": 4,
+    "llm_score": 0.34999999999999987,
+    "mllm_score": 0.33333333333333337,
+    "r_tool": 1.0,
+    "score": 0.475,
+    "stats/diffusion_total": 1,
+    "stats/diffusion_success": 1,
+    "stats/diffusion_success_rate": 1.0,
+    "stats/search_total": 0,
+    "stats/search_success": 0,
+    "stats/search_success_rate": 1.0,
+    "stats/code_total": 0,
+    "stats/code_success": 0,
+    "stats/code_success_rate": 1.0,
+    "stats/edit_total": 0,
+    "stats/edit_success": 0,
+    "stats/edit_success_rate": 1.0
+   },
+   "llm_messages": [
+    [
+     {
+      "role": "system",
+      "content": "aac9cf815dbc8f8fedda2d4b8ae9f0a9c6eae245be67ff60698662d758cc5608"
+     },
+     {
+      "role": "user",
+      "content": "Question: Explain it with pictures.\nAnswer: Partial <imgen>{'source': 'diffusion', 'description': 'a cat', 'params': {'prompt': 'a cat on a mat'}}</imgen>."
+     }
+    ]
+   ],
+   "mllm_content": [
+    [
+     [
+      "text",
+      "Question: Explain it with pictures.\nAnswer: Partial "
+     ],
+     [
+      "image"
+     ],
+     [
+      "text",
+      "."
+     ]
+    ]
+   ],
+   "mllm_system": [
+    "78e2feab8d01b0fed54b5fcd98d90d02ca2473e0d31c85817e95dcdc81e1f078"
+   ]
+  },
+  {
+   "response": "Many <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c0'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c1'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c2'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c3'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c4'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c5'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c6'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c7'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c8'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c9'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c10'}}</imgen>",
+   "data_source": "interleaved",
+   "extra_info": {
+    "image_num": 11,
+    "question": "Explain it with pictures.",
+    "split": "train",
+    "tools": [
+     "diffusion"
+    ]
+   },
+   "llm_output": "Text: 5\nImage: 4",
+   "mllm_output": "Image Quality: 4\nTask Relevance: 5\nText-Image Relevance: 3",
+   "reward": 0.6625000000000001,
+   "extra": {
+    "img_num_score": 1,
+    "llm_text_score": 5,
+    "llm_image_score": 4,
+    "img_quality_score": 1,
+    "ti_rel_score": 1,
+    "tq_rel_score": 1,
+    "llm_score": 0.925,
+    "mllm_score": 0.0,
+    "r_tool": 1.0,
+    "score": 0.6625000000000001,
+    "stats/diffusion_total": 11,
+    "stats/diffusion_success": 11,
+    "stats/diffusion_success_rate": 1.0,
+    "stats/search_total": 0,
+    "stats/search_success": 0,
+    "stats/search_success_rate": 1.0,
+    "stats/code_total": 0,
+    "stats/code_success": 0,
+    "stats/code_success_rate": 1.0,
+    "stats/edit_total": 0,
+    "stats/edit_success": 0,
+    "stats/edit_success_rate": 1.0
+   },
+   "llm_messages": [
+    [
+     {
+      "role": "system",
+      "content": "aac9cf815dbc8f8fedda2d4b8ae9f0a9c6eae245be67ff60698662d758cc5608"
+     },
+     {
+      "role": "user",
+      "content": "Question: Explain it with pictures.\nAnswer: Many <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c0'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c1'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c2'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c3'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c4'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c5'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c6'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c7'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c8'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c9'}}</imgen> <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'c10'}}</imgen>"
+     }
+    ]
+   ],
+   "mllm_content": [],
+   "mllm_system": []
+  },
+  {
+   "response": "<imgen>{'source': 'diffusion', 'description': 'a cat', 'params': {'prompt': 'a cat on a mat'}}</imgen>",
+   "data_source": "interleaved",
+   "extra_info": {
+    "image_num": 1,
+    "question": "Explain it with pictures.",
+    "split": "train",
+    "tools": [
+     "diffusion"
+    ]
+   },
+   "llm_output": "Text: 5\nImage: 4",
+   "mllm_output": "Image Quality: 4\nTask Relevance: 5\nText-Image Relevance: 3",
+   "reward": 0.5375,
+   "extra": {
+    "img_num_score": 1,
+    "llm_text_score": 1,
+    "llm_image_score": 4,
+    "img_quality_score": 4,
+    "ti_rel_score": 5,
+    "tq_rel_score": 3,
+    "llm_score": 0.22499999999999998,
+    "mllm_score": 0.75,
+    "r_tool": 1.0,
+    "score": 0.5375,
+    "stats/diffusion_total": 1,
+    "stats/diffusion_success": 1,
+    "stats/diffusion_success_rate": 1.0,
+    "stats/search_total": 0,
+    "stats/search_success": 0,
+    "stats/search_success_rate": 1.0,
+    "stats/code_total": 0,
+    "stats/code_success": 0,
+    "stats/code_success_rate": 1.0,
+    "stats/edit_total": 0,
+    "stats/edit_success": 0,
+    "stats/edit_success_rate": 1.0
+   },
+   "llm_messages": [
+    [
+     {
+      "role": "system",
+      "content": "aac9cf815dbc8f8fedda2d4b8ae9f0a9c6eae245be67ff60698662d758cc5608"
+     },
+     {
+      "role": "user",
+      "content": "Question: Explain it with pictures.\nAnswer: <imgen>{'source': 'diffusion', 'description': 'a cat', 'params': {'prompt': 'a cat on a mat'}}</imgen>"
+     }
+    ]
+   ],
+   "mllm_content": [
+    [
+     [
+      "text",
+      "Question: Explain it with pictures.\nAnswer: "
+     ],
+     [
+      "image"
+     ]
+    ]
+   ],
+   "mllm_system": [
+    "78e2feab8d01b0fed54b5fcd98d90d02ca2473e0d31c85817e95dcdc81e1f078"
+   ]
+  },
+  {
+   "response": "<think>plan <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'hidden'}}</imgen></think>Shown <imgen>{'source': 'diffusion', 'description': 'a cat', 'params': {'prompt': 'a cat on a mat'}}</imgen>.",
+   "data_source": "interleaved",
+   "extra_info": {
+    "image_num": 1,
+    "question": "Explain it with pictures.",
+    "split": "train",
+    "tools": []
+   },
+   "llm_output": "Text: 5\nImage: 4",
+   "mllm_output": "Image Quality: 4\nTask Relevance: 5\nText-Image Relevance: 3",
+   "reward": 0.8875,
+   "extra": {
+    "img_num_score": 1,
+    "llm_text_score": 5,
+    "llm_image_score": 4,
+    "img_quality_score": 4,
+    "ti_rel_score": 5,
+    "tq_rel_score": 3,
+    "llm_score": 0.925,
+    "mllm_score": 0.75,
+    "r_tool": 0.0,
+    "score": 0.8875,
+    "stats/diffusion_total": 1,
+    "stats/diffusion_success": 1,
+    "stats/diffusion_success_rate": 1.0,
+    "stats/search_total": 0,
+    "stats/search_success": 0,
+    "stats/search_success_rate": 1.0,
+    "stats/code_total": 0,
+    "stats/code_success": 0,
+    "stats/code_success_rate": 1.0,
+    "stats/edit_total": 0,
+    "stats/edit_success": 0,
+    "stats/edit_success_rate": 1.0
+   },
+   "llm_messages": [
+    [
+     {
+      "role": "system",
+      "content": "aac9cf815dbc8f8fedda2d4b8ae9f0a9c6eae245be67ff60698662d758cc5608"
+     },
+     {
+      "role": "user",
+      "content": "Question: Explain it with pictures.\nAnswer: Shown <imgen>{'source': 'diffusion', 'description': 'a cat', 'params': {'prompt': 'a cat on a mat'}}</imgen>."
+     }
+    ]
+   ],
+   "mllm_content": [
+    [
+     [
+      "text",
+      "Question: Explain it with pictures.\nAnswer: Shown "
+     ],
+     [
+      "image"
+     ],
+     [
+      "text",
+      "."
+     ]
+    ]
+   ],
+   "mllm_system": [
+    "78e2feab8d01b0fed54b5fcd98d90d02ca2473e0d31c85817e95dcdc81e1f078"
+   ]
+  },
+  {
+   "response": "Other source <imgen>{'source': 'diffusion', 'description': 'a cat', 'params': {'prompt': 'a cat on a mat'}}</imgen>.",
+   "data_source": "other",
+   "extra_info": {
+    "image_num": 1,
+    "question": "Explain it with pictures.",
+    "split": "train",
+    "tools": [
+     "diffusion"
+    ]
+   },
+   "llm_output": "Text: 5\nImage: 4",
+   "mllm_output": "Image Quality: 4\nTask Relevance: 5\nText-Image Relevance: 3",
+   "reward": 0.0,
+   "extra": {
+    "img_num_score": 0.0,
+    "llm_text_score": 0.0,
+    "llm_image_score": 0.0,
+    "img_quality_score": 0.0,
+    "ti_rel_score": 0.0,
+    "tq_rel_score": 0.0,
+    "llm_score": 0.0,
+    "mllm_score": 0.0,
+    "r_tool": 0.0,
+    "score": 0.0,
+    "stats/diffusion_total": 0.0,
+    "stats/diffusion_success": 0.0,
+    "stats/diffusion_success_rate": 0.0,
+    "stats/search_total": 0.0,
+    "stats/search_success": 0.0,
+    "stats/search_success_rate": 0.0,
+    "stats/code_total": 0.0,
+    "stats/code_success": 0.0,
+    "stats/code_success_rate": 0.0,
+    "stats/edit_total": 0.0,
+    "stats/edit_success": 0.0,
+    "stats/edit_success_rate": 0.0
+   },
+   "llm_messages": [],
+   "mllm_content": [],
+   "mllm_system": []
+  },
+  {
+   "response": "Plot <imgen>{'source': 'code', 'description': 'sine', 'params': {'code': 'plt.title('sin')\nplt.plot([1, 2])'}}</imgen>.",
+   "data_source": "interleaved",
+   "extra_info": {
+    "image_num": 1,
+    "question": "Explain it with pictures.",
+    "split": "train",
+    "tools": [
+     "code"
+    ]
+   },
+   "llm_output": "Text: 5\nImage: 4",
+   "mllm_output": "Image Quality: 4\nTask Relevance: 5\nText-Image Relevance: 3",
+   "reward": 0.8875,
+   "extra": {
+    "img_num_score": 1,
+    "llm_text_score": 5,
+    "llm_image_score": 4,
+    "img_quality_score": 4,
+    "ti_rel_score": 5,
+    "tq_rel_score": 3,
+    "llm_score": 0.925,
+    "mllm_score": 0.75,
+    "r_tool": 1.0,
+    "score": 0.8875,
+    "stats/diffusion_total": 0,
+    "stats/diffusion_success": 0,
+    "stats/diffusion_success_rate": 1.0,
+    "stats/search_total": 0,
+    "stats/search_success": 0,
+    "stats/search_success_rate": 1.0,
+    "stats/code_total": 1,
+    "stats/code_success": 1,
+    "stats/code_success_rate": 1.0,
+    "stats/edit_total": 0,
+    "stats/edit_success": 0,
+    "stats/edit_success_rate": 1.0
+   },
+   "llm_messages": [
+    [
+     {
+      "role": "system",
+      "content": "aac9cf815dbc8f8fedda2d4b8ae9f0a9c6eae245be67ff60698662d758cc5608"
+     },
+     {
+      "role": "user",
+      "content": "Question: Explain it with pictures.\nAnswer: Plot <imgen>{'source': 'code', 'description': 'sine', 'params': {'code': 'plt.title('sin')\nplt.plot([1, 2])'}}</imgen>."
+     }
+    ]
+   ],
+   "mllm_content": [
+    [
+     [
+      "text",
+      "Question: Explain it with pictures.\nAnswer: Plot "
+     ],
+     [
+      "image"
+     ],
+     [
+      "text",
+      "."
+     ]
+    ]
+   ],
+   "mllm_system": [
+    "78e2feab8d01b0fed54b5fcd98d90d02ca2473e0d31c85817e95dcdc81e1f078"
+   ]
+  },
+  {
+   "response": "Dog <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'a dog'}}</imgen> blue <imgen>{'source': 'edit', 'description': 'blue', 'params': {'img_index': 0, 'prompt': 'make it blue'}}</imgen>.",
+   "data_source": "interleaved",
+   "extra_info": {
+    "image_num": 2,
+    "question": "Explain it with pictures.",
+    "split": "train",
+    "tools": [
+     "diffusion",
+     "edit"
+    ]
+   },
+   "llm_output": "Text: 5\nImage: 4",
+   "mllm_output": "Image Quality: 4\nTask Relevance: 5\nText-Image Relevance: 3",
+   "reward": 0.8875,
+   "extra": {
+    "img_num_score": 1,
+    "llm_text_score": 5,
+    "llm_image_score": 4,
+    "img_quality_score": 4,
+    "ti_rel_score": 5,
+    "tq_rel_score": 3,
+    "llm_score": 0.925,
+    "mllm_score": 0.75,
+    "r_tool": 1.0,
+    "score": 0.8875,
+    "stats/diffusion_total": 1,
+    "stats/diffusion_success": 1,
+    "stats/diffusion_success_rate": 1.0,
+    "stats/search_total": 0,
+    "stats/search_success": 0,
+    "stats/search_success_rate": 1.0,
+    "stats/code_total": 0,
+    "stats/code_success": 0,
+    "stats/code_success_rate": 1.0,
+    "stats/edit_total": 1,
+    "stats/edit_success": 1,
+    "stats/edit_success_rate": 1.0
+   },
+   "llm_messages": [
+    [
+     {
+      "role": "system",
+      "content": "aac9cf815dbc8f8fedda2d4b8ae9f0a9c6eae245be67ff60698662d758cc5608"
+     },
+     {
+      "role": "user",
+      "content": "Question: Explain it with pictures.\nAnswer: Dog <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'a dog'}}</imgen> blue <imgen>{'source': 'edit', 'description': 'blue', 'params': {'img_index': 0, 'prompt': 'make it blue'}}</imgen>."
+     }
+    ]
+   ],
+   "mllm_content": [
+    [
+     [
+      "text",
+      "Question: Explain it with pictures.\nAnswer: Dog "
+     ],
+     [
+      "image"
+     ],
+     [
+      "text",
+      " blue "
+     ],
+     [
+      "image"
+     ],
+     [
+      "text",
+      "."
+     ]
+    ]
+   ],
+   "mllm_system": [
+    "78e2feab8d01b0fed54b5fcd98d90d02ca2473e0d31c85817e95dcdc81e1f078"
+   ]
+  },
+  {
+   "response": "Failed <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'none dog'}}</imgen>.",
+   "data_source": "interleaved",
+   "extra_info": {
+    "image_num": 1,
+    "question": "Explain it with pictures.",
+    "split": "train",
+    "tools": [
+     "diffusion"
+    ]
+   },
+   "llm_output": "Text: 5\nImage: 4",
+   "mllm_output": "Image Quality: 4\nTask Relevance: 5\nText-Image Relevance: 3",
+   "reward": 0.4625,
+   "extra": {
+    "img_num_score": 0.0,
+    "llm_text_score": 5,
+    "llm_image_score": 4,
+    "img_quality_score": 0,
+    "ti_rel_score": 0,
+    "tq_rel_score": 0,
+    "llm_score": 0.925,
+    "mllm_score": 0,
+    "r_tool": 0.5,
+    "score": 0.4625,
+    "stats/diffusion_total": 1,
+    "stats/diffusion_success": 0,
+    "stats/diffusion_success_rate": 0.0,
+    "stats/search_total": 0,
+    "stats/search_success": 0,
+    "stats/search_success_rate": 1.0,
+    "stats/code_total": 0,
+    "stats/code_success": 0,
+    "stats/code_success_rate": 1.0,
+    "stats/edit_total": 0,
+    "stats/edit_success": 0,
+    "stats/edit_success_rate": 1.0
+   },
+   "llm_messages": [
+    [
+     {
+      "role": "system",
+      "content": "aac9cf815dbc8f8fedda2d4b8ae9f0a9c6eae245be67ff60698662d758cc5608"
+     },
+     {
+      "role": "user",
+      "content": "Question: Explain it with pictures.\nAnswer: Failed <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'none dog'}}</imgen>."
+     }
+    ]
+   ],
+   "mllm_content": [],
+   "mllm_system": []
+  },
+  {
+   "response": "Typed <image> with no tag.",
+   "data_source": "interleaved",
+   "extra_info": {
+    "image_num": 1,
+    "question": "Explain it with pictures.",
+    "split": "train",
+    "tools": [
+     "diffusion"
+    ]
+   },
+   "llm_output": "Text: 5\nImage: 4",
+   "mllm_output": "Image Quality: 4\nTask Relevance: 5\nText-Image Relevance: 3",
+   "reward": 0.9625,
+   "extra": {
+    "img_num_score": 1,
+    "llm_text_score": 5,
+    "llm_image_score": 4,
+    "img_quality_score": 5,
+    "ti_rel_score": 5,
+    "tq_rel_score": 5,
+    "llm_score": 0.925,
+    "mllm_score": 1.0,
+    "r_tool": 0.0,
+    "score": 0.9625,
+    "stats/diffusion_total": 0,
+    "stats/diffusion_success": 0,
+    "stats/diffusion_success_rate": 1.0,
+    "stats/search_total": 0,
+    "stats/search_success": 0,
+    "stats/search_success_rate": 1.0,
+    "stats/code_total": 0,
+    "stats/code_success": 0,
+    "stats/code_success_rate": 1.0,
+    "stats/edit_total": 0,
+    "stats/edit_success": 0,
+    "stats/edit_success_rate": 1.0
+   },
+   "llm_messages": [
+    [
+     {
+      "role": "system",
+      "content": "aac9cf815dbc8f8fedda2d4b8ae9f0a9c6eae245be67ff60698662d758cc5608"
+     },
+     {
+      "role": "user",
+      "content": "Question: Explain it with pictures.\nAnswer: Typed <image> with no tag."
+     }
+    ]
+   ],
+   "mllm_content": [],
+   "mllm_system": []
+  },
+  {
+   "response": "Tags fail <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'raise it'}}</imgen> <imgen>{\"source\": \"search\", \"description\": \"Eiffel\", \"params\": {\"query\": \"Eiffel Tower at night\"}}</imgen>.",
+   "data_source": "interleaved",
+   "extra_info": {
+    "image_num": 2,
+    "question": "Explain it with pictures.",
+    "split": "train",
+    "tools": [
+     "search",
+     "code"
+    ]
+   },
+   "llm_output": "Text: 5\nImage: 4",
+   "mllm_output": "Image Quality: 4\nTask Relevance: 5\nText-Image Relevance: 3",
+   "reward": 0.675,
+   "extra": {
+    "img_num_score": 0.5,
+    "llm_text_score": 5,
+    "llm_image_score": 4,
+    "img_quality_score": 4,
+    "ti_rel_score": 5,
+    "tq_rel_score": 3,
+    "llm_score": 0.925,
+    "mllm_score": 0.75,
+    "r_tool": 0.3333333333333333,
+    "score": 0.675,
+    "stats/diffusion_total": 1,
+    "stats/diffusion_success": 0,
+    "stats/diffusion_success_rate": 0.0,
+    "stats/search_total": 1,
+    "stats/search_success": 1,
+    "stats/search_success_rate": 1.0,
+    "stats/code_total": 0,
+    "stats/code_success": 0,
+    "stats/code_success_rate": 1.0,
+    "stats/edit_total": 0,
+    "stats/edit_success": 0,
+    "stats/edit_success_rate": 1.0
+   },
+   "llm_messages": [
+    [
+     {
+      "role": "system",
+      "content": "aac9cf815dbc8f8fedda2d4b8ae9f0a9c6eae245be67ff60698662d758cc5608"
+     },
+     {
+      "role": "user",
+      "content": "Question: Explain it with pictures.\nAnswer: Tags fail <imgen>{'source': 'diffusion', 'description': 'd', 'params': {'prompt': 'raise it'}}</imgen> <imgen>{\"source\": \"search\", \"description\": \"Eiffel\", \"params\": {\"query\": \"Eiffel Tower at night\"}}</imgen>."
+     }
+    ]
+   ],
+   "mllm_content": [
+    [
+     [
+      "text",
+      "Question: Explain it with pictures.\nAnswer: Tags fail <fail_to_generate_image> "
+     ],
+     [
+      "image"
+     ],
+     [
+      "text",
+      "."
+     ]
+    ]
+   ],
+   "mllm_system": [
+    "78e2feab8d01b0fed54b5fcd98d90d02ca2473e0d31c85817e95dcdc81e1f078"
+   ]
+  },
+  {
+   "response": "Zero score <imgen>{'source': 'diffusion', 'description': 'a cat', 'params': {'prompt': 'a cat on a mat'}}</imgen>.",
+   "data_source": "interleaved",
+   "extra_info": {
+    "image_num": 1,
+    "question": "Explain it with pictures.",
+    "split": "train",
+    "tools": [
+     "diffusion"
+    ]
+   },
+   "llm_output": "Text: 5\nImage: 4",
+   "mllm_output": "Image Quality: 0\nTask Relevance: 0",
+   "reward": 0.6125,
+   "extra": {
+    "img_num_score": 1,
+    "llm_text_score": 5,
+    "llm_image_score": 4,
+    "img_quality_score": 0,
+    "ti_rel_score": 0,
+    "tq_rel_score": 1,
+    "llm_score": 0.925,
+    "mllm_score": -0.16666666666666669,
+    "r_tool": 1.0,
+    "score": 0.6125,
+    "stats/diffusion_total": 1,
+    "stats/diffusion_success": 1,
+    "stats/diffusion_success_rate": 1.0,
+    "stats/search_total": 0,
+    "stats/search_success": 0,
+    "stats/search_success_rate": 1.0,
+    "stats/code_total": 0,
+    "stats/code_success": 0,
+    "stats/code_success_rate": 1.0,
+    "stats/edit_total": 0,
+    "stats/edit_success": 0,
+    "stats/edit_success_rate": 1.0
+   },
+   "llm_messages": [
+    [
+     {
+      "role": "system",
+      "content": "aac9cf815dbc8f8fedda2d4b8ae9f0a9c6eae245be67ff60698662d758cc5608"
+     },
+     {
+      "role": "user",
+      "content": "Question: Explain it with pictures.\nAnswer: Zero score <imgen>{'source': 'diffusion', 'description': 'a cat', 'params': {'prompt': 'a cat on a mat'}}</imgen>."
+     }
+    ]
+   ],
+   "mllm_content": [
+    [
+     [
+      "text",
+      "Question: Explain it with pictures.\nAnswer: Zero score "
+     ],
+     [
+      "image"
+     ],
+     [
+      "text",
+      "."
+     ]
+    ]
+   ],
+   "mllm_system": [
+    "78e2feab8d01b0fed54b5fcd98d90d02ca2473e0d31c85817e95dcdc81e1f078"
+   ]
+  }
+ ]
+}
