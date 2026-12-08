@@ -4,18 +4,14 @@ import asyncio
 import base64
 import json
 import socket
-import struct
 import subprocess
 import sys
-import threading
-import time
-import zlib
-from dataclasses import dataclass
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
+from tests.fast.fixtures.sglang_config_fixtures import make_sglang_config
 
+from miles.backends.sglang_utils.sglang_config import ModelConfig
 from miles.rollout.generate_utils.image_generation import (
     ImageGenerationClient,
     ImageGenerationUnavailable,
@@ -23,87 +19,9 @@ from miles.rollout.generate_utils.image_generation import (
     image_generation_client,
 )
 from miles.utils.retry_utils import NonRetryableError
-
-
-def _png(width: int, height: int) -> bytes:
-    def chunk(kind: bytes, data: bytes) -> bytes:
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-
-    rows = b"".join(b"\x00" + b"\x7f\x00\x00" * width for _ in range(height))
-    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
-
-
-@dataclass
-class _Reply:
-    status: int = 200
-    delay_secs: float = 0.0
-    size: tuple[int, int] | None = None  # None: the size the request asked for
-    body: bytes | None = None
-
-
-class _FakeEngine:
-    """An SGLang Diffusion stand-in answering /health and /v1/images/generations from a script of replies."""
-
-    def __init__(self, replies: list[_Reply] | None = None) -> None:
-        self.requests: list[dict] = []
-        self.in_flight = 0
-        self.max_in_flight = 0
-        self._replies = list(replies or [])
-        self._lock = threading.Lock()
-        engine = self
-
-        class _Handler(BaseHTTPRequestHandler):
-            def do_GET(self) -> None:
-                self._send(200 if self.path == "/health" else 404, b"{}")
-
-            def do_POST(self) -> None:
-                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
-                if self.path != "/v1/images/generations":
-                    self._send(404, b"{}")
-                    return
-                status, payload = engine._answer(body)
-                self._send(status, payload)
-
-            def _send(self, status: int, payload: bytes) -> None:
-                try:
-                    self.send_response(status)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(payload)))
-                    self.end_headers()
-                    self.wfile.write(payload)
-                except (BrokenPipeError, ConnectionResetError):
-                    pass
-
-            def log_message(self, *args) -> None:
-                pass
-
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
-        threading.Thread(target=self._server.serve_forever, daemon=True).start()
-
-    def _answer(self, body: dict) -> tuple[int, bytes]:
-        with self._lock:
-            self.requests.append(body)
-            reply = self._replies.pop(0) if self._replies else _Reply()
-            self.in_flight += 1
-            self.max_in_flight = max(self.max_in_flight, self.in_flight)
-        try:
-            time.sleep(reply.delay_secs)
-            if reply.body is not None:
-                return reply.status, reply.body
-            if reply.status != 200:
-                return reply.status, json.dumps({"detail": f"scripted {reply.status}"}).encode()
-            width, height = reply.size or (body["width"], body["height"])
-            image = base64.b64encode(_png(width, height)).decode()
-            return 200, json.dumps({"id": "x", "data": [{"b64_json": image}]}).encode()
-        finally:
-            with self._lock:
-                self.in_flight -= 1
-
-    def close(self) -> None:
-        self._server.shutdown()
-        self._server.server_close()
+from miles.utils.test_utils.mock_image_engine import MockImageEngine as _FakeEngine
+from miles.utils.test_utils.mock_image_engine import ScriptedReply as _Reply
+from miles.utils.test_utils.mock_image_engine import png_bytes as _png
 
 
 @pytest.fixture
@@ -165,6 +83,48 @@ class TestRequest:
             "response_format",
             "output_format",
         }
+
+
+class TestRequestDefaults:
+    def test_a_default_is_sent_unless_the_call_sets_the_field(self, engine_factory):
+        engine = engine_factory()
+        defaults = {"width": 64, "height": 32, "num_inference_steps": 4, "guidance_scale": 1.5, "cfg_normalization": 1}
+        request = ImageRequest(prompt="a red cube", seed=7, num_inference_steps=8)
+
+        png = asyncio.run(_client(engine.url, request_defaults=defaults).generate_image(request))
+
+        assert png == _png(64, 32)
+        (body,) = engine.requests
+        assert body == {
+            "width": 64,
+            "height": 32,
+            "num_inference_steps": 8,
+            "guidance_scale": 1.5,
+            "cfg_normalization": 1,
+            "prompt": "a red cube",
+            "seed": 7,
+            "n": 1,
+            "response_format": "b64_json",
+            "output_format": "png",
+        }
+
+    def test_a_default_size_is_checked_like_the_calls_own(self, engine_factory):
+        engine = engine_factory(_Reply(size=(64, 64)))
+        request = ImageRequest(prompt="a red cube", seed=7)
+
+        with pytest.raises(NonRetryableError, match="asked for a 64x32 image, the engine made 64x64"):
+            asyncio.run(_client(engine.url, request_defaults={"width": 64, "height": 32}).generate_image(request))
+
+    def test_with_no_size_the_engine_picks_it(self, engine_factory):
+        engine = engine_factory()
+
+        png = asyncio.run(_client(engine.url).generate_image(ImageRequest(prompt="a red cube", seed=7)))
+
+        assert png == _png(16, 16) and "width" not in engine.requests[0]
+
+    def test_a_default_may_not_set_what_the_client_sets(self):
+        with pytest.raises(ValueError, match=r"\['n', 'seed'\]"):
+            _client("http://127.0.0.1:1", request_defaults={"seed": 1, "n": 2, "width": 64})
 
 
 class TestErrors:
@@ -255,33 +215,58 @@ class TestConcurrency:
 
 
 class TestFactory:
-    def test_the_named_models_router_is_used(self, engine_factory):
+    def test_the_named_models_router_and_request_settings_are_used(self, engine_factory):
         generator, policy = engine_factory(), engine_factory()
-        args = SimpleNamespace(
-            sglang_model_routers={"policy": _host_port(policy.url), "generator": _host_port(generator.url)},
-            sglang_router_ip="127.0.0.1",
-            sglang_router_port=_host_port(policy.url)[1],
+        args = _args(
+            {"policy": _host_port(policy.url), "generator": _host_port(generator.url)},
+            _generator(request_defaults={"width": 64, "height": 32}, request_timeout_secs=12.0),
         )
 
-        client = image_generation_client(args, "generator", timeout_secs=5.0)
-        asyncio.run(client.generate_image(_REQUEST))
+        client = image_generation_client(args, "generator")
+        asyncio.run(client.generate_image(ImageRequest(prompt="a red cube", seed=1)))
 
         assert len(generator.requests) == 1 and policy.requests == []
+        assert (generator.requests[0]["width"], generator.requests[0]["height"]) == (64, 32)
+        assert client._timeout_secs == 12.0
+
+    def test_explicit_arguments_win_over_the_models_settings(self):
+        args = _args({"generator": ("127.0.0.1", 1)}, _generator(request_timeout_secs=12.0))
+
+        assert image_generation_client(args, "generator", timeout_secs=5.0)._timeout_secs == 5.0
+
+    def test_a_model_without_settings_gets_the_clients_defaults(self):
+        args = _args({"generator": ("127.0.0.1", 1)})
+
+        assert image_generation_client(args, "generator")._timeout_secs == 300.0
 
     def test_an_unknown_model_never_falls_back_to_the_policy(self):
-        args = SimpleNamespace(
-            sglang_model_routers={"policy": ("127.0.0.1", 1)}, sglang_router_ip="127.0.0.1", sglang_router_port=1
-        )
+        args = _args({"policy": ("127.0.0.1", 1)})
 
         with pytest.raises(NonRetryableError, match=r"'generator'.*\['policy'\]"):
             image_generation_client(args, "generator", timeout_secs=5.0)
 
     def test_an_ipv6_router_is_bracketed(self):
-        args = SimpleNamespace(sglang_model_routers={"generator": ("::1", 30000)})
+        args = _args({"generator": ("::1", 30000)})
 
         client = image_generation_client(args, "generator", timeout_secs=5.0)
 
         assert client.url == "http://[::1]:30000/v1/images/generations"
+
+
+def _generator(**settings) -> ModelConfig:
+    return ModelConfig(
+        name="generator", model_path="/models/z-image", server_groups=[], update_weights=False, **settings
+    )
+
+
+def _args(routers: dict, *models: ModelConfig) -> SimpleNamespace:
+    policy_host, policy_port = routers.get("policy", ("127.0.0.1", 1))
+    return SimpleNamespace(
+        sglang_model_routers=routers,
+        sglang_router_ip=policy_host,
+        sglang_router_port=policy_port,
+        sglang=make_sglang_config().model_copy(update={"models": list(models)}),
+    )
 
 
 def test_the_module_does_not_import_torch():

@@ -68,6 +68,11 @@ connection or a timeout is retried (`max_retries`, default 3) and then raises
 reward, so the missing-reward filter drops the sample's group.
 `max_concurrency` caps the client's requests in flight; unset, nothing caps
 them.
+`image_generation_client` also reads the model's `--sglang-config` entry:
+its `request_defaults` fill the request fields the call leaves `None` (such as
+`width` and `height`), and its `request_timeout_secs` is the timeout (300 s
+when unset); keyword arguments to the factory win. The size check covers the
+size the request sent, from the call or the defaults.
 
 With engine batching off, the default, the same request gives the same bytes:
 the seed fixes the image (batching changes images; see Throughput).

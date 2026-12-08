@@ -15,6 +15,8 @@ Agent function contract:
       prompt: ...,
       request_kwargs: dict,
       metadata: dict,       # sample.metadata — env-specific fields
+      models: dict,         # each model with a router, by name: {"name", "url", "request_defaults",
+                            # "request_timeout_secs", "max_concurrent_requests"}, as its --sglang-config entry sets them
       **kwargs,
   ) -> dict | None:
       ...
@@ -57,8 +59,10 @@ from miles.rollout.agentic.sandbox_reporter import push_sandbox_reports
 from miles.rollout.base_types import GenerateFnInput, GenerateFnOutput
 from miles.rollout.generate_utils.openai_endpoint_utils import OpenAIEndpointTracer
 from miles.rollout.session.v2.metrics import SESSION_ROLLOUT_METRICS_KEY
+from miles.rollout.sglang_rollout import agent_models
 from miles.utils.function_registry import load_function
 from miles.utils.http_utils import PostStatusError
+from miles.utils.media_refs import SHARED_MEDIA_DIR_ENV_VAR
 from miles.utils.misc import load_agent_sibling
 from miles.utils.output_store.dropped import record_dropped_samples
 from miles.utils.retry_utils import NonRetryableError
@@ -103,6 +107,7 @@ async def generate(input: GenerateFnInput) -> GenerateFnOutput:
     # From the tracer, not args: with multiple instances the owning ip:port is per-session.
     metadata = {**metadata, "session_server_id": tracer.session_server_id}
 
+    models = agent_models(input.args)
     agent_metadata = None
     infra_abort: InfraAbort | None = None
     collect_failed = False
@@ -122,6 +127,7 @@ async def generate(input: GenerateFnInput) -> GenerateFnOutput:
             prompt=input.sample.prompt,
             request_kwargs=build_chat_request_kwargs(input.sampling_params),
             metadata=metadata,
+            models=models,
         )
         logger.debug(f"{log_prefix} Agent function returned in {time.monotonic()-t_start:.1f}s")
     except InfraAbort as e:
@@ -253,6 +259,8 @@ def _worker_options(args) -> dict[str, Any]:
 def _worker_env_patterns(args) -> tuple[str, ...]:
     return (
         *provider_env_names(),
+        # The diffusion tools read the run's media directory from it; the worker's node must mount the same path.
+        SHARED_MEDIA_DIR_ENV_VAR,
         *(load_agent_sibling(args.custom_agent_function_path, "WORKER_ENV") or ()),
     )
 
