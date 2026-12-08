@@ -18,7 +18,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from examples.experimental.reel.reel_bridge import canonical_json, sha256_text
+from examples.reel.reel_bridge import canonical_json, sha256_text
 
 from miles.rollout.agentic.diffusion_tools import ImageTool, VideoTool
 
