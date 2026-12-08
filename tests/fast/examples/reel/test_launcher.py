@@ -2,6 +2,7 @@
 generators."""
 
 import shlex
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -13,15 +14,10 @@ if reel_root() is None:
     pytest.skip(f"needs REEL's checkout: set {ROOT_ENV_VAR}", allow_module_level=True)
 
 from examples.reel.paths import REEL_COMMIT
-from examples.reel.run_reel_qwen35_9b import (
-    H3_DEFAULTS,
-    MM_PROCESS_CONFIG,
-    ScriptArgs,
-    _train_args,
-    execute,
-    prepare,
-)
+from examples.reel.run_reel_qwen35_9b import H3_DEFAULTS, MM_PROCESS_CONFIG, ScriptArgs, _train_args, execute, prepare
 from tests.fast.backends.sglang_utils.test_compute_server_args import compute
+
+SCORER_CONFIG = Path(__file__).resolve().parents[4] / "examples" / "reel" / "scorer_config.yaml"
 
 from miles.backends.sglang_utils.sglang_config import EngineKind
 
@@ -104,12 +100,25 @@ def test_reels_own_reward_and_judge_replace_the_smoke_reward(tmp_path, monkeypat
     assert args.h3_gpus == 3
 
 
-def test_a_judge_alone_brings_reels_v1_reward_and_its_scorers(tmp_path, monkeypatch):
+def test_a_judge_alone_brings_reels_v1_reward_and_its_scorers_wherever_the_driver_runs(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
     args, config = _parse(tmp_path, monkeypatch, judge="Qwen3.8-27B", judge_gpus=1)
 
     assert config.custom_rm_path.path == "examples.reel.reward.reward"
-    assert args.scorer_config == "examples/reel/scorer_config.yaml"
+    assert f"--scorer-config {SCORER_CONFIG} " in _train_args(args)
+    assert [scorer.name for scorer in config.scorers] == ["judge"]
     assert config.sglang.models[-1].name == "judge"
+
+
+def test_a_judge_brings_its_scorer_beside_a_reward_the_launch_names(tmp_path, monkeypatch):
+    args, config = _parse(
+        tmp_path, monkeypatch, reward_path=f"{__name__}.reel_reward", judge="Qwen3.8-27B", judge_gpus=1
+    )
+
+    assert config.custom_rm_path.path == f"{__name__}.reel_reward"
+    assert args.scorer_config == str(SCORER_CONFIG)
+    assert [scorer.name for scorer in config.scorers] == ["judge"]
 
 
 def test_the_judge_samples_clips_as_reels_reward_was_checked_and_the_policy_as_trained(tmp_path, monkeypatch):
