@@ -104,7 +104,7 @@ async def refiner_group_reward(args, samples: list[Sample], **kwargs) -> list[di
     ):
         image |= {FORMAT: f, GENERATION: g, REWARD: total, ADVANTAGE: advantage}
     timing = {"render_secs": rendered - started, "score_secs": time.time() - rendered}
-    for sample, image in zip(samples, images, strict=True):
+    for sample, image in zip(samples, images[: len(samples)], strict=True):
         sample.metadata = {**sample.metadata, PROMPTRL_KEY: {"image": image} | timing}
     samples[0].metadata[PROMPTRL_KEY]["retained"] = images[len(samples) :]
     return [{key: image[key] for key in (REWARD, ADVANTAGE, FORMAT, GENERATION)} for image in images[: len(samples)]]
