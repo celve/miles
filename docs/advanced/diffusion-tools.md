@@ -31,13 +31,14 @@ takes only text tool results.
     `image_generation_client` or `video_generation_client` is not counted.
   A text model refuses these fields.
 - Set `--shared-media-dir` to a directory every engine and every trainer rank
-  mounts. Images are written there, named by content hash, and clips are
-  written there too.
+  mounts. Images are written in the run's directory under it,
+  `<dir>/<run_uuid>`, named by content hash, and clips are written there too;
+  it is removed when the run ends.
 - An agent function gets `models`, every model of the run with a router, by
   name: its router URL and the settings above, as plain JSON. A tool is built
   from one entry, so it works in an agent function's own process, without
   `args`, and on a remote agent worker. The rollout forwards
-  `--shared-media-dir` to a worker, whose node must mount it at the same path.
+  the run's directory to a worker, whose node must mount it at the same path.
 
 ```yaml
 sglang:

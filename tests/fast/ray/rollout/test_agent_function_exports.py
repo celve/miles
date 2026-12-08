@@ -15,7 +15,7 @@ class _SourceBuilt(Exception):
 
 
 async def test_executor_init_exports_the_media_dir_before_any_agent_runs(monkeypatch, tmp_path):
-    """Agent processes the executor starts inherit its environment, so init writes where they put media."""
+    """Agent processes the executor starts inherit its environment, so init writes the run's media directory there."""
     monkeypatch.setenv(SHARED_MEDIA_DIR_ENV_VAR, "stale")
     hook = _hook()
     args = make_rollout_config(
@@ -39,4 +39,4 @@ async def test_executor_init_exports_the_media_dir_before_any_agent_runs(monkeyp
     with function_registry.temporary(hook.path, source), pytest.raises(_SourceBuilt):
         await executor.init()
 
-    assert seen[SHARED_MEDIA_DIR_ENV_VAR] == str(tmp_path)
+    assert seen[SHARED_MEDIA_DIR_ENV_VAR] == str(tmp_path / "0123456789abcdef")

@@ -259,7 +259,7 @@ def _worker_options(args) -> dict[str, Any]:
 def _worker_env_patterns(args) -> tuple[str, ...]:
     return (
         *provider_env_names(),
-        # The diffusion tools read --shared-media-dir from it; the worker's node must mount the same path.
+        # The diffusion tools read the run's media directory from it; the worker's node must mount the same path.
         SHARED_MEDIA_DIR_ENV_VAR,
         *(load_agent_sibling(args.custom_agent_function_path, "WORKER_ENV") or ()),
     )

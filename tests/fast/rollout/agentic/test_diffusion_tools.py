@@ -22,7 +22,12 @@ from miles.rollout.agentic.errors import InfraAbort
 from miles.rollout.agentic.worker import create_app
 from miles.rollout.generate_hub import agentic_tool_call
 from miles.utils.args.custom_function import CustomFunctionConfig
-from miles.utils.media_refs import SHARED_MEDIA_DIR_ENV_VAR, collect_media_refs
+from miles.utils.media_refs import (
+    SHARED_MEDIA_DIR_ENV_VAR,
+    collect_media_refs,
+    export_shared_media_dir,
+    release_run_media,
+)
 from miles.utils.test_utils import diffusion_tool_agents as agents
 from miles.utils.test_utils.mock_image_engine import MockImageEngine, ScriptedReply, png_bytes
 from miles.utils.test_utils.mock_video_engine import CLIP_BYTES
@@ -274,6 +279,27 @@ async def test_an_agent_on_a_remote_worker_saves_into_the_runs_media_directory(m
         )
 
     assert os.path.commonpath([path, str(tmp_path)]) == str(tmp_path) and os.path.isfile(path)
+
+
+@pytest.mark.parametrize("engine_writes_the_clip", [True, False])
+async def test_the_runs_cleanup_removes_the_clips_and_images_the_tools_wrote(
+    monkeypatch, tmp_path, image_engine, video_env, engine_writes_the_clip
+):
+    engine, env = image_engine(), video_env(write_clips=engine_writes_the_clip)
+    args = argparse.Namespace(shared_media_dir=str(tmp_path / "media"), run_uuid="run-1")
+    monkeypatch.setenv(SHARED_MEDIA_DIR_ENV_VAR, "stale")
+    export_shared_media_dir(args)
+    video = VideoTool(_model("director", env.server.url, request_timeout_secs=30.0), seed=0, max_seconds=2)
+    image = ImageTool(_painter(engine.url), seed=0)
+
+    await video.call(_call("generate_video", {"prompt": "it walks"}))
+    await image.call(_call("generate_image", {"prompt": "a cat"}))
+    written = [video.media[0].path, image.media[0].path]
+    assert all(os.path.isfile(path) for path in written)
+    release_run_media(args)
+
+    assert not any(os.path.exists(path) for path in written)
+    assert os.listdir(tmp_path / "media") == []
 
 
 def test_calls_are_limited_across_agent_processes(tmp_path, image_engine):

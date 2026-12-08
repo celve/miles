@@ -136,6 +136,7 @@ class MockVideoEngine:
             error = {"message": "CUDA out of memory"}
             return {"id": job_id, "object": "video", "status": "failed", "file_path": None, "error": error}
         if self.write_clips and job.file_path is not None and not os.path.exists(job.file_path):
+            os.makedirs(os.path.dirname(job.file_path), exist_ok=True)  # as SGLang's save_outputs does
             with open(job.file_path, "wb") as f:
                 f.write(self.clip_bytes)
         return {"id": job_id, "object": "video", "status": "completed", "file_path": job.file_path}
