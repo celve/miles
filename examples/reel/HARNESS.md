@@ -16,7 +16,7 @@ export REEL_DIR=/root/datasets/reel/REEL
 | `paths.py` | REEL's pin and the variables naming its checkout (`REEL_DIR`) and where trajectories are kept (`REEL_RECORD_DIR`). |
 | `reel_bridge.py` | REEL's system prompt and tool schemas (checked against the SFT profile's SHA-256s at import), and what this example calls from REEL's veRL recipe, loaded from its source: the strict Qwen3.5 tool-call parser and repair contract, the format-retry and infrastructure-rejection rules, the state seed and the material registry REEL builds for it, the runtime's setup and the shot-to-shot carry. |
 | `agent.py` | `run`, the agent function: one single-shot episode per call, through the session server's chat endpoint. `run_shot` is one shot, and returns the state the next shot inherits. |
-| `host.py` | REEL's host steps (`H3StoryCollector._generation_step`, `StoryCollector._final_evidence_step`) on the run's engines: `ZImageCreator` for `generate_image`, `H3Compiler` for REEL's offline H3 check of the plan and the request to H3, and `H3Renderer` for the clip. |
+| `host.py` | REEL's host steps (`H3StoryCollector._generation_step`, `StoryCollector._final_evidence_step`) on the run's engines: `ZImageCreator` for `generate_image` (through the diffusion tools' `ImageTool`), `H3Compiler` for REEL's offline H3 check of the plan and the request to H3, and `H3Renderer` for the clip (through `VideoTool`). |
 | `prepare_data.py` | Turns LIN-3507's single-shot requests (421 train, 64 held out) into rows with REEL's state seed, whose registry REEL's `_build_registry` makes from the story's planned materials. |
 | `smoke_reward.py` | `completion_reward`: 1 for a finished shot, 0 for one that stopped, `None` for an infrastructure failure. A smoke reward for checking the harness, not REEL's. |
 | `run_reel_qwen35_9b.py` | The launcher. |
@@ -31,8 +31,7 @@ The episode's trajectory is REEL's `storymem.memory-policy.rl-rollout.v2` record
 
 ## Where it departs from REEL
 
-- **Prompt enhancement.** REEL's H3 path rewrites the policy's `generation_prompt` with Gemini; here H3 gets it unchanged.
-- **Keyframes.** An opening frame and an ending keyframe go to H3 as its native keyframes. A middle keyframe, which H3 cannot take, goes as a reference where the plan allows that fallback (reported as `allowed_fallback`), and otherwise back to the policy as compiler feedback. H3's ref2va needs a reference, so a plan of keyframes alone lends it its first keyframe.
+- **Prompt enhancement.** REEL's H3 path rewrites the policy's `generation_prompt` with Gemini, which must keep REEL's definition of each subject and image. Here H3 gets REEL's prepared prompt (the policy's prompt in REEL's `<Subject N>` labels) followed by those definitions, unrewritten. As in REEL's H3 transport, every image goes to H3 as a reference in binding order, an opening or ending frame's role reaches H3 only through its definition in the prompt, and every binding is reported applied.
 - **Images.** Z-Image-Turbo is text-to-image, so `generate_image` ignores its input images (REEL used Seedream). The receipt says so.
 - **Clip size.** H3 renders REEL's 5 s at a 480 short edge with 10 steps (REEL: 768, 30).
 - **Failures.** An infrastructure failure drops the sample; REEL retries the episode up to 3 times.

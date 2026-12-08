@@ -1,6 +1,7 @@
 """REEL's agent function against a scripted policy and Z-Image and H3 stand-ins: every tool, the budgets,
 view-to-authorize, the host steps and infrastructure failures."""
 
+import asyncio
 import json
 
 import pytest
@@ -12,7 +13,8 @@ if reel_root() is None:
 
 from examples.reel import agent
 from examples.reel.agent import run_shot, state_seed
-from examples.reel.reel_bridge import inherit_online_state
+from examples.reel.host import H3Renderer, HostInfrastructureError
+from examples.reel.reel_bridge import inherit_online_state, story_registry
 
 from . import scripted_policy as sp
 
@@ -64,11 +66,12 @@ async def test_an_episode_runs_all_nine_tools_to_a_finished_shot(engines, tmp_pa
     (image_request,) = engines.image_engine.requests
     assert image_request["prompt"] == "A red fox mid-stride in deep snow, wide shot."
     (clip_request,) = engines.video_engine.submissions
-    assert clip_request["prompt"] == "A red fox runs through deep snow across a wide field in morning light."
+    prompt, definitions = clip_request["prompt"].split("\n\n")
+    assert prompt == "A red fox runs through deep snow across a wide field in morning light."
+    assert definitions.startswith("<Image 1> is the first frame")
     assert clip_request["target"] == {"short_edge": 480, "aspect_ratio": "16:9", "duration_seconds": 5.0}
-    opening, reference = clip_request["conditions"]
-    assert (opening["role"], opening["frame_index"], reference["role"]) == ("keyframe", 0, "reference")
-    assert opening["uri"] == reference["uri"] and opening["uri"].removeprefix("file://").startswith(str(tmp_path))
+    (reference,) = clip_request["conditions"]
+    assert reference["role"] == "reference" and reference["uri"].removeprefix("file://").startswith(str(tmp_path))
     (outcome,) = record["host_events"][0]["observation"]["binding_outcomes"]
     assert (outcome["outcome"], outcome["applied_effect"]) == ("applied_as_requested", "exact_opening_state")
     assert result.output_video_path == record["output_video_path"] and record["output_video_sha256"]
@@ -244,39 +247,70 @@ async def test_a_reply_cut_at_its_length_is_repaired_if_malformed_and_ends_the_s
     assert result.record["protocol_error"] == "turn 3 ended by length before its call ran"
 
 
-async def test_h3_ends_on_an_ending_keyframe(engines, tmp_path):
-    steps = [*sp.happy_path()[:6], sp.plan(effect="exact_ending_state", timeline="ending")]
-
-    result, _ = await _shot(engines, tmp_path, steps)
-
-    (clip_request,) = engines.video_engine.submissions
-    assert [(c["role"], c.get("frame_index")) for c in clip_request["conditions"]] == [
-        ("keyframe", -1),
-        ("reference", None),
-    ]
-    (outcome,) = result.record["host_events"][0]["observation"]["binding_outcomes"]
-    assert (outcome["outcome"], outcome["applied_effect"]) == ("applied_as_requested", "exact_ending_state")
-
-
-async def test_a_middle_keyframe_h3_cannot_take_falls_back_to_a_reference_when_the_plan_allows(engines, tmp_path):
-    steps = [*sp.happy_path()[:6], sp.plan(effect="composition_anchor", timeline="middle")]
+@pytest.mark.parametrize(
+    ("effect", "timeline", "fallback", "role"),
+    [
+        ("exact_ending_state", "ending", "allow_as_reference", "keyframe of the target video at the end"),
+        ("composition_anchor", "middle", "forbidden", "keyframe of the target video during the middle"),
+    ],
+)
+async def test_a_keyframe_goes_to_h3_as_a_reference_with_its_role_in_the_prompt(
+    engines, tmp_path, effect, timeline, fallback, role
+):
+    steps = [*sp.happy_path()[:6], sp.plan(effect=effect, timeline=timeline, fallback=fallback)]
 
     result, _ = await _shot(engines, tmp_path, steps)
 
     (clip_request,) = engines.video_engine.submissions
     assert [c["role"] for c in clip_request["conditions"]] == ["reference"]
-    (outcome,) = result.record["host_events"][0]["observation"]["binding_outcomes"]
-    assert (outcome["outcome"], outcome["applied_effect"]) == ("allowed_fallback", "visual_reference")
+    assert clip_request["prompt"].split("\n\n")[1].startswith(f"<Image 1> is a {role}")
+    event = result.record["host_events"][0]["observation"]
+    (outcome,) = event["binding_outcomes"]
+    assert (outcome["outcome"], outcome["applied_effect"]) == ("applied_as_requested", effect)
 
 
-async def test_a_middle_keyframe_without_a_fallback_goes_back_as_compiler_feedback(engines, tmp_path):
-    steps = [*sp.happy_path()[:6], sp.plan(effect="composition_anchor", timeline="middle", fallback="forbidden")]
+async def test_a_registry_subject_reaches_h3_by_its_label(engines, tmp_path):
+    source = {
+        "story_id": "fable",
+        "material_library": {
+            "ENTITY_1": {
+                "material_id": "ENTITY_1",
+                "tag": "ENTITY_1",
+                "tags": ["ENTITY_1"],
+                "name": "the Fox",
+                "aliases": ["the Fox"],
+                "description": "A lean red fox.",
+                "category": "entity",
+                "asset_type": "character_reference",
+                "first_shot": 0,
+            },
+        },
+    }
+    seed = state_seed(story_registry(source))
+    (subject,) = seed["registry_items"]
+    plan = sp.plan(effect="identity_reference", timeline="timeless", subjects=(subject,))
 
-    result, _ = await _shot(engines, tmp_path, steps)
+    steps = sp.happy_path()[:6]
+    steps[2] = sp.create_image(subjects=(subject,))
 
-    (event,) = result.record["host_events"]
-    assert event["name"] == "attach_compilation_feedback"
-    assert event["observation"]["reason_code"] == "condition.unsupported"
+    await _shot(engines, tmp_path, [*steps, plan], seed=seed)
+
+    (clip_request,) = engines.video_engine.submissions
+    subject_line, image_line = clip_request["prompt"].split("\n\n")[1].splitlines()
+    assert subject_line == "<Subject 1> is the Fox."
+    assert image_line.startswith("<Image 1> is a reference image for <Subject 1>")
+
+
+async def test_h3_refuses_a_reference_outside_the_runs_media_directory(engines, tmp_path):
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.png"
+    outside.write_bytes(b"png")
+    renderer = H3Renderer(
+        engines.models["h3"], media_dir=str(tmp_path), request_fields=lambda *_: {}, loop=asyncio.get_running_loop()
+    )
+    request = {"prompt": "A fox.", "seed": 1, "seconds": 5, "reference_images": [str(outside)]}
+
+    with pytest.raises(HostInfrastructureError, match="is not a file in"):
+        await asyncio.to_thread(renderer.generate, generation_key="g", request=request)
     assert engines.video_engine.submissions == []
 
 
