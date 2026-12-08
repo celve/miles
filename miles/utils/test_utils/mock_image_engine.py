@@ -1,6 +1,9 @@
-"""A stand-in for one ``sglang.multimodal_gen`` engine's ``/v1/images/generations``, answering from a script of replies."""
+"""A stand-in for one ``sglang.multimodal_gen`` engine's ``/v1/images/generations`` and multipart ``/v1/images/edits``,
+answering from a script of replies."""
 
 import base64
+import email.parser
+import email.policy
 import json
 import struct
 import threading
@@ -28,7 +31,8 @@ class ScriptedReply:
 
 
 class MockImageEngine:
-    """An SGLang Diffusion stand-in answering /health and /v1/images/generations from a script of replies."""
+    """An SGLang Diffusion stand-in answering /health, /v1/images/generations and /v1/images/edits from a script of
+    replies; an edit is recorded as its form fields, with each uploaded file as ``(filename, content type, bytes)``."""
 
     def __init__(self, replies: list[ScriptedReply] | None = None) -> None:
         self.requests: list[dict] = []
@@ -43,8 +47,12 @@ class MockImageEngine:
                 self._send(200 if self.path == "/health" else 404, b"{}")
 
             def do_POST(self) -> None:
-                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
-                if self.path != "/v1/images/generations":
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                if self.path == "/v1/images/generations":
+                    body = json.loads(raw)
+                elif self.path == "/v1/images/edits":
+                    body = _parse_form(self.headers.get("Content-Type", ""), raw)
+                else:
                     self._send(404, b"{}")
                     return
                 status, payload = engine._answer(body)
@@ -79,7 +87,7 @@ class MockImageEngine:
                 return reply.status, reply.body
             if reply.status != 200:
                 return reply.status, json.dumps({"detail": f"scripted {reply.status}"}).encode()
-            width, height = reply.size or (body.get("width", 16), body.get("height", 16))
+            width, height = reply.size or _requested_size(body)
             image = base64.b64encode(png_bytes(width, height)).decode()
             return 200, json.dumps({"id": "x", "data": [{"b64_json": image}]}).encode()
         finally:
@@ -89,3 +97,25 @@ class MockImageEngine:
     def close(self) -> None:
         self._server.shutdown()
         self._server.server_close()
+
+
+def _parse_form(content_type: str, raw: bytes) -> dict:
+    message = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(
+        f"Content-Type: {content_type}\r\n\r\n".encode() + raw
+    )
+    form = {}
+    for part in message.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        payload = part.get_payload(decode=True)
+        if part.get_filename() is None:
+            form[name] = payload.decode()
+        else:
+            form[name] = (part.get_filename(), part.get_content_type(), payload)
+    return form
+
+
+def _requested_size(body: dict) -> tuple[int, int]:
+    if "size" in body:
+        width, height = body["size"].split("x")
+        return int(width), int(height)
+    return body.get("width", 16), body.get("height", 16)
