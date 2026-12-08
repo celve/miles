@@ -116,5 +116,5 @@ def test_the_example_suites_reach_the_cpu_plan(monkeypatch):
     assert example_entries, "no test under tests/fast/examples/ reached the CI plan"
     for entry in example_entries:
         assert entry.backend == HWBackend.CPU, entry.filename
-        assert entry.suite == "stage-a-cpu", entry.filename
+        assert entry.suite in CI_SUITES[HWBackend.CPU], entry.filename
         assert entry.disabled is None, entry.filename
