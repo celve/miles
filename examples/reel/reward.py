@@ -350,9 +350,13 @@ def _empty_list(value: Any) -> bool:
     return not value
 
 
+def review_path(trajectory_path: Path) -> Path:
+    """Beside the trajectory and named after it, since the harness keeps a run's trajectories in one directory."""
+    return trajectory_path.with_name(f"{trajectory_path.stem}.{REVIEW_FILE}")
+
+
 def _write_record(trajectory_path: Path, record: dict) -> None:
-    """``reward_review.json`` beside the trajectory, replaced whole."""
-    target = trajectory_path.with_name(REVIEW_FILE)
-    with tempfile.NamedTemporaryFile("w", dir=target.parent, prefix=f".{REVIEW_FILE}.", delete=False) as out:
+    target = review_path(trajectory_path)
+    with tempfile.NamedTemporaryFile("w", dir=target.parent, prefix=f".{target.name}.", delete=False) as out:
         json.dump(record, out, sort_keys=True, indent=2, allow_nan=False)
     os.replace(out.name, target)
