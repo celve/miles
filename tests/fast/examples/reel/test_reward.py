@@ -1,10 +1,9 @@
 """REEL's v1 single-shot reward against what REEL's own reward code makes of the same episodes, scored through the
-shipped scorer config and a fake judge server. Needs ``REEL_DIR``, a checkout of REEL at the pinned commit
-(``python -m examples.reel.setup_reel <dir>``); REEL's reward runs in its own process (``reel_oracle.py``)."""
+shipped scorer config and a fake judge server. Needs ``REEL_DIR``, a checkout of REEL at
+``paths.REEL_COMMIT``; REEL's reward runs in its own process (``reel_oracle.py``)."""
 
 import asyncio
 import json
-import os
 import subprocess
 import sys
 import threading
@@ -15,8 +14,10 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-if not os.environ.get("REEL_DIR"):
-    pytest.skip("REEL_DIR names no REEL checkout", allow_module_level=True)
+from examples.reel.paths import ROOT_ENV_VAR, reel_root
+
+if reel_root() is None:
+    pytest.skip(f"needs REEL's checkout: set {ROOT_ENV_VAR}", allow_module_level=True)
 
 from examples.reel import reel_source  # noqa: E402
 from examples.reel import reward as reel  # noqa: E402
@@ -34,9 +35,7 @@ SCORER_CONFIG = Path(reel.__file__).with_name("scorer_config.yaml")
 def reel_results(tmp_path_factory) -> dict:
     out = tmp_path_factory.mktemp("oracle") / "results.json"
     oracle = Path(__file__).with_name("reel_oracle.py")
-    run = subprocess.run(
-        [sys.executable, str(oracle), os.environ["REEL_DIR"], str(out)], capture_output=True, text=True
-    )
+    run = subprocess.run([sys.executable, str(oracle), str(reel_root()), str(out)], capture_output=True, text=True)
     assert run.returncode == 0, f"REEL's own reward failed; it needs REEL's requirements:\n{run.stderr}"
     return json.loads(out.read_text())
 
@@ -146,7 +145,7 @@ def test_matches_reels_own_reward(name, tmp_path, judge_factory, reel_results):
 
 def test_the_judge_prompt_is_reels_with_its_scores_unnested():
     raw = reel_source._module_value(
-        reel_source._parse(Path(os.environ["REEL_DIR"]), reel_source._REWARD), "_JUDGE_SYSTEM_PROMPT"
+        reel_source._parse(Path(str(reel_root())), reel_source._REWARD), "_JUDGE_SYSTEM_PROMPT"
     ).split("\n")
     flat = reel.CLIP_RUBRIC.instructions.split("\n")
 

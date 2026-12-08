@@ -1,6 +1,6 @@
 ---
 title: "REEL: v1 single-shot reward on a self-hosted judge"
-description: "REEL's video-generation planner; so far its v1 single-shot reward, judged by a self-hosted VLM."
+description: "REEL's video-generation planner: its nine-tool agent harness and its v1 single-shot reward, judged by a self-hosted VLM."
 # Generated from examples/reel/README.md by scripts/tools/sync_example_docs.py. Edit that README, not this file.
 ---
 [REEL](https://arxiv.org/abs/2610.16632) trains a tool-using planner for multi-shot video generation. This directory holds its v1 single-shot GRPO reward (paper Eq. 2), with a VLM the run serves as the judge in place of Gemini:
@@ -10,10 +10,10 @@ description: "REEL's video-generation planner; so far its v1 single-shot reward,
 
 ## REEL's checkout
 
-REEL's release is under the LTX-2 Community License Agreement, so Miles carries none of its code or text. `reel_source.py` reads the judge prompt, the user text, the weights, the tool names, the penalties and the payload limits at import from a checkout of REEL at a pinned commit. It checks each file it reads by SHA-256 and parses them without importing anything. From the Miles root, make the checkout once and point `REEL_DIR` at it, in every process that imports the reward, rollout workers included:
+REEL's release is under the LTX-2 Community License Agreement, so Miles carries none of its code or text. `reel_source.py` reads the judge prompt, the user text, the weights, the tool names, the penalties and the payload limits at import from a checkout of REEL at a pinned commit. It checks each file it reads by SHA-256 and parses them without importing anything. The checkout is the one REEL's harness imports (see [HARNESS.md](https://github.com/radixark/miles/blob/main/examples/reel/HARNESS.md)): the launcher's `prepare` clones it at `paths.REEL_COMMIT` and names it to the job in `REEL_DIR`. Elsewhere, make it once and set `REEL_DIR` in every process that imports the reward, rollout workers included:
 
 ```bash
-python -m examples.reel.setup_reel /path/to/REEL
+git clone https://github.com/xuhang07/REEL.git /path/to/REEL && git -C /path/to/REEL checkout e9778ec114af
 export REEL_DIR=/path/to/REEL
 ```
 
@@ -25,6 +25,8 @@ Serve the judge as a frozen model with `role: reward` in `--sglang-config` (name
 --custom-rm-path examples.reel.reward.reward
 --scorer-config examples/reel/scorer_config.yaml
 ```
+
+The launcher does both when it is given a judge: `python examples/reel/run_reel_qwen35_9b.py --judge <model under --model-dir> --judge-gpus 1`.
 
 `reward.py` reads each episode from `metadata["reel_trajectory_path"]`, REEL's single-shot trajectory file, which the REEL harness's agent function leaves. It writes `reward_review.json` beside that file. The judge gets the clip as a path, so the clip must be where every judge engine's node can read it. Two cases give None, which drops the group, where REEL retries the rollout instead: a trajectory REEL would refuse as an infrastructure fault, and a judge that fails every attempt.
 
@@ -39,4 +41,4 @@ REEL's released code ties the `reel_joint_v1` prompt profile, which its SFT chec
 
 ## Tests
 
-`tests/fast/examples/reel/test_reward.py` runs only when `REEL_DIR` is set. It runs REEL's own reward on each case in `cases.py`, in a separate process with Gemini stubbed (`reel_oracle.py`), and checks that this reward gives the same protocol detail, the same reward and the same judge payload.
+`tests/fast/examples/reel/test_reward.py` runs only when `REEL_DIR` names REEL's checkout. It runs REEL's own reward on each case in `cases.py`, in a separate process with Gemini stubbed (`reel_oracle.py`), and checks that this reward gives the same protocol detail, the same reward and the same judge payload.

@@ -96,6 +96,14 @@ def test_reels_own_reward_and_judge_replace_the_smoke_reward(tmp_path, monkeypat
     assert args.h3_gpus == 3
 
 
+def test_a_judge_alone_brings_reels_v1_reward_and_its_scorers(tmp_path, monkeypatch):
+    args, config = _parse(tmp_path, monkeypatch, judge="Qwen3.8-27B", judge_gpus=1)
+
+    assert config.custom_rm_path.path == "examples.reel.reward.reward"
+    assert args.scorer_config == "examples/reel/scorer_config.yaml"
+    assert config.sglang.models[-1].name == "judge"
+
+
 def test_a_judge_needs_its_gpus():
     with pytest.raises(AssertionError, match="--judge and --judge-gpus"):
         ScriptArgs(judge="Qwen3.8-27B")
