@@ -6,9 +6,9 @@ render and the candidate bundle) and ``StoryCollector._final_evidence_step`` (th
 frames). What is written here is what differs from REEL's deployment:
 - ``ZImageCreator``: REEL's image-creator port on Z-Image through ``ImageTool``.
 - ``H3Compiler``: REEL's offline H3 check of the plan (``H3R2AVPromptAdapter.prepare``), then a request for the run's
-  H3 in place of REEL's Gemini rewrite. An opening frame and an ending keyframe go to H3 as its native keyframes; a
-  middle keyframe, which H3 cannot take, goes as a reference where the plan allows that fallback.
-- ``H3Renderer``: the clip from the run's H3 engine through the diffusion tools' video client.
+  H3 in place of REEL's Gemini rewrite. As in REEL's H3 transport, every image goes as a reference in binding order and
+  its temporal role reaches H3 only through the prompt, here REEL's prepared prompt and definitions.
+- ``H3Renderer``: the clip from the run's H3 engine through the diffusion tools' ``generate_video``.
 """
 
 import asyncio
@@ -23,10 +23,9 @@ from typing import Any
 
 from examples.reel.reel_bridge import sha256_text
 
-from miles.rollout.agentic.diffusion_tools import ImageTool
-from miles.rollout.generate_utils.video_generation import VideoGenerationClient, VideoRequest
+from miles.rollout.agentic.diffusion_tools import ImageTool, VideoTool
 
-from reel_h3_adapter import H3PEError, H3R2AVPromptAdapter  # isort: skip
+from reel_h3_adapter import H3R2AVPromptAdapter  # isort: skip
 from reel_h3_collector import H3StoryCollector  # isort: skip
 from reel_h3_transport import file_sha256  # isort: skip
 from storymem_adapter.models import sha256_json  # isort: skip
@@ -34,8 +33,9 @@ from storymem_policy.ports import VisualEvidenceCreationRequest, VisualEvidenceC
 from storymem_policy_collector import FFmpegFinalEvidence  # isort: skip
 
 H3_MAX_REFERENCES = 12
-COMPILER_VERSION = "miles.reel.h3-native-keyframes.v1"
-VIDEO_RETRIES = 2
+COMPILER_VERSION = "miles.reel.h3-prepared-prompt.v1"
+# REEL's H3 transport records the same: frame roles are asked for in the prompt, not imposed on pixels.
+TEMPORAL_ROLES_ENFORCEMENT = "prompt_semantics_only_not_pixel_locked"
 
 
 class HostInfrastructureError(RuntimeError):
@@ -84,24 +84,11 @@ class ZImageCreator:
         return VisualEvidenceCreationResult(request_id=request.request_id, output_path=path, private_receipt=receipt)
 
 
-def _placement(lineage: Mapping[str, Any]) -> tuple[str, str, str | None]:
-    """Where one authorized image goes on H3's request, and the outcome the policy is told: ``(slot, outcome, effect)``.
-
-    ``prepare`` named the image's REEL role: the opening frame, a keyframe (ending or middle) or a reference."""
-    binding = lineage["binding"]
-    requested = binding["intended_effect"]
-    if lineage["role"] == "first_frame":
-        return "first_frame", "applied_as_requested", requested
-    if lineage["role"] == "keyframe" and binding["timeline_role"] == "ending":
-        return "last_frame", "applied_as_requested", requested
-    if lineage["role"] == "reference":
-        return "reference", "applied_as_requested", requested
-    if binding["fallback"] == "allow_as_reference":
-        return "reference", "allowed_fallback", "visual_reference"
-    if binding["fallback"] == "allow_drop":
-        return "dropped", "not_applied", None
-    # REEL's collector answers this code with compiler feedback, which the policy can revise its plan on.
-    raise H3PEError("reference.effect", "H3 takes keyframes only at the opening and the end")
+def wire_prompt(prepared: Mapping[str, Any]) -> str:
+    """The policy's prompt in REEL's subject labels, then what each label and each image (in H3's order) stands for."""
+    definitions = [f"{subject['label']} is {subject['description']}." for subject in prepared["subjects"]]
+    definitions += [reference["definition"] for reference in prepared["references"]]
+    return prepared["generation_prompt"] + "\n\n" + "\n".join(definitions)
 
 
 class H3Compiler:
@@ -117,36 +104,21 @@ class H3Compiler:
         prepared = self._check.prepare(state=state, raw_prompt=raw_prompt).document
         data = state.data
         plan = data["accepted_evidence_plan"]
-        placed = [(row, *_placement(row)) for row in prepared["reference_lineage"]]
-        frames = {
-            slot: str(row["content_path"]) for row, slot, _, _ in placed if slot in ("first_frame", "last_frame")
-        }
-        references = [str(row["content_path"]) for row, slot, _, _ in placed if slot == "reference"]
-        if not frames and not references:
-            raise H3PEError("reference.capacity", "every image of the plan was dropped")
-        if not references:
-            # H3's ref2va renders from at least one reference, so a keyframe-only plan lends it its first frame.
-            references = [next(iter(frames.values()))]
+        lineage = prepared["reference_lineage"]
         request = {
-            "prompt": plan["generation_prompt"],
+            "prompt": wire_prompt(prepared["input"]),
             "seed": seed,
             "seconds": self._seconds,
-            "first_frame": frames.get("first_frame"),
-            "last_frame": frames.get("last_frame"),
-            "reference_images": references,
+            "reference_images": [str(row["content_path"]) for row in lineage],
         }
         outcomes = [
             {
                 "binding_id": row["binding"]["binding_id"],
-                "outcome": outcome,
-                "applied_effect": effect,
-                "reason_code": {
-                    "applied_as_requested": "condition.applied",
-                    "allowed_fallback": "condition.fallback",
-                    "not_applied": "condition.unsupported",
-                }[outcome],
+                "outcome": "applied_as_requested",
+                "applied_effect": row["binding"]["intended_effect"],
+                "reason_code": "condition.applied",
             }
-            for row, _, outcome, effect in placed
+            for row in lineage
         ]
         conditions = [
             {
@@ -154,12 +126,9 @@ class H3Compiler:
                 "binding_ids": [row["binding"]["binding_id"]],
                 "modality": "image",
                 "content_path": str(row["content_path"]),
-                "applied_effect": effect,
+                "applied_effect": row["binding"]["intended_effect"],
             }
-            for ordinal, (row, _, _, effect) in enumerate(
-                ((row, slot, outcome, effect) for row, slot, outcome, effect in placed if outcome != "not_applied"),
-                start=1,
-            )
+            for ordinal, row in enumerate(lineage, start=1)
         ]
         base = {
             "schema_version": COMPILER_VERSION,
@@ -168,7 +137,12 @@ class H3Compiler:
             "prompt": plan["generation_prompt"],
         }
         wire = {"schema_version": COMPILER_VERSION, "request": request}
-        receipt = {"schema_version": COMPILER_VERSION, "binding_outcomes": outcomes, "compiled_conditions": conditions}
+        receipt = {
+            "schema_version": COMPILER_VERSION,
+            "binding_outcomes": outcomes,
+            "compiled_conditions": conditions,
+            "temporal_roles_enforcement": TEMPORAL_ROLES_ENFORCEMENT,
+        }
         digests = {name: sha256_json(value) for name, value in (("base", base), ("wire", wire), ("receipt", receipt))}
         artifact = {name: f"miles_h3_{name}_" + digest.removeprefix("sha256:") for name, digest in digests.items()}
         reservation_input = {
@@ -199,28 +173,32 @@ class H3Compiler:
 
 
 class H3Renderer:
-    """The ``h3.generate`` REEL's H3 collector calls: one clip from the run's H3 engine, called from a worker thread."""
+    """The ``h3.generate`` REEL's H3 collector calls: one clip through ``generate_video``, called from a worker thread.
+
+    Each clip gets its own tool, so its first request carries the seed REEL's reservation fixed."""
 
     def __init__(
         self, model: Mapping[str, Any], *, media_dir: str, request_fields, loop: asyncio.AbstractEventLoop
     ) -> None:
-        self._client = VideoGenerationClient.for_model(model, clip_dir=media_dir, max_retries=VIDEO_RETRIES)
-        self._request_fields = request_fields
-        self._loop = loop
+        self._model, self._media_dir, self._request_fields, self._loop = model, media_dir, request_fields, loop
 
     def generate(self, *, generation_key: str, request: Mapping[str, Any], lineage: Any = None) -> dict:
-        references = tuple(request["reference_images"])
-        video = VideoRequest(
-            prompt=request["prompt"],
+        tool = VideoTool(
+            self._model,
             seed=request["seed"],
-            seconds=request["seconds"],
-            reference_images=references,
-            first_frame=request["first_frame"],
-            last_frame=request["last_frame"],
-            fields=self._request_fields(request["seconds"], references),
+            max_seconds=request["seconds"],
+            min_references=1,
+            max_references=H3_MAX_REFERENCES,
+            request_fields=self._request_fields,
+            media_dir=self._media_dir,
         )
+        arguments = {k: request[k] for k in ("prompt", "seconds", "reference_images")}
+        call = {"id": generation_key, "function": {"name": VideoTool.name, "arguments": json.dumps(arguments)}}
         started = time.monotonic()
-        path = asyncio.run_coroutine_threadsafe(self._client.generate_video(video), self._loop).result()
+        message = asyncio.run_coroutine_threadsafe(tool.call(call), self._loop).result()
+        if isinstance(message["content"], str):
+            raise HostInfrastructureError(f"clip generation refused: {message['content'][:500]}")
+        path = tool.media[-1].path
         return {
             "render_seconds": round(time.monotonic() - started, 3),
             "generation_key": generation_key,
