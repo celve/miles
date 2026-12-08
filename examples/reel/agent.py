@@ -17,6 +17,7 @@ import asyncio
 import copy
 import functools
 import os
+import shutil
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -428,8 +429,22 @@ def write_trajectory(
     }
     path = _write_json(episode_dir / "trajectory.json", episode)
     if record_dir := os.environ.get(RECORD_DIR_ENV_VAR):
-        path = _write_json(Path(record_dir) / f"{safe_name(rollout_id, 'rollout')}.json", episode)
+        path = _keep(Path(record_dir), safe_name(rollout_id, "rollout"), episode)
     return path
+
+
+def _keep(record_dir: Path, name: str, episode: Mapping[str, Any]) -> Path:
+    """The trajectory in the run's record directory, its finished clips copied beside it and its paths moved to them,
+    since Miles removes the media directory at exit."""
+    kept = copy.deepcopy(episode)
+    for shot in kept["shots"]:
+        if source := shot["output_video_path"]:
+            target = record_dir / name / f"shot_{shot['shot_index']}{Path(source).suffix}"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+            shot["output_video_path"] = str(target)
+    kept["shot_video_paths"] = [row["output_video_path"] for row in kept["shots"] if row["completed"]]
+    return _write_json(record_dir / f"{name}.json", kept)
 
 
 def _write_json(path: Path, value: Mapping[str, Any]) -> Path:
