@@ -89,7 +89,9 @@ def search(observed: Observed) -> str:
     )
 
 
-def create_image(brief: str = "A red fox mid-stride in deep snow, wide shot.", inputs: list | None = None) -> Step:
+def create_image(
+    brief: str = "A red fox mid-stride in deep snow, wide shot.", inputs: list | None = None, subjects: tuple = ()
+) -> Step:
     def step(observed: Observed) -> str:
         return xml_call(
             "generate_image",
@@ -98,7 +100,7 @@ def create_image(brief: str = "A red fox mid-stride in deep snow, wide shot.", i
                 "visual_brief": brief,
                 "input_evidence": inputs or [],
                 "requirement_ids": ["req_fox"],
-                "subject_ids": [],
+                "subject_ids": list(subjects),
                 "semantic_roles": ["identity", "scene"],
             },
         )
@@ -188,6 +190,7 @@ def plan(
     effect: str | None = None,
     timeline: str | None = None,
     fallback: str = "allow_as_reference",
+    subjects: tuple[str, ...] = (),
 ) -> Step:
     def step(observed: Observed) -> str:
         registry_result = observed.registry
@@ -205,7 +208,7 @@ def plan(
                     "authorization_id": authorization or item["authorization_id"],
                     "modality": "image",
                     "semantic_roles": ["identity", "scene"],
-                    "subject_ids": [],
+                    "subject_ids": list(subjects),
                     "intended_effect": effect or ("exact_opening_state" if version == 1 else "identity_reference"),
                     "timeline_role": timeline or ("opening" if version == 1 else "timeless"),
                     "rank": 1,
@@ -218,7 +221,7 @@ def plan(
             "requirement_id": "req_fox",
             "description": "The fox's look and the snowy field at the start.",
             "semantic_roles": ["identity", "scene"],
-            "subject_ids": [],
+            "subject_ids": list(subjects),
             "acceptable_modalities": ["image"],
             "priority": 90,
             "required": True,
