@@ -1,6 +1,6 @@
 """REEL's v1 single-shot reward against what REEL's own reward code makes of the same episodes, scored through the
 shipped scorer config and a fake judge server. Needs ``REEL_DIR``, a checkout of REEL at the pinned commit
-(``examples/reel/setup_reel.py``); REEL's reward runs in its own process (``reel_oracle.py``)."""
+(``python -m examples.reel.setup_reel <dir>``); REEL's reward runs in its own process (``reel_oracle.py``)."""
 
 import asyncio
 import json
@@ -37,9 +37,7 @@ def reel_results(tmp_path_factory) -> dict:
     run = subprocess.run(
         [sys.executable, str(oracle), os.environ["REEL_DIR"], str(out)], capture_output=True, text=True
     )
-    if run.returncode and "No module named" in run.stderr:
-        pytest.skip(f"REEL's own reward cannot import here: {run.stderr.strip().splitlines()[-1]}")
-    assert run.returncode == 0, run.stderr
+    assert run.returncode == 0, f"REEL's own reward failed; it needs REEL's requirements:\n{run.stderr}"
     return json.loads(out.read_text())
 
 
