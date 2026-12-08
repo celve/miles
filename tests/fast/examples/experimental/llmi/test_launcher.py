@@ -15,7 +15,7 @@ from miles.backends.sglang_utils.sglang_config import EngineKind, ModelRole
 from miles.utils.args.trainer_utils import compute_trainer_config
 
 
-def _parse(tmp_path, monkeypatch, **script_args):
+def _parse(tmp_path, monkeypatch, extra_argv=(), **script_args):
     monkeypatch.delenv("WANDB_API_KEY", raising=False)
     Qwen3Config(
         hidden_size=128,
@@ -29,7 +29,7 @@ def _parse(tmp_path, monkeypatch, **script_args):
     ).save_pretrained(tmp_path / "Qwen3-4B-Instruct-2507")
     (tmp_path / "Qwen3-4B-Instruct-2507_torch_dist").mkdir(exist_ok=True)
     args = ScriptArgs(run_id="test", model_dir=str(tmp_path), **script_args)
-    return parse_megatron_test_config("--ffn-hidden-size", "256", *shlex.split(_train_args(args)))
+    return parse_megatron_test_config("--ffn-hidden-size", "256", *shlex.split(_train_args(args)), *extra_argv)
 
 
 @pytest.fixture
@@ -46,10 +46,12 @@ def test_the_grpo_settings_are_llmi_grpo_sh(config):
     assert (config.eps_clip, config.eps_clip_high, config.eps_clip_c) == (0.2, 0.2, 10.0)
     assert not config.use_kl_loss and config.kl_coef == 0.0 and config.entropy_coef == 0.0
     assert not config.use_tis
+    assert (config.loss_token_mean_group_size, config.loss_token_mean_partitions) == (4, 16)
     megatron = config.raw_megatron.base_args
-    assert megatron["calculate_per_token_loss"]
+    assert not megatron["calculate_per_token_loss"]
     assert (megatron["lr"], megatron["min_lr"], megatron["lr_decay_style"]) == (1e-6, 1e-8, "cosine")
     assert (megatron["lr_warmup_iters"], megatron["weight_decay"], megatron["clip_grad"]) == (5, 0.1, 1.0)
+    assert config.apply_wd_to_all_params
     assert (megatron["adam_beta1"], megatron["adam_beta2"], megatron["adam_eps"]) == (0.9, 0.999, 1e-8)
     assert megatron["recompute_granularity"] == "full"
 

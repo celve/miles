@@ -15,7 +15,7 @@ from megatron.core.distributed import DistributedDataParallel as DDP
 from megatron.core.distributed import finalize_model_grads
 from megatron.core.enums import ModelType
 from megatron.core.models.gpt import GPTModel
-from megatron.core.optimizer import OptimizerConfig, get_megatron_optimizer
+from megatron.core.optimizer import OptimizerConfig, get_megatron_optimizer, get_standard_config_overrides
 from megatron.core.optimizer.muon import get_megatron_muon_optimizer
 from megatron.core.optimizer.optimizer import MegatronOptimizer
 from megatron.core.optimizer_param_scheduler import OptimizerParamScheduler
@@ -146,6 +146,24 @@ def get_optimizer_param_scheduler(args: TrainerConfig, optimizer: MegatronOptimi
 # ---------------------------------------------------------------------------
 
 
+def _optimizer_config(args) -> OptimizerConfig:
+    kwargs = {}
+    for f in dataclasses.fields(OptimizerConfig):
+        if hasattr(args.backend, f.name):  # config-access-exempt: attribute selected at runtime from f.name
+            kwargs[f.name] = getattr(
+                args.backend, f.name
+            )  # config-access-exempt: attribute selected at runtime from f.name
+    return OptimizerConfig(**kwargs)
+
+
+def optimizer_config_overrides(config: OptimizerConfig, *, apply_wd_to_all_params: bool) -> dict:
+    """Megatron's standard overrides, less their weight-decay exemption of biases and 1-D weights on request."""
+    overrides = get_standard_config_overrides(config)
+    if not apply_wd_to_all_params:
+        return overrides
+    return {key: override for key, override in overrides.items() if set(override) != {"wd_mult"}}
+
+
 def _is_muon_optimizer(optimizer: str | None) -> bool:
     return optimizer is not None and "muon" in optimizer.lower()
 
@@ -196,14 +214,7 @@ def setup_model_and_optimizer(
             )
         return model, None, None
 
-    # Optimizer
-    kwargs = {}
-    for f in dataclasses.fields(OptimizerConfig):
-        if hasattr(args.backend, f.name):  # config-access-exempt: attribute selected at runtime from f.name
-            kwargs[f.name] = getattr(
-                args.backend, f.name
-            )  # config-access-exempt: attribute selected at runtime from f.name
-    config = OptimizerConfig(**kwargs)
+    config = _optimizer_config(args)
     if args.stream_optimizer_state_to_disk and not _is_muon_optimizer(config.optimizer):
         config.defer_main_param_initialization = True
     config.timers = None
@@ -240,6 +251,7 @@ def setup_model_and_optimizer(
             config=config,
             model_chunks=model,
             use_gloo_process_groups=args.backend.use_gloo_process_groups,
+            config_overrides=optimizer_config_overrides(config, apply_wd_to_all_params=args.apply_wd_to_all_params),
         )
 
     if is_bf16_stochastic_rounding_enabled():

@@ -52,6 +52,8 @@ def _args(**overrides: object) -> Namespace:
         use_rollout_indexer_replay=False,
         advantage_estimator="grpo",
         rewards_normalization=False,
+        loss_token_mean_group_size=None,
+        loss_token_mean_partitions=1,
         reward_key=None,
         length_penalty_coeff=0.0,
         length_penalty_min_tokens=1,

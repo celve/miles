@@ -69,6 +69,8 @@ def make_args(**overrides: Any) -> Namespace:
         advantage_estimator="grpo",
         rewards_normalization=True,
         grpo_std_normalization=False,
+        loss_token_mean_group_size=None,
+        loss_token_mean_partitions=1,
         length_penalty_coeff=0.0,
         length_penalty_min_tokens=1,
         reward_key=None,

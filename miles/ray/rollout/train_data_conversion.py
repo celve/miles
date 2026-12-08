@@ -55,7 +55,7 @@ ROLLOUT_DATA_VALUE_SPEC: dict[str, ValueSpec] = {
     "lineage_output_indices": ValueSpec(codec="ndarray", dtype="int64"),
     "lineage_output_counts": ValueSpec(codec="ndarray", dtype="int64"),
     "rollout_ids": ValueSpec(codec="ndarray", dtype="int64"),
-    "rollout_mask_sums": ValueSpec(codec="ndarray", dtype="int64"),
+    "rollout_mask_sums": ValueSpec(codec="ndarray", dtype="float32"),
     "multimodal_train_inputs": ValueSpec(codec="ragged_tensor_dict"),
     "multimodal_inputs": ValueSpec(codec="msgpack_ragged"),
     "prompt": ValueSpec(codec="msgpack_ragged"),
@@ -126,7 +126,15 @@ def convert_samples_to_train_data(
 
     train_data["loss_masks"] = loss_masks
 
-    train_data["rollout_mask_sums"] = _compute_rollout_mask_sums(train_data["rollout_ids"], loss_masks)
+    if args.loss_token_mean_group_size is None:
+        train_data["rollout_mask_sums"] = _compute_rollout_mask_sums(train_data["rollout_ids"], loss_masks)
+    else:
+        train_data["rollout_mask_sums"] = _token_mean_group_denominators(
+            [len(sample.tokens) for sample in samples],
+            loss_masks,
+            num_partitions=args.loss_token_mean_partitions,
+            group_size=args.loss_token_mean_group_size,
+        )
 
     # overwriting the raw reward
     if samples[0].metadata and "raw_reward" in samples[0].metadata:
@@ -334,6 +342,24 @@ def _compute_rollout_mask_sums(rollout_ids: list[int], loss_masks: list[list[int
     for rid, mask in zip(rollout_ids, loss_masks, strict=True):
         totals[rid] = totals.get(rid, 0) + sum(mask)
     return [totals[rid] for rid in rollout_ids]
+
+
+def _token_mean_group_denominators(
+    total_lengths: list[int], loss_masks: list[list[int]], *, num_partitions: int, group_size: int
+) -> list[float]:
+    """Each sample's denominator is its group's mean loss-token count, so the loss's division by the sample
+    count gives every token 1/(groups x its group's tokens)."""
+    denominators = [0.0] * len(total_lengths)
+    for partition in get_seqlen_balanced_partitions(total_lengths, num_partitions, equal_size=True):
+        assert (
+            len(partition) % group_size == 0
+        ), f"a partition of {len(partition)} samples does not cut into groups of {group_size}"
+        for start in range(0, len(partition), group_size):
+            group = partition[start : start + group_size]
+            mean = sum(sum(loss_masks[i]) for i in group) / group_size
+            for i in group:
+                denominators[i] = mean
+    return denominators
 
 
 def _normalize_rewards_by_rollout(

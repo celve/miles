@@ -69,6 +69,15 @@ class TrainConfig(BaseConfig):
             )
         ),
     ] = False
+    apply_wd_to_all_params: A[
+        bool,
+        Arg(
+            help=(
+                "Decay every parameter with --weight-decay, biases and 1-D weights too, as one AdamW group "
+                "over all parameters does (veRL's FSDP actor); Megatron otherwise exempts them."
+            )
+        ),
+    ] = False
     rematerialize_param_from_master_weight: A[
         bool,
         Arg(
