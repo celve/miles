@@ -1283,10 +1283,12 @@ def test_top_k_without_support_replay_keeps_the_reference_kl(tmp_path):
     assert (args.use_sampling_support_replay, args.rollout_sampling_logprobs_mode) == (False, "selected")
 
 
+@pytest.mark.parametrize("launch_bound", [["--rollout-top-k", "50"], []])
 @pytest.mark.parametrize("correction", ["--use-tis", "--use-rollout-logprobs"])
-def test_top_k_without_support_replay_refuses_correcting_towards_the_engine(correction):
+def test_top_k_without_support_replay_refuses_correcting_towards_the_engine(correction, launch_bound):
+    """Unbounded at launch too: a custom generator may still send a bounded request, which then skips replay."""
     parser = get_megatron_arg_parser()
-    argv = ["--rollout-top-k", "50", "--disable-sampling-support-replay", correction, "--num-rollout", "1"]
+    argv = launch_bound + ["--disable-sampling-support-replay", correction, "--num-rollout", "1"]
     args = parser.parse_args(argv + REQUIRED_ARGS)
 
     with pytest.raises(ValueError, match="full-vocabulary log-probs"):

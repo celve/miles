@@ -1349,7 +1349,8 @@ def miles_validate_args(args):
     bounded_sampling = args.rollout_top_p < 1.0 or args.rollout_top_k > 0
     args.use_sampling_support_replay = bounded_sampling and args.sampling_support_replay
     args.rollout_sampling_logprobs_mode = "support" if args.use_sampling_support_replay else "selected"
-    if bounded_sampling and not args.sampling_support_replay and (args.use_tis or args.use_rollout_logprobs):
+    # Not only under bounded launch sampling: a custom generator's bounded request is also trained without replay.
+    if not args.sampling_support_replay and (args.use_tis or args.use_rollout_logprobs):
         raise ValueError(
             "--disable-sampling-support-replay trains on full-vocabulary log-probs, which differ from the bounded "
             "engine's, so --use-tis and --use-rollout-logprobs would correct towards another distribution"
