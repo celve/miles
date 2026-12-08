@@ -1,6 +1,6 @@
 """Make the REEL checkout the reward reads, at the pinned commit, and check its files.
 
-    python examples/reel/setup_reel.py /path/to/REEL
+    python -m examples.reel.setup_reel /path/to/REEL
     export REEL_DIR=/path/to/REEL
 
 REEL is under the LTX-2 Community License Agreement, so Miles carries none of it: the reward reads its settings from this

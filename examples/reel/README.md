@@ -7,10 +7,10 @@
 
 ## REEL's checkout
 
-REEL's release is under the LTX-2 Community License Agreement, so Miles carries none of its code or text. `reel_source.py` reads the judge prompt, the user text, the weights, the tool names, the penalties and the payload limits at import from a checkout of REEL at a pinned commit. It checks each file it reads by SHA-256 and parses them without importing anything. Make the checkout once and point `REEL_DIR` at it, in every process that imports the reward, rollout workers included:
+REEL's release is under the LTX-2 Community License Agreement, so Miles carries none of its code or text. `reel_source.py` reads the judge prompt, the user text, the weights, the tool names, the penalties and the payload limits at import from a checkout of REEL at a pinned commit. It checks each file it reads by SHA-256 and parses them without importing anything. From the Miles root, make the checkout once and point `REEL_DIR` at it, in every process that imports the reward, rollout workers included:
 
 ```bash
-python examples/reel/setup_reel.py /path/to/REEL
+python -m examples.reel.setup_reel /path/to/REEL
 export REEL_DIR=/path/to/REEL
 ```
 

@@ -1,6 +1,6 @@
 """What the REEL reward takes from REEL's own release, read from a pinned checkout and never copied into Miles.
 
-``REEL_DIR`` names a checkout of github.com/xuhang07/REEL at ``REEL_COMMIT`` (``setup_reel.py`` makes one). The files
+``REEL_DIR`` names a checkout of github.com/xuhang07/REEL at ``REEL_COMMIT`` (``python -m examples.reel.setup_reel <dir>`` makes one). The files
 are checked by SHA-256 and read with ``ast``, never imported: REEL puts its own ``tools`` package first on ``sys.path``
 at import, which would shadow Miles' ``tools``. REEL's code is under the LTX-2 Community License Agreement, so Miles
 holds none of its text: the judge prompt, the user text, the weights, the tool names and the protocol penalties all
@@ -55,7 +55,7 @@ def load_spec(reel_dir: str | None = None) -> ReelSpec:
     if not (root / _REWARD).is_file():
         raise FileNotFoundError(
             f"REEL's checkout is not at {str(root)!r}: set REEL_DIR to a checkout of {REEL_URL} at {REEL_COMMIT} "
-            "(examples/reel/setup_reel.py makes one)"
+            "(`python -m examples.reel.setup_reel <dir>` makes one)"
         )
     reward, contracts, tools = (_parse(root, name) for name in (_REWARD, _CONTRACTS, _TOOLS))
     protocol = _function(reward, "_protocol_score_for_shot")
