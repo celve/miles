@@ -30,6 +30,7 @@ Example:
 """
 
 import json
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,6 +39,7 @@ import yaml
 
 from examples.reel.paths import RECORD_DIR_ENV_VAR, REEL_COMMIT, REEL_REPO, ROOT_ENV_VAR
 from miles.utils.external_utils import command_utils
+from miles.utils.file_arg_utils import PSEUDO_FILE_PREFIX
 
 CHECKPOINT = "redflash6-sft"
 MEGATRON_MODEL_TYPE = "qwen3.5-9B"
@@ -96,10 +98,10 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
         if self.reward_path is None:
             self.reward_path = f"{RECIPE}.reward.reward" if self.judge else f"{RECIPE}.smoke_reward.completion_reward"
         if self.judge:
-            # Absolute, since the job's driver does not run from the Miles root.
-            self.scorer_config = str(
-                Path(self.scorer_config or Path(__file__).with_name("scorer_config.yaml")).resolve()
-            )
+            scorer_config = self.scorer_config or str(Path(__file__).with_name("scorer_config.yaml"))
+            # A path is made absolute, since the job's driver does not run from the Miles root.
+            inline = scorer_config.startswith(PSEUDO_FILE_PREFIX)
+            self.scorer_config = scorer_config if inline else str(Path(scorer_config).resolve())
         if self.h3_gpus is None:
             self.h3_gpus = (
                 self.num_gpus_per_node - self.train_gpus - self.policy_gpus - self.zimage_gpus - self.judge_gpus
@@ -236,7 +238,7 @@ def _train_args(args: ScriptArgs) -> str:
         "--custom-generate-function-path miles.rollout.generate_hub.agentic_tool_call.generate "
         f"--custom-agent-function-path {RECIPE}.agent.run "
         f"--custom-rm-path {args.reward_path} "
-        + (f"--scorer-config {args.scorer_config} " if args.scorer_config else "")
+        + (f"--scorer-config {shlex.quote(args.scorer_config)} " if args.scorer_config else "")
         + "--use-session-server v2 --tito-model qwen35 --router miles "
         f"--apply-chat-template-kwargs '{json.dumps(TEMPLATE_KWARGS)}' "
         "--multimodal-token-space-processing --sglang-enable-token-space-processor "

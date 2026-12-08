@@ -17,6 +17,8 @@ from examples.reel.paths import REEL_COMMIT
 from examples.reel.run_reel_qwen35_9b import H3_DEFAULTS, MM_PROCESS_CONFIG, ScriptArgs, _train_args, execute, prepare
 from tests.fast.backends.sglang_utils.test_compute_server_args import compute
 
+from miles.utils.external_utils.command_utils import encode_pseudo_file
+
 SCORER_CONFIG = Path(__file__).resolve().parents[4] / "examples" / "reel" / "scorer_config.yaml"
 
 from miles.backends.sglang_utils.sglang_config import EngineKind
@@ -118,6 +120,21 @@ def test_a_judge_brings_its_scorer_beside_a_reward_the_launch_names(tmp_path, mo
 
     assert config.custom_rm_path.path == f"{__name__}.reel_reward"
     assert args.scorer_config == str(SCORER_CONFIG)
+    assert [scorer.name for scorer in config.scorers] == ["judge"]
+
+
+@pytest.mark.parametrize("where", ["inline", "a path with spaces"])
+def test_a_judge_takes_any_scorer_config_miles_reads(where, tmp_path, monkeypatch):
+    text = SCORER_CONFIG.read_text()
+    if where == "inline":
+        scorer_config = encode_pseudo_file(text)
+    else:
+        (tmp_path / "my scorers").mkdir()
+        scorer_config = tmp_path / "my scorers" / "scorers.yaml"
+        scorer_config.write_text(text)
+
+    _, config = _parse(tmp_path, monkeypatch, scorer_config=str(scorer_config), judge="Qwen3.8-27B", judge_gpus=1)
+
     assert [scorer.name for scorer in config.scorers] == ["judge"]
 
 
