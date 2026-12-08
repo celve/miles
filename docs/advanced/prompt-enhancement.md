@@ -16,8 +16,8 @@ whose README holds its settings and commands.
 ## A frozen diffusion model in `--sglang-config`
 
 A model whose server groups set `engine_kind: diffusion` is served by
-`sglang.multimodal_gen` instead of a text engine. The policy comes first, since
-the first model's router is the run's default:
+`sglang.multimodal_gen` instead of a text engine. The run's default router is
+the first policy model's, and the policy is listed first here:
 
 ```yaml
 sglang:
@@ -47,8 +47,9 @@ Argument parsing rejects a diffusion model that breaks any of these rules:
 
 The engine has no pause, abort or cache-flush routes, so the rollout server
 leaves a diffusion model's engines out of pause, continue, flush and abort, and
-images in flight during a policy weight update finish. The policy's request cap
-counts text engines only.
+images in flight during a policy weight update finish. A diffusion model has the
+`diffusion` role, and the policy's request cap counts only engines with the
+`policy` role (see `role` in `--sglang-config`).
 
 ## Asking for an image
 
