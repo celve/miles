@@ -4,11 +4,11 @@ Deploys two models via --sglang-config in colocate mode:
   - "actor": update_weights=true, 2 GPUs -> overlaps with megatron, gets offloaded
     and weights updated from training.
   - "ref":   update_weights=false, 2 GPUs -> overlaps with megatron, gets offloaded
-    and weights restored from disk (update_weights_from_disk).
+    and restores its weights from SGLang's host backup (enable_weights_cpu_backup).
 
 Key coverage:
   - Per-group needs_offload (both overlap with megatron in colocate mode)
-  - update_weights_from_disk for frozen model
+  - The frozen model's offloaded engines launch with a host weight backup
   - Selective flush_cache (only for offloaded / updatable engines)
   - Offload/onload cycle completes without crash
 """

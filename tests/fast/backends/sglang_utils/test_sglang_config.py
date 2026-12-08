@@ -541,6 +541,33 @@ class TestNeedsOffload:
         with pytest.raises(AssertionError, match="frozen"):
             _resolve_yaml(tmp_path, yaml_text, **_COLOCATED_OFFLOAD)
 
+    def test_a_frozen_group_that_releases_nothing_is_left_as_written(self, tmp_path):
+        """A placeholder launches no engine, and an engine without the memory saver releases nothing."""
+        cfg = _resolve_yaml(
+            tmp_path,
+            "sglang:\n"
+            "  - name: actor\n"
+            "    server_groups:\n"
+            "      - worker_type: regular\n"
+            "        num_gpus: 4\n"
+            "  - name: ref\n"
+            "    update_weights: false\n"
+            "    server_groups:\n"
+            "      - worker_type: placeholder\n"
+            "        num_gpus: 4\n"
+            "        overrides:\n"
+            "          enable_weights_cpu_backup: false\n"
+            "      - worker_type: regular\n"
+            "        num_gpus: 4\n"
+            "        overrides:\n"
+            "          enable_memory_saver: false\n"
+            "          enable_weights_cpu_backup: false\n",
+            **(_COLOCATED_OFFLOAD | dict(actor_num_gpus_per_node=12)),
+        )
+        groups = cfg.models[1].server_groups
+        assert [g.needs_offload for g in groups] == [True, True]
+        assert [g.overrides["enable_weights_cpu_backup"] for g in groups] == [False, False]
+
     def test_a_disaggregated_rollout_group_past_the_megatron_gpus_does_not_offload(self, tmp_path):
         """Without colocate the rollout pg offset pushes the group past the megatron gpus, so it disables memory saver."""
         cfg = _resolve_yaml(

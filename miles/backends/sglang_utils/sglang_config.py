@@ -217,7 +217,12 @@ def _back_up_released_weights(group: ServerGroupConfig, *, model_name: str) -> S
     Its engines release their weights at startup (``ServerCell``) and on each ``offload_weights``, and nothing
     resyncs a frozen model afterwards, so without SGLang's host backup they would resume onto uninitialized memory.
     """
-    if not group.needs_offload:
+    # A placeholder group launches no engine, and with the memory saver off SGLang's release is a no-op.
+    if (
+        not group.needs_offload
+        or group.worker_type == WorkerType.PLACEHOLDER
+        or group.overrides.get("enable_memory_saver") is False
+    ):
         return group
     # A frozen offloaded group is only correct with the backup, so an explicit false is refused, not honored.
     assert group.overrides.get("enable_weights_cpu_backup", True) is True, (
