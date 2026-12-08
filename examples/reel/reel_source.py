@@ -1,7 +1,7 @@
 """What the REEL reward takes from REEL's own release, read from a pinned checkout and never copied into Miles.
 
-``REEL_DIR`` names a checkout of github.com/xuhang07/REEL at ``REEL_COMMIT`` (``python -m examples.reel.setup_reel <dir>`` makes one). The files
-are checked by SHA-256 and read with ``ast``, never imported: REEL puts its own ``tools`` package first on ``sys.path``
+``REEL_DIR`` names a checkout of REEL at ``paths.REEL_COMMIT``, the one the harness imports and the launcher's ``prepare``
+clones. The files are checked by SHA-256 and read with ``ast``, never imported: REEL puts its own ``tools`` package first on ``sys.path``
 at import, which would shadow Miles' ``tools``. REEL's code is under the LTX-2 Community License Agreement, so Miles
 holds none of its text: the judge prompt, the user text, the weights, the tool names and the protocol penalties all
 come from the checkout at runtime.
@@ -14,8 +14,8 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
-REEL_COMMIT = "e9778ec114af"
-REEL_URL = "https://github.com/xuhang07/REEL"
+from examples.reel.paths import REEL_COMMIT, REEL_REPO, ROOT_ENV_VAR
+
 _REWARD = "verl_recipe/storymem_memory_policy_rl/gemini_reward.py"
 _CONTRACTS = "verl_recipe/storymem_memory_policy_rl/contracts.py"
 _TOOLS = "tools/storymem_policy/contract.py"
@@ -51,11 +51,10 @@ class ReelSpec:
 
 @cache
 def load_spec(reel_dir: str | None = None) -> ReelSpec:
-    root = Path(reel_dir or os.environ.get("REEL_DIR") or "")
+    root = Path(reel_dir or os.environ.get(ROOT_ENV_VAR) or "")
     if not (root / _REWARD).is_file():
         raise FileNotFoundError(
-            f"REEL's checkout is not at {str(root)!r}: set REEL_DIR to a checkout of {REEL_URL} at {REEL_COMMIT} "
-            "(`python -m examples.reel.setup_reel <dir>` makes one)"
+            f"REEL's checkout is not at {str(root)!r}: set {ROOT_ENV_VAR} to a checkout of {REEL_REPO} at {REEL_COMMIT}"
         )
     reward, contracts, tools = (_parse(root, name) for name in (_REWARD, _CONTRACTS, _TOOLS))
     protocol = _function(reward, "_protocol_score_for_shot")
@@ -77,7 +76,7 @@ def load_spec(reel_dir: str | None = None) -> ReelSpec:
 def _parse(root: Path, name: str) -> ast.Module:
     data = (root / name).read_bytes()
     if (digest := hashlib.sha256(data).hexdigest()) != PINNED_SHA256[name]:
-        raise ValueError(f"{root / name} has SHA-256 {digest}, not REEL {REEL_COMMIT}'s {PINNED_SHA256[name]}")
+        raise ValueError(f"{root / name} has SHA-256 {digest}, not REEL {REEL_COMMIT[:12]}'s {PINNED_SHA256[name]}")
     return ast.parse(data)
 
 
