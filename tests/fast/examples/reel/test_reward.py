@@ -1,8 +1,12 @@
-"""REEL's v1 single-shot reward against what REEL's own code makes of the same trajectories (``make_fixtures.py``),
-scored through the shipped scorer config and a fake judge server."""
+"""REEL's v1 single-shot reward against what REEL's own reward code makes of the same episodes, scored through the
+shipped scorer config and a fake judge server. Needs ``REEL_DIR``, a checkout of REEL at the pinned commit
+(``examples/reel/setup_reel.py``); REEL's reward runs in its own process (``reel_oracle.py``)."""
 
 import asyncio
 import json
+import os
+import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -11,17 +15,32 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from examples.reel import reward as reel
-from miles.rollout.rm_hub.scorers import SGLangScorer
-from miles.utils.args.configs.scorer import RewardScorerConfig
-from miles.utils.types import Sample
+if not os.environ.get("REEL_DIR"):
+    pytest.skip("REEL_DIR names no REEL checkout", allow_module_level=True)
 
-FIXTURES = json.loads(Path(__file__).with_name("fixtures.json").read_text())["fixtures"]
+from examples.reel import reel_source  # noqa: E402
+from examples.reel import reward as reel  # noqa: E402
+from tests.fast.examples.reel import cases  # noqa: E402
+
+from miles.rollout.rm_hub.scorers import SGLangScorer  # noqa: E402
+from miles.utils.args.configs.scorer import RewardScorerConfig  # noqa: E402
+from miles.utils.types import Sample  # noqa: E402
+
+CASES = cases.cases()
 SCORER_CONFIG = Path(reel.__file__).with_name("scorer_config.yaml")
-MP4_BYTES = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2" + b"\x00" * 64
-SOURCE_SENTENCE = (
-    " Source reference videos are represented only by provenance hashes; do not infer their visual content."
-)
+
+
+@pytest.fixture(scope="module")
+def reel_results(tmp_path_factory) -> dict:
+    out = tmp_path_factory.mktemp("oracle") / "results.json"
+    oracle = Path(__file__).with_name("reel_oracle.py")
+    run = subprocess.run(
+        [sys.executable, str(oracle), os.environ["REEL_DIR"], str(out)], capture_output=True, text=True
+    )
+    if run.returncode and "No module named" in run.stderr:
+        pytest.skip(f"REEL's own reward cannot import here: {run.stderr.strip().splitlines()[-1]}")
+    assert run.returncode == 0, run.stderr
+    return json.loads(out.read_text())
 
 
 class FakeJudge:
@@ -86,58 +105,69 @@ def answer(trajectory_quality, video_quality, *, position=0, memory_utility=0) -
 
 
 def write_episode(tmp_path: Path, trajectory: dict) -> Sample:
-    (tmp_path / "clip.mp4").write_bytes(MP4_BYTES)
+    (tmp_path / "clip.mp4").write_bytes(cases.MP4_BYTES)
     (tmp_path / "still.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
     text = json.dumps(trajectory).replace("@CLIP@", str(tmp_path / "clip.mp4"))
     (tmp_path / "trajectory.json").write_text(text.replace("@PNG@", str(tmp_path / "still.png")))
     return Sample(index=0, metadata={reel.TRAJECTORY_KEY: str(tmp_path / "trajectory.json")})
 
 
-def without_sources(text: str) -> tuple[str, dict]:
-    """REEL's judge text as the port sends it: no source-video sentence, no teacher source in the payload."""
-    prose, payload = text[: text.index("{")], json.loads(text[text.index("{") :])
+def without_sources(text: str) -> dict:
+    """The payload REEL's judge sees, less the teacher source entries we do not have."""
+    payload = json.loads(text[text.index("{") :])
     for shot in payload["shots"]:
         shot.pop("source_teacher_trajectory", None), shot.pop("source_reference_video", None)
-    return prose.replace(SOURCE_SENTENCE, ""), payload
+    return payload
 
 
-@pytest.mark.parametrize("fixture", FIXTURES, ids=[f["name"] for f in FIXTURES])
-def test_matches_reels_own_reward(fixture, tmp_path, judge_factory):
-    judge = judge_factory(answer(*(fixture["judge_scores"] or (0, 0))))
-    sample = write_episode(tmp_path, fixture["trajectory"])
-    expected = fixture["reel"]
+@pytest.mark.parametrize("name", list(CASES))
+def test_matches_reels_own_reward(name, tmp_path, judge_factory, reel_results):
+    trajectory, scores = CASES[name]
+    expected = reel_results[name]
+    judge = judge_factory(answer(*(scores or (0, 0))))
 
-    got = asyncio.run(reel.reward(None, sample, judge=judge.scorer()))
+    got = asyncio.run(reel.reward(None, write_episode(tmp_path, trajectory), judge=judge.scorer()))
 
-    if "reel_raises" in expected:
+    if "raises" in expected:
         assert got is None and judge.requests == []
         return
-    shot = fixture["trajectory"]["shots"][0]
-    assert reel.protocol_score(shot) == expected["protocol"]
+    assert reel.protocol_score(trajectory["shots"][0]) == expected["protocol"]
     assert got == pytest.approx(expected["reward"], abs=1e-12)
     assert len(judge.requests) == int(expected["judge_called"])
-    review = json.loads((tmp_path / reel.REVIEW_FILE).read_text())
-    assert review["protocol"] == expected["protocol"] and review["reward"] == got
+    record = json.loads((tmp_path / reel.REVIEW_FILE).read_text())
+    assert record["protocol"] == expected["protocol"] and record["reward"] == got
     if expected["judge_called"]:
         (request,) = judge.requests
+        assert request["messages"][0]["content"] == reel.CLIP_RUBRIC.instructions
         clip, text = request["messages"][1]["content"]
         assert clip["video_url"]["url"] == (tmp_path / "clip.mp4").resolve().as_uri()
-        assert without_sources(text["text"].replace(str((tmp_path / "clip.mp4").resolve()), "@CLIP@")) == (
-            without_sources(expected["judge_user_text"])
-        )
+        sent = text["text"].replace(str((tmp_path / "clip.mp4").resolve()), cases.CLIP)
+        assert sent[: sent.index("{")] == expected["judge_text"][: expected["judge_text"].index("{")]
+        assert without_sources(sent) == without_sources(expected["judge_text"])
+
+
+def test_the_judge_prompt_is_reels_with_its_scores_unnested():
+    raw = reel_source._module_value(
+        reel_source._parse(Path(os.environ["REEL_DIR"]), reel_source._REWARD), "_JUDGE_SYSTEM_PROMPT"
+    ).split("\n")
+    flat = reel.CLIP_RUBRIC.instructions.split("\n")
+
+    assert '"scores"' not in reel.CLIP_RUBRIC.instructions and len(flat) == len(raw) - 2
+    assert [line.strip().rstrip(",") for line in flat] == [
+        line.strip().rstrip(",") for line in raw if line not in ('  "scores": {', "  },")
+    ]
 
 
 def test_a_group_gets_one_reward_per_episode(tmp_path, judge_factory):
-    by_name = {f["name"]: f for f in FIXTURES}
     samples = []
     for name in ("clean", "registry_not_first", "infra_tool_failure"):
         (tmp_path / name).mkdir()
-        samples.append(write_episode(tmp_path / name, by_name[name]["trajectory"]))
+        samples.append(write_episode(tmp_path / name, CASES[name][0]))
     judge = judge_factory(answer(7, 8))
 
     rewards = asyncio.run(reel.reward(None, samples, judge=judge.scorer()))
 
-    assert rewards == [pytest.approx(by_name["clean"]["reel"]["reward"]), 0.0, None]
+    assert rewards == [pytest.approx(0.2 + 0.025 * 7 + 0.055 * 8), 0.0, None]
 
 
 @pytest.mark.parametrize(
@@ -155,7 +185,7 @@ def test_a_group_gets_one_reward_per_episode(tmp_path, judge_factory):
 )
 def test_a_judge_answer_reel_would_reject_drops_the_group_after_three_attempts(bad_answer, tmp_path, judge_factory):
     judge = judge_factory(bad_answer)
-    sample = write_episode(tmp_path, FIXTURES[0]["trajectory"])
+    sample = write_episode(tmp_path, CASES["clean"][0])
 
     assert asyncio.run(reel.reward(None, sample, judge=judge.scorer())) is None
     assert len(judge.requests) == 3
@@ -163,18 +193,18 @@ def test_a_judge_answer_reel_would_reject_drops_the_group_after_three_attempts(b
 
 def test_a_retried_answer_scores(tmp_path, judge_factory):
     judge = judge_factory("not json", answer(7, 8))
-    sample = write_episode(tmp_path, FIXTURES[0]["trajectory"])
+    sample = write_episode(tmp_path, CASES["clean"][0])
 
     assert asyncio.run(reel.reward(None, sample, judge=judge.scorer())) == pytest.approx(0.2 + 0.025 * 7 + 0.055 * 8)
 
 
 def test_the_judge_gets_reels_rubric_and_settings(tmp_path, judge_factory):
     judge = judge_factory(answer(7, 8))
-    asyncio.run(reel.reward(None, write_episode(tmp_path, FIXTURES[0]["trajectory"]), judge=judge.scorer()))
+    asyncio.run(reel.reward(None, write_episode(tmp_path, CASES["clean"][0]), judge=judge.scorer()))
 
     (request,) = judge.requests
     assert request["temperature"] == 0.0 and request["max_tokens"] == 4096
-    assert request["messages"][0] == {"role": "system", "content": reel.JUDGE_INSTRUCTIONS}
+    assert request["messages"][0] == {"role": "system", "content": reel.CLIP_RUBRIC.instructions}
 
 
 def test_a_sample_without_a_trajectory_stops_the_rollout(judge_factory):
