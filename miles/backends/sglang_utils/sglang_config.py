@@ -211,6 +211,23 @@ class ServerGroupConfig(FrozenStrictBaseModel):
         return config, scaling
 
 
+def _back_up_released_weights(group: ServerGroupConfig, *, model_name: str) -> ServerGroupConfig:
+    """A frozen model's offloaded group keeps a host copy of its weights.
+
+    Its engines release their weights at startup (``ServerCell``) and on each ``offload_weights``, and nothing
+    resyncs a frozen model afterwards, so without SGLang's host backup they would resume onto uninitialized memory.
+    """
+    if not group.needs_offload:
+        return group
+    # A frozen offloaded group is only correct with the backup, so an explicit false is refused, not honored.
+    assert group.overrides.get("enable_weights_cpu_backup", True) is True, (
+        f"Model '{model_name}' is frozen (update_weights: false) and its engines are offloaded for the trainer, so "
+        f"they need enable_weights_cpu_backup to keep their weights; remove the enable_weights_cpu_backup: false "
+        f"override, or place the model on GPUs the trainer does not use"
+    )
+    return group.model_copy(update={"overrides": {**group.overrides, "enable_weights_cpu_backup": True}})
+
+
 class ModelConfig(FrozenStrictBaseModel):
     name: str
     model_path: str | None
@@ -262,6 +279,9 @@ class ModelConfig(FrozenStrictBaseModel):
                 update_weights = False
             else:
                 update_weights = True
+
+        if not update_weights:
+            server_groups = [_back_up_released_weights(g, model_name=raw.name) for g in server_groups]
 
         config = cls(
             name=raw.name,
