@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import argparse
+import shlex
 from argparse import Namespace
 
 import pytest
+from tests.fast.backends.sglang_utils.conftest import make_engine_args
 from tests.fast.fixtures.sglang_config_fixtures import resolve_sglang_config, resolve_sglang_config_and_scaling
 
+from miles.backends.sglang_utils.server_args_utils import parse_server_args_argv
 from miles.backends.sglang_utils.sglang_api_client import WorkerType
 from miles.backends.sglang_utils.sglang_config import (
     ModelConfig,
@@ -16,6 +19,7 @@ from miles.backends.sglang_utils.sglang_config import (
     _compute_rollout_offset,
     _extract_base_args,
 )
+from miles.backends.sglang_utils.sglang_engine import compute_engine_launch_cmd
 from miles.utils.external_utils.command_utils.common import encode_pseudo_file
 
 
@@ -45,6 +49,26 @@ def _make_args(**overrides) -> Namespace:
     if defaults["debug_train_only"]:
         defaults["rollout_num_gpus"] = 0
     return Namespace(**defaults)
+
+
+# A frozen ref whose first group shares the trainer's 8 GPUs and whose second lies past them.
+_FROZEN_REF_YAML = (
+    "sglang:\n"
+    "  - name: actor\n"
+    "    server_groups:\n"
+    "      - worker_type: regular\n"
+    "        num_gpus: 4\n"
+    "  - name: ref\n"
+    "    update_weights: false\n"
+    "    server_groups:\n"
+    "      - worker_type: regular\n"
+    "        num_gpus: 4\n"
+    "      - worker_type: regular\n"
+    "        num_gpus: 4\n"
+)
+_COLOCATED_OFFLOAD = dict(
+    rollout_num_gpus=12, offload_rollout=True, colocate=True, actor_num_nodes=1, actor_num_gpus_per_node=8
+)
 
 
 def _resolve_yaml(tmp_path, yaml_text: str, **args_overrides):
@@ -479,6 +503,70 @@ class TestNeedsOffload:
         )
         assert cfg.models[0].server_groups[0].needs_offload is True
         assert cfg.models[1].server_groups[0].needs_offload is False
+
+    def test_a_frozen_offloaded_model_launches_with_a_host_copy_of_its_weights(self, tmp_path):
+        """Only the frozen model's offloaded engines back up their weights: nothing resyncs them after a release."""
+        cfg = _resolve_yaml(tmp_path, _FROZEN_REF_YAML, **_COLOCATED_OFFLOAD)
+        groups = {model.name: model.server_groups for model in cfg.models}
+        assert [g.needs_offload for g in groups["ref"]] == [True, False]
+        backups = {}
+        for name, model_groups in groups.items():
+            for index, group in enumerate(model_groups):
+                cmd = compute_engine_launch_cmd(
+                    make_engine_args(offload_rollout=True),
+                    interpreter_prefix=["python3"],
+                    node_rank=0,
+                    worker_type=group.worker_type,
+                    base_gpu_id=0,
+                    sglang_overrides=group.overrides,
+                    num_gpus_per_engine=group.num_gpus_per_engine,
+                    dist_init_addr="10.0.0.1:20000",
+                    nccl_port=20031,
+                    host="10.0.0.1",
+                    port=30000,
+                    disaggregation_bootstrap_port=None,
+                    engine_info_bootstrap_port=20033,
+                    gated_launch_port=20034,
+                    random_seed=0,
+                )
+                backups[name, index] = parse_server_args_argv(shlex.split(cmd)[3:]).enable_weights_cpu_backup
+        assert backups == {("actor", 0): False, ("ref", 0): True, ("ref", 1): False}
+
+    def test_a_frozen_offloaded_model_refuses_an_explicit_no_backup(self, tmp_path):
+        yaml_text = _FROZEN_REF_YAML.replace(
+            "  - name: ref\n    update_weights: false\n    server_groups:\n      - worker_type: regular\n        num_gpus: 4\n",
+            "  - name: ref\n    update_weights: false\n    server_groups:\n      - worker_type: regular\n        num_gpus: 4\n"
+            "        overrides:\n          enable_weights_cpu_backup: false\n",
+        )
+        with pytest.raises(AssertionError, match="frozen"):
+            _resolve_yaml(tmp_path, yaml_text, **_COLOCATED_OFFLOAD)
+
+    def test_a_frozen_group_that_releases_nothing_is_left_as_written(self, tmp_path):
+        """A placeholder launches no engine, and an engine without the memory saver releases nothing."""
+        cfg = _resolve_yaml(
+            tmp_path,
+            "sglang:\n"
+            "  - name: actor\n"
+            "    server_groups:\n"
+            "      - worker_type: regular\n"
+            "        num_gpus: 4\n"
+            "  - name: ref\n"
+            "    update_weights: false\n"
+            "    server_groups:\n"
+            "      - worker_type: placeholder\n"
+            "        num_gpus: 4\n"
+            "        overrides:\n"
+            "          enable_weights_cpu_backup: false\n"
+            "      - worker_type: regular\n"
+            "        num_gpus: 4\n"
+            "        overrides:\n"
+            "          enable_memory_saver: false\n"
+            "          enable_weights_cpu_backup: false\n",
+            **(_COLOCATED_OFFLOAD | dict(actor_num_gpus_per_node=12)),
+        )
+        groups = cfg.models[1].server_groups
+        assert [g.needs_offload for g in groups] == [True, True]
+        assert [g.overrides["enable_weights_cpu_backup"] for g in groups] == [False, False]
 
     def test_a_disaggregated_rollout_group_past_the_megatron_gpus_does_not_offload(self, tmp_path):
         """Without colocate the rollout pg offset pushes the group past the megatron gpus, so it disables memory saver."""
