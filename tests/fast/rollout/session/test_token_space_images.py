@@ -35,6 +35,7 @@ from miles.rollout.session.v2.core import SessionCoreV2
 from miles.rollout.session.v2.session_state import SessionRegistryV2
 from miles.utils.chat_template_utils import get_tito_tokenizer
 from miles.utils.chat_template_utils.tito_tokenizer import TEMPLATE_DIR, TITOTokenizerType
+from miles.utils.media_refs import collect_media_refs
 from miles.utils.types import Sample
 
 MODEL = "Qwen/Qwen3.8-27B"
@@ -201,9 +202,17 @@ class TokenSpaceEngine:
     ``mm_token_expansion_start_len`` on, and the expanded prompt is returned when asked for."""
 
     def __init__(
-        self, core, tokenizer, *, reply: str = "ok", return_prompt: bool = True, end_token: str = "<|im_end|>"
+        self,
+        core,
+        tokenizer,
+        *,
+        reply: str = "ok",
+        return_prompt: bool = True,
+        end_token: str = "<|im_end|>",
+        compute_mrope_positions: bool = False,
     ):
         self.core = core
+        self.compute_mrope_positions = compute_mrope_positions
         self.reply = reply
         self.output_ids = tokenizer.encode(reply, add_special_tokens=False) + [
             tokenizer.convert_tokens_to_ids(end_token)
@@ -217,12 +226,14 @@ class TokenSpaceEngine:
         payload = json.loads(body)
         self.bodies.append(payload)
         prompt_ids = payload["input_ids"]
-        paths = _image_urls(payload["messages"])
-        if paths:
+        refs = collect_media_refs(payload["messages"], None) or {}
+        if refs:
             output = await self.core.process(
-                image_data=paths,
+                image_data=refs.get("images"),
+                video_data=refs.get("videos"),
                 input_ids=prompt_ids,
                 mm_token_expansion_start_len=payload.get("mm_token_expansion_start_len", 0),
+                compute_mrope_positions=self.compute_mrope_positions,
             )
             prompt_ids = output["input_ids"][0].tolist()
             self.outputs.append(output)
