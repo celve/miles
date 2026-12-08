@@ -1,5 +1,5 @@
 """REEL's nine-tool memory policy as a Miles agent function (``--custom-agent-function-path
-examples.experimental.reel.agent.run``), one single-shot episode per call.
+examples.reel.agent.run``), one single-shot episode per call.
 
 Each shot is one fresh conversation, REEL's system prompt and the shot's request, as in REEL's online loop
 (``REEL/verl_recipe/storymem_memory_policy_rl/online_agent_loop.py``). Every turn the policy answers with one Qwen3.5
@@ -25,9 +25,9 @@ from typing import Any
 
 import httpx
 
-from examples.experimental.reel.host import H3Host, ZImageCreator, image_seed
-from examples.experimental.reel.paths import RECORD_DIR_ENV_VAR
-from examples.experimental.reel.reel_bridge import (
+from examples.reel.host import H3Host, ZImageCreator, image_seed
+from examples.reel.paths import RECORD_DIR_ENV_VAR
+from examples.reel.reel_bridge import (
     SYSTEM_CONTENT,
     SYSTEM_PROMPT,
     TOOL_PROTOCOL_VERSION,

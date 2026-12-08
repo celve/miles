@@ -4,13 +4,13 @@ import json
 
 import pytest
 
-from examples.experimental.reel.paths import ROOT_ENV_VAR, reel_root
+from examples.reel.paths import ROOT_ENV_VAR, reel_root
 
 if reel_root() is None:
     pytest.skip(f"needs REEL's checkout: set {ROOT_ENV_VAR}", allow_module_level=True)
 
-from examples.experimental.reel.prepare_data import convert, reel_row
-from examples.experimental.reel.reel_bridge import canonical_json, decode_state_seed, default_state_seed
+from examples.reel.prepare_data import convert, reel_row
+from examples.reel.reel_bridge import canonical_json, decode_state_seed, default_state_seed
 
 REQUEST = "A red fox runs through deep snow at dawn. No spoken dialogue."
 ROW = {

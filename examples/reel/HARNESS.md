@@ -2,7 +2,7 @@
 
 [REEL](https://arxiv.org/abs/2610.16632) trains a Qwen3.5-9B policy to make a story's shots with nine memory tools: it searches and inspects a memory registry, creates reference images, plans a clip from the references it has viewed, inspects the candidate clip, stages memories and finishes the shot. This example runs REEL's released runtime as a Miles agent function, with the run's frozen engines behind its host: Z-Image-Turbo makes the reference images and MiniMax-H3 (ref2va) renders the clip. The policy is REEL's SFT checkpoint (`redflash6/sft`, step 1,034), and the launcher runs REEL's single-shot GRPO stage on it.
 
-REEL's code is under the LTX-2 Community License, so this example holds none of it: it imports REEL's runtime from a checkout of [REEL](https://github.com/xuhang07/REEL) at `e9778ec114af`, outside this repository, which `REEL_DIR` names wherever the agent runs. The launcher's `prepare` clones one and passes `REEL_DIR` to the job; REEL's reward (`examples/reel`) reads the same checkout. Only `<REEL_DIR>/tools` joins `sys.path`, appended: REEL's root would shadow Miles' own `tools` package.
+REEL's code is under the LTX-2 Community License, so this example holds none of it: it imports REEL's runtime from a checkout of [REEL](https://github.com/xuhang07/REEL) at `e9778ec114af`, outside this repository, which `REEL_DIR` names wherever the agent runs. The launcher's `prepare` clones one and passes `REEL_DIR` to the job; REEL's reward reads the same checkout. Only `<REEL_DIR>/tools` joins `sys.path`, appended: REEL's root would shadow Miles' own `tools` package.
 
 ```bash
 git clone https://github.com/xuhang07/REEL.git /root/datasets/reel/REEL && git -C /root/datasets/reel/REEL checkout e9778ec114af
@@ -18,7 +18,7 @@ export REEL_DIR=/root/datasets/reel/REEL
 | `agent.py` | `run`, the agent function: one single-shot episode per call, through the session server's chat endpoint. `run_shot` is one shot, and returns the state the next shot inherits. |
 | `host.py` | REEL's host on the run's engines: `ZImageCreator` for `generate_image`, and `H3Host`, which does what REEL's H3 collector does when the runtime waits on it. |
 | `prepare_data.py` | Turns LIN-3507's single-shot requests (421 train, 64 held out) into rows with REEL's state seed. |
-| `reward.py` | `completion_reward`: 1 for a finished shot, 0 for one that stopped, `None` for an infrastructure failure. A smoke reward for checking the harness, not REEL's. |
+| `smoke_reward.py` | `completion_reward`: 1 for a finished shot, 0 for one that stopped, `None` for an infrastructure failure. A smoke reward for checking the harness, not REEL's. |
 | `run_reel_qwen35_9b.py` | The launcher. |
 
 ## An episode
@@ -44,12 +44,12 @@ The episode's trajectory is REEL's `storymem.memory-policy.rl-rollout.v2` record
 On one 8-GPU node the job holds 2 trainer GPUs, 1 policy engine, 1 Z-Image engine and 4 H3 engines. Put the SFT checkpoint at `<model-dir>/redflash6-sft`, `Z-Image-Turbo` and `MiniMax-H3` beside it, and the rows under `<data-dir>/reel`:
 
 ```bash
-python -m examples.experimental.reel.prepare_data --source <LIN-3507>/docs/data/rows --output /root/datasets/reel
-python examples/experimental/reel/run_reel_qwen35_9b.py --rollout-only --num-rollout 1
+python -m examples.reel.prepare_data --source <LIN-3507>/docs/data/rows --output /root/datasets/reel
+python examples/reel/run_reel_qwen35_9b.py --rollout-only --num-rollout 1
 ```
 
 `--rollout-only` runs episodes without training and gives the trainer's GPUs to H3; otherwise `prepare` also converts the checkpoint. REEL's own reward goes in with `--reward-path`, its judge with `--judge` and `--judge-gpus` and its scorers with `--scorer-config`.
 
 ## Tests
 
-`tests/fast/examples/experimental/reel` drives the agent with a scripted policy against mock Z-Image and H3 engines: every tool, the budgets, view-to-authorize, compiler feedback, the loop's limits, the carry between shots, the first turn's tokens against the template and the launcher's parsed arguments. They need REEL's checkout in `REEL_DIR` and skip without it.
+`tests/fast/examples/reel` drives the agent with a scripted policy against mock Z-Image and H3 engines: every tool, the budgets, view-to-authorize, compiler feedback, the loop's limits, the carry between shots, the first turn's tokens against the template and the launcher's parsed arguments. They need REEL's checkout in `REEL_DIR` and skip without it.

@@ -5,15 +5,15 @@ import shlex
 from types import SimpleNamespace
 
 import pytest
-from examples.experimental.reel.paths import ROOT_ENV_VAR, reel_root
+from examples.reel.paths import ROOT_ENV_VAR, reel_root
 from tests.fast.fixtures.args_fixtures import parse_megatron_test_config
 from transformers import Qwen3_5Config
 
 if reel_root() is None:
     pytest.skip(f"needs REEL's checkout: set {ROOT_ENV_VAR}", allow_module_level=True)
 
-from examples.experimental.reel.paths import REEL_COMMIT
-from examples.experimental.reel.run_reel_qwen35_9b import H3_DEFAULTS, ScriptArgs, _train_args, execute, prepare
+from examples.reel.paths import REEL_COMMIT
+from examples.reel.run_reel_qwen35_9b import H3_DEFAULTS, ScriptArgs, _train_args, execute, prepare
 
 from miles.backends.sglang_utils.sglang_config import EngineKind
 
@@ -54,8 +54,8 @@ def test_the_grpo_settings_are_reels_with_kl_off(tmp_path, monkeypatch):
 def test_the_agent_and_its_reward_are_the_recipes(tmp_path, monkeypatch):
     _, config = _parse(tmp_path, monkeypatch)
 
-    assert config.custom_agent_function_path.path == "examples.experimental.reel.agent.run"
-    assert config.custom_rm_path.path == "examples.experimental.reel.reward.completion_reward"
+    assert config.custom_agent_function_path.path == "examples.reel.agent.run"
+    assert config.custom_rm_path.path == "examples.reel.smoke_reward.completion_reward"
     assert config.use_session_server == "v2" and config.tito_model == "qwen35"
     assert config.shared_media_dir == "/root/shared_data/test/media"
 

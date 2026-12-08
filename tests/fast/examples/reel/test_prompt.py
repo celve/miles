@@ -9,15 +9,15 @@ import sys
 from pathlib import Path
 
 import pytest
-from examples.experimental.reel.paths import ROOT_ENV_VAR, reel_root
+from examples.reel.paths import ROOT_ENV_VAR, reel_root
 from transformers import AutoTokenizer
 
 if reel_root() is None:
     pytest.skip(f"needs REEL's checkout: set {ROOT_ENV_VAR}", allow_module_level=True)
 
 import tools
-from examples.experimental.reel import reel_bridge
-from examples.experimental.reel.reel_bridge import SYSTEM_CONTENT, SYSTEM_PROMPT, TOOL_SCHEMAS
+from examples.reel import reel_bridge
+from examples.reel.reel_bridge import SYSTEM_CONTENT, SYSTEM_PROMPT, TOOL_SCHEMAS
 
 import miles
 from miles.utils.chat_template_utils.tito_tokenizer import (
