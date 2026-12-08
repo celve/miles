@@ -37,13 +37,15 @@ def _accept_unset_param_dtype_override() -> None:
     policy_cls = torch_fsdp.MixedPrecisionPolicy
     if "param_dtype_override_fn" in inspect.signature(policy_cls).parameters:
         return
+    dataclass_init = policy_cls.__init__
 
-    def mixed_precision_policy(*args, param_dtype_override_fn=None, **kwargs):
+    # Patched in place, not replaced, so annotations such as sglang's `MixedPrecisionPolicy | None` still evaluate.
+    def __init__(self, *args, param_dtype_override_fn=None, **kwargs):
         if param_dtype_override_fn is not None:
             raise NotImplementedError("MixedPrecisionPolicy(param_dtype_override_fn=...) needs torch>=2.15")
-        return policy_cls(*args, **kwargs)
+        dataclass_init(self, *args, **kwargs)
 
-    torch_fsdp.MixedPrecisionPolicy = mixed_precision_policy
+    policy_cls.__init__ = __init__
     logger.info("Let MixedPrecisionPolicy accept the unset param_dtype_override_fn torchtitan passes")
 
 
