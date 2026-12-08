@@ -7,8 +7,9 @@ The GRPO settings are REEL's (paper App. E.4), as LIN-3507's run took them: 4 re
 with a reference KL. H3 renders 5 s at a 480 short edge with 10 steps (REEL: 768, 30). The requests are
 LIN-3507's REEL-style single shots (``prepare_data.py``), since REEL's are not released.
 
-The reward is a path. With ``--judge`` it defaults to REEL's v1 single-shot reward (``reward.py``) and its scorer config,
-judged by that model; without one, to ``smoke_reward.completion_reward`` (1 for a finished shot), for checking the harness.
+The reward is a path. With ``--judge`` it defaults to REEL's v1 single-shot reward (``reward.py``), and the judge always
+brings a scorer config (``scorer_config.yaml`` unless ``--scorer-config`` names another); without one, the reward defaults
+to ``smoke_reward.completion_reward`` (1 for a finished shot), for checking the harness.
 
 Needs: the SFT checkpoint at ``<model-dir>/redflash6-sft``; Z-Image-Turbo and MiniMax-H3 under ``--model-dir``; the rows
 at ``<data-dir>/reel/train.jsonl`` (``prepare_data.py``). ``prepare`` clones REEL's code at its pin to ``--reel-dir`` and,
@@ -30,6 +31,7 @@ Example:
 
 import json
 from dataclasses import dataclass
+from pathlib import Path
 
 import typer
 import yaml
@@ -93,8 +95,11 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
         assert (self.scorer_config is None) or self.judge, "--scorer-config scores with --judge"
         if self.reward_path is None:
             self.reward_path = f"{RECIPE}.reward.reward" if self.judge else f"{RECIPE}.smoke_reward.completion_reward"
-            if self.judge and self.scorer_config is None:
-                self.scorer_config = "examples/reel/scorer_config.yaml"
+        if self.judge:
+            # Absolute, since the job's driver does not run from the Miles root.
+            self.scorer_config = str(
+                Path(self.scorer_config or Path(__file__).with_name("scorer_config.yaml")).resolve()
+            )
         if self.h3_gpus is None:
             self.h3_gpus = (
                 self.num_gpus_per_node - self.train_gpus - self.policy_gpus - self.zimage_gpus - self.judge_gpus
