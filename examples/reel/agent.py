@@ -19,13 +19,13 @@ import functools
 import os
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import httpx
 
-from examples.reel.host import H3Host, ZImageCreator, image_seed
+from examples.reel.host import H3Host, ZImageCreator, image_seed, make_collector
 from examples.reel.paths import RECORD_DIR_ENV_VAR
 from examples.reel.reel_bridge import (
     SYSTEM_CONTENT,
@@ -33,24 +33,24 @@ from examples.reel.reel_bridge import (
     TOOL_PROTOCOL_VERSION,
     TOOL_SCHEMA_SHA256,
     TRAJECTORY_SCHEMA_VERSION,
+    CanonicalMemoryPolicyTool,
+    MemoryPolicyToolSession,
     ToolCallFormatError,
     canonical_json,
     create_runtime,
     decode_state_seed,
-    default_state_seed,
-    format_repair_contract,
-    is_infrastructure_rejection,
     parse_tool_call,
     previous_evidence_from_final_bundle,
+    record_infrastructure_failure,
+    reject_malformed_tool_call,
     safe_name,
     sha256_text,
     state_component_sha256,
+    state_seed,
 )
 from miles.rollout.agentic.errors import InfraAbort
 from miles.rollout.agentic.session import openai_session_url
 from miles.utils.media_refs import agent_shared_media_dir
-
-from storymem_policy.runtime import MemoryPolicyRuntime  # isort: skip
 
 IMAGE_MODEL, VIDEO_MODEL = "zimage", "h3"
 # REEL renders 5 s: its H3 transport refuses 4 s, which "fails in the model".
@@ -80,31 +80,43 @@ class ShotResult:
     output_video_path: str | None
 
 
-@dataclass
 class _Shot:
-    """One shot's conversation and REEL's per-shot bookkeeping (``AgentData`` and ``MemoryPolicyToolSession``)."""
+    """One shot's conversation, with the attributes REEL's tools and format rejection read from veRL's ``AgentData``."""
 
-    runtime: MemoryPolicyRuntime
-    host: H3Host
-    messages: list[dict]
-    call_log: list[dict] = field(default_factory=list)
-    format_rejections: list[dict] = field(default_factory=list)
-    infrastructure_failures: list[dict] = field(default_factory=list)
-    turns: list[dict] = field(default_factory=list)
-    environment_turns: int = 0
-    protocol_error: str | None = None
-    tool_seconds: float = 0.0
+    def __init__(self, runtime, host: H3Host, messages: list[dict]) -> None:
+        self.runtime, self.host, self.messages = runtime, host, messages
+        self._memory_policy_session = MemoryPolicyToolSession(runtime=runtime)
+        self._format_rejections: list[dict] = []
+        self._protocol_error: str | None = None
+        self.tool_calls: list = []
+        self.turns: list[dict] = []
+        self.user_turns = 0
+        self.tool_seconds = 0.0
 
     @property
     def assistant_turns(self) -> int:
         return len(self.turns)
+
+    @property
+    def call_log(self) -> list[dict]:
+        return self._memory_policy_session.call_log
+
+    @property
+    def infrastructure_failures(self) -> list[dict]:
+        return self._memory_policy_session.infrastructure_failures
+
+    @property
+    def ended(self) -> bool:
+        return (
+            self.runtime.phase == "complete" or self._protocol_error is not None or bool(self.infrastructure_failures)
+        )
 
 
 async def run(base_url: str, prompt: Any, request_kwargs: dict, metadata: dict, models: dict, **kwargs) -> dict:
     session_id = base_url.rstrip("/").rsplit("/", 1)[-1]
     requirement = _request_text(prompt)
     reel = metadata.get("reel") or {}
-    state_seed = decode_state_seed(reel) if reel.get("state_seed") else default_state_seed()
+    seed = decode_state_seed(reel) if reel.get("state_seed") else state_seed()
     media_dir = agent_shared_media_dir()
     if not media_dir:
         raise ValueError(
@@ -127,7 +139,7 @@ async def run(base_url: str, prompt: Any, request_kwargs: dict, metadata: dict, 
             story_id=story_id,
             episode_id=session_id,
             shot_spec=shot_spec,
-            state_seed=state_seed,
+            state_seed=seed,
             max_seq_len=metadata.get("max_seq_len"),
         )
     trajectory_path = write_trajectory(
@@ -173,36 +185,33 @@ async def run_shot(
     """One shot from ``state_seed``; the result's ``carry`` seeds the next shot of a window (REEL's
     ``_inherit_online_state``). ``chat(messages)`` returns ``(assistant message, finish_reason, usage)``."""
     requirement = str(shot_spec["shot_requirement"])
-    creator = ZImageCreator(models[IMAGE_MODEL], media_dir=media_dir, loop=asyncio.get_running_loop())
-    runtime, shot_dir = create_runtime(
+    loop = asyncio.get_running_loop()
+    video = models[VIDEO_MODEL]
+    target = dict((video.get("request_defaults") or {}).get("target") or {})
+    creator = ZImageCreator(models[IMAGE_MODEL], media_dir=media_dir, loop=loop)
+    collector = make_collector(
+        image_creator=creator,
+        video_model=video,
+        media_dir=media_dir,
+        seconds=CLIP_SECONDS,
+        request_fields=functools.partial(h3_fields, target),
+        artifact_root=episode_dir / "h3",
+        loop=loop,
+    )
+    runtime, record, shot_dir = create_runtime(
         episode_dir=episode_dir,
         story_id=story_id,
         episode_id=episode_id,
         shot_spec=shot_spec,
         state_seed=state_seed,
-        creator=creator,
+        collector=collector,
     )
     creator.start(image_seed(runtime.state.data["request_id"]))
-    video = models[VIDEO_MODEL]
-    host = H3Host(
-        video,
-        shot_dir=shot_dir,
-        media_dir=media_dir,
-        seconds=CLIP_SECONDS,
-        request_fields=functools.partial(h3_fields, dict((video.get("request_defaults") or {}).get("target") or {})),
-    )
+    host = H3Host(collector, record=record, shot_dir=shot_dir, story_id=story_id, shot_spec=shot_spec)
     shot = _Shot(
-        runtime=runtime,
-        host=host,
-        messages=[
-            {"role": "system", "content": SYSTEM_CONTENT},
-            {"role": "user", "content": requirement},
-        ],
+        runtime, host, [{"role": "system", "content": SYSTEM_CONTENT}, {"role": "user", "content": requirement}]
     )
-    while runtime.phase != "complete" and shot.protocol_error is None and not shot.infrastructure_failures:
-        if shot.assistant_turns >= MAX_TURNS:
-            shot.protocol_error = f"turn budget of {MAX_TURNS} exhausted"
-            break
+    while not shot.ended:
         await _policy_turn(shot, chat, max_seq_len)
     return _shot_result(shot, shot_spec, state_seed)
 
@@ -212,7 +221,7 @@ async def _policy_turn(shot: _Shot, chat, max_seq_len: int | None) -> None:
     try:
         reply, finish_reason, usage = await chat(shot.messages)
     except ChatRefused as refused:
-        shot.protocol_error = f"the session refused the next turn: {refused}"
+        shot._protocol_error = f"the session refused the next turn: {refused}"
         return
     shot.messages.append(reply)
     text = reply.get("content") or ""
@@ -222,10 +231,20 @@ async def _policy_turn(shot: _Shot, chat, max_seq_len: int | None) -> None:
     try:
         name, arguments = parse_tool_call(text)
     except ToolCallFormatError as error:
-        _reject_format(shot, error, text)
+        await reject_malformed_tool_call(
+            shot,
+            error,
+            generated_wire=text,
+            max_format_rejections=MAX_FORMAT_REJECTIONS,
+            max_assistant_turns=MAX_TURNS,
+            append_environment_messages=_append_environment_messages,
+        )
         return
-    if finish_reason == "length":
-        shot.protocol_error = "valid tool call could not be processed before a rollout length/turn limit"
+    # veRL stops a turn that reaches its length or the turn cap before running its call, as REEL's loop relies on.
+    if finish_reason == "length" or shot.assistant_turns >= MAX_TURNS:
+        shot._protocol_error = (
+            f"turn {shot.assistant_turns} ended by {finish_reason or 'the turn cap'} before its call ran"
+        )
         return
     began = time.monotonic()
     batch = [await _execute(shot, name, arguments)]
@@ -233,39 +252,34 @@ async def _policy_turn(shot: _Shot, chat, max_seq_len: int | None) -> None:
         if (event := await _drive_host(shot)) is not None:
             batch.append(event)
     shot.tool_seconds += time.monotonic() - began
-    shot.messages.extend(batch)
-    shot.environment_turns += 1
-    if sum(row["result"].get("ok") is False for row in shot.call_log) > MAX_RUNTIME_REJECTIONS:
-        shot.protocol_error = "runtime rejection budget exhausted"
-    elif max_seq_len and shot.turns[-1].get("total_tokens") and shot.turns[-1]["total_tokens"] >= max_seq_len:
-        shot.protocol_error = f"the conversation reached max_seq_len {max_seq_len}"
+    await _append_environment_messages(shot, messages_and_attachments=[(message, ()) for message in batch])
+    rejected = sum(row["result"].get("ok") is False for row in shot.call_log)
+    if rejected > MAX_RUNTIME_REJECTIONS:
+        shot._protocol_error = f"{rejected} rejected tool calls, past the limit of {MAX_RUNTIME_REJECTIONS}"
+    elif max_seq_len and shot.turns[-1].get("total_tokens", 0) >= max_seq_len:
+        shot._protocol_error = f"the conversation reached max_seq_len {max_seq_len}"
+
+
+async def _append_environment_messages(shot: _Shot, *, messages_and_attachments, require_preceding_tool_call=True):
+    """The environment's turn: messages that already carry their media, as one more user turn."""
+    shot.messages.extend(message for message, _ in messages_and_attachments)
+    shot.user_turns += 1
+    return True
 
 
 async def _execute(shot: _Shot, name: str, arguments: dict) -> dict:
-    """``CanonicalMemoryPolicyTool.execute``: one call through REEL's runtime, as the ``tool`` message answering it."""
-    runtime = shot.runtime
-    phase_before = runtime.phase
-    try:
-        observation = copy.deepcopy(await asyncio.to_thread(runtime.execute, name, copy.deepcopy(arguments)))
-        media = _media_parts(observation.pop("_media_attachments", []))
-        if is_infrastructure_rejection(observation):
-            error = str(observation.get("error") or "runtime_rejection")
-            observation = _infrastructure_failure(shot, name, "RuntimeInfrastructureRejection", runtime_error=error)
-            media = []
-    except Exception as exc:
-        observation = _infrastructure_failure(shot, name, type(exc).__name__, detail=str(exc)[:4096])
-        media = []
-    shot.call_log.append(
-        {
-            "name": name,
-            "arguments": copy.deepcopy(arguments),
-            "result": copy.deepcopy(observation),
-            "phase_before": phase_before,
-            "phase_after": runtime.phase,
-        }
+    """One call through REEL's ``CanonicalMemoryPolicyTool``, as the ``tool`` message answering it."""
+    response, _, private = await CanonicalMemoryPolicyTool({"tool_name": name}).execute(
+        None, arguments, agent_data=shot
     )
-    envelope = {"trusted_tool_observation": {"name": name, "result": observation}}
-    return {"role": "tool", "content": [{"type": "text", "text": canonical_json(envelope)}, *media]}
+    try:
+        media = _media_parts(private["_media_attachments"])
+    except ValueError as exc:
+        record_infrastructure_failure(
+            shot._memory_policy_session, tool_name=name, failure_type="UnusableMedia", runtime_error=str(exc)[:500]
+        )
+        media = []
+    return {"role": "tool", "content": [{"type": "text", "text": response.text}, *media]}
 
 
 def _media_parts(attachments: list) -> list[dict]:
@@ -279,18 +293,10 @@ def _media_parts(attachments: list) -> list[dict]:
     return parts
 
 
-def _infrastructure_failure(shot: _Shot, tool: str, failure_type: str, **details) -> dict:
-    """REEL's ``_record_infrastructure_failure``: kept privately; the policy sees a neutral observation."""
-    message = "external tool infrastructure failed; retry this rollout"
-    shot.infrastructure_failures.append({"tool": tool, "type": failure_type, "message": message, **details})
-    return {"ok": False, "error": "infrastructure_failure", "message": message}
-
-
 async def _drive_host(shot: _Shot) -> dict | None:
-    """``_drive_host_phase``: the host's step, then exactly one new runtime event as the policy's next ``user`` turn."""
+    """The host's step, then exactly one new runtime event as the policy's next ``user`` turn."""
     runtime = shot.runtime
-    events = runtime.state.data.get("host_events") or []
-    before, phase = len(events), runtime.phase
+    before, phase = len(runtime.state.data.get("host_events") or []), runtime.phase
     try:
         if phase == "awaiting_generation":
             await shot.host.generation_step(runtime)
@@ -308,88 +314,19 @@ async def _drive_host(shot: _Shot) -> dict | None:
     return {"role": "user", "content": [{"type": "text", "text": canonical_json(envelope)}]}
 
 
-def _reject_format(shot: _Shot, error: ValueError, generated: str) -> None:
-    """``_reject_malformed_tool_call``: no tool runs; a retry is a host event, while the budget and a turn remain."""
-    index = len(shot.format_rejections) + 1
-    message = (" ".join(str(error).split()) or "invalid tool call")[:512]
-    within_budget = index <= MAX_FORMAT_REJECTIONS
-    retry_allowed = within_budget and shot.assistant_turns < MAX_TURNS
-    record = {
-        "rejection_index": index,
-        "assistant_turn": shot.assistant_turns,
-        "error_type": type(error).__name__,
-        "message": message,
-        "generated_wire_sha256": sha256_text(generated),
-        "generated_wire_excerpt": generated[:2048],
-        "retry_allowed": retry_allowed,
-        "remaining_retries": max(0, MAX_FORMAT_REJECTIONS - index),
-    }
-    shot.format_rejections.append(record)
-    if not retry_allowed:
-        reason = "format rejection budget exhausted" if not within_budget else "no turn left for a format retry"
-        shot.protocol_error = f"{reason}: {message}"
-        return
-    result = {
-        "ok": False,
-        "error": "invalid_tool_call_format",
-        "error_type": record["error_type"],
-        "message": message,
-        "assistant_turn": record["assistant_turn"],
-        "retry_allowed": True,
-        "remaining_retries": record["remaining_retries"],
-        "repair_contract": format_repair_contract(error),
-    }
-    envelope = {"trusted_runtime_observation": {"name": "tool_call_format_rejection", "result": result}}
-    shot.messages.append({"role": "user", "content": [{"type": "text", "text": canonical_json(envelope)}]})
-    shot.environment_turns += 1
-
-
 def _shot_result(shot: _Shot, shot_spec: Mapping[str, Any], seed: Mapping[str, Any]) -> ShotResult:
-    """REEL's shot record (``_run_one_shot``), plus this harness's per-turn token counts under ``miles``."""
+    """The shot's entry in REEL's ``rl-rollout.v2`` trajectory, the record REEL's reward reads, and the carry a next
+    shot inherits; ``miles`` adds per-turn token counts and timings, the images made and the host checkpoint."""
     data = shot.runtime.state.data
-    selected = data.get("selected_generation") or {}
-    generation = shot.host.record["generations"].get(str(selected.get("generation_id") or ""))
-    output = generation["output_path"] if generation and Path(generation["output_path"]).is_file() else None
     carry = {
         "registry_items": copy.deepcopy(data["registry"]["items"]),
         "memory_bank": copy.deepcopy(data["memory_bank"]),
         "previous_evidence": previous_evidence_from_final_bundle(shot.host.record),
     }
-    requirement = str(shot_spec["shot_requirement"])
-    reel_context = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": requirement}]
     record = {
-        "shot_index": int(shot_spec["shot_index"]),
-        "episode_position": int(shot_spec["episode_position"]),
-        "shot_requirement": requirement,
-        "shot_requirement_sha256": sha256_text(requirement),
-        "fresh_conversation": True,
-        "initial_context_sha256": sha256_text(canonical_json(reel_context)),
-        "initial_state_sha256": state_component_sha256(seed),
-        "final_state_sha256": state_component_sha256(carry),
-        "source_reference_output_path": "",
-        "source_reference_output_sha256": "",
-        "source_trajectory_path": "",
-        "source_trajectory_sha256": "",
-        "source_request_id": "",
-        "phase": shot.runtime.phase,
-        "completed": shot.runtime.phase == "complete",
-        "protocol_error": shot.protocol_error,
-        "format_rejections": copy.deepcopy(shot.format_rejections),
-        "assistant_turns": shot.assistant_turns,
-        "environment_turns": shot.environment_turns,
-        "tool_calls": copy.deepcopy(shot.call_log),
-        "host_events": copy.deepcopy(data.get("host_events") or []),
-        "infrastructure_failures": copy.deepcopy(shot.infrastructure_failures),
-        "selected_generation_id": str(selected.get("generation_id") or "") or None,
-        "output_video_path": output,
-        "output_video_sha256": generation["output_sha256"] if output else None,
-        "policy_state_path": str(shot.runtime.state.path),
-        "initial_memory_ids": sorted(str(key) for key in seed["memory_bank"]),
-        "final_memory_ids": sorted(str(key) for key in data.get("memory_bank", {})),
-        "accepted_evidence_plan": copy.deepcopy(data.get("accepted_evidence_plan")),
-        "condition_review": copy.deepcopy(data.get("condition_review")),
-        "selected_generation": copy.deepcopy(data.get("selected_generation")),
-        "final_memory_bank": copy.deepcopy(data.get("memory_bank") or {}),
+        **_request_fields(shot_spec),
+        **_conversation_fields(shot),
+        **_state_fields(shot, seed, carry),
         "miles": {
             "turns": copy.deepcopy(shot.turns),
             "tool_seconds": round(shot.tool_seconds, 3),
@@ -397,34 +334,97 @@ def _shot_result(shot: _Shot, shot_spec: Mapping[str, Any], seed: Mapping[str, A
             "host": copy.deepcopy(shot.host.record),
         },
     }
-    return ShotResult(record=record, carry=carry, output_video_path=output)
+    return ShotResult(record=record, carry=carry, output_video_path=record["output_video_path"])
+
+
+def _request_fields(shot_spec: Mapping[str, Any]) -> dict:
+    requirement = str(shot_spec["shot_requirement"])
+    opening = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": requirement}]
+    # These rows are not drawn from a REEL collector trajectory, so the trajectory's source fields stay empty.
+    sources = (
+        "reference_output_path",
+        "reference_output_sha256",
+        "trajectory_path",
+        "trajectory_sha256",
+        "request_id",
+    )
+    return {
+        "shot_index": int(shot_spec["shot_index"]),
+        "episode_position": int(shot_spec["episode_position"]),
+        "shot_requirement": requirement,
+        "shot_requirement_sha256": sha256_text(requirement),
+        "fresh_conversation": True,
+        "initial_context_sha256": sha256_text(canonical_json(opening)),
+        **{f"source_{name}": "" for name in sources},
+    }
+
+
+def _conversation_fields(shot: _Shot) -> dict:
+    return {
+        "protocol_error": shot._protocol_error,
+        "format_rejections": copy.deepcopy(shot._format_rejections),
+        "assistant_turns": shot.assistant_turns,
+        "environment_turns": shot.user_turns,
+        "tool_calls": copy.deepcopy(shot.call_log),
+        "host_events": copy.deepcopy(shot.runtime.state.data.get("host_events") or []),
+        "infrastructure_failures": copy.deepcopy(shot.infrastructure_failures),
+    }
+
+
+def _state_fields(shot: _Shot, seed: Mapping[str, Any], carry: Mapping[str, Any]) -> dict:
+    data, state_path = shot.runtime.state.data, Path(shot.runtime.state.path)
+    selected_id = str((data.get("selected_generation") or {}).get("generation_id") or "") or None
+    clip = (shot.host.record.get("generations") or {}).get(selected_id or "") or {}
+    clip_path = Path(str(clip.get("output_path") or ""))
+    has_clip = clip_path.is_file()
+    initial = state_path.with_name("initial_policy_state.json")
+    snapshot = {
+        key: copy.deepcopy(data.get(key))
+        for key in ("accepted_evidence_plan", "condition_review", "selected_generation")
+    }
+    return {
+        "phase": shot.runtime.phase,
+        "completed": shot.runtime.phase == "complete",
+        "selected_generation_id": selected_id,
+        "output_video_path": str(clip_path.resolve()) if has_clip else None,
+        "output_video_sha256": str(clip.get("output_sha256") or "") if has_clip else None,
+        "policy_state_path": str(state_path),
+        "initial_policy_state_path": str(initial),
+        "initial_policy_state_sha256": sha256_text(initial.read_text(encoding="utf-8")),
+        "initial_state_sha256": state_component_sha256(seed),
+        "final_state_sha256": state_component_sha256(carry),
+        "initial_memory_ids": sorted(map(str, seed["memory_bank"])),
+        "final_memory_ids": sorted(map(str, data.get("memory_bank") or {})),
+        "final_memory_bank": copy.deepcopy(data.get("memory_bank") or {}),
+        **snapshot,
+    }
 
 
 def write_trajectory(
     episode_dir: Path, *, rollout_id: str, source_episode_id: str, story_id: str, shots: list[ShotResult]
 ) -> Path:
-    """REEL's ``storymem.memory-policy.rl-rollout.v2`` episode trajectory, as its online loop writes it."""
+    """The episode as REEL's ``storymem.memory-policy.rl-rollout.v2`` trajectory: one attempt, its shots' records."""
     records = [shot.record for shot in shots]
+    finished = [row for row in records if row["completed"]]
+    # One attempt: an infrastructure failure drops the sample rather than retrying it, as REEL's loop does.
     episode = {
         "schema_version": TRAJECTORY_SCHEMA_VERSION,
+        "created_at_unix": time.time(),
         "rollout_id": rollout_id,
         "source_episode_id": source_episode_id,
         "story_id": story_id,
         "mode": "single" if len(records) == 1 else "multi",
-        "expected_shots": len(records),
-        "completed_shots": sum(bool(row["completed"]) for row in records),
-        "fresh_conversation_per_shot": True,
         "system_prompt_sha256": sha256_text(SYSTEM_PROMPT),
-        "tool_protocol_version": TOOL_PROTOCOL_VERSION,
         "tool_schema_sha256": TOOL_SCHEMA_SHA256,
+        "tool_protocol_version": TOOL_PROTOCOL_VERSION,
+        "fresh_conversation_per_shot": True,
         "shots": records,
-        "shot_video_paths": [
-            row["output_video_path"] for row in records if row["completed"] and row["output_video_path"]
-        ],
+        "expected_shots": len(records),
+        "completed_shots": len(finished),
+        "shot_video_paths": [row["output_video_path"] for row in finished if row["output_video_path"]],
         "infrastructure_failures": [failure for row in records for failure in row["infrastructure_failures"]],
         "infrastructure_attempt": 1,
         "max_infrastructure_attempts": 1,
-        "created_at_unix": time.time(),
     }
     path = _write_json(episode_dir / "trajectory.json", episode)
     if record_dir := os.environ.get(RECORD_DIR_ENV_VAR):

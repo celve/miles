@@ -1,81 +1,49 @@
 """REEL's host on the run's frozen generators: Z-Image for ``generate_image``, MiniMax-H3 for the shot's clip.
 
-REEL's runtime owns every policy-visible rule. The host does what REEL's H3 collector does
-(``REEL/tools/reel_h3_collector.py``) once the runtime waits on it:
-- ``awaiting_generation``: REEL's offline H3 check of the accepted plan (``H3R2AVPromptAdapter.prepare``: one to twelve
-  authorized image bindings, at most one opening and one ending frame), whose refusals go back as compiler feedback;
-  a reservation under REEL's seed rule; the clip from H3 through ``VideoTool``; REEL's candidate bundle.
-- ``awaiting_final_evidence``: the opening and tail frames of the selected clip (REEL's ``FFmpegFinalEvidence``) in
-  REEL's final bundle.
-One departure: REEL's H3 path rewrites the policy's ``generation_prompt`` with Gemini; here H3 gets it unchanged.
+The host steps are REEL's own, called on a collector that holds only what they read: ``H3StoryCollector.
+_generation_step`` (the compile, compiler feedback for what H3 cannot take, the reservation under REEL's seed rule, the
+render and the candidate bundle) and ``StoryCollector._final_evidence_step`` (the selected clip's opening and tail
+frames). What is written here is what differs from REEL's deployment:
+- ``ZImageCreator``: REEL's image-creator port on Z-Image through ``ImageTool``.
+- ``H3Compiler``: REEL's offline H3 check of the plan (``H3R2AVPromptAdapter.prepare``), then a request for the run's
+  H3 in place of REEL's Gemini rewrite. An opening frame and an ending keyframe go to H3 as its native keyframes; a
+  middle keyframe, which H3 cannot take, goes as a reference where the plan allows that fallback.
+- ``H3Renderer``: the clip from the run's H3 engine through the diffusion tools' video client.
 """
 
 import asyncio
 import hashlib
 import json
 import shutil
+import time
 from collections.abc import Mapping
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
-from examples.reel.reel_bridge import canonical_json, sha256_text
+from examples.reel.reel_bridge import sha256_text
 
-from miles.rollout.agentic.diffusion_tools import ImageTool, VideoTool
+from miles.rollout.agentic.diffusion_tools import ImageTool
+from miles.rollout.generate_utils.video_generation import VideoGenerationClient, VideoRequest
 
 from reel_h3_adapter import H3PEError, H3R2AVPromptAdapter  # isort: skip
+from reel_h3_collector import H3StoryCollector  # isort: skip
+from reel_h3_transport import file_sha256  # isort: skip
+from storymem_adapter.models import sha256_json  # isort: skip
 from storymem_policy.ports import VisualEvidenceCreationRequest, VisualEvidenceCreationResult  # isort: skip
-from storymem_policy_collector import FFmpegFinalEvidence, StoryCollector, _safe_id  # isort: skip
+from storymem_policy_collector import FFmpegFinalEvidence  # isort: skip
 
-# reel_h3_collector.py's mapping of H3 compile refusals to the runtime's neutral reasons.
-H3_FEEDBACK_REASONS = {
-    "reference.capacity": "condition.unsupported",
-    "reference.modality": "condition.unsupported",
-    "reference.effect": "condition.unsupported",
-    "reference.opening_conflict": "condition.conflict",
-    "reference.ending_conflict": "condition.conflict",
-}
 H3_MAX_REFERENCES = 12
-WIRE_SCHEMA = "miles.reel.h3-passthrough-wire.v1"
-RECEIPT_SCHEMA = "miles.reel.h3-passthrough-compilation.v1"
-_LINEAGE_KEYS = (
-    "base_prompt_artifact_id",
-    "base_prompt_artifact_sha256",
-    "wire_prompt_artifact_id",
-    "wire_prompt_artifact_sha256",
-    "compilation_receipt_id",
-    "compilation_receipt_sha256",
-)
+COMPILER_VERSION = "miles.reel.h3-native-keyframes.v1"
+VIDEO_RETRIES = 2
 
 
 class HostInfrastructureError(RuntimeError):
     """A generator refused or failed in a way the policy did not cause."""
 
 
-def sha256_json(value: Any) -> str:
-    return "sha256:" + hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
-
-
-def file_sha256(path: str | Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as stream:
-        for block in iter(lambda: stream.read(1 << 20), b""):
-            digest.update(block)
-    return "sha256:" + digest.hexdigest()
-
-
-def _seed_from(text: str) -> int:
-    return int(hashlib.sha256(text.encode("utf-8")).hexdigest()[:8], 16)
-
-
-def _tool_call(call_id: str, name: str, arguments: dict) -> dict:
-    return {"id": call_id, "function": {"name": name, "arguments": json.dumps(arguments)}}
-
-
-def _media_path(message: dict, kind: str) -> str:
-    """The file a diffusion tool's reply names; a reply in text is an engine refusal."""
-    if isinstance(message["content"], str):
-        raise HostInfrastructureError(f"{kind} generation refused: {message['content'][:500]}")
-    return message["content"][0][f"{kind}_url"]["url"]
+def image_seed(request_id: str) -> int:
+    return int(hashlib.sha256(f"{request_id}:image".encode()).hexdigest()[:8], 16)
 
 
 class ZImageCreator:
@@ -95,12 +63,17 @@ class ZImageCreator:
 
     def create(self, request: VisualEvidenceCreationRequest) -> VisualEvidenceCreationResult:
         brief = str(request.creation_spec["visual_brief"])
-        call = _tool_call(request.request_id, ImageTool.name, {"prompt": brief})
+        call = {
+            "id": request.request_id,
+            "function": {"name": ImageTool.name, "arguments": json.dumps({"prompt": brief})},
+        }
         message = asyncio.run_coroutine_threadsafe(self._tool.call(call), self._loop).result()
+        if isinstance(message["content"], str):
+            raise HostInfrastructureError(f"image generation refused: {message['content'][:500]}")
         # ImageTool names its PNG by content hash alone; REEL's runtime reads the type from the extension.
         path = Path(request.output_dir) / f"{request.request_id}.png"
         path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(_media_path(message, "image"), path)
+        shutil.copyfile(message["content"][0]["image_url"]["url"], path)
         receipt = {
             "backend": "z-image",
             "seed": self._tool.media[-1].seed,
@@ -111,263 +84,200 @@ class ZImageCreator:
         return VisualEvidenceCreationResult(request_id=request.request_id, output_path=path, private_receipt=receipt)
 
 
-def _h3_compiler(artifact_root: Path) -> H3R2AVPromptAdapter:
-    # Only ``prepare`` runs, which never calls the PE client.
-    return H3R2AVPromptAdapter(artifact_root=artifact_root, gemini_client=None, max_references=H3_MAX_REFERENCES)
+def _placement(lineage: Mapping[str, Any]) -> tuple[str, str, str | None]:
+    """Where one authorized image goes on H3's request, and the outcome the policy is told: ``(slot, outcome, effect)``.
+
+    ``prepare`` named the image's REEL role: the opening frame, a keyframe (ending or middle) or a reference."""
+    binding = lineage["binding"]
+    requested = binding["intended_effect"]
+    if lineage["role"] == "first_frame":
+        return "first_frame", "applied_as_requested", requested
+    if lineage["role"] == "keyframe" and binding["timeline_role"] == "ending":
+        return "last_frame", "applied_as_requested", requested
+    if lineage["role"] == "reference":
+        return "reference", "applied_as_requested", requested
+    if binding["fallback"] == "allow_as_reference":
+        return "reference", "allowed_fallback", "visual_reference"
+    if binding["fallback"] == "allow_drop":
+        return "dropped", "not_applied", None
+    # REEL's collector answers this code with compiler feedback, which the policy can revise its plan on.
+    raise H3PEError("reference.effect", "H3 takes keyframes only at the opening and the end")
 
 
-class H3Host:
-    """The host steps of one shot, recording what REEL's collector keeps in ``host_checkpoint.json``."""
+class H3Compiler:
+    """The ``backend_adapter.compile`` REEL's H3 collector calls, for the run's H3 rather than REEL's PE and transport."""
 
-    def __init__(
-        self,
-        model: Mapping[str, Any],
-        *,
-        shot_dir: Path,
-        media_dir: str,
-        seconds: int,
-        request_fields,
-    ) -> None:
-        self.model = model
-        self.shot_dir = shot_dir
-        self.media_dir = media_dir
-        self.seconds = seconds
-        self.request_fields = request_fields
-        self.record: dict[str, Any] = {"generations": {}, "final_bundle": None, "compilation_feedback": []}
+    def __init__(self, *, artifact_root: Path, seconds: int) -> None:
+        self._check = H3R2AVPromptAdapter(
+            artifact_root=artifact_root, gemini_client=None, max_references=H3_MAX_REFERENCES
+        )
+        self._seconds = seconds
 
-    async def generation_step(self, runtime) -> None:
-        data = runtime.state.data
-        try:
-            prepared = _h3_compiler(self.shot_dir / "h3").prepare(
-                state=runtime.state, raw_prompt=data["shot_requirement"]
-            )
-        except H3PEError as error:
-            if error.code not in H3_FEEDBACK_REASONS:
-                raise
-            self._feedback(runtime, error)
-            return
-        seed = StoryCollector._generation_seed(runtime)
-        compilation = self._compile(runtime, prepared.document, seed)
-        reservation = runtime.reserve_generation(compilation["reservation_input"])
-        generation_id = str(reservation["generation_id"])
-        path = await self._render(generation_id, compilation["h3_request"], seed)
-        row = {
-            "generation_id": generation_id,
-            "backend": "h3",
-            "status": "completed",
-            "reservation": reservation,
-            "compilation": compilation,
-            "output_path": path,
-            "output_sha256": file_sha256(path),
-        }
-        self.record["generations"][generation_id] = row
-        runtime.attach_generation_evidence(self._candidate_bundle(runtime, row, reservation))
-
-    def _feedback(self, runtime, error: H3PEError) -> None:
-        data = runtime.state.data
+    def compile(self, *, state: Any, raw_prompt: str, seed: int) -> SimpleNamespace:
+        prepared = self._check.prepare(state=state, raw_prompt=raw_prompt).document
+        data = state.data
         plan = data["accepted_evidence_plan"]
-        feedback = {
-            "request_id": data["request_id"],
-            "raw_request_sha256": data["shot_requirement_sha256"],
-            "plan_id": plan["plan_id"],
-            "plan_sha256": plan["plan_sha256"],
-            "binding_id": None,
-            "reason_code": H3_FEEDBACK_REASONS[error.code],
+        placed = [(row, *_placement(row)) for row in prepared["reference_lineage"]]
+        frames = {
+            slot: str(row["content_path"]) for row, slot, _, _ in placed if slot in ("first_frame", "last_frame")
         }
-        self.record["compilation_feedback"].append({"h3_code": error.code, **feedback})
-        runtime.attach_compilation_feedback(feedback)
-
-    def _compile(self, runtime, prepared: Mapping[str, Any], seed: int) -> dict:
-        """``H3BackendAdapter.compile`` without its Gemini rewrite: the wire prompt is the policy's own."""
-        data = runtime.state.data
-        plan = data["accepted_evidence_plan"]
-        prompt = plan["generation_prompt"]
-        references = [self._reference(row) for row in prepared["reference_lineage"]]
-        h3_request = {"prompt": prompt, "reference_images": [r["path"] for r in references], "seconds": self.seconds}
-        base = {
-            "schema_version": "reel.h3.planner-prompt.v1",
-            "request_id": data["request_id"],
-            "raw_prompt_sha256": data["shot_requirement_sha256"],
-            "plan_sha256": plan["plan_sha256"],
-            "prompt": prompt,
-            "prompt_sha256": sha256_text(prompt),
+        references = [str(row["content_path"]) for row, slot, _, _ in placed if slot == "reference"]
+        if not frames and not references:
+            raise H3PEError("reference.capacity", "every image of the plan was dropped")
+        if not references:
+            # H3's ref2va renders from at least one reference, so a keyframe-only plan lends it its first frame.
+            references = [next(iter(frames.values()))]
+        request = {
+            "prompt": plan["generation_prompt"],
+            "seed": seed,
+            "seconds": self._seconds,
+            "first_frame": frames.get("first_frame"),
+            "last_frame": frames.get("last_frame"),
+            "reference_images": references,
         }
-        wire = {"schema_version": WIRE_SCHEMA, "prompt": prompt, "references": references}
         outcomes = [
             {
-                "binding_id": r["binding_id"],
-                "outcome": "applied_as_requested",
-                "applied_effect": r["intended_effect"],
-                "reason_code": "condition.applied",
+                "binding_id": row["binding"]["binding_id"],
+                "outcome": outcome,
+                "applied_effect": effect,
+                "reason_code": {
+                    "applied_as_requested": "condition.applied",
+                    "allowed_fallback": "condition.fallback",
+                    "not_applied": "condition.unsupported",
+                }[outcome],
             }
-            for r in references
+            for row, _, outcome, effect in placed
         ]
         conditions = [
             {
-                "ordinal": index,
-                "binding_ids": [r["binding_id"]],
+                "ordinal": ordinal,
+                "binding_ids": [row["binding"]["binding_id"]],
                 "modality": "image",
-                "content_path": r["path"],
-                "applied_effect": r["intended_effect"],
+                "content_path": str(row["content_path"]),
+                "applied_effect": effect,
             }
-            for index, r in enumerate(references, 1)
+            for ordinal, (row, _, _, effect) in enumerate(
+                ((row, slot, outcome, effect) for row, slot, outcome, effect in placed if outcome != "not_applied"),
+                start=1,
+            )
         ]
-        base_hash, wire_hash = sha256_json(base), sha256_json(wire)
-        receipt = {
-            "schema_version": RECEIPT_SCHEMA,
-            "backend": "h3",
-            "request_sha256": sha256_json(h3_request),
-            "base_prompt_sha256": base_hash,
-            "wire_prompt_sha256": wire_hash,
-            "binding_outcomes": outcomes,
-            "compiled_conditions": conditions,
+        base = {
+            "schema_version": COMPILER_VERSION,
+            "request_id": data["request_id"],
+            "plan_sha256": plan["plan_sha256"],
+            "prompt": plan["generation_prompt"],
         }
-        receipt_hash = sha256_json(receipt)
+        wire = {"schema_version": COMPILER_VERSION, "request": request}
+        receipt = {"schema_version": COMPILER_VERSION, "binding_outcomes": outcomes, "compiled_conditions": conditions}
+        digests = {name: sha256_json(value) for name, value in (("base", base), ("wire", wire), ("receipt", receipt))}
+        artifact = {name: f"miles_h3_{name}_" + digest.removeprefix("sha256:") for name, digest in digests.items()}
         reservation_input = {
             "request_id": data["request_id"],
             "raw_request_sha256": data["shot_requirement_sha256"],
             "plan_id": plan["plan_id"],
             "plan_sha256": plan["plan_sha256"],
-            "base_prompt_artifact_id": "h3_base_" + base_hash.removeprefix("sha256:"),
-            "base_prompt_artifact_sha256": base_hash,
-            "wire_prompt_artifact_id": "h3_wire_" + wire_hash.removeprefix("sha256:"),
-            "wire_prompt_artifact_sha256": wire_hash,
-            "compilation_receipt_id": "h3_compilation_" + receipt_hash.removeprefix("sha256:"),
-            "compilation_receipt_sha256": receipt_hash,
+            "base_prompt_artifact_id": artifact["base"],
+            "base_prompt_artifact_sha256": digests["base"],
+            "wire_prompt_artifact_id": artifact["wire"],
+            "wire_prompt_artifact_sha256": digests["wire"],
+            "compilation_receipt_id": artifact["receipt"],
+            "compilation_receipt_sha256": digests["receipt"],
             "binding_outcomes": outcomes,
             "compiled_conditions": conditions,
-            "generator_prompt_sha256": sha256_text(prompt),
+            "generator_prompt_sha256": sha256_text(request["prompt"]),
             "generator_seed": seed,
         }
-        return {
-            "h3_request": h3_request,
+        document = {
+            "h3_request": request,
+            "lineage": {"prepared_references": prepared["reference_lineage"]},
             "base_prompt_artifact": base,
             "wire_prompt_artifact": wire,
             "compilation_receipt": receipt,
             "reservation_input": reservation_input,
         }
+        return SimpleNamespace(request=request, document=document, reservation_input=reservation_input)
 
-    @staticmethod
-    def _reference(lineage: Mapping[str, Any]) -> dict:
-        """One authorized reference; ``prepare`` copied its bytes under this shot's directory, which H3 can read."""
-        binding = lineage["binding"]
-        return {
-            "label": lineage["label"],
-            "binding_id": binding["binding_id"],
-            "intended_effect": binding["intended_effect"],
-            "role": lineage["role"],
-            "content_sha256": lineage["content_sha256"],
-            "path": str(lineage["content_path"]),
-        }
 
-    async def _render(self, generation_id: str, request: Mapping[str, Any], seed: int) -> str:
-        tool = VideoTool(
-            self.model,
-            seed=seed,
-            min_seconds=self.seconds,
-            max_seconds=self.seconds,
-            min_references=1,
-            max_references=H3_MAX_REFERENCES,
-            request_fields=self.request_fields,
-            media_dir=self.media_dir,
+class H3Renderer:
+    """The ``h3.generate`` REEL's H3 collector calls: one clip from the run's H3 engine, called from a worker thread."""
+
+    def __init__(
+        self, model: Mapping[str, Any], *, media_dir: str, request_fields, loop: asyncio.AbstractEventLoop
+    ) -> None:
+        self._client = VideoGenerationClient.for_model(model, clip_dir=media_dir, max_retries=VIDEO_RETRIES)
+        self._request_fields = request_fields
+        self._loop = loop
+
+    def generate(self, *, generation_key: str, request: Mapping[str, Any], lineage: Any = None) -> dict:
+        references = tuple(request["reference_images"])
+        video = VideoRequest(
+            prompt=request["prompt"],
+            seed=request["seed"],
+            seconds=request["seconds"],
+            reference_images=references,
+            first_frame=request["first_frame"],
+            last_frame=request["last_frame"],
+            fields=self._request_fields(request["seconds"], references),
         )
-        message = await tool.call(_tool_call(generation_id, VideoTool.name, dict(request)))
-        return _media_path(message, "video")
+        started = time.monotonic()
+        path = asyncio.run_coroutine_threadsafe(self._client.generate_video(video), self._loop).result()
+        return {
+            "render_seconds": round(time.monotonic() - started, 3),
+            "generation_key": generation_key,
+            "request_sha256": sha256_json(dict(request)),
+            "output_path": path,
+            "output_sha256": file_sha256(Path(path)),
+            "h3_job_id": generation_key,
+        }
 
-    def _candidate_bundle(self, runtime, row: dict, reservation: Mapping[str, Any]) -> dict:
-        """reel_h3_collector.py's candidate bundle for one rendered clip."""
-        data = runtime.state.data
-        plan = data["accepted_evidence_plan"]
-        generation_id = row["generation_id"]
-        reserved = data["generation_reservations"][reservation["generation_reservation_id"]]
-        bundle_id = "candidate_bundle_" + _safe_id(generation_id, "generation")
-        candidate_id = "candidate_" + _safe_id(generation_id, "generation")
-        video_path = Path(row["output_path"])
-        bundle = {
-            "bundle_kind": "candidate_feedback",
-            "bundle_id": bundle_id,
-            "request_id": data["request_id"],
-            "raw_request_sha256": data["shot_requirement_sha256"],
-            "plan_id": plan["plan_id"],
-            "plan_sha256": plan["plan_sha256"],
-            "generation_reservation_id": reservation["generation_reservation_id"],
-            **{key: reserved[key] for key in _LINEAGE_KEYS},
-            "condition_signature_sha256": reservation["condition_signature_sha256"],
-            "generation_id": generation_id,
-            "generation_output_sha256": row["output_sha256"],
-            "review_target_evidence_id": candidate_id,
-            "binding_outcomes": row["compilation"]["reservation_input"]["binding_outcomes"],
-            "derived_evidence": [
-                {
-                    "evidence_id": candidate_id,
-                    "modality": "video",
-                    "description": "Real generated video candidate for memory-condition adherence review.",
-                    "semantic_roles": sorted({r for b in plan["ranked_bindings"] for r in b["semantic_roles"]}),
-                    "subject_ids": list(dict.fromkeys(s for b in plan["ranked_bindings"] for s in b["subject_ids"])),
-                    "representation": {
-                        "representation_id": "repr_" + candidate_id,
-                        "modality": "video",
-                        "mime_type": "video/mp4",
-                        "size_bytes": video_path.stat().st_size,
-                        "sha256": row["output_sha256"],
-                        "path": str(video_path.resolve()),
-                    },
-                    "writeback_candidate": False,
-                }
-            ],
-        }
-        row.update(candidate_bundle_id=bundle_id, candidate_id=candidate_id, plan_id=plan["plan_id"])
-        row["lineage"] = {
-            key: bundle[key]
-            for key in (
-                "generation_reservation_id",
-                *_LINEAGE_KEYS,
-                "condition_signature_sha256",
-                "generation_id",
-                "generation_output_sha256",
-            )
-        }
-        return bundle
+
+def make_collector(
+    *,
+    image_creator: ZImageCreator,
+    video_model: Mapping[str, Any],
+    media_dir: str,
+    seconds: int,
+    request_fields,
+    artifact_root: Path,
+    loop: asyncio.AbstractEventLoop,
+) -> H3StoryCollector:
+    """An ``H3StoryCollector`` holding only what its host steps read; its constructor wires REEL's own services."""
+    collector = object.__new__(H3StoryCollector)
+    collector.visual_evidence_creator = image_creator
+    collector.backend_adapter = H3Compiler(artifact_root=artifact_root, seconds=seconds)
+    collector.h3 = H3Renderer(video_model, media_dir=media_dir, request_fields=request_fields, loop=loop)
+    collector.finalizer = FFmpegFinalEvidence()
+    return collector
+
+
+class H3Host:
+    """One shot's host steps, REEL's collector methods over its host checkpoint ``record``."""
+
+    def __init__(
+        self, collector: H3StoryCollector, *, record: dict, shot_dir: Path, story_id: str, shot_spec: Mapping
+    ):
+        self.collector, self.record, self.shot_dir = collector, record, shot_dir
+        self.story_id, self.shot_spec = story_id, shot_spec
+
+    async def generation_step(self, runtime) -> None:
+        await asyncio.to_thread(
+            H3StoryCollector._generation_step,
+            self.collector,
+            runtime=runtime,
+            host=self.record,
+            shot_dir=self.shot_dir,
+            story_id=self.story_id,
+            shot_index=int(self.shot_spec["shot_index"]),
+            sequence_index=int(self.shot_spec["episode_position"]),
+            raw_prompt=runtime.state.data["shot_requirement"],
+            pe_mode=self.record["pe_mode"],
+        )
 
     async def final_evidence_step(self, runtime) -> None:
-        """``StoryCollector._final_evidence_step``: the selected clip's opening and tail frames in a final bundle."""
-        data = runtime.state.data
-        selected = data.get("selected_generation") or {}
-        generation_id = str(selected.get("generation_id") or "")
-        candidate = self.record["generations"].get(generation_id)
-        if candidate is None:
-            raise HostInfrastructureError("the selected generation is not one this host rendered")
-        plans = [*(data.get("plan_history") or []), data.get("accepted_evidence_plan")]
-        matches = [p for p in plans if isinstance(p, Mapping) and p.get("plan_id") == selected["plan_id"]]
-        if len(matches) != 1:
-            raise HostInfrastructureError("the selected generation's plan is ambiguous")
-        plan = matches[0]
-        derived = await asyncio.to_thread(
-            FFmpegFinalEvidence().derive,
-            video_path=candidate["output_path"],
-            output_dir=self.shot_dir / "final_evidence" / _safe_id(generation_id, "generation"),
-            generation_id=generation_id,
-            subject_ids=list(dict.fromkeys(s for b in plan.get("ranked_bindings") or [] for s in b["subject_ids"])),
-            semantic_roles=sorted({r for b in plan.get("ranked_bindings") or [] for r in b["semantic_roles"]}),
+        await asyncio.to_thread(
+            H3StoryCollector._final_evidence_step,
+            self.collector,
+            runtime=runtime,
+            host=self.record,
+            shot_dir=self.shot_dir,
         )
-        bundle = {
-            "bundle_kind": "final_accepted",
-            "bundle_id": "final_bundle_" + _safe_id(generation_id, "generation"),
-            "request_id": data["request_id"],
-            "raw_request_sha256": data["shot_requirement_sha256"],
-            "plan_id": plan["plan_id"],
-            "plan_sha256": plan["plan_sha256"],
-            **json.loads(json.dumps(candidate["lineage"])),
-            "accepted_candidate_bundle_id": candidate["candidate_bundle_id"],
-            "selection_disposition": (
-                "condition_pass" if selected.get("decision") == "accept_conditions" else "budget_best_effort"
-            ),
-            "finalization_receipt_id": "finalize_" + _safe_id(generation_id, "generation"),
-            "derived_evidence": derived,
-        }
-        self.record["final_bundle"] = bundle
-        runtime.attach_generation_evidence(bundle)
-
-
-def image_seed(request_id: str) -> int:
-    return _seed_from(f"{request_id}:image")

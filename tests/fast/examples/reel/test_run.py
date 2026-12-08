@@ -98,7 +98,7 @@ async def test_an_infrastructure_failure_drops_the_sample_after_writing_its_traj
 
 async def test_a_row_carries_its_state_seed_in_reels_canonical_form(session, engines, tmp_path, monkeypatch):
     monkeypatch.setenv(SHARED_MEDIA_DIR_ENV_VAR, str(tmp_path / "media"))
-    seed = {**agent.default_state_seed(), "visual_creation_budget": 0}
+    seed = {**agent.state_seed(), "visual_creation_budget": 0}
     encoded = agent.canonical_json(seed)
     metadata = {"reel": {"state_seed": encoded, "state_seed_sha256": agent.sha256_text(encoded)}}
 

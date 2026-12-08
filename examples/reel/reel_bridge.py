@@ -9,6 +9,7 @@ parser and repair contract, the infrastructure-rejection rule, the state seed an
 import __future__
 
 import ast
+import asyncio
 import copy
 import hashlib
 import json
@@ -18,10 +19,11 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 from examples.reel.paths import REEL_COMMIT, REEL_REPO, ROOT_ENV_VAR, reel_root
 from jsonschema import Draft202012Validator
@@ -42,10 +44,15 @@ if str(REEL_ROOT / "tools") not in sys.path:
     sys.path.append(str(REEL_ROOT / "tools"))
 
 import reel_sft_prompt  # noqa: E402
-from storymem_policy.contract import TOOL_PROTOCOL_VERSION, get_tool_schemas, tool_schema_hash  # noqa: E402
+from storymem_policy.contract import (  # noqa: E402
+    CANONICAL_TOOL_NAMES,
+    TOOL_PROTOCOL_VERSION,
+    get_tool_schemas,
+    tool_schema_hash,
+)
 from storymem_policy.runtime import MemoryPolicyRuntime  # noqa: E402
 from storymem_policy.state import MemoryPolicyState  # noqa: E402
-from storymem_policy_collector import CollectorConfig, StoryCollector, assign_pe_mode  # noqa: E402
+from storymem_policy_collector import CollectorConfig, StoryCollector, _build_registry, assign_pe_mode  # noqa: E402
 
 # REEL's SFT checkpoint (redflash6/sft) was trained on the joint prompt-authoring profile, `reel_joint_v1`.
 PROMPT_AUTHORING = True
@@ -78,9 +85,15 @@ _LOADED = {
     ),
     "tools.py": (
         "canonical_json",
+        "RawOpenAIToolSchema",
+        "_SCHEMA_BY_NAME",
         "_INFRASTRUCTURE_REJECTION_CODES",
         "_SELECTOR_INFRASTRUCTURE_MARKERS",
         "_is_infrastructure_rejection",
+        "_record_infrastructure_failure",
+        "MemoryPolicyToolSession",
+        "_direct_prompt_rejection",
+        "CanonicalMemoryPolicyTool",
     ),
     "online_agent_loop.py": (
         "_FUNCTION_NAME_RE",
@@ -105,6 +118,9 @@ _LOADED = {
         "_previous_evidence_from_final_bundle",
         "StoryMemMemoryPolicyOnlineAgentLoop._create_runtime",
         "StoryMemMemoryPolicyOnlineAgentLoop._inherit_online_state",
+        "StoryMemMemoryPolicyOnlineAgentLoop._safe_format_error_message",
+        "StoryMemMemoryPolicyOnlineAgentLoop._format_retry_has_turn_budget",
+        "StoryMemMemoryPolicyOnlineAgentLoop._reject_malformed_tool_call",
         "_IM_START",
         "_IM_END",
         "_IMAGE_PLACEHOLDER",
@@ -124,6 +140,20 @@ class FunctionCall:
     arguments: str
 
 
+@dataclass
+class ToolResponse:
+    """veRL's ``ToolResponse``, the text half of what REEL's tools return."""
+
+    text: str | None = None
+
+
+# veRL's ``AgentState`` values REEL's format rejection returns.
+AgentState = SimpleNamespace(GENERATING="generating", TERMINATED="terminated")
+
+
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
 def _load_definitions(path: Path, names: Sequence[str], namespace: dict) -> None:
     """Run the top-level definitions ``names`` of ``path`` in ``namespace``, in file order, and nothing else.
 
@@ -136,10 +166,10 @@ def _load_definitions(path: Path, names: Sequence[str], namespace: dict) -> None
                 visit(node.body if namespace[node.test.id] else node.orelse)
             elif isinstance(node, ast.ClassDef) and any(name.startswith(f"{node.name}.") for name in wanted):
                 for method in node.body:
-                    if isinstance(method, ast.FunctionDef) and f"{node.name}.{method.name}" in wanted:
-                        nodes.append(ast.FunctionDef(**{**vars(method), "decorator_list": []}))
+                    if isinstance(method, _FUNCTIONS) and f"{node.name}.{method.name}" in wanted:
+                        nodes.append(type(method)(**{**vars(method), "decorator_list": []}))
                         found.add(f"{node.name}.{method.name}")
-            elif isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in wanted:
+            elif isinstance(node, (*_FUNCTIONS, ast.ClassDef)) and node.name in wanted:
                 nodes.append(node)
                 found.add(node.name)
             elif isinstance(node, (ast.Assign, ast.AnnAssign)):
@@ -157,12 +187,22 @@ def _load_definitions(path: Path, names: Sequence[str], namespace: dict) -> None
 
 
 _REEL: dict[str, Any] = {
-    "__name__": "reel_bridge_loaded",
+    "__name__": __name__,
     "Any": Any,
     "Mapping": Mapping,
     "Sequence": Sequence,
     "Draft202012Validator": Draft202012Validator,
     "FunctionCall": FunctionCall,
+    "ToolResponse": ToolResponse,
+    "AgentState": AgentState,
+    "CANONICAL_TOOL_NAMES": CANONICAL_TOOL_NAMES,
+    "DIRECT_PROMPT": False,
+    "get_tool_schemas": lambda: get_tool_schemas(prompt_authoring=PROMPT_AUTHORING),
+    "SimpleNamespace": SimpleNamespace,
+    "asyncio": asyncio,
+    "dataclass": dataclass,
+    "field": field,
+    "uuid4": uuid4,
     "MemoryPolicyRuntime": MemoryPolicyRuntime,
     "MemoryPolicyState": MemoryPolicyState,
     "PROMPT_AUTHORING": PROMPT_AUTHORING,
@@ -189,6 +229,9 @@ inherit_online_state = _REEL["_inherit_online_state"]
 is_infrastructure_rejection = _REEL["_is_infrastructure_rejection"]
 safe_name = _REEL["_safe_name"]
 decode_state_seed = _REEL["_decode_state_seed"]
+MemoryPolicyToolSession = _REEL["MemoryPolicyToolSession"]
+CanonicalMemoryPolicyTool = _REEL["CanonicalMemoryPolicyTool"]
+record_infrastructure_failure = _REEL["_record_infrastructure_failure"]
 strict_json_loads = _REEL["_strict_json_loads"]
 render_environment_fragment = _REEL["render_qwen35_environment_fragment"]
 
@@ -203,33 +246,44 @@ def format_repair_contract(error: ValueError) -> dict:
     return _REEL["_format_repair_contract"](error, TOOL_SCHEMAS)
 
 
-def default_state_seed() -> dict:
-    """REEL's state seed for a text-only shot: its collector's fresh state, with ``CollectorConfig``'s budgets, as its
-    RL preprocessor exports one (no registry, memory, uploads or previous shot)."""
+def story_registry(source: Mapping[str, Any]) -> dict:
+    """REEL's material registry for a story source (``_build_registry``): one item per ``material_library`` entry."""
+    registry, _ = _build_registry(source)
+    return registry
+
+
+def state_seed(registry_items: Mapping[str, Any] | None = None) -> dict:
+    """REEL's state seed for a shot with these registry items and no memory, uploads or previous shot: its collector's
+    fresh state, with ``CollectorConfig``'s budgets, as its RL preprocessor exports one."""
+    inputs = {
+        "registry_items": dict(registry_items or {}),
+        "memory_bank": {},
+        "uploaded_evidence": {},
+        "previous_evidence": {},
+    }
     with tempfile.TemporaryDirectory() as root:
         collector = SimpleNamespace(
             config=CollectorConfig(output_root=Path(root), prompt_authoring=PROMPT_AUTHORING),
             run_namespace="seed",
             visual_evidence_creator=None,
         )
-        empty = {"registry_items": {}, "memory_bank": {}, "uploaded_evidence": {}, "previous_evidence": {}}
         runtime = StoryCollector._runtime(
-            collector, story_id="seed", shot_index=0, shot_dir=Path(root), raw_prompt="seed", **empty
+            collector, story_id="seed", shot_index=0, shot_dir=Path(root), raw_prompt="seed", **inputs
         )
-        return _REEL["_state_input_seed"](current_state=runtime.state.data, **empty)
+        return _REEL["_state_input_seed"](current_state=runtime.state.data, **inputs)
 
 
 def create_runtime(
-    *, episode_dir: Path, story_id: str, episode_id: str, shot_spec: Mapping, state_seed: Mapping, creator: Any
-) -> tuple[MemoryPolicyRuntime, Path]:
-    """REEL's online loop's ``_create_runtime``: the shot's state file under ``episode_dir`` and its runtime, with
-    ``creator`` making its images. REEL's host checkpoint is not kept; ``host.H3Host`` keeps the host's record."""
+    *, episode_dir: Path, story_id: str, episode_id: str, shot_spec: Mapping, state_seed: Mapping, collector: Any
+) -> tuple[MemoryPolicyRuntime, dict, Path]:
+    """REEL's online loop's ``_create_runtime``: the shot's state file under ``episode_dir``, its runtime with
+    ``collector``'s image creator, and ``collector``'s host checkpoint."""
     services = SimpleNamespace(
         run_namespace="miles",
-        collector=SimpleNamespace(visual_evidence_creator=creator, _create_or_load_host=lambda **kwargs: {}),
+        collector=collector,
         config=SimpleNamespace(rewrite_fraction=CollectorConfig.__dataclass_fields__["rewrite_fraction"].default),
     )
-    runtime, _, shot_dir, _ = _REEL["_create_runtime"](
+    runtime, host, shot_dir, _ = _REEL["_create_runtime"](
         None,
         services=services,
         episode_dir=episode_dir,
@@ -238,7 +292,31 @@ def create_runtime(
         shot_spec=shot_spec,
         state_seed=state_seed,
     )
-    return runtime, shot_dir
+    return runtime, host, shot_dir
+
+
+async def reject_malformed_tool_call(
+    agent_data: Any,
+    error: ValueError,
+    *,
+    generated_wire: str,
+    max_format_rejections: int,
+    max_assistant_turns: int,
+    append_environment_messages,
+) -> str:
+    """REEL's ``_reject_malformed_tool_call`` on ``agent_data`` (``assistant_turns``, ``user_turns``,
+    ``_format_rejections``, ``_protocol_error``, ``tool_calls``); returns ``AgentState.GENERATING`` or ``TERMINATED``.
+    """
+    loop = SimpleNamespace(
+        max_format_rejections=max_format_rejections,
+        max_assistant_turns=max_assistant_turns,
+        max_user_turns=None,
+        tool_schemas=TOOL_SCHEMAS,
+        _safe_format_error_message=_REEL["_safe_format_error_message"],
+        _append_environment_messages=append_environment_messages,
+    )
+    loop._format_retry_has_turn_budget = lambda data: _REEL["_format_retry_has_turn_budget"](loop, data)
+    return await _REEL["_reject_malformed_tool_call"](loop, agent_data, error, generated_wire=generated_wire)
 
 
 def _system_content() -> str:
@@ -275,9 +353,15 @@ __all__ = [
     "TRAJECTORY_SCHEMA_VERSION",
     "ToolCallFormatError",
     "canonical_json",
+    "AgentState",
+    "CanonicalMemoryPolicyTool",
+    "MemoryPolicyToolSession",
     "create_runtime",
     "decode_state_seed",
-    "default_state_seed",
+    "record_infrastructure_failure",
+    "reject_malformed_tool_call",
+    "state_seed",
+    "story_registry",
     "format_repair_contract",
     "inherit_online_state",
     "is_infrastructure_rejection",
