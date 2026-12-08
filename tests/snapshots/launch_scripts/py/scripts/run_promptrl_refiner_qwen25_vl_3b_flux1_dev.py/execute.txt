@@ -1,0 +1,119 @@
+### 0
+pkill -9 sglang; sleep 3; ray stop
+  --force; pkill -9 ray; pkill -9 miles; sleep 3; pkill -9 ray; pkill -9 miles; pkill -9 redis; true; 
+
+### 1
+export PYTHONUNBUFFERED=1 && ray start
+  --head
+  --node-ip-address 127.0.0.1
+  --num-gpus 8
+  --disable-usage-stats
+
+### 2
+nvidia-smi topo -m 2>/dev/null | grep -o 'NV[0-9][0-9]*' | wc -l
+
+### 3
+export no_proxy=127.0.0.1 && export PYTHONUNBUFFERED=1 && ray job submit
+  --address="http://127.0.0.1:8265"
+  --runtime-env-json='{"env_vars": {"PYTHONUNBUFFERED": "1", "NCCL_NVLS_ENABLE": "0", "no_proxy": "127.0.0.1,127.0.0.1", "MASTER_ADDR": "127.0.0.1", "PYTHONPATH": "<REPO_ROOT>:/root/Megatron-LM:/frozen/pythonpath"}}'
+  -- python3 <REPO_ROOT>/train.py 
+  --hf-checkpoint /root/models/Qwen2.5-VL-3B-Instruct
+  --ref-load /root/models/Qwen2.5-VL-3B-Instruct 
+  --prompt-data /root/datasets/promptrl/ocr_train.jsonl
+  --input-key messages
+  --apply-chat-template
+  --rollout-shuffle
+  --num-rollout 782
+  --rollout-batch-size 8
+  --n-samples-per-prompt 6
+  --global-batch-size 48
+  --rollout-temperature 1.0
+  --rollout-top-k 50
+  --rollout-max-response-len 512
+  --rollout-skip-special-tokens
+  --disable-sampling-support-replay 
+  --reward-pool-config base64:<frozen-pseudo-file-1>
+  --scorer-config <REPO_ROOT>/examples/experimental/promptrl/scorers.yaml
+  --group-rm
+  --custom-rm-path examples.experimental.promptrl.refiner.refiner_group_reward
+  --promptrl-generator-model flux
+  --reward-key reward
+  --custom-reward-post-process-path examples.experimental.promptrl.refiner.post_process_rewards
+  --custom-convert-samples-to-train-data-path examples.experimental.promptrl.refiner.convert_samples_to_train_data
+  --custom-rollout-log-function-path examples.experimental.promptrl.refiner.log_rollout_data 
+  --advantage-estimator grpo
+  --use-kl-loss
+  --kl-loss-type k3
+  --kl-loss-coef 1e-2
+  --entropy-coef 0.0 
+  --lr 1e-6
+  --lr-decay-style linear
+  --lr-decay-iters 12285
+  --min-lr 0
+  --lr-warmup-iters 0
+  --adam-beta1 0.9
+  --adam-beta2 0.999
+  --weight-decay 0.0
+  --clip-grad 1.0 
+  --sglang-config base64:<frozen-pseudo-file-2>
+  --router miles
+  --rollout-num-gpus 7
+  --rollout-num-gpus-per-engine 1
+  --sglang-server-concurrency 64 
+  --train-backend fsdp
+  --micro-batch-size 1
+  --gradient-checkpointing
+  --deterministic-mode
+  --actor-num-nodes 1
+  --actor-num-gpus-per-node 1
+  --num-gpus-per-node 8 
+  --use-wandb
+  --wandb-project miles-run_promptrl_refiner_qwen25_vl_3b_flux1_dev
+  --wandb-group 260101-000000-000
+  --wandb-key 'frozen-wandb-api-key'
+  --disable-wandb-random-suffix  
+  --deploy-component all
+
+### pseudo file 1
+- batch_size: 16
+  name: geneval
+  num_workers: 1
+  scorer_kwargs:
+    urls:
+    - http://127.0.0.1:18300
+  scorer_path: miles.rollout.rm_hub.image.geneval.GenEvalScorer
+  uses_gpu: false
+- batch_size: 4
+  name: ocr
+  num_workers: 8
+  scorer_path: miles.rollout.rm_hub.image.ocr.OCRScorer
+  uses_gpu: false
+- batch_size: 256
+  name: format
+  num_workers: 1
+  scorer_path: miles.rollout.rm_hub.promptrl.FormatScorer
+  uses_gpu: false
+
+
+### pseudo file 2
+sglang:
+- name: refiner
+  server_groups:
+  - num_gpus: 1
+    worker_type: regular
+  update_weights: true
+- model_path: /root/models/FLUX.1-dev
+  name: flux
+  request_defaults:
+    guidance_scale: 3.5
+    height: 512
+    num_inference_steps: 20
+    width: 512
+  server_groups:
+  - engine_kind: diffusion
+    num_gpus: 6
+    overrides:
+      output_path: null
+    worker_type: regular
+  update_weights: false
+

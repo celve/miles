@@ -83,6 +83,7 @@ _OCR_DEPS_INSTALL = (
 
 @dataclass
 class ScriptArgs(command_utils.ExecuteTrainConfig):
+    run_id: str = command_utils.create_run_id()
     task: str = "ocr"
     num_rollout: int = 782
     rollout_batch_size: int = 8
@@ -234,7 +235,15 @@ def _sglang_args(args: ScriptArgs) -> str:
                 model_path=args.resolved_flux_path,
                 update_weights=False,
                 request_defaults=FLUX_REQUEST,
-                server_groups=[dict(worker_type="regular", engine_kind="diffusion", num_gpus=args.flux_gpus)],
+                # The responses carry the PNGs; SGLang's default output_path would also write every image to disk.
+                server_groups=[
+                    dict(
+                        worker_type="regular",
+                        engine_kind="diffusion",
+                        num_gpus=args.flux_gpus,
+                        overrides=dict(output_path=None),
+                    )
+                ],
             ),
         ]
     )

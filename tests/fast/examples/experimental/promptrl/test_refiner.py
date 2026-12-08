@@ -269,3 +269,4 @@ def test_the_launch_trains_the_refiner_on_its_rewrites_at_the_paper_s_settings(t
     )
     flux = next(model for model in parsed.sglang.models if model.name == recipe.FLUX_ID)
     assert (flux.update_weights, flux.request_defaults) == (False, recipe.FLUX_REQUEST)
+    assert [group.overrides["output_path"] for group in flux.server_groups] == [None]
