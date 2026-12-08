@@ -4,15 +4,15 @@ view-to-authorize, the host steps and infrastructure failures."""
 import json
 
 import pytest
-from examples.experimental.reel.paths import ROOT_ENV_VAR, reel_root
+from examples.reel.paths import ROOT_ENV_VAR, reel_root
 from tests.ci.ci_register import register_cpu_ci
 
 if reel_root() is None:
     pytest.skip(f"needs REEL's checkout: set {ROOT_ENV_VAR}", allow_module_level=True)
 
-from examples.experimental.reel import agent
-from examples.experimental.reel.agent import default_state_seed, run_shot
-from examples.experimental.reel.reel_bridge import inherit_online_state
+from examples.reel import agent
+from examples.reel.agent import default_state_seed, run_shot
+from examples.reel.reel_bridge import inherit_online_state
 
 from . import scripted_policy as sp
 

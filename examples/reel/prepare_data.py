@@ -6,7 +6,7 @@ expanded by REEL's story planner. Each row keeps its request as the user turn an
 entry: the episode and shot identity and REEL's state seed for a text-only shot (no registry, memory or uploads),
 canonical JSON with its SHA-256, the form REEL's RL rows carry.
 
-    python -m examples.experimental.reel.prepare_data --source <LIN-3507 rows dir> --output <dir>
+    python -m examples.reel.prepare_data --source <LIN-3507 rows dir> --output <dir>
 """
 
 import argparse
@@ -14,7 +14,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from examples.experimental.reel.reel_bridge import canonical_json, default_state_seed, sha256_text
+from examples.reel.reel_bridge import canonical_json, default_state_seed, sha256_text
 
 SOURCE_SHA256 = {
     "train.jsonl": "d2acef0337ce29bb6da6919f41c9af5af31f6550272bd625327ecc375732fae2",

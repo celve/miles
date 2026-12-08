@@ -7,7 +7,7 @@ The GRPO settings are REEL's (paper App. E.4), as LIN-3507's run took them: 4 re
 with a reference KL. H3 renders 5 s at a 480 short edge with 10 steps (REEL: 768, 30). The requests are
 LIN-3507's REEL-style single shots (``prepare_data.py``), since REEL's are not released.
 
-The reward is a path: by default ``reward.completion_reward`` (1 for a finished shot), for checking the harness; pass
+The reward is a path: by default ``smoke_reward.completion_reward`` (1 for a finished shot), for checking the harness; pass
 REEL's own reward with ``--reward-path`` and its judge with ``--scorer-config`` and ``--judge``.
 
 Needs: the SFT checkpoint at ``<model-dir>/redflash6-sft``; Z-Image-Turbo and MiniMax-H3 under ``--model-dir``; the rows
@@ -25,7 +25,7 @@ Args:
     --reel-dir: REEL's checkout (default <data-dir>/reel/REEL), kept outside this repository for its license.
 
 Example:
-    python examples/experimental/reel/run_reel_qwen35_9b.py --rollout-only --num-rollout 1
+    python examples/reel/run_reel_qwen35_9b.py --rollout-only --num-rollout 1
 """
 
 import json
@@ -34,12 +34,12 @@ from dataclasses import dataclass
 import typer
 import yaml
 
-from examples.experimental.reel.paths import RECORD_DIR_ENV_VAR, REEL_COMMIT, REEL_REPO, ROOT_ENV_VAR
+from examples.reel.paths import RECORD_DIR_ENV_VAR, REEL_COMMIT, REEL_REPO, ROOT_ENV_VAR
 from miles.utils.external_utils import command_utils
 
 CHECKPOINT = "redflash6-sft"
 MEGATRON_MODEL_TYPE = "qwen3.5-9B"
-RECIPE = "examples.experimental.reel"
+RECIPE = "examples.reel"
 TEMPLATE_KWARGS = {"enable_thinking": False}
 # The SFT checkpoint's processor: images of 65536 to 262144 pixels; clips at 2 fps, 4 to 12 frames of 65536 pixels.
 MM_PROCESS_CONFIG = {
@@ -65,7 +65,7 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     h3_gpus: int | None = None
     zimage_gpus: int = 1
     judge_gpus: int = 0
-    reward_path: str = f"{RECIPE}.reward.completion_reward"
+    reward_path: str = f"{RECIPE}.smoke_reward.completion_reward"
     scorer_config: str | None = None
     judge: str | None = None
     num_rollout: int = 400

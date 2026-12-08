@@ -3,7 +3,7 @@
 import json
 from collections.abc import Callable
 
-from examples.experimental.reel.agent import ChatRefused
+from examples.reel.agent import ChatRefused
 
 Step = Callable[["Observed"], str]
 

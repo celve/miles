@@ -23,7 +23,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from examples.experimental.reel.paths import REEL_COMMIT, REEL_REPO, ROOT_ENV_VAR, reel_root
+from examples.reel.paths import REEL_COMMIT, REEL_REPO, ROOT_ENV_VAR, reel_root
 from jsonschema import Draft202012Validator
 from transformers.utils.chat_template_utils import render_jinja_template
 

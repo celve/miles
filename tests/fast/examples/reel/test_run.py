@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from examples.experimental.reel.paths import ROOT_ENV_VAR, reel_root
+from examples.reel.paths import ROOT_ENV_VAR, reel_root
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from tests.ci.ci_register import register_cpu_ci
@@ -11,7 +11,7 @@ from tests.ci.ci_register import register_cpu_ci
 if reel_root() is None:
     pytest.skip(f"needs REEL's checkout: set {ROOT_ENV_VAR}", allow_module_level=True)
 
-from examples.experimental.reel import agent
+from examples.reel import agent
 
 from miles.rollout.agentic.errors import InfraAbort
 from miles.utils.http_utils import find_available_port

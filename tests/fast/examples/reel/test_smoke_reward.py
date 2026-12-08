@@ -3,7 +3,7 @@
 import json
 from types import SimpleNamespace
 
-from examples.experimental.reel.reward import completion_reward
+from examples.reel.smoke_reward import completion_reward
 
 
 def _sample(tmp_path, name, *, completed, failures=()):
