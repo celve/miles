@@ -236,9 +236,8 @@ def corruptions(record: TaskRecord) -> dict[str, TaskRecord | None]:
         scripts = wildawm_checks(record.verifier)
         always = Script(lang="wildawm-checks", source=json.dumps({"check.py": _ALWAYS_PASS["wildawm-checks"]}))
         swaps = {n: value_swap(src, record.oracle.source) for n, src in scripts.items()}
-        # Swap in one script only: the one whose swapped literal is longest, so a single checked value changes.
-        best = max((n for n in swaps if swaps[n]), key=lambda n: (swaps[n][1], n), default=None)
-        swapped = None if best is None else Script(lang="wildawm-checks", source=json.dumps({**scripts, best: swaps[best][0]}))
+        changed = {n: swap[0] for n, swap in swaps.items() if swap}
+        swapped = Script(lang="wildawm-checks", source=json.dumps({**scripts, **changed})) if changed else None
     else:
         always = Script(lang=lang, source=_ALWAYS_PASS[lang])
         swap = value_swap(record.verifier.source, record.oracle.source)
@@ -261,8 +260,11 @@ def corruptions(record: TaskRecord) -> dict[str, TaskRecord | None]:
 
 
 def value_swap(verifier: str, oracle: str) -> tuple[str, int] | None:
-    """The verifier with its longest checked value that the oracle also writes replaced by a different value, and
-    that value's length."""
+    """The verifier with every checked value the oracle also writes replaced by a different value, and how many.
+
+    Every one, not one: a verifier can accept a state through alternative evidence (a detail page or a search
+    card), and a value swapped only in the branch the oracle does not take leaves the verdict unchanged.
+    """
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SyntaxWarning)  # upstream verifiers hold invalid escapes
         tree = ast.parse(verifier)
@@ -274,16 +276,19 @@ def value_swap(verifier: str, oracle: str) -> tuple[str, int] | None:
         and isinstance(node.body[0], ast.Expr)
         and isinstance(node.body[0].value, ast.Constant)
     }
+    written = oracle.casefold()
     values = {
         n.value
         for n in ast.walk(tree)
-        if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docstrings and _is_value(n.value)
+        if isinstance(n, ast.Constant)
+        and isinstance(n.value, str)
+        and id(n) not in docstrings
+        and _is_value(n.value)
+        and n.value.casefold() in written
     }
-    written = oracle.casefold()
-    for value in sorted(values, key=lambda v: (-len(v), v)):
-        if value.casefold() in written:
-            return _replace_constant(verifier, tree, value, f"{value} swapped"), len(value)
-    return None
+    if not values:
+        return None
+    return _replace_constants(verifier, tree, values), len(values)
 
 
 def _is_value(text: str) -> bool:
@@ -295,21 +300,21 @@ def _is_value(text: str) -> bool:
     return any(c in text for c in " @.-") or any(c.isdigit() for c in text)
 
 
-def _replace_constant(source: str, tree: ast.AST, value: str, new: str) -> str:
+def _replace_constants(source: str, tree: ast.AST, values: set[str]) -> str:
     lines = source.splitlines(keepends=True)
     offsets = [0]
     for line in lines:
         offsets.append(offsets[-1] + len(line))
     spans = sorted(
         (
-            (offsets[n.lineno - 1] + n.col_offset, offsets[n.end_lineno - 1] + n.end_col_offset)
+            (offsets[n.lineno - 1] + n.col_offset, offsets[n.end_lineno - 1] + n.end_col_offset, n.value)
             for n in ast.walk(tree)
-            if isinstance(n, ast.Constant) and n.value == value
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in values
         ),
         reverse=True,
     )
-    for start, end in spans:
-        source = source[:start] + repr(new) + source[end:]
+    for start, end, value in spans:
+        source = source[:start] + repr(f"{value} swapped") + source[end:]
     return source
 
 

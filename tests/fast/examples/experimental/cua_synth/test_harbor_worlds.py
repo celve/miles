@@ -262,19 +262,25 @@ def test_upstream_webharbor_import_needs_a_hand_written_oracle(pool, tmp_path):
     assert record.verifier.source.startswith("from verify_lib import check") and record.probes[0].script.source == "W"
 
 
-def test_corruptions_always_pass_and_swap_a_checked_value():
-    bundle = Script(lang="wildawm-checks", source=json.dumps({"a.py": "x = 'March 9'\n", "check.py": CHECK}))
+def test_corruptions_always_pass_and_swap_every_checked_value_the_oracle_writes():
+    bundle = Script(lang="wildawm-checks", source=json.dumps({"a.py": "x = 'not written'\n", "check.py": CHECK}))
     record = _record("wildawm.abc123-d3", bundle, Script(lang="wildawm-golden", source=GOLDEN))
     copies = corruptions(record)
     assert "RESULT_JSON" in copies["always_pass"].verifier.source and copies["always_pass"].id.endswith("-always_pass")
     scripts = json.loads(copies["value_swap"].verifier.source)
-    assert scripts["a.py"] == "x = 'March 9'\n"
+    assert scripts["a.py"] == "x = 'not written'\n"
     swapped = scripts["check.py"]
     ast.parse(swapped)
-    assert "'The Standard Spa Miami Beach swapped'" in swapped and '"The Standard Spa Miami Beach"' not in swapped
+    assert "'The Standard Spa Miami Beach swapped'" in swapped and "'March 9 swapped'" in swapped
+    assert '"The Standard Spa Miami Beach"' not in swapped and '"elena"' in swapped
     assert value_swap("x = 'only in the verifier 1'\n", "nothing shared") is None
-    webharbor = _record("webharbor.shop", Script(lang="webharbor-verify", source="F = 'Blue Kettle 2L'\n"), Script(lang="webharbor-oracle", source="site.answer('Blue Kettle 2L')"))
-    assert corruptions(webharbor)["value_swap"].verifier.source == "F = 'Blue Kettle 2L swapped'\n"
+    # A value in a branch the oracle does not take is swapped along with the one it does take.
+    two_paths = "card = 'Blue Kettle 2L by Acme'\nanswer = 'Blue Kettle 2L'\n"
+    oracle = Script(lang="webharbor-oracle", source="site.answer('Blue Kettle 2L by Acme, so Blue Kettle 2L')")
+    webharbor = _record("webharbor.shop", Script(lang="webharbor-verify", source=two_paths), oracle)
+    assert corruptions(webharbor)["value_swap"].verifier.source == (
+        "card = 'Blue Kettle 2L by Acme swapped'\nanswer = 'Blue Kettle 2L swapped'\n"
+    )
 
 
 def test_native_row_and_emitted_dir_round_trip(pool, tmp_path):
