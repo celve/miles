@@ -1,6 +1,7 @@
 """The browser-page substrate: MobileGym apps in a browser-page sandbox on AgentENV.
 
-A world is one MobileGym task suite (``bench_env/task/<suite>``) and its family is the suite. A task is set up,
+A world is one MobileGym task suite (``bench_env/task/<suite>``) and its family is the suite. MobileGym's benchmark
+test-split templates never reach the generator's context, and a record set up on one is refused. A task is set up,
 scripted and judged through the MobileGym recipe's page server, so the gate runs exactly the record that
 ``to_native`` emits for the recipe's agent function (``recipes/mobilegym/mobilegym_agent.py``). Generated scripts
 run only inside the sandbox page; verifiers are data, judged by MobileGym's own code in the sandbox.
@@ -10,6 +11,7 @@ with no template, plus ``patches`` of start data. Script and verifier languages 
 """
 
 import asyncio
+import functools
 import json
 import threading
 from pathlib import Path
@@ -25,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from miles.rollout.agentic.errors import InfraAbort
 
 CATALOG = Path(__file__).resolve().parent / "browser_page_catalog.json"
+BENCHMARK_TASKS = mobilegym_template.HERE / "tasks" / "test.jsonl"
 VERIFIER_LANGS = {"mobilegym-judge": "judge", "mobilegym-assert": "assert"}
 SCRIPT_LANGS = ("mobilegym-patch", "mobilegym-js")
 # bench_env's MobileGymEnv.set_state expression
@@ -103,9 +106,21 @@ def load_catalog(path: Path = CATALOG) -> dict:
     return json.loads(Path(path).read_text())
 
 
+@functools.cache
+def benchmark_templates() -> frozenset[str]:
+    """MobileGym's 256 test-split templates: held out of every prompt and every synthesized task."""
+    return frozenset(json.loads(line)["task_id"] for line in BENCHMARK_TASKS.read_text().splitlines())
+
+
+def generator_templates(world: dict) -> list[dict]:
+    return [t for t in world["templates"] if t["task_id"] not in benchmark_templates()]
+
+
 def native_task(record: TaskRecord) -> dict:
     """The MobileGym task JSONL record for *record*, as the recipe's agent function loads it."""
     reset = BrowserPageReset.model_validate(record.reset)
+    if reset.task_id in benchmark_templates():
+        raise ValueError(f"{reset.task_id} is a MobileGym benchmark test template, held out of synthesis")
     verifier = _verifier(record.verifier)
     native: dict[str, Any] = {
         "task_id": reset.task_id or f"synth.{record.id}",
@@ -187,15 +202,15 @@ class BrowserPageSubstrate:
 
     def world_context(self, world_id: str) -> BrowserPageWorldContext:
         world = self.catalog["worlds"][world_id]
-        apps = world["apps"]
+        apps, templates = world["apps"], generator_templates(world)
         return BrowserPageWorldContext(
             world=World(id=world_id, family=world_id),
             description=world["description"],
             state_schema={app: self.catalog["apps"][app]["state"] for app in apps if app in self.catalog["apps"]},
             apps=apps,
-            example_tasks=[t["example"] for t in world["templates"] if t.get("example")],
+            example_tasks=[t["example"] for t in templates if t.get("example")],
             script_api=SCRIPT_API,
-            templates=world["templates"],
+            templates=templates,
             screens={app: self.catalog["apps"][app]["screens"] for app in apps if app in self.catalog["apps"]},
         )
 

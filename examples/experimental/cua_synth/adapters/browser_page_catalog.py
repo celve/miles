@@ -2,8 +2,9 @@
 
 One mobilegym sandbox runs ``browser_page_probe.py`` beside the recipe's adapter: MobileGym's suites and templates
 with their parameter schemas, each app's screens from its navigation declaration, and each app's base-data state
-after warm-up. A world is a suite; its apps are the apps its templates name, and a suite naming none (``launcher``) is left out. The task map is one line per MobileGym
-template, ``{task_id, world_id, instruction, app, mobilegym_split}``, for strategies that start from MobileGym task ids.
+after warm-up. A world is a suite; its apps are the apps its templates name, and a suite naming none (``launcher``)
+is left out. The task map is one line per template the generator may see (MobileGym's benchmark test split is left
+out), ``{task_id, world_id, instruction, app, mobilegym_split}``, for strategies that start from MobileGym task ids.
 
     python -m examples.experimental.cua_synth.adapters.browser_page_catalog [--template mobilegym-<digest>]
 
@@ -35,34 +36,38 @@ def mobilegym_splits() -> dict[str, str]:
     return splits
 
 
-def assemble(probe: dict, splits: dict[str, str]) -> tuple[dict, list[dict]]:
-    """The catalog and the task map from the probe's output."""
+def assemble(probe: dict, splits: dict[str, str]) -> dict:
+    """The catalog from the probe's output."""
     apps = {
         app: {"state": state, "screens": probe["screens"].get(app, [])}
         for app, state in probe["state"]["apps"].items()
     }
-    worlds, task_map = {}, []
+    worlds = {}
     for suite, rows in sorted(probe["suites"].items()):
         suite_apps = sorted({a for t in rows for a in t["apps"]})
         if not suite_apps:  # launcher tasks start from the home screen and name no app state
             continue
-        templates = [{**t, "mobilegym_split": splits.get(t["task_id"], "none")} for t in rows]
         worlds[suite] = {
             "apps": suite_apps,
-            "description": f"MobileGym suite {suite!r} over {', '.join(suite_apps)}: {len(rows)} templates. {_STATE_NOTE}",
-            "templates": templates,
+            "description": f"MobileGym suite {suite!r} over {', '.join(suite_apps)}. {_STATE_NOTE}",
+            "templates": [{**t, "mobilegym_split": splits.get(t["task_id"], "none")} for t in rows],
         }
-        for t in templates:
-            task_map.append(
-                {
-                    "task_id": t["task_id"],
-                    "world_id": suite,
-                    "instruction": t["example"],
-                    "app": t["apps"][0] if len(t["apps"]) == 1 else None,
-                    "mobilegym_split": t["mobilegym_split"],
-                }
-            )
-    return {"version": 1, "template": probe.get("template"), "worlds": worlds, "apps": apps}, task_map
+    return {"version": 1, "template": probe.get("template"), "worlds": worlds, "apps": apps}
+
+
+def task_map(catalog: dict) -> list[dict]:
+    """One row per template the generator may see; MobileGym's benchmark test templates are left out."""
+    return [
+        {
+            "task_id": t["task_id"],
+            "world_id": world_id,
+            "instruction": t["example"],
+            "app": t["apps"][0] if len(t["apps"]) == 1 else None,
+            "mobilegym_split": t["mobilegym_split"],
+        }
+        for world_id, world in catalog["worlds"].items()
+        for t in browser_page.generator_templates(world)
+    ]
 
 
 def run_probe(template: str) -> dict:
@@ -87,16 +92,22 @@ def run_probe(template: str) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--template", default=None, help="mobilegym template alias (default: the recipe's)")
+    parser.add_argument("--map-only", action="store_true", help="rewrite the task map from the committed catalog")
     args = parser.parse_args()
+    if args.map_only:
+        rows = task_map(browser_page.load_catalog())
+        TASKS.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows))
+        return
     template = args.template or mobilegym_template.alias()
     start = time.monotonic()
     probe = {**run_probe(template), "template": template}
-    catalog, task_map = assemble(probe, mobilegym_splits())
+    catalog = assemble(probe, mobilegym_splits())
+    rows = task_map(catalog)
     browser_page.CATALOG.write_text(json.dumps(catalog, ensure_ascii=False, indent=1) + "\n")
-    TASKS.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in task_map))
+    TASKS.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows))
     print(
         json.dumps(
-            {"worlds": len(catalog["worlds"]), "apps": len(catalog["apps"]), "templates": len(task_map)}
+            {"worlds": len(catalog["worlds"]), "apps": len(catalog["apps"]), "generator_templates": len(rows)}
             | {"wall_s": round(time.monotonic() - start, 1)}
         )
     )

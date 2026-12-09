@@ -9,7 +9,7 @@ import pytest
 
 from examples.experimental.browser_page.page_client import PageError
 from examples.experimental.browser_page.recipes.mobilegym import mobilegym_synth
-from examples.experimental.cua_synth.adapters import browser_page
+from examples.experimental.cua_synth.adapters import browser_page, browser_page_catalog
 from examples.experimental.cua_synth.adapters.browser_page import BrowserPageSubstrate, native_task
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.record import Probe, Provenance, Script, TaskRecord
@@ -255,25 +255,25 @@ def test_infra_during_a_script_is_infra(sub):
 
 def test_to_native_emits_recipe_records():
     rec = record(
-        verifier={"task_id": "wechat.ToggleDiscoverEntry", "params": {"entry": "live"}},
+        verifier={"task_id": "bilibili.UpdateNicknameTask", "params": {"new_name": "neo"}},
         reset={
-            "task_id": "wechat.ToggleDiscoverEntry",
+            "task_id": "bilibili.UpdateNicknameTask",
             "task_seed": 3,
-            "params": {"entry": "live"},
+            "params": {"new_name": "neo"},
             "difficulty": "L3",
         },
         lang="mobilegym-judge",
     )
     native = native_task(rec)
     assert native == {
-        "task_id": "wechat.ToggleDiscoverEntry",
+        "task_id": "bilibili.UpdateNicknameTask",
         "task_seed": 3,
         "suite": "notes",
         "task_name": rec.id,
         "data_source": "cua_synth",
         "instruction": rec.instruction,
-        "verifier": {"kind": "judge", "params": {"entry": "live"}},
-        "params": {"entry": "live"},
+        "verifier": {"kind": "judge", "params": {"new_name": "neo"}},
+        "params": {"new_name": "neo"},
         "difficulty": "L3",
     }
     other = rec.model_copy(update={"verifier": Script(lang="mobilegym-judge", source=json.dumps({"task_id": "x.Y"}))})
@@ -295,3 +295,30 @@ def test_committed_catalog_shows_real_records_for_parameter_variation():
     assert isinstance(contacts, list) and len(contacts) > 1 and all("name" in c for c in contacts)
     splits = {t["mobilegym_split"] for w in worlds.values() for t in w["templates"]}
     assert {"train", "test"} <= splits
+
+
+def test_benchmark_test_templates_never_reach_the_generator(tmp_path):
+    held = sorted(browser_page.benchmark_templates())
+    assert len(held) == 256
+    sub = BrowserPageSubstrate(template="mobilegym-test")
+    seen = set()
+    for world in sub.list_worlds():
+        ctx = sub.world_context(world.id)
+        ids = {t["task_id"] for t in ctx.templates}
+        assert not ids & set(held) and {t["mobilegym_split"] for t in ctx.templates} <= {"train", "none"}
+        held_text = {t["example"] for t in sub.catalog["worlds"][world.id]["templates"] if t["task_id"] in held} - {
+            t["example"] for t in ctx.templates
+        }
+        prompt = json.dumps(ctx.model_dump(), ensure_ascii=False)
+        assert not [text for text in held_text if text in prompt]
+        seen |= ids
+    assert len(seen) >= 160
+    rows = [json.loads(line) for line in browser_page_catalog.TASKS.read_text().splitlines()]
+    assert rows == browser_page_catalog.task_map(sub.catalog) and not {r["task_id"] for r in rows} & set(held)
+
+
+def test_a_record_on_a_benchmark_test_template_is_refused():
+    held = sorted(browser_page.benchmark_templates())[0]
+    rec = record(verifier={"task_id": held}, reset={"task_id": held}, lang="mobilegym-judge")
+    with pytest.raises(ValueError, match="benchmark test template"):
+        native_task(rec)
