@@ -273,6 +273,16 @@ def test_dataset_rows_carry_the_system_prompt_and_the_record(tmp_path):
     assert rows[0]["metadata"]["task"]["task_id"] and "task_seed" in rows[0]["metadata"]["task"]
 
 
+def test_an_emitted_task_file_becomes_prompt_data(tmp_path):
+    emitted = tmp_path / "synth.jsonl"
+    record = {"task_id": "synth.x", "suite": "notes", "instruction": "Add a note", "synth": {"apps": ["notes"]}}
+    record["verifier"] = {"kind": "assert", "assertions": [{"path": "notes.notes", "op": "nonempty"}]}
+    emitted.write_text(json.dumps(record) + "\n")
+    mobilegym_agent.write_data(str(tmp_path / "out"), tasks=emitted)
+    (row,) = [json.loads(line) for line in (tmp_path / "out" / "synth.jsonl").read_text().splitlines()]
+    assert row == mobilegym_agent.dataset_row(record) and row["metadata"]["task"] == record
+
+
 def test_template_defaults_to_this_checkouts_alias(monkeypatch):
     monkeypatch.delenv(mobilegym_agent.TEMPLATE_ENV, raising=False)
     assert mobilegym_agent.sandbox_spec().template == mobilegym_template.alias()
