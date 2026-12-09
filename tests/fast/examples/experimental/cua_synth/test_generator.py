@@ -1,0 +1,49 @@
+"""Candidate parsing and the cost ledger."""
+
+import json
+
+import pytest
+
+from examples.experimental.cua_synth.generator import Completion, CostLedger, InvalidCandidate, parse_candidate
+
+CANDIDATE = {
+    "instruction": "Mark the mail from eve as read.",
+    "verifier": {"lang": "python", "source": "def verify(s, i): return 0.0"},
+    "oracle": {"lang": "python", "source": "pass"},
+    "probes": [{"name": "p", "kind": "partial", "script": {"lang": "python", "source": "pass"}}],
+}
+
+
+def test_a_fenced_reply_parses():
+    cand = parse_candidate(f"Here it is:\n```json\n{json.dumps(CANDIDATE)}\n```\n")
+    assert cand.probes[0].kind == "partial" and cand.reset == {}
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "no json here",
+        json.dumps({**CANDIDATE, "instruction": ""}),
+        json.dumps({**CANDIDATE, "probes": [{**CANDIDATE["probes"][0], "kind": "nonsense"}]}),
+        "{not json}",
+    ],
+)
+def test_bad_replies_are_invalid_and_keep_the_raw_text(reply):
+    with pytest.raises(InvalidCandidate) as err:
+        parse_candidate(reply)
+    assert err.value.raw == reply
+
+
+def test_ledger_prices_paid_models_and_records_tokens_for_self_hosted():
+    ledger = CostLedger({"paid": (2.0, 10.0)})
+    ledger.add("paid", Completion(text="", prompt_tokens=1_000_000, completion_tokens=100_000), wall_s=1.5)
+    ledger.add("local", Completion(text="", prompt_tokens=500, completion_tokens=50), wall_s=0.5)
+    assert ledger.models["paid"].usd == pytest.approx(3.0)
+    assert ledger.models["local"].model_dump() == {
+        "calls": 1,
+        "prompt_tokens": 500,
+        "completion_tokens": 50,
+        "wall_s": 0.5,
+        "usd": 0.0,
+    }
+    assert ledger.total_usd == pytest.approx(3.0)
