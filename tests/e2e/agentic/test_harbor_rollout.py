@@ -21,7 +21,7 @@ it manually on a GPU devbox that has one:
 
     # on the devbox, from the repo root (2 GPUs)
     # uv, not pip: the branch carries a uv-workspace dependency pip cannot resolve
-    uv pip install "harbor[e2b] @ git+https://github.com/harbor-framework/harbor@harbor-miles-v0.20.0"
+    uv pip install "harbor[e2b] @ git+https://github.com/celve/harbor@harbor-miles-v0.28.0"
     export HARBOR_ENV_TYPE=e2b
     export E2B_API_URL=http://<your-e2b-service> E2B_SANDBOX_URL=$E2B_API_URL
     # key at ~/.config/e2b/api_key

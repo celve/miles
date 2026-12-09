@@ -8,9 +8,9 @@ sandbox backend the worker can drive over the network (``HARBOR_ENV_TYPE`` =
 The local ``docker`` backend needs a Docker daemon next to ``Trial.run()``;
 for that, keep the agent server (``examples/swe-agent-harbor-docker``).
 
-Which Harbor: the ``harbor-miles-*`` branch of harbor-framework/harbor (see
-the README for the install line). Of what that branch adds on top of upstream,
-this path uses:
+Which Harbor: celve/harbor's ``harbor-miles-v0.28.0``, upstream v0.28.0 with
+Miles's fork merged in (see the README for the install line). Of what that
+branch adds on top of upstream, this path uses:
 
   needed        terminus-2 ``response_length_exceeded_policy`` (upstream
                 salvages a truncated reply as a full assistant turn, which the
@@ -118,7 +118,8 @@ from miles.utils.retry_utils import NonRetryableError
 
 logger = logging.getLogger(__name__)
 
-_OWN_WORKER_ENV = ("HARBOR_*", "AGENT_*")
+# WILDAWM_*: the values WildAWM task.toml env templates read, which Harbor resolves on the worker.
+_OWN_WORKER_ENV = ("HARBOR_*", "AGENT_*", "WILDAWM_*")
 _MODULE_IMPORT_PATH_VARS = ("HARBOR_AGENT_IMPORT_PATH", "HARBOR_VERIFIER_IMPORT_PATH")
 
 _DEFAULT_AGENT_TRIAL_TIMEOUT_S = 7200
@@ -430,9 +431,10 @@ def _env_json_object(var: str) -> dict[str, Any]:
 # Everything else about running the harness is Harbor's.
 #
 # Ported from harbor-framework/harbor agent_server/trial_runner.py
-# ``_agent_connection_config`` at harbor-miles-v0.20.0 (53a6e92a). That copy
-# keeps serving the agent-server path and keeps evolving; when bumping the
-# harbor pin, diff that function against this table. The tests assert WHY each
+# ``_agent_connection_config`` at harbor-miles-v0.20.0 (53a6e92a), unchanged
+# through harbor-miles-v0.28.0 (05bc02b0). That copy keeps serving the
+# agent-server path; when bumping the harbor pin, diff that function against
+# this table. The tests assert WHY each
 # line exists (terminus-2 must abort on truncation, opencode must not resolve
 # the ``openai`` provider id, ...), so a re-sync knows which lines carry a
 # constraint and which just follow the harness.
@@ -588,8 +590,42 @@ def _computer_1_kwargs(
     return kwargs
 
 
-def _no_env(session_url: str, api_key: str) -> dict[str, str]:
-    return {}
+def _computer_1_env(session_url: str, api_key: str) -> dict[str, str]:
+    # Harbor 0.28 resolves computer-1's key from the agent env, then the process env, before llm_kwargs.
+    return {"OPENAI_API_KEY": api_key}
+
+
+def _openwebrl_kwargs(
+    session_url: str, api_key: str, sampling_params: dict[str, Any], model: str, max_seq_len: int | None
+) -> dict[str, Any]:
+    # OpenWebRL samples with its own options, defaulting to WebHarbor RL's, not the request's.
+    kwargs = {
+        option: sampling_params[param]
+        for option, param in (
+            ("temperature", "temperature"),
+            ("top_p", "top_p"),
+            ("top_k", "top_k"),
+            ("max_response_len", "max_tokens"),
+        )
+        if sampling_params.get(param) is not None
+    }
+    if max_seq_len:
+        kwargs["max_context"] = max_seq_len
+    if max_turns := _env_int("HARBOR_AGENT_MAX_ITERATIONS"):
+        kwargs["max_steps"] = max_turns
+    return kwargs
+
+
+def _browseruse_webharbor_kwargs(
+    session_url: str, api_key: str, sampling_params: dict[str, Any], model: str, max_seq_len: int | None
+) -> dict[str, Any]:
+    max_turns = _env_int("HARBOR_AGENT_MAX_ITERATIONS")
+    return {"max_steps": max_turns} if max_turns else {}
+
+
+def _webharbor_env(session_url: str, api_key: str) -> dict[str, str]:
+    # WebHarbor's harnesses run in the sandbox and read the endpoint from these two.
+    return {"OPENAI_BASE_URL": session_url, "OPENAI_API_KEY": api_key}
 
 
 HARNESS_BINDINGS: dict[str, HarnessBinding] = {
@@ -603,7 +639,12 @@ HARNESS_BINDINGS: dict[str, HarnessBinding] = {
         model_name=lambda model: "/".join(_opencode_provider_model(model)),
     ),
     "mini-swe-agent": HarnessBinding(kwargs=_no_kwargs, env=_mini_swe_agent_env),
-    "computer-1": HarnessBinding(kwargs=_computer_1_kwargs, env=_no_env, accepts_max_seq_len=False),
+    "computer-1": HarnessBinding(kwargs=_computer_1_kwargs, env=_computer_1_env, accepts_max_seq_len=False),
+    # WebHarbor's agents, loaded through webharbor_compat.py; their option models take no max_seq_len.
+    "openwebrl": HarnessBinding(kwargs=_openwebrl_kwargs, env=_webharbor_env, accepts_max_seq_len=False),
+    "browseruse-webharbor": HarnessBinding(
+        kwargs=_browseruse_webharbor_kwargs, env=_webharbor_env, accepts_max_seq_len=False
+    ),
 }
 # Any other installed agent that speaks OpenAI chat completions.
 _DEFAULT_BINDING = HarnessBinding(kwargs=_no_kwargs, env=_openai_env)
