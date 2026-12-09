@@ -2,7 +2,7 @@
 
 The app is built to ``/opt/mobilegym/dist`` and served by nginx at ``http://localhost/`` inside the
 sandbox, with the data archive (CC BY-NC 4.0: research runs only) under ``/cdn/``; bench_env and the RL
-cookbook run in the page server's process through ``mobilegym_adapter.py``.
+cookbook run in the page server's process through ``mobilegym_adapter.py`` and ``mobilegym_synth.py``.
 
     python mobilegym_template.py            # build if missing; print the alias, mobilegym-<digest>
     python mobilegym_template.py --force    # rebuild even when the alias exists
@@ -25,6 +25,7 @@ DATA_SHA256 = "933a8499c71450f135eda70f9107af72b56b42181fc62de76ed1aa4c513a603c"
 MOBILEGYM_ROOT = "/opt/mobilegym"
 APP_URL = "http://localhost/"
 ADAPTER = HERE / "mobilegym_adapter.py"
+SYNTH = HERE / "mobilegym_synth.py"
 NGINX_SITE = HERE / "nginx.conf"
 CPU_COUNT = 2
 # the app build and two Chromiums (the page server's and a reference runner's) need more than the base 2 GiB
@@ -44,6 +45,7 @@ def extra_commands() -> list[str]:
         "rm -f /etc/nginx/sites-enabled/default",
         build_template.file_layer_command(NGINX_SITE, "/etc/nginx/sites-enabled"),
         build_template.file_layer_command(ADAPTER),
+        build_template.file_layer_command(SYNTH),
     ]
 
 

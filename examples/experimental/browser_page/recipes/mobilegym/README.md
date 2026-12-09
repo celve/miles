@@ -6,6 +6,7 @@
 |---|---|
 | `mobilegym_template.py` | derives the `mobilegym-<digest>` template from the browser-page template |
 | `mobilegym_adapter.py` | the adapter: `reset_task` and `reward`, and `DEVICE`, the `/reset` fields of MobileGym's phone |
+| `mobilegym_synth.py` | synthesized records (below): pinned params, start patches, assertion verifiers, reference states |
 | `nginx.conf` | the app's site: `dist/` on port 80, the data archive under `/cdn/` |
 | `tasks/{train,test}.jsonl` | the 160 train and 256 test task records |
 | `c4/` | the C4 comparison against MobileGym's own runner, and its table, `c4/results.md` |
@@ -67,6 +68,10 @@ for split in ("train", "test"):
         f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in flow.load_mobilegym_tasks(task_split=split))'
 ```
 
+### Synthesized records
+
+A record may also carry the fields `mobilegym_synth.py` reads, which is how the CUA synthesis core's tasks (`examples/experimental/cua_synth/adapters/browser_page.py`) load here: `params` pins template parameters, `instruction` replaces the rendered one, `patches` are `__SIM__.setState` writes applied after setup as start data, `synth: {"apps", "difficulty"}` sets up a task with no MobileGym class, and `verifier` judges either with the template's own checks under its `params` (`{"kind": "judge"}`) or with OpenMobile-2-style state assertions (`{"kind": "assert", "assertions", "expected_changes"}`). Such a record sets up and judges only its task's apps: its patches, assertions and expected changes may name no other app, and its assertions read a view holding only those apps, the foreground route while it is one of them, and device-level OS fields (`OS_FIELDS`); the side-effect diff still reads the whole state. The reward is computed as for any other record. `reference: true` makes `/task/reset` also return the task's reference oracle and probe states. A record these fields make invalid (an unknown template, params or verifier, or a start patch the page throws on) answers 500 `adapter_error` naming `InvalidRecord`; the synthesis adapter treats only that as the candidate's fault, and any other failure as infra. A record without these fields takes the path above unchanged.
+
 ## C4: the backend's reward is MobileGym's
 
 ```bash
@@ -79,7 +84,7 @@ In each case one sandbox runs MobileGym's own `BaseRunner.run_episode` on its ow
 
 `mobilegym_agent.run` (`--custom-agent-function-path examples.experimental.browser_page.recipes.mobilegym.mobilegym_agent.run`) runs one episode in one sandbox, as MobileGym's `BaseRunner.run_episode` runs it with the RL cookbook's agent, `generic_v2`:
 
-- The prompt is `[{"role": "system", "content": SYSTEM_PROMPT}]`, GenericAgentV2's prompt, and `metadata["task"]` is a task record; `mobilegym_agent.dataset_row` builds the row and `python -m examples.experimental.browser_page.recipes.mobilegym.mobilegym_agent --write-data <dir>` writes both splits.
+- The prompt is `[{"role": "system", "content": SYSTEM_PROMPT}]`, GenericAgentV2's prompt, and `metadata["task"]` is a task record; `mobilegym_agent.dataset_row` builds the row and `python -m examples.experimental.browser_page.recipes.mobilegym.mobilegym_agent --write-data <dir>` writes both splits, or with `--tasks <file>` any task file, such as the synthesis runner's `admitted.jsonl`, whose rows `dataset_row` reads by their `native` task record.
 - Each user turn is the screenshot and `[任务]\n<instruction>` on the first step, `[Step n]` after it. Earlier turns keep their text and the model's replies and lose their screenshot, with nothing in its place, as GenericAgentV2's history does. On a v2 session every step is therefore a root of its own, and a sample: the rollout logs a warning that most episodes open one root per turn, which is expected here.
 - A reply is parsed as GenericAgentV2 parses it: `<THINK>…</THINK><ANSWER>{json}</ANSWER>`, its action names and aliases, points on a 0–1000 grid. A reply with no JSON object is an ABORT and an unknown action a no-op, as there.
 - Actions run through the page server's `/evaluate` with MobileGymEnv's own scripts on `window.__SIM_INPUT__` and `window.__OS__`, the points scaled to the 1080x2400 screen and then to CSS pixels, and each physical action waits `0.8 * U(0.5, 1.125)` s.
