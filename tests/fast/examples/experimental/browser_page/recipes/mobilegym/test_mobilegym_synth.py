@@ -255,3 +255,50 @@ def test_resample_draws_other_params_for_wrong_entity_copies(flow):
     task = mobilegym_synth.load_task(flow, {**TEMPLATE, "params": {"entry": "live", "toggle": True}})
     alt = mobilegym_synth.resample(task, {"apps": {}, "os": {}})
     assert alt is not None and alt != task.params and set(alt) == set(task.params)
+
+
+class _Page:
+    def __init__(self, ready=True, fail=None, closed=False):
+        self.ready, self.fail, self.closed, self.writes = ready, fail, closed, []
+
+    async def evaluate(self, expression, arg=None):
+        if arg is None:
+            return self.ready
+        if self.fail is not None:
+            raise self.fail
+        self.writes.append(arg["patch"])
+
+    def is_closed(self):
+        return self.closed
+
+
+class _Env:
+    def __init__(self, page):
+        self.page = page
+
+    async def get_observation(self):
+        return "re-read"
+
+
+async def test_start_patches_are_written_and_a_failing_one_is_the_records():
+    playwright = pytest.importorskip("playwright.async_api")
+    record = {**FREE, "patches": [{"apps": {"notes": {"sort": "title"}}}]}
+    env = _Env(_Page())
+    assert await mobilegym_synth.after_setup(env, None, record, "first") == ("re-read", {})
+    assert env.page.writes == record["patches"]
+    with pytest.raises(mobilegym_synth.InvalidRecord, match="start patch 0"):
+        await mobilegym_synth.after_setup(_Env(_Page(fail=playwright.Error("Error: bad patch"))), None, record, None)
+    with pytest.raises(playwright.Error):
+        await mobilegym_synth.after_setup(
+            _Env(_Page(fail=playwright.Error("closed"), closed=True)), None, record, None
+        )
+    with pytest.raises(playwright.TimeoutError):
+        await mobilegym_synth.after_setup(_Env(_Page(fail=playwright.TimeoutError("slow"))), None, record, None)
+    with pytest.raises(RuntimeError, match="not loaded"):
+        await mobilegym_synth.after_setup(_Env(_Page(ready=False)), None, record, None)
+
+
+@needs_mobilegym
+def test_an_unknown_template_is_an_invalid_record(flow):
+    with pytest.raises(mobilegym_synth.InvalidRecord, match="no MobileGym task"):
+        mobilegym_synth.load_task(flow, {"task_id": "notes.NoSuchTask", "params": {}})

@@ -39,6 +39,12 @@ OPS = (
 )
 _SELECTOR = re.compile(r"^(?P<field>[^[]+)\[(?P<key>[^=]+)=(?P<value>[^]]+)\]$")
 _RESAMPLE_TRIES = 16
+# MobileGymEnv.set_state's write, without the try/except that hides a failing patch
+SET_STATE_JS = "({patch}) => { window.__SIM__.setState(patch, {deep: true, reload: false}); }"
+
+
+class InvalidRecord(ValueError):
+    """The record cannot be set up as written: the candidate's fault, never the sandbox's."""
 
 
 def has_fields(record: dict) -> bool:
@@ -46,18 +52,18 @@ def has_fields(record: dict) -> bool:
 
 
 def check_record(record: dict) -> None:
-    """Raise ``ValueError`` for a malformed synthesized record."""
+    """Raise ``InvalidRecord`` for a malformed synthesized record."""
     params = record.get("params", {})
     if not isinstance(params, dict):
-        raise ValueError(f"params must be an object, not {params!r}")
+        raise InvalidRecord(f"params must be an object, not {params!r}")
     instruction = record.get("instruction")
     if "instruction" in record and (not isinstance(instruction, str) or not instruction.strip()):
-        raise ValueError("instruction must be a non-empty string")
+        raise InvalidRecord("instruction must be a non-empty string")
     patches = record.get("patches", [])
     if not isinstance(patches, list) or not all(isinstance(p, dict) for p in patches):
-        raise ValueError("patches must be a list of state patch objects")
+        raise InvalidRecord("patches must be a list of state patch objects")
     if not isinstance(record.get("reference", False), bool):
-        raise ValueError("reference must be a boolean")
+        raise InvalidRecord("reference must be a boolean")
     verifier = record.get("verifier")
     if verifier is not None:
         _check_verifier(verifier)
@@ -66,47 +72,47 @@ def check_record(record: dict) -> None:
         return
     apps = synth.get("apps") if isinstance(synth, dict) else None
     if not isinstance(apps, list) or not apps or not all(isinstance(a, str) and a for a in apps):
-        raise ValueError("synth.apps must be a non-empty list of app ids")
+        raise InvalidRecord("synth.apps must be a non-empty list of app ids")
     if synth.get("difficulty", "L2") not in DIFFICULTIES:
-        raise ValueError(f"synth.difficulty must be one of {DIFFICULTIES}")
+        raise InvalidRecord(f"synth.difficulty must be one of {DIFFICULTIES}")
     if instruction is None or verifier is None or verifier["kind"] != "assert" or params:
-        raise ValueError("a synth task needs an instruction and an assert verifier, and takes no params")
+        raise InvalidRecord("a synth task needs an instruction and an assert verifier, and takes no params")
 
 
 def _check_verifier(verifier: Any) -> None:
     if not isinstance(verifier, dict) or verifier.get("kind") not in ("judge", "assert"):
-        raise ValueError('verifier must be {"kind": "judge", ...} or {"kind": "assert", ...}')
+        raise InvalidRecord('verifier must be {"kind": "judge", ...} or {"kind": "assert", ...}')
     if verifier["kind"] == "judge":
         if not isinstance(verifier.get("params", {}), dict):
-            raise ValueError("verifier.params must be an object")
+            raise InvalidRecord("verifier.params must be an object")
         return
     assertions = verifier.get("assertions")
     if not isinstance(assertions, list) or not assertions:
-        raise ValueError("an assert verifier needs a non-empty assertions list")
+        raise InvalidRecord("an assert verifier needs a non-empty assertions list")
     for assertion in assertions:
         _check_assertion(assertion)
     changes = verifier.get("expected_changes", [])
     if not isinstance(changes, list) or not all(isinstance(c, str) for c in changes):
-        raise ValueError("verifier.expected_changes must be a list of state paths")
+        raise InvalidRecord("verifier.expected_changes must be a list of state paths")
 
 
 def _check_assertion(assertion: Any) -> None:
     if not isinstance(assertion, dict):
-        raise ValueError(f"an assertion is an object, not {assertion!r}")
+        raise InvalidRecord(f"an assertion is an object, not {assertion!r}")
     op = assertion.get("op", "eq")
     if op not in OPS:
-        raise ValueError(f"assertion op {op!r} is not one of {OPS}")
+        raise InvalidRecord(f"assertion op {op!r} is not one of {OPS}")
     if op == "any_of":
         options = assertion.get("expected")
         if not isinstance(options, list) or not options:
-            raise ValueError("any_of needs a non-empty list of assertions in expected")
+            raise InvalidRecord("any_of needs a non-empty list of assertions in expected")
         for option in options:
             _check_assertion(option)
         return
     if assertion.get("source", "apps") not in SOURCES:
-        raise ValueError(f"assertion source must be one of {SOURCES}")
+        raise InvalidRecord(f"assertion source must be one of {SOURCES}")
     if not isinstance(assertion.get("path", ""), str):
-        raise ValueError("assertion path must be a string")
+        raise InvalidRecord("assertion path must be a string")
 
 
 def load_task(flow, record: dict):
@@ -115,7 +121,10 @@ def load_task(flow, record: dict):
     if "synth" in record:
         task = _bare_task(record["synth"]["apps"], record["synth"].get("difficulty", "L2"), record)
     else:
-        task = flow.load_task_by_id(record)
+        try:
+            task = flow.load_task_by_id(record)
+        except (KeyError, ValueError) as e:
+            raise InvalidRecord(f"no MobileGym task {record['task_id']!r}: {e}") from e
         params = record.get("params", {})
         _check_params(task, params)
         # what BaseTask.__init__ does with **params: MobileGym's sampler leaves user params alone
@@ -129,7 +138,7 @@ def load_task(flow, record: dict):
 def _check_params(task, params: dict) -> None:
     unknown = sorted(set(params) - set(task.parameters) - set(task.params))
     if unknown:
-        raise ValueError(f"{task.id} has no parameters {unknown}")
+        raise InvalidRecord(f"{task.id} has no parameters {unknown}")
 
 
 def _bare_task(apps: list[str], difficulty: str, record: dict, checks=None, expected_changes=()):
@@ -148,8 +157,21 @@ def _bare_task(apps: list[str], difficulty: str, record: dict, checks=None, expe
 
 async def after_setup(env, task, record: dict, init_obs):
     """Apply the record's start patches and re-read the initial observation; return it and any reference."""
-    for patch in record.get("patches", []):
-        await env.set_state(patch, deep=True, reload=False)
+    from playwright.async_api import Error as PlaywrightError
+    from playwright.async_api import TimeoutError as PlaywrightTimeout
+
+    patches = record.get("patches", [])
+    if patches and not await env.page.evaluate("() => Boolean(window.__SIM__?.setState)"):
+        raise RuntimeError("the simulator's __SIM__.setState is not loaded")
+    for i, patch in enumerate(patches):
+        try:
+            await env.page.evaluate(SET_STATE_JS, {"patch": patch})
+        except PlaywrightTimeout:
+            raise
+        except PlaywrightError as e:
+            if env.page.is_closed():
+                raise
+            raise InvalidRecord(f"start patch {i} threw in the page: {e}") from e
     if record.get("patches"):
         init_obs = await env.get_observation()
     extra = {}
