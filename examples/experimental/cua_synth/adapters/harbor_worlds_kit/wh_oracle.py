@@ -2,9 +2,10 @@
 
 Uploaded beside a ``webharbor-oracle`` script as ``/solution/wh_oracle.py``. The script runs as the task's agent
 user, who reaches only the mirror (``WH_START_URL``) and cannot read its DB, so every write goes through the
-site's own pages. The site logs each request in its access log, from which the verifier rebuilds the trajectory.
-After each page the kit writes a PNG of the page's text (not a browser capture) and its manifest entry, and
-``answer`` writes the final answer and an ``agent_done`` termination record, as WebHarbor's harnesses do.
+site's own pages, whose access log the verifier reads for the URLs. Like WebHarbor's OpenCode harness, the kit
+records its actions (pages opened, form values typed, forms sent) as a Harbor ATIF trajectory, and after each
+page writes a PNG of the page's text (not a browser capture) with its manifest entry; ``answer`` writes the final
+answer and an ``agent_done`` termination record.
 
     from wh_oracle import Site
     site = Site()
@@ -66,16 +67,25 @@ class Site:
         self.page: _Page | None = None
         self.url = self.start + "/"
         self.shots = 0
+        self.steps: list[dict] = []
         (AGENT_DIR / "screenshots").mkdir(parents=True, exist_ok=True)
 
     def get(self, path: str = "/", **params) -> str:
         """Open a page (``params`` become the query string); return its visible text."""
         query = f"?{urllib.parse.urlencode(params, doseq=True)}" if params else ""
-        return self._open(urllib.request.Request(self._abs(path) + query))
+        url = self._abs(path) + query
+        self._step("browser_navigate", {"url": url})
+        return self._open(urllib.request.Request(url))
 
     def post(self, path: str, data: dict) -> str:
+        self._step("browser_click", {"element": f"submit {path}"})
+        return self._send(path, data)
+
+    def _send(self, path: str, data: dict) -> str:
         body = urllib.parse.urlencode(data, doseq=True).encode()
-        return self._open(urllib.request.Request(self._abs(path), data=body, method="POST"))
+        text = self._open(urllib.request.Request(self._abs(path), data=body, method="POST"))
+        self._step("browser_snapshot", {})
+        return text
 
     def submit(self, path: str, values: dict, *, form: int | None = None) -> str:
         """Open ``path``, fill the form holding every key of ``values`` (or form number ``form``) and send it."""
@@ -84,17 +94,38 @@ class Site:
         chosen = forms[form] if form is not None else next((f for f in forms if set(values) <= set(f["fields"])), None)
         if chosen is None:
             raise ValueError(f"no form on {path} has the fields {sorted(values)}; forms: {[sorted(f['fields']) for f in forms]}")
+        for name, value in values.items():
+            self._step("browser_type", {"element": name, "text": str(value)})
+        self._step("browser_click", {"element": "submit"})
         fields = {**chosen["fields"], **values}
         action = urllib.parse.urljoin(self.url, chosen["action"] or self.url)
         if chosen["method"] == "post":
-            return self.post(action, fields)
-        return self._open(urllib.request.Request(action + "?" + urllib.parse.urlencode(fields, doseq=True)))
+            return self._send(action, fields)
+        text = self._open(urllib.request.Request(action + "?" + urllib.parse.urlencode(fields, doseq=True)))
+        self._step("browser_snapshot", {})
+        return text
 
     def answer(self, text: str) -> None:
         """Finish as an agent does: the final answer and an ``agent_done`` termination record."""
         (AGENT_DIR / "final_answer.txt").write_text(text)
         (AGENT_DIR / "termination.json").write_text(
             json.dumps({"terminated": True, "termination_reason": "agent_done", "success_self_report": True})
+        )
+        trajectory = {"schema_version": "ATIF-v1.2", "agent": {"name": "wh_oracle", "version": "1"}, "steps": self.steps}
+        (AGENT_DIR / "trajectory.json").write_text(json.dumps(trajectory))
+
+    def _step(self, tool: str, arguments: dict) -> None:
+        """One action, timed so the verifier pairs it with the access-log record of the page it acted on."""
+        title = self.page.title.strip() if self.page else ""
+        self.steps.append(
+            {
+                "step_id": len(self.steps) + 1,
+                "timestamp": repr(time.time()),
+                "source": "agent",
+                "message": "",
+                "tool_calls": [{"tool_call_id": str(len(self.steps)), "function_name": tool, "arguments": arguments}],
+                "observation": {"results": [{"content": f"Page Title: {title}"}]},
+            }
         )
 
     def _abs(self, path: str) -> str:

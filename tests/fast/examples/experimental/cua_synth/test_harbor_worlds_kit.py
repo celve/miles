@@ -77,6 +77,11 @@ def test_oracle_kit_logs_in_through_the_form_and_finishes_like_a_harness(shop, t
     assert (tmp_path / "screenshots/step_000.png").read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
     assert (tmp_path / "final_answer.txt").read_text() == "Blue Kettle 2L"
     assert json.loads((tmp_path / "termination.json").read_text())["termination_reason"] == "agent_done"
+    calls = [s["tool_calls"][0] for s in json.loads((tmp_path / "trajectory.json").read_text())["steps"]]
+    assert [c["function_name"] for c in calls] == [
+        "browser_navigate", "browser_navigate", "browser_type", "browser_type", "browser_click", "browser_snapshot", "browser_navigate"
+    ]
+    assert calls[2]["arguments"] == {"element": "email", "text": "a@b.c"}
     with pytest.raises(ValueError, match="no form"):
         site.submit("/login", {"username": "x"})
 
