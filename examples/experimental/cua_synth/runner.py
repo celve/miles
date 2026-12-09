@@ -25,7 +25,10 @@ from examples.experimental.cua_synth.substrate import Substrate
 
 logger = logging.getLogger(__name__)
 
-SUBSTRATES = {"fake": "examples.experimental.cua_synth.fake:FakeSubstrate"}
+SUBSTRATES = {
+    "fake": "examples.experimental.cua_synth.fake:FakeSubstrate",
+    "browser_page": "examples.experimental.cua_synth.adapters.browser_page:BrowserPageSubstrate",
+}
 STRATEGIES = {"zero_shot": "examples.experimental.cua_synth.strategy:ZeroShot"}
 _OUTPUTS = ("admitted", "rejected", "aborted", "invalid")
 

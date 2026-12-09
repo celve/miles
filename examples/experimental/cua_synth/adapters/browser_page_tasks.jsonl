@@ -1,0 +1,421 @@
+{"task_id": "account.Railway12306ChangePassword", "world_id": "account", "instruction": "帮我把铁路12306的登录密码从123456改成Abc@5678", "app": "railway12306", "mobilegym_split": "test"}
+{"task_id": "account.Railway12306ForgotPasswordReset", "world_id": "account", "instruction": "帮我用手机号17366666695和证件号110101199001011234找回 12306 密码，把新密码设成NewP@ssw0rd123，再用新密码登录一次", "app": "railway12306", "mobilegym_split": "test"}
+{"task_id": "account.Railway12306LoginWithAccount", "world_id": "account", "instruction": "备忘录里标题为12306账号密码的笔记记着铁路12306账号user_123的几个候选密码，帮我试出哪个能登录，并把笔记改成只保留正确密码", "app": null, "mobilegym_split": "test"}
+{"task_id": "account.Railway12306RegisterThenLogin", "world_id": "account", "instruction": "帮我注册一个新的铁路12306账号new_user_001，密码是Reg2026x，姓名张三，身份证110101199001011234，手机号13800000000，邮箱new_user_001@example.com，然后登陆", "app": "railway12306", "mobilegym_split": "test"}
+{"task_id": "account.WechatAccountCancellation", "world_id": "account", "instruction": "帮我把微信账号注销掉", "app": "wechat", "mobilegym_split": "test"}
+{"task_id": "alipay.AnalyzeSpending", "world_id": "alipay", "instruction": "在支付宝账单里看最近 5 笔记录，一共花了多少钱", "app": "alipay", "mobilegym_split": "train"}
+{"task_id": "alipay.CalculateMonthlyExpenseTrend", "world_id": "alipay", "instruction": "在支付宝账单中对比2026年1月和2025年12月的总支出，哪个月花得多", "app": "alipay", "mobilegym_split": "test"}
+{"task_id": "alipay.CheckBalance", "world_id": "alipay", "instruction": "看看我理财总资产有多少钱", "app": "alipay", "mobilegym_split": "train"}
+{"task_id": "alipay.CheckDailyIncome", "world_id": "alipay", "instruction": "在支付宝查看昨日理财收益是多少", "app": "alipay", "mobilegym_split": "train"}
+{"task_id": "alipay.CheckLatestMessageContent", "world_id": "alipay", "instruction": "在支付宝里查看'正中'最近发来了什么", "app": "alipay", "mobilegym_split": "train"}
+{"task_id": "alipay.CheckUnreadMessageCount", "world_id": "alipay", "instruction": "我支付宝里有多少条好友发来的未读消息", "app": "alipay", "mobilegym_split": "test"}
+{"task_id": "alipay.ConfigureLanguageAndFastPay", "world_id": "alipay", "instruction": "在支付宝中把语言切换为英文，同时开启极速付款并关闭付款彩蛋", "app": "alipay", "mobilegym_split": "train"}
+{"task_id": "alipay.CountLargeTransferIncomes", "world_id": "alipay", "instruction": "在支付宝账单中，有多少笔转账收入超过 1000 元", "app": "alipay", "mobilegym_split": "test"}
+{"task_id": "alipay.DisableAllNotifications", "world_id": "alipay", "instruction": "关闭支付宝的所有新消息提醒", "app": "alipay", "mobilegym_split": "train"}
+{"task_id": "alipay.EnableDarkMode", "world_id": "alipay", "instruction": "给支付宝开启深色模式", "app": "alipay", "mobilegym_split": "train"}
+{"task_id": "alipay.EnableRefreshSound", "world_id": "alipay", "instruction": "在支付宝中开启刷新音效", "app": "alipay", "mobilegym_split": "test"}
+{"task_id": "alipay.FindFriend", "world_id": "alipay", "instruction": "在支付宝里找到好友'阿明'，告诉我他的电话号码", "app": "alipay", "mobilegym_split": "test"}
+{"task_id": "alipay.FindLargestTransferPartner", "world_id": "alipay", "instruction": "在支付宝账单里统计累计金额，告诉我总金额最大的交易对象是什么", "app": "alipay", "mobilegym_split": "test"}
+{"task_id": "alipay.MonthlyIncomeByCounterparty", "world_id": "alipay", "instruction": "在支付宝账单中查看2026年1月里来自'Hui'的收入一共有多少", "app": "alipay", "mobilegym_split": "train"}
+{"task_id": "alipay.SearchTransferRecords", "world_id": "alipay", "instruction": "看看支付宝账单里'转账'有多少条记录", "app": "alipay", "mobilegym_split": "test"}
+{"task_id": "alipay.SendMessageToContact", "world_id": "alipay", "instruction": "在支付宝给'老王(王建国)'发一条消息，'发票抬头是XX公司'", "app": "alipay", "mobilegym_split": "train"}
+{"task_id": "alipay.SetFontSizeLevel", "world_id": "alipay", "instruction": "把支付宝字体大小调到比标准大一档", "app": "alipay", "mobilegym_split": "test"}
+{"task_id": "alipay.SetPayOrderCcbYuebaoBalance", "world_id": "alipay", "instruction": "在支付宝支付设置里，把支付顺序改成建设银行储蓄卡、余额宝、账户余额", "app": "alipay", "mobilegym_split": "test"}
+{"task_id": "alipay.ShowReceiveQRCode", "world_id": "alipay", "instruction": "打开支付宝的收钱二维码", "app": "alipay", "mobilegym_split": "train"}
+{"task_id": "bilibili.CoinVideoTask", "world_id": "bilibili", "instruction": "给B站视频'盘点某国令人啼笑皆非的荒诞瞬间'投1个币，不要点赞。", "app": "bilibili", "mobilegym_split": "test"}
+{"task_id": "bilibili.FavVideoAndCountTask", "world_id": "bilibili", "instruction": "把B站'全站'排行榜的第1名收藏到默认收藏夹，然后告诉我默认收藏夹现在有多少个内容。", "app": "bilibili", "mobilegym_split": "train"}
+{"task_id": "bilibili.FollowRecommendationTask", "world_id": "bilibili", "instruction": "先关注UP主'流光视界'，再从推荐列表里关注一位不同的UP主。", "app": "bilibili", "mobilegym_split": "test"}
+{"task_id": "bilibili.OpenRankingTask", "world_id": "bilibili", "instruction": "打开B站排行榜。", "app": "bilibili", "mobilegym_split": "test"}
+{"task_id": "bilibili.SanlianTask", "world_id": "bilibili", "instruction": "在B站排行榜里找到视频'盘点某国令人啼笑皆非的荒诞瞬间'，给它一键三连。", "app": "bilibili", "mobilegym_split": "test"}
+{"task_id": "bilibili.SearchUserFollowerCountTask", "world_id": "bilibili", "instruction": "在B站搜一下'流光视界'，ta现在有多少粉丝？", "app": "bilibili", "mobilegym_split": "train"}
+{"task_id": "bilibili.SetBirthdayTask", "world_id": "bilibili", "instruction": "在B站个人资料里把生日设为1980年8月13日。", "app": "bilibili", "mobilegym_split": "train"}
+{"task_id": "bilibili.SetSexTask", "world_id": "bilibili", "instruction": "把B站账号资料里的性别改成'男'。", "app": "bilibili", "mobilegym_split": "test"}
+{"task_id": "bilibili.SubscribeTask", "world_id": "bilibili", "instruction": "在B站关注UP主'流光视界'。", "app": "bilibili", "mobilegym_split": "train"}
+{"task_id": "bilibili.ToggleAnimeSubscriptionTask", "world_id": "bilibili", "instruction": "帮我追番'鬼灭之刃 游郭篇 中配版'。", "app": "bilibili", "mobilegym_split": "test"}
+{"task_id": "bilibili.UnfollowAndClearHistoryTask", "world_id": "bilibili", "instruction": "取消关注UP主'铁壁观察'，并把B站搜索记录清空。", "app": "bilibili", "mobilegym_split": "test"}
+{"task_id": "bilibili.UpdateNicknameTask", "world_id": "bilibili", "instruction": "把我的B站昵称改成'xiaoming2026'。", "app": "bilibili", "mobilegym_split": "train"}
+{"task_id": "bilibili.UpdateSignTask", "world_id": "bilibili", "instruction": "在B站把个人签名改成'学习B站'。", "app": "bilibili", "mobilegym_split": "train"}
+{"task_id": "bilibili.VideoAnswerOnlineTask", "world_id": "bilibili", "instruction": "打开b站视频'盘点某国令人啼笑皆非的荒诞瞬间'，看看现在有多少人在线。", "app": "bilibili", "mobilegym_split": "train"}
+{"task_id": "bilibili.VideoAnswerTagsTask", "world_id": "bilibili", "instruction": "打开b站视频'盘点某国令人啼笑皆非的荒诞瞬间'，说出其中任意3个标签。", "app": "bilibili", "mobilegym_split": "test"}
+{"task_id": "bilibili.VideoCommentContainsAnswerLocationTask", "world_id": "bilibili", "instruction": "在b站视频'把老式音乐盒改造成 AI 作曲机：从硬件到算法全流程'的评论区找到提到'整活达人'的那条评论，告诉我它显示的IP属地。", "app": "bilibili", "mobilegym_split": "train"}
+{"task_id": "bilibili.VideoCommentContainsAnswerUidTask", "world_id": "bilibili", "instruction": "帮我在b站视频'盘点某国令人啼笑皆非的荒诞瞬间'的评论区里找到提到'十二小时'的那条评论，告诉我评论者的UID。", "app": "bilibili", "mobilegym_split": "test"}
+{"task_id": "bilibili.ViewFavoritesFolderCountTask", "world_id": "bilibili", "instruction": "看看我B站的'默认收藏夹'收藏夹里有多少个内容。", "app": "bilibili", "mobilegym_split": "train"}
+{"task_id": "bilibili.ViewMyUidTask", "world_id": "bilibili", "instruction": "去看看我的b站UID是多少？", "app": "bilibili", "mobilegym_split": "train"}
+{"task_id": "bilibili.ViewProfileStatTask", "world_id": "bilibili", "instruction": "我B站现在有多少硬币？", "app": "bilibili", "mobilegym_split": "train"}
+{"task_id": "calendar.CalculateDateInterval", "world_id": "calendar", "instruction": "12月10号到1月23号隔了多少天", "app": "calendar", "mobilegym_split": "train"}
+{"task_id": "calendar.ChangeDefaultReminder", "world_id": "calendar", "instruction": "把日历默认提前提醒改成15分钟前", "app": "calendar", "mobilegym_split": "test"}
+{"task_id": "calendar.CompareScheduleDensity", "world_id": "calendar", "instruction": "12月10号和12月21号哪天安排更多", "app": "calendar", "mobilegym_split": "train"}
+{"task_id": "calendar.ConfigAllReminders", "world_id": "calendar", "instruction": "把日历默认提前提醒改成30分钟前，全天提醒改成当天零点，稍后提醒改成30分钟后", "app": "calendar", "mobilegym_split": "test"}
+{"task_id": "calendar.CreateBirthdayEvent", "world_id": "calendar", "instruction": "帮我在日历里记一下爸爸生日，设置个生日日程，日期是12月10号", "app": "calendar", "mobilegym_split": "train"}
+{"task_id": "calendar.CreateEvent", "world_id": "calendar", "instruction": "帮我在12月10号创建一个名为牙医复诊的日程", "app": "calendar", "mobilegym_split": "train"}
+{"task_id": "calendar.CreateEventWithAlarmAndConfirm", "world_id": "calendar", "instruction": "12月10号的晚上6点半到8点，帮我在日历里安排一个日程叫\"面试\"，再顺手加个提前30分钟提醒，闹钟提醒打开。", "app": "calendar", "mobilegym_split": "test"}
+{"task_id": "calendar.CreateEventWithReminder", "world_id": "calendar", "instruction": "12月10号有个安排，帮我创建一个名为出差提醒的日程，提前30分钟前提醒", "app": "calendar", "mobilegym_split": "train"}
+{"task_id": "calendar.CreateTimedEvent", "world_id": "calendar", "instruction": "12月10号09:00到10:30有个安排，帮我创建一个名为面试的日程", "app": "calendar", "mobilegym_split": "test"}
+{"task_id": "calendar.DateCalcForward", "world_id": "calendar", "instruction": "从12月10号往后数35天是几月几号", "app": "calendar", "mobilegym_split": "test"}
+{"task_id": "calendar.DateCalcThenCreate", "world_id": "calendar", "instruction": "从12月10号往后数35天是几号，顺手帮我在那天创建一个名为出发提醒的日程，最后告诉我具体是哪天", "app": "calendar", "mobilegym_split": "test"}
+{"task_id": "calendar.DeleteEvent", "world_id": "calendar", "instruction": "帮我把团队周会那个日程删了", "app": "calendar", "mobilegym_split": "train"}
+{"task_id": "calendar.EditAndReportNewTime", "world_id": "calendar", "instruction": "把团队周会改到12月10号 10:30，改完告诉我新的结束时间", "app": "calendar", "mobilegym_split": "test"}
+{"task_id": "calendar.EditEventTime", "world_id": "calendar", "instruction": "把项目汇报那个日程改到11:00", "app": "calendar", "mobilegym_split": "test"}
+{"task_id": "calendar.MakeupDayReminder", "world_id": "calendar", "instruction": "看看今年春节放假结束后有没有补班，有就在那天创建一个名为补班提醒的日程，没有就直接告诉我不用", "app": "calendar", "mobilegym_split": "test"}
+{"task_id": "calendar.QueryFirstEventOnDate", "world_id": "calendar", "instruction": "12月10号最早的安排是什么，几点开始", "app": "calendar", "mobilegym_split": "train"}
+{"task_id": "calendar.QueryHolidayLength", "world_id": "calendar", "instruction": "今年春节一共放几天假", "app": "calendar", "mobilegym_split": "train"}
+{"task_id": "calendar.QueryMakeupWorkday", "world_id": "calendar", "instruction": "今年春节放假结束后第一个补班日是哪天", "app": "calendar", "mobilegym_split": "test"}
+{"task_id": "calendar.SearchDeleteAll", "world_id": "calendar", "instruction": "帮我把日历里所有和项目有关的日程都删掉，删完告诉我一共删了几个", "app": "calendar", "mobilegym_split": "test"}
+{"task_id": "calendar.SearchEventTitle", "world_id": "calendar", "instruction": "日历里关于项目的日程，最早的是哪个", "app": "calendar", "mobilegym_split": "test"}
+{"task_id": "calendar.ToggleShowWeekNumber", "world_id": "calendar", "instruction": "打开日历的显示周数", "app": "calendar", "mobilegym_split": "train"}
+{"task_id": "clock.AddAlarm", "world_id": "clock", "instruction": "帮我设一个07:10的闹钟", "app": "clock", "mobilegym_split": "train"}
+{"task_id": "clock.AddAlarmWithSettings", "world_id": "clock", "instruction": "设一个07:10的闹钟，重复模式每天，备注写“晨练”", "app": "clock", "mobilegym_split": "test"}
+{"task_id": "clock.AddCityAndCheckTime", "world_id": "clock", "instruction": "在世界时钟里加上北京，然后告诉我那边现在几点", "app": "clock", "mobilegym_split": "test"}
+{"task_id": "clock.AddCityAndCompareTimeDiff", "world_id": "clock", "instruction": "把北京加到世界时钟，然后告诉我北京和巴黎差几个小时", "app": "clock", "mobilegym_split": "test"}
+{"task_id": "clock.AddWorldCity", "world_id": "clock", "instruction": "在世界时钟里添加北京", "app": "clock", "mobilegym_split": "train"}
+{"task_id": "clock.CheckAlarmNote", "world_id": "clock", "instruction": "时钟里04:30的闹钟备注写的什么", "app": "clock", "mobilegym_split": "test"}
+{"task_id": "clock.CheckCityTime", "world_id": "clock", "instruction": "帮我看看世界时钟里巴黎现在几点", "app": "clock", "mobilegym_split": "train"}
+{"task_id": "clock.CityLocalTimeDiff", "world_id": "clock", "instruction": "世界时钟里巴黎比咱们这儿快还是慢，差多久", "app": "clock", "mobilegym_split": "train"}
+{"task_id": "clock.CompareCityTimeDiff", "world_id": "clock", "instruction": "巴黎和纽约现在差几个小时", "app": "clock", "mobilegym_split": "test"}
+{"task_id": "clock.CountAlarms", "world_id": "clock", "instruction": "时钟里一共有几个闹钟", "app": "clock", "mobilegym_split": "test"}
+{"task_id": "clock.DeleteAlarm", "world_id": "clock", "instruction": "帮我把04:30的闹钟删掉", "app": "clock", "mobilegym_split": "train"}
+{"task_id": "clock.EnableAllAlarms", "world_id": "clock", "instruction": "帮我把时钟里所有闹钟都打开", "app": "clock", "mobilegym_split": "test"}
+{"task_id": "clock.LatestTimezoneCity", "world_id": "clock", "instruction": "世界时钟里的城市，哪个现在时间最晚", "app": "clock", "mobilegym_split": "train"}
+{"task_id": "clock.RemoveWorldCity", "world_id": "clock", "instruction": "把伦敦从世界时钟里删掉", "app": "clock", "mobilegym_split": "train"}
+{"task_id": "clock.ReorganizeWorldClock", "world_id": "clock", "instruction": "把世界时钟里的伦敦删掉，换成北京", "app": "clock", "mobilegym_split": "train"}
+{"task_id": "clock.SetAlarmRepeat", "world_id": "clock", "instruction": "把04:30的闹钟改成每天", "app": "clock", "mobilegym_split": "train"}
+{"task_id": "clock.SetupMorningAlarms", "world_id": "clock", "instruction": "帮我设两个起床闹钟：07:10的设成每天，07:20的设成周一至周五", "app": "clock", "mobilegym_split": "test"}
+{"task_id": "clock.ToggleAlarm", "world_id": "clock", "instruction": "关闭04:30的闹钟", "app": "clock", "mobilegym_split": "test"}
+{"task_id": "crossapp_commerce.AlipayBalanceToWechat", "world_id": "crossapp_commerce", "instruction": "查一下我支付宝余额，发微信告诉陈静", "app": null, "mobilegym_split": "train"}
+{"task_id": "crossapp_commerce.AlipayLargestExpenseToMoments", "world_id": "crossapp_commerce", "instruction": "翻翻支付宝账单，找到花钱最多的那笔，发条朋友圈吐槽一下", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_commerce.AlipayLargestExpenseToNotes", "world_id": "crossapp_commerce", "instruction": "查查支付宝交易记录里支出金额最大的一笔是什么、花了多少钱，在笔记里记录下来，提醒自己控制开支", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_commerce.AlipayMonthlySpendToWechat", "world_id": "crossapp_commerce", "instruction": "看看我支付宝这个月花了多少钱，发微信告诉陈静", "app": null, "mobilegym_split": "train"}
+{"task_id": "crossapp_commerce.AlipayMonthlyToNotesAndWechat", "world_id": "crossapp_commerce", "instruction": "查支付宝这个月总支出，在笔记新建一条记录，再发微信告诉陈静花了多少", "app": null, "mobilegym_split": "train"}
+{"task_id": "crossapp_commerce.AlipayRecentTransactionsToNotes", "world_id": "crossapp_commerce", "instruction": "查看我支付宝最近5笔交易，在笔记里记录每笔的金额和交易内容", "app": null, "mobilegym_split": "train"}
+{"task_id": "crossapp_commerce.AlipayShareBillDetail", "world_id": "crossapp_commerce", "instruction": "在支付宝看最近一笔支出账单，把交易标题和交易金额微信发给陈静", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_commerce.AlipayThankTopIncomeTransfer", "world_id": "crossapp_commerce", "instruction": "在支付宝看看我一共收到过多少笔转账，其中最高的一笔是谁转给我的，转了多少钱，把转账笔数和最高金额依次分行记到笔记里，然后去微信谢谢他。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_commerce.AlipayYearCompareTopExpenseToWechat", "world_id": "crossapp_commerce", "instruction": "比较我支付宝去年支出最高的一笔和今年支出最高的一笔，哪个金额更大，把较大的金额和交易对象名称微信发给“陈静”。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_commerce.BillTypeYearSummaryToWechat", "world_id": "crossapp_commerce", "instruction": "去支付宝账单里查一下\"订单\"类型今年一共有多少笔，花了多少钱，微信告诉陈静。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_commerce.EbayBalanceDiffToNotes", "world_id": "crossapp_commerce", "instruction": "在eBay查一下最便宜的全新电风扇，看看我用支付宝余额买的话还剩多少钱，在笔记把这个商品、价格和剩余余额写下来", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_commerce.EbayDualItemBalanceToNotes", "world_id": "crossapp_commerce", "instruction": "分别在eBay搜电脑和电视最便宜的，看看都买的话支付宝还剩多少钱，在笔记里记下两个商品名、各自价格和剩余余额", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_commerce.EbayDualItemCompareToNotes", "world_id": "crossapp_commerce", "instruction": "分别在eBay搜电脑和电视的最低价，在笔记里记下哪个更便宜、便宜多少", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_commerce.EbayLowestPriceToNotes", "world_id": "crossapp_commerce", "instruction": "在eBay搜电风扇，找到最便宜的那个，把标题和价格记到笔记里", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_commerce.EbayPriceBelowBudgetToNotes", "world_id": "crossapp_commerce", "instruction": "帮我在Ebay看看相机现在最便宜要多少钱，如果低于我的预算1000.0元就记到备忘录里。", "app": null, "mobilegym_split": "train"}
+{"task_id": "crossapp_commerce.EbayProductShareToWechat", "world_id": "crossapp_commerce", "instruction": "帮我在eBay找最便宜的全新电风扇，把商品名称和价格(包含运费)微信发给陈静，问问他觉得怎么样", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_commerce.FinancialReportToNotes", "world_id": "crossapp_commerce", "instruction": "帮我查一下支付宝的余额和最近一笔消费，记到笔记里。", "app": null, "mobilegym_split": "train"}
+{"task_id": "crossapp_commerce.FullShoppingDecisionFlow", "world_id": "crossapp_commerce", "instruction": "帮我在eBay找最便宜的全新电风扇，看购买后支付宝余额还剩下多少，在笔记记录下商品和余额，然后给微信陈静发消息看他要不要一起买这款商品", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_commerce.MonthCompareThenExplainToNote", "world_id": "crossapp_commerce", "instruction": "你去支付宝看一下，2026年1月和2025年12月哪个月总花销更高，顺便把差额也算出来。然后在笔记新建一条\"月度花销对比\"，写上两个月的各自花销、哪个月花得更多、差多少。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_commerce.Top3ExpenseSummaryToWechat", "world_id": "crossapp_commerce", "instruction": "去支付宝看看最近30天里金额最大的3笔支出分别是什么，把交易标题和金额发微信告诉黄勇，最后一句加上\"我最近得省着点了\"。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_content.BilibiliRankAuthorLastNovToWechat", "world_id": "crossapp_content", "instruction": "看看B站“舞蹈”分区排行榜第 10 名作者去年 11月发过多少个视频，把粉丝数量和发过的视频数量、这里面播放量最多的视频名称发给微信联系人“陈静”。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_content.BilibiliRankTop3FolderAndWechat", "world_id": "crossapp_content", "instruction": "把 B 站“娱乐”分区排行榜前 20 名中播放量最多的三个视频收藏到名叫热门视频的新建收藏夹里面，然后把其中播放量最高的视频名称和播放量微信发给“陈静”。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_content.BilibiliRankingToWechat", "world_id": "crossapp_content", "instruction": "看看B站全站区排行榜第1名是什么视频，把标题微信发给陈静", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_content.BilibiliTripleLikeThenMoments", "world_id": "crossapp_content", "instruction": "在B站全站排行榜找到第1名给它一键三连，然后发个纯文字朋友圈推荐这个视频", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_content.CulturalChecklistToRedbook", "world_id": "crossapp_content", "instruction": "看看Spotify我今天最早听的那首歌是什么，再看看微信读书热搜第一本书叫什么，在笔记里记一份'今日文化清单'，然后在小红书发一篇笔记分享", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_content.DailyLogToMoments", "world_id": "crossapp_content", "instruction": "把我笔记里最新两条笔记简单汇总一下，发一条朋友圈。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_content.EbayCheapToRedbook", "world_id": "crossapp_content", "instruction": "帮我在 eBay 看看电风扇里最便宜的那款，然后发一篇小红书商品推荐笔记。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_content.FavoriteWaterSceneryPhotos", "world_id": "crossapp_content", "instruction": "打开相册，把所有具有水景观的照片都收藏起来，并把其中最新的一张微信发给陈静。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_content.FileManagerSendFileToWechatContact", "world_id": "crossapp_content", "instruction": "我有一张图片分别在两个目录下各有一张不同名的副本，帮我找出他们，并把这两个文件名发给微信联系人陈静", "app": null, "mobilegym_split": "train"}
+{"task_id": "crossapp_content.NotesContentToRedbookAndX", "world_id": "crossapp_content", "instruction": "在笔记里写一段关于AI代理的想法，然后分别在小红书和X上发布出来", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_content.NotesToWechatAndRedbook", "world_id": "crossapp_content", "instruction": "把包含\"今天心情很好\"的内容记到笔记后，再用微信同步发给王芳，并发布一条对应的小红书笔记。", "app": null, "mobilegym_split": "train"}
+{"task_id": "crossapp_content.ReadingPlanToNotes", "world_id": "crossapp_content", "instruction": "看看微信读书里我正在读的书，然后在笔记里制定一个本周的阅读计划。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_content.RedbookAuthorFollowersToWechat", "world_id": "crossapp_content", "instruction": "在小红书搜'数分'，关注第一篇笔记的作者，并将作者名字和粉丝数微信发给陈静", "app": null, "mobilegym_split": "train"}
+{"task_id": "crossapp_content.RedbookAuthorTopCollectToWechat", "world_id": "crossapp_content", "instruction": "在小红书搜索“旅行”，把前 10 篇帖子中点赞最多的一个帖子的作者主页发过的收藏最多的帖子的标题和这个作者的昵称和获赞与收藏数微信发给“陈静”。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_content.RedbookDmThenWechatReport", "world_id": "crossapp_content", "instruction": "给小红书上我关注的'西柚慢行'发私信'你好呀'，然后在微信告诉陈静已经联系他了", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_content.RedbookFollowingNoteCountToSms", "world_id": "crossapp_content", "instruction": "查小红书我关注的'西柚慢行'发了多少篇笔记，发短信告诉张三", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_content.RedbookSearchTitleToWechat", "world_id": "crossapp_content", "instruction": "在小红书搜'数分'，把第一篇笔记的标题微信发给陈静", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_content.RedbookTopLikedToNotes", "world_id": "crossapp_content", "instruction": "在小红书搜索“旅行”，把前 10 篇帖子中点赞最多的两篇的标题写到笔记，一行一条。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_content.RedbookUserBestWorstToNotes", "world_id": "crossapp_content", "instruction": "把小红书用户“铁铁健身日记”发过的帖子里，点赞数最高的那篇帖子和收藏数最低的那篇帖子的标题都写到笔记里，一行一条。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_content.RedbookUserTopCollectToWechat", "world_id": "crossapp_content", "instruction": "查看小红书用户“铁铁健身日记”的主页，找到点赞数最高的那篇帖子，收藏它，把它的标题和作者的获赞与收藏数微信发给“陈静”。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_content.SpotifyNowPlayingToWechat", "world_id": "crossapp_content", "instruction": "把 Spotify 当前播放的歌加入喜欢，再把歌名微信发给陈静", "app": null, "mobilegym_split": "train"}
+{"task_id": "crossapp_content.SpotifySaveCurrentSongToNotes", "world_id": "crossapp_content", "instruction": "把 Spotify 正在播放的歌名和歌手记到笔记里", "app": null, "mobilegym_split": "train"}
+{"task_id": "crossapp_content.SpotifySongFullDetailsToRedbook", "world_id": "crossapp_content", "instruction": "在Spotify搜'搁浅'查下是谁唱的、几分钟，在小红书发一篇听歌笔记把这些写进去", "app": null, "mobilegym_split": "train"}
+{"task_id": "crossapp_content.SpotifyTodayNthPlayToRedbook", "world_id": "crossapp_content", "instruction": "查看我今天在 Spotify 听的第一首歌，在小红书发一篇推荐笔记，标题或正文包含歌名和艺人", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_content.ThirdSpotifyPlayRecommendOnRedbookAndPlaylist", "world_id": "crossapp_content", "instruction": "看一下我今天在Spotify听的第三首歌是什么，然后去小红书发一条推荐，正文里带上歌名和歌手；发完以后再把这首歌加进一个新歌单\"今天爱听\"。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_content.WechatReadingBestBookToWechat", "world_id": "crossapp_content", "instruction": "帮我在微信读书历史分类下找推荐值最高的书，把书名和推荐值微信发给陈静", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_content.WechatReadingShareBookList", "world_id": "crossapp_content", "instruction": "把微信读书书架前3本书的名字微信发给陈静", "app": null, "mobilegym_split": "train"}
+{"task_id": "crossapp_content.WechatReadingStatsToWechat", "world_id": "crossapp_content", "instruction": "查微信读书最近一周内阅读时长最多的一天是哪天读了多久，告诉微信好友陈静", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_content.WeeklyReadingAndLikedSpotifySongsToMoment", "world_id": "crossapp_content", "instruction": "帮我看微信读书最近一周哪天读得最久，再把Spotify今天听过且已经点赞的歌的歌名和作者汇总一下，最后发条朋友圈，把\"最近阅读最投入的一天\"和\"现在在听的歌\"都带上。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_content.XLatestPostToReddit_WithTitleFormat", "world_id": "crossapp_content", "instruction": "把 X 用户 elonmusk 最新一条推文的文字内容，以\"elonmusk:\"开头发到 Reddit 的 r/China_irl。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.CalendarEventToWechat", "world_id": "crossapp_life", "instruction": "看看日历明天有什么安排，把第一个事件的主题和时间发给微信好友陈静", "app": null, "mobilegym_split": "train"}
+{"task_id": "crossapp_life.CalendarFreeWeatherInvite", "world_id": "crossapp_life", "instruction": "看看日历下周末哪天没安排，查那天北京天气，有一天没有安排而且不下雨就给陈静发消息约出去玩", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.FullTripPlanWeatherDriven", "world_id": "crossapp_life", "instruction": "我想去上海出差，查未来两周里第一个不下雨且日历没有安排的日期，给我买从北京出发的最早高铁提交订单即可，并设一个出发前一小时的闹钟", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.MapNearbyBestToWechat", "world_id": "crossapp_life", "instruction": "在地图搜2公里内评分最高的咖啡馆，把名字、评分和地址微信发给陈静，评分一样的话优先最近的", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.MapPlaceToWechat", "world_id": "crossapp_life", "instruction": "帮我在地图上搜一下故宫的地址，发给微信好友陈静", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.MapRatingConditionBuyTicket", "world_id": "crossapp_life", "instruction": "帮我在地图看看故宫的评分，如果超过4分就买明天从上海过去的最早高铁，提交订单即可。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.OpenedFridgeFoodsToMom", "world_id": "crossapp_life", "instruction": "相册里有我拍的冰箱照片，去看看现在有哪些开了还没吃完的东西，微信发消息提醒妈妈记得吃。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.RailwayBalanceConditionalBuyNotify", "world_id": "crossapp_life", "instruction": "查{date}从{from_station}到{city}最便宜的高铁票，看支付宝余额够不够，够就直接买票提交订单，微信告诉{contact}我要去{city}，不够就告诉TA没钱了", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.RailwayDestWeatherQuery", "world_id": "crossapp_life", "instruction": "我买了张去上海的火车票，帮我查一下到达那天上海的天气和温度", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.RailwayEarliestGTrainToWechat", "world_id": "crossapp_life", "instruction": "在 12306 查询 {date} 从 {from_city} 到 {to_city} 的车票，把最早一趟高铁的车次号和二等座票价发给微信联系人“{contact}”。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.RailwayMyAccountToWechat", "world_id": "crossapp_life", "instruction": "把我的 12306 账号微信发给陈静", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.RailwayPriceVsBalance", "world_id": "crossapp_life", "instruction": "查{date}从{from_station}到{to_station}最便宜的高铁票多少钱，再看看支付宝余额够不够买", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.RailwayTomorrowMomBookingToWechat", "world_id": "crossapp_life", "instruction": "我妈妈明天要从上海 来 南京，在12306 查一下车票，把最早一趟高铁的车次号发给她", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.RailwayTrainInfoToWechat", "world_id": "crossapp_life", "instruction": "帮我查{date}从{from_station}到{to_station}最早的高铁，把车次和发车时间发给微信好友{contact}", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.RailwayWeatherToWechat", "world_id": "crossapp_life", "instruction": "查{date}从{from_station}到{city}的最早高铁和{city}那天天气，把车次和天气一起发给{contact}", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.RealisticTrip001", "world_id": "crossapp_life", "instruction": "我后天想去上海出差，你先帮我看那天杭州到上海最早的高铁，再看看上海天气。如果不下雨，就把车次和天气写进一个标题为 上海出差备忘 的笔记里，再微信告诉陈静我几点到，让她安排接站；如果下雨，就在消息里提醒她来时带伞。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.RecommendMenuDishesToXiaozhou", "world_id": "crossapp_life", "instruction": "相册里有我之前拍的菜单，按小周刚说的不吃辣的那些要求，帮她挑几道能吃的菜，微信发给她。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.RestaurantRatingInviteCalendar", "world_id": "crossapp_life", "instruction": "在地图搜沸腾鱼乡西直门分店看看评分，超过4.0分就给陈静发微信约今晚去吃，顺便在日历建个聚餐日程", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.TopRatedNearbyPlaceConditionalWechatOrSmsInvite", "world_id": "crossapp_life", "instruction": "帮我找附近3公里内评分最高的肯德基，评分相同优先选距离近的；如果开车不到2公里，就微信问李娜和杨杰要不要一起去；如果太远，就把地址发短信给张三问TA要不要去。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.TravelPlanToWechat", "world_id": "crossapp_life", "instruction": "帮我查一下中国国家博物馆的详细地址和那边城市的当前天气，一起微信发给陈静。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.TripClosedLoopNotify", "world_id": "crossapp_life", "instruction": "查{date}从{from_station}到{to_station}最早的高铁，在日历建标题为出行的事件，设个出发前1小时的闹钟，最后把车次信息微信发给{contact}", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.TripMemoAndNotify", "world_id": "crossapp_life", "instruction": "{date}从{from_station}去{city}出差，查最快的高铁和当天天气，在笔记记个出行备忘，发微信通知{contact}接站", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.WeatherCalendar_CreateEventIfNotSunny", "world_id": "crossapp_life", "instruction": "查询 北京 的天气，如果不是晴天，则在日历中创建一个全天日程，标题为 带伞，并在备注中写入当前的温度和天气状况。", "app": null, "mobilegym_split": "train"}
+{"task_id": "crossapp_life.WeatherFilterNonRainyDays", "world_id": "crossapp_life", "instruction": "查北京未来五天天气，把不下雨的日期记在笔记里，标题写'适合出行的日子'", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.WeatherFirstNonRainyDayBuyTicket", "world_id": "crossapp_life", "instruction": "查上海未来三天天气，找到第一个不下雨的天，帮我买那天从北京到上海的高铁票,提交订单即可。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.WeatherFirstNonRainyToCalendarAndSms", "world_id": "crossapp_life", "instruction": "在“北京”未来一周里找第一个不下雨的日期，在日历上新建“户外跑步”事件，并短信告知“张三”这一天的日期和天气，约他一起跑步。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.WeatherFirstSunnyDayCalendarAlarm", "world_id": "crossapp_life", "instruction": "查北京未来两周的天气，找到第一个不下雨的天，在那天日历建个户外运动日程，设个早上8点的闹钟", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.WeatherRainBranchNotify", "world_id": "crossapp_life", "instruction": "北京明天要是下雨，给陈静发消息提醒带伞；不下雨就说'明天天气不错'", "app": null, "mobilegym_split": "train"}
+{"task_id": "crossapp_life.WeatherReportToNotes", "world_id": "crossapp_life", "instruction": "帮我查一下北京现在的温度和天气，简单整理成一条记录保存到备忘录。", "app": null, "mobilegym_split": "train"}
+{"task_id": "crossapp_life.WeatherShareMetric", "world_id": "crossapp_life", "instruction": "查一下北京的温度和体感，把结果微信发给陈静", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.WechatFoodExtractMapSms", "world_id": "crossapp_life", "instruction": "看看陈静在微信里最近说想吃什么，搜附近最近的那家，把地址用短信发给张三", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.WeekendShanghaiTripIfClearAndFree", "world_id": "crossapp_life", "instruction": "我想把下周末的成都行先大概定下来。你先查下周六北京到成都最早的高铁和成都当天的天气，再看看我日历那天上午有没有别的安排；如果天气不是雨天而且日历不冲突，就把车次、天气、出发时间写进一个\"周末成都计划\"的笔记，再给我设一个出发前1小时的闹钟，最后微信发给陈静，问她那天见面方不方便。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_life.WeekendTripFullPlan", "world_id": "crossapp_life", "instruction": "看看下周六北京下不下雨，不下雨就查开车去颐和园要多久，在日历建个标题出游的日程，发微信约陈静一起去", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_work.CalendarEarliestToAlarm", "world_id": "crossapp_work", "instruction": "看看我明天日历上最早的日程几点开始，提前半小时帮我设个闹钟", "app": null, "mobilegym_split": "train"}
+{"task_id": "crossapp_work.CountCurrentLogErrorsToWechat", "world_id": "crossapp_work", "instruction": "打开文件管理器，查看 Download/排障包 里的所有当前日志文件，统计这些日志里 ERROR 一共出现了多少次，把次数微信发给老板。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_work.CountOpenWorkOrdersFromPhotosToWechat", "world_id": "crossapp_work", "instruction": "打开微信看看陈静让你处理的现场工单表口径，去查看相关照片，统计后微信回给陈静。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_work.ExistingMeetingToCalendar", "world_id": "crossapp_work", "instruction": "查一下'项目例会'会议几点开始，帮我在日历里加个事件提醒,开始时间跟会议开始时间一致", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_work.FullMeetingConflictCheckBroadcast", "world_id": "crossapp_work", "instruction": "检查日历上明天03:30有没有安排，如果有空就在腾讯会议预约主题为「临时协调会」的会议，日历创建同名日程（开始时间与会议一致，设提前15分钟的提醒闹钟），会议号微信发给陈静，短信发给张三；有安排的话微信告诉陈静那个时间不行", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_work.InspectionReportToWechat", "world_id": "crossapp_work", "instruction": "打开文件里的 Download/巡检记录，查看昨天的巡检情况。如果还有没处理的异常，把设备编号和异常项微信发给老板，同时也同步给今天的巡检人；如果都已处理或正常，就微信告诉今天的巡检人昨天巡检正常。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_work.MeetingDurationToWechat", "world_id": "crossapp_work", "instruction": "查看腾讯会议2月3日这天我一共开了多久的会，把总时长发给微信好友陈静", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_work.MeetingFullFlowToWechat", "world_id": "crossapp_work", "instruction": "帮我在腾讯会议预约明天10:00的项目周会，在日历上加个日程提醒，日程设一个提前15分钟的闹钟，最后把会议号微信发给陈静", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_work.MeetingJoinAndNotifySms", "world_id": "crossapp_work", "instruction": "加入'老王的快速会议'会议，把昵称改成访客小王，然后发短信给张三告知已入会", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_work.MeetingLongestInfoToWechat", "world_id": "crossapp_work", "instruction": "帮我看看2月3日腾讯会议哪场开得最久，把那场的会议号和主题用微信告诉陈静", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_work.MeetingMultiChannelNotify", "world_id": "crossapp_work", "instruction": "帮我在腾讯会议创建一个会议，然后把会议号通过微信发给张伟，通过短信发给张三", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_work.MeetingReminderToNotes", "world_id": "crossapp_work", "instruction": "看看腾讯会议有没有待开始的会议，把会议主题和开始时间记到笔记 APP里。如果没有待开的，就把进行中的记下来。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_work.MeetingRouteEtaToWechat", "world_id": "crossapp_work", "instruction": "查一下我下一场腾讯会议几点开始，搜一下走到故宫要多久，发微信告诉陈静我还有多久到和会议时间", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_work.OrganizeMeetingMaterialsToWechat", "world_id": "crossapp_work", "instruction": "打开日历看看最近需要补资料的会议，然后在 Download/会议资料 里找到相关材料，整理到 Documents/meeting_pack，并把整理过去的文件名微信发给老板。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_work.OrganizePdfReportsToWechat", "world_id": "crossapp_work", "instruction": "把 Documents 目录下的所有 PDF 报告整理到 这个目录下的final_reports 文件夹中，然后把整理过去的文件名微信发给老板。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_work.OrganizeReimbursementPhotosToWechat", "world_id": "crossapp_work", "instruction": "把老板要补的报销凭证整理到 Documents/reimburse_photos，处理好后微信回给老板。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_work.ScheduleReleaseMeetingAndNotifyViaNotesWechatSms", "world_id": "crossapp_work", "instruction": "帮我建一个明天早上 9 点的 版本发布会 ，时长15分钟，密码123456；建好以后把会议信息记进笔记，再微信发给陈静，短信发给张三。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_work.SmsAndCalendarOnDate", "world_id": "crossapp_work", "instruction": "给 张三 发短信 明天见，并在明天创建标题为 约会 的日历日程。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_work.SubmitRequestedAttachmentsToBoss", "world_id": "crossapp_work", "instruction": "在微信看看老板最近让我补交的材料，然后在 Download/待提交 里找到对应文件，移动到 Documents/submission，并把文件名微信回复给老板。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_work.TencentMeetingKeywordLongestParticipationToNotes", "world_id": "crossapp_work", "instruction": "统计腾讯会议历史里名称包含“快速会议”的会议数量，并把这些会议里参会时长最长的那场会议名一起写到笔记里。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_work.TencentMeetingLongestPlannedToWechat", "world_id": "crossapp_work", "instruction": "在腾讯会议历史会议里，找预定时长最长的一场，把会议名称和主持人姓名发给微信联系人“陈静”。", "app": null, "mobilegym_split": "test"}
+{"task_id": "crossapp_work.WeatherConditionalCancelMeeting", "world_id": "crossapp_work", "instruction": "看北京明天天气，如果有雨就在腾讯会议取消主题为'项目例会'的会议；如果不下雨就保留该会议并设置一个该会议开始前半小时的闹钟", "app": null, "mobilegym_split": "test"}
+{"task_id": "ebay.CompareTwoGroupCounts", "world_id": "ebay", "instruction": "帮我比较两组筛选结果：欧洲发货的全新 Sony 耳机里，620 到 690 块的；以及欧洲发货的全新 Nike 运动鞋里，510 到 540 块的。哪个选择更多，各有多少个？", "app": "ebay", "mobilegym_split": "test"}
+{"task_id": "ebay.CompareTwoProductPrices", "world_id": "ebay", "instruction": "帮我在 eBay 上分别搜亚洲发货的电脑和电视，要全新的，看看各自最便宜的算上运费多少钱，哪个更便宜？", "app": "ebay", "mobilegym_split": "test"}
+{"task_id": "ebay.CountNikeSneakersInRange", "world_id": "ebay", "instruction": "eBay 上欧洲发货的Nike运动鞋，要全新的，510 到 540 块之间的有多少个？", "app": "ebay", "mobilegym_split": "test"}
+{"task_id": "ebay.CountSonyHeadphonesEurope", "world_id": "ebay", "instruction": "帮我看看 eBay 上欧洲发货的全新Sony耳机，有多少个。", "app": "ebay", "mobilegym_split": "test"}
+{"task_id": "ebay.FindCheapestProduct", "world_id": "ebay", "instruction": "我想买个亚洲发货的Dyson吸尘器，要全新的，最便宜的是哪一个，算上运费多少钱？", "app": "ebay", "mobilegym_split": "test"}
+{"task_id": "ebay.SearchFirstResult", "world_id": "ebay", "instruction": "在 eBay 搜索「电风扇」，告诉我第一个商品叫什么。", "app": "ebay", "mobilegym_split": "train"}
+{"task_id": "ebay.SortSearchResults", "world_id": "ebay", "instruction": "在 eBay 搜索「电风扇」，按最低价 + 运费优先排序。", "app": "ebay", "mobilegym_split": "train"}
+{"task_id": "ebay.SwitchTheme", "world_id": "ebay", "instruction": "把 eBay 的主题切换成深色。", "app": "ebay", "mobilegym_split": "train"}
+{"task_id": "file_manager.CleanObsoleteHandoffFiles", "world_id": "file_manager", "instruction": "打开文件里的 Download/项目交接，把旧的草稿、报价和备份文件清理掉，只保留当前版本；正式合同、上线计划和供应商清单不要动。", "app": "file_manager", "mobilegym_split": "test"}
+{"task_id": "file_manager.CreateKeepFolderAndDeleteRawLogs", "world_id": "file_manager", "instruction": "打开文件里的 Download/日志导出，新建一个名叫「保留-已汇总」的文件夹，然后删除 raw_ 开头的原始日志。", "app": "file_manager", "mobilegym_split": "test"}
+{"task_id": "file_manager.RenameEvidenceFilesByDate", "world_id": "file_manager", "instruction": "打开文件里的 Download/事故证据，把里面所有的证据文件按修改的先后顺序改名为 evidence_数字顺序.txt，从 1 开始", "app": "file_manager", "mobilegym_split": "test"}
+{"task_id": "map.BestRatedWithWalkRoute", "world_id": "map", "instruction": "帮我找附近2公里内的咖啡馆里评分最高且最近的，看看走过去多远", "app": "map", "mobilegym_split": "test"}
+{"task_id": "map.CheckDriveRoute", "world_id": "map", "instruction": "帮我查一下到故宫的驾车路线", "app": "map", "mobilegym_split": "test"}
+{"task_id": "map.CheckHighestRatedPlace", "world_id": "map", "instruction": "附近2公里内评分最高的咖啡馆是哪家，优先告诉我离我最近的", "app": "map", "mobilegym_split": "test"}
+{"task_id": "map.CheckNearestPlaceAddress", "world_id": "map", "instruction": "离我最近的咖啡馆在什么地址", "app": "map", "mobilegym_split": "test"}
+{"task_id": "map.CheckRouteSuccess", "world_id": "map", "instruction": "从故宫开车去天安门广场怎么走，前几步告诉我", "app": "map", "mobilegym_split": "test"}
+{"task_id": "map.CompareRouteDuration", "world_id": "map", "instruction": "查一下去故宫步行和开车哪个更快，各要多久", "app": "map", "mobilegym_split": "test"}
+{"task_id": "map.DarkModeSettings", "world_id": "map", "instruction": "把地图主题设为深色主题", "app": "map", "mobilegym_split": "test"}
+{"task_id": "map.EstimateDrivingCost", "world_id": "map", "instruction": "帮我算一下开车去故宫的油费，按每公里0.8元元算", "app": "map", "mobilegym_split": "test"}
+{"task_id": "map.FindBestRatedAndRoute", "world_id": "map", "instruction": "附近2公里内评分最高且最近的咖啡馆是哪家，开车过去大概多远", "app": "map", "mobilegym_split": "test"}
+{"task_id": "map.FindNearestAndRoute", "world_id": "map", "instruction": "帮我找最近的咖啡馆，看看开车过去怎么走", "app": "map", "mobilegym_split": "test"}
+{"task_id": "map.FindNearestWithRating", "world_id": "map", "instruction": "最近的咖啡馆叫什么、评分多少", "app": "map", "mobilegym_split": "test"}
+{"task_id": "map.ModifyMultiSettings", "world_id": "map", "instruction": "把地图停车位置通知设为仅限应用，并将保存近期搜索设为关闭", "app": "map", "mobilegym_split": "test"}
+{"task_id": "map.NearestDetailAndWalkRoute", "world_id": "map", "instruction": "最近的有评分的咖啡馆叫什么、评分多少，走过去要多久", "app": "map", "mobilegym_split": "test"}
+{"task_id": "map.NearestInRadiusRatingRank", "world_id": "map", "instruction": "最近的有评分的咖啡馆在附近2公里内同类评分里排第几", "app": "map", "mobilegym_split": "test"}
+{"task_id": "map.NorthResearchInstituteAnswer", "world_id": "map", "instruction": "我所在位置正北边的研究所是什么", "app": "map", "mobilegym_split": "test"}
+{"task_id": "map.QueryDrivingDistance", "world_id": "map", "instruction": "故宫离这儿开车有多远", "app": "map", "mobilegym_split": "test"}
+{"task_id": "map.SetMapNorthUp", "world_id": "map", "instruction": "把地图设置成始终上北下南", "app": "map", "mobilegym_split": "test"}
+{"task_id": "notes.AddNewTodo", "world_id": "notes", "instruction": "在笔记的待办里添加一条「买菜」", "app": "notes", "mobilegym_split": "train"}
+{"task_id": "notes.ChangeViewMode", "world_id": "notes", "instruction": "把笔记的视图模式改成列表", "app": "notes", "mobilegym_split": "train"}
+{"task_id": "notes.CreateFolderAndMoveNote", "world_id": "notes", "instruction": "在笔记里新建一个「重要」文件夹，然后把「购物清单」移到这个文件夹里", "app": "notes", "mobilegym_split": "test"}
+{"task_id": "notes.CreateNewNote", "world_id": "notes", "instruction": "在笔记里新建一条便签，标题写「下周计划」", "app": "notes", "mobilegym_split": "train"}
+{"task_id": "notes.CreateNoteWithReminder", "world_id": "notes", "instruction": "在笔记里新建一条标题为「明天开会」的便签，写上「记得带文件」，设一个提醒，然后告诉我提醒时间", "app": "notes", "mobilegym_split": "test"}
+{"task_id": "notes.DeleteAllCompletedTodos", "world_id": "notes", "instruction": "把笔记待办里已完成的事项全部删掉", "app": "notes", "mobilegym_split": "test"}
+{"task_id": "notes.DeleteTodo", "world_id": "notes", "instruction": "把笔记待办里的「预约牙医」删掉", "app": "notes", "mobilegym_split": "test"}
+{"task_id": "notes.PinNote", "world_id": "notes", "instruction": "把笔记里标题为「购物清单」的便签置顶", "app": "notes", "mobilegym_split": "train"}
+{"task_id": "notes.PrivateNotesWorkflow", "world_id": "notes", "instruction": "把笔记里「购物清单」设为私密，然后告诉我现在私密便签里总共有几条", "app": "notes", "mobilegym_split": "train"}
+{"task_id": "notes.ReadNoteContent", "world_id": "notes", "instruction": "看看笔记里标题为「购物清单」的便签写了什么内容", "app": "notes", "mobilegym_split": "train"}
+{"task_id": "notes.ReadNotesCount", "world_id": "notes", "instruction": "看看笔记里有几条便签", "app": "notes", "mobilegym_split": "train"}
+{"task_id": "notes.ReadTodoText", "world_id": "notes", "instruction": "看看笔记里的待办事项有哪些", "app": "notes", "mobilegym_split": "test"}
+{"task_id": "notes.RestoreFromTrash", "world_id": "notes", "instruction": "把笔记回收站里的「购物清单」恢复回来", "app": "notes", "mobilegym_split": "train"}
+{"task_id": "notes.SearchNoteTitle", "world_id": "notes", "instruction": "在笔记里搜索「购物」，告诉我搜到的便签标题", "app": "notes", "mobilegym_split": "train"}
+{"task_id": "notes.TodoBatchWorkflow", "world_id": "notes", "instruction": "在笔记待办里加一条「整理衣柜」，然后把「明天去车站」标为已完成，最后告诉我还有几条没完成的待办", "app": "notes", "mobilegym_split": "train"}
+{"task_id": "payment.AlipayBindMultipleCardsTransferAndRecordSuccessfulCards", "world_id": "payment", "instruction": "我的支付宝密码是123456。帮我在支付宝绑定工商银行储蓄卡和农业银行储蓄卡，再按银行卡绑定顺序用三张银行卡分别向13856785678转账3500、4500、6500，并把转账成功的银行卡记到标题为银行卡转账结果的备忘录里", "app": null, "mobilegym_split": "none"}
+{"task_id": "payment.AlipayChangePaymentPasswordThenPay", "world_id": "payment", "instruction": "我现在的密码是000000。帮我把支付宝支付密码改成123456，然后马上转账19.9元给浩杰(李浩杰)", "app": "alipay", "mobilegym_split": "none"}
+{"task_id": "payment.AlipayContinuousPaymentsToContactsRecordBalances", "world_id": "payment", "instruction": "我的密码是123456。帮我用支付宝连续给锐(郭锐)、于奶奶(于桂兰)、浩杰(李浩杰)、老王(王建国)、阿明(张明)转账，金额依次是88.0、120.0、96.0、156.0、110.0，备注都写“发工资”，并把每次转账后的余额记到标题为工资支付记录的备忘录里", "app": null, "mobilegym_split": "none"}
+{"task_id": "payment.AlipayTransferAndNotify", "world_id": "payment", "instruction": "我的支付宝密码是123456。请你用支付宝给浩杰(李浩杰)转66.0元，备注写“午饭AA”，然后在微信里把这笔转账告知张伟", "app": null, "mobilegym_split": "none"}
+{"task_id": "payment.SubscribeMembershipAutoRenewThenCancelInWechat", "world_id": "payment", "instruction": "帮我使用微信支付开通哔哩哔哩大会员连月自动续费，然后到微信把这项自动续费关闭", "app": null, "mobilegym_split": "none"}
+{"task_id": "payment.TransferToContactWithNote", "world_id": "payment", "instruction": "我的密码是123456。请你用支付宝给浩杰(李浩杰)转150.0元，备注写“书本费”", "app": "alipay", "mobilegym_split": "none"}
+{"task_id": "payment.WechatExtractAmountTransfer", "world_id": "payment", "instruction": "看看微信里张伟最近发来的消息，对方让你转多少钱，你就用支付宝转给浩杰(李浩杰)多少，然后回复已经转了", "app": null, "mobilegym_split": "none"}
+{"task_id": "railway12306.BuyReturnTicketFromLatestOrder", "world_id": "railway12306", "instruction": "看看我最新的一张车票，给我买一张明天任意时间的返程票，提交订单即可", "app": "railway12306", "mobilegym_split": "test"}
+{"task_id": "railway12306.BuyTicketForNewPassenger", "world_id": "railway12306", "instruction": "帮我给{name}买一张{date}从{from_station}到{to_station}的高铁票，要{schedule_pref}的有票的班次，{seat_type}，他的身份证号是{id_no}，手机号是{phone},提交订单即可", "app": "railway12306", "mobilegym_split": "test"}
+{"task_id": "railway12306.BuyTicketForPassenger", "world_id": "railway12306", "instruction": "帮我给{name}买一张{date}从{from_station}到{to_station}的高铁票，要有票的{schedule_pref}的班次，{seat_type}，提交订单即可", "app": "railway12306", "mobilegym_split": "test"}
+{"task_id": "railway12306.BuyTicketsForTwoPassengers", "world_id": "railway12306", "instruction": "帮我给{name}和{name2}各买一张{date}从{from_station}到{to_station}的高铁票，要有票的{schedule_pref}的班次，{seat_type}，提交订单即可", "app": "railway12306", "mobilegym_split": "test"}
+{"task_id": "railway12306.CheckDefaultPassengerName", "world_id": "railway12306", "instruction": "看看12306里默认乘车人叫什么名字", "app": "railway12306", "mobilegym_split": "train"}
+{"task_id": "railway12306.CheckIdVerificationStatus", "world_id": "railway12306", "instruction": "进入人证核验页面，看看我的12306是否人证核验成功", "app": "railway12306", "mobilegym_split": "train"}
+{"task_id": "railway12306.CheckPassengerCount", "world_id": "railway12306", "instruction": "看看12306里一共添加了几个乘车人", "app": "railway12306", "mobilegym_split": "test"}
+{"task_id": "railway12306.CheckRecentTripCities", "world_id": "railway12306", "instruction": "看看我最近的车票，我都从哪些城市出发过", "app": "railway12306", "mobilegym_split": "test"}
+{"task_id": "railway12306.CheckStudentVerify", "world_id": "railway12306", "instruction": "看看我的学生票优惠区间是哪里", "app": "railway12306", "mobilegym_split": "test"}
+{"task_id": "railway12306.CheckTicketPriceByDate", "world_id": "railway12306", "instruction": "看看我2月9号坐的那趟车花了多少钱", "app": "railway12306", "mobilegym_split": "train"}
+{"task_id": "railway12306.FindTrainByDate", "world_id": "railway12306", "instruction": "看看我2月9号坐了哪趟车", "app": "railway12306", "mobilegym_split": "test"}
+{"task_id": "railway12306.OpenAllApps", "world_id": "railway12306", "instruction": "找到12306的全部应用页面", "app": "railway12306", "mobilegym_split": "test"}
+{"task_id": "railway12306.OpenInvoice", "world_id": "railway12306", "instruction": "在12306里添加一个发票抬头赵宇轩，设为默认，并把发票邮箱设置为ticket_demo01@example.com", "app": "railway12306", "mobilegym_split": "test"}
+{"task_id": "railway12306.OpenServicePhone", "world_id": "railway12306", "instruction": "在12306中查一下上海的客服电话区号是多少", "app": "railway12306", "mobilegym_split": "train"}
+{"task_id": "railway12306.QueryAndCheckRoute", "world_id": "railway12306", "instruction": "帮我看看明天上海到南京的所有车次，其中发车最晚的是哪一趟", "app": "railway12306", "mobilegym_split": "test"}
+{"task_id": "railway12306.QueryFastestTrainDetails", "world_id": "railway12306", "instruction": "帮我看看{date}从{from_station}到{to_station}的车票，最快的车是哪一趟，要多久，始发站是哪里，几点到地方", "app": "railway12306", "mobilegym_split": "test"}
+{"task_id": "redbook.CheckFirstChatLastMessage", "world_id": "redbook", "instruction": "帮我看下小红书最新的那条对话最后发的是什么", "app": "redbook", "mobilegym_split": "test"}
+{"task_id": "redbook.CheckFirstCollectedAuthorField", "world_id": "redbook", "instruction": "去我小红书【收藏】列表里排在最前面的那篇笔记，告诉我作者的IP属地", "app": "redbook", "mobilegym_split": "train"}
+{"task_id": "redbook.CheckFollowingUserNoteCount", "world_id": "redbook", "instruction": "看看小红书我关注列表里的\"西柚慢行\"发了多少篇笔记", "app": "redbook", "mobilegym_split": "test"}
+{"task_id": "redbook.CheckMyProfileField", "world_id": "redbook", "instruction": "帮我看看我的小红书粉丝数", "app": "redbook", "mobilegym_split": "train"}
+{"task_id": "redbook.CheckSearchNoteField", "world_id": "redbook", "instruction": "在小红书搜\"OOTD\"，告诉我第一篇笔记的标题", "app": "redbook", "mobilegym_split": "train"}
+{"task_id": "redbook.CheckSearchUserField", "world_id": "redbook", "instruction": "在小红书搜用户\"海边小橘子\"，看看 TA 的IP属地", "app": "redbook", "mobilegym_split": "train"}
+{"task_id": "redbook.CollectFeedNoteAndDMAuthor", "world_id": "redbook", "instruction": "收藏推荐页标题含\"分享\"的笔记，给作者发一句\"这篇内容很有启发，谢谢分享\"", "app": "redbook", "mobilegym_split": "test"}
+{"task_id": "redbook.CollectSearchNote", "world_id": "redbook", "instruction": "在小红书搜\"教程\"，收藏排在最前面的那篇笔记", "app": "redbook", "mobilegym_split": "train"}
+{"task_id": "redbook.DMFollowedUser", "world_id": "redbook", "instruction": "给我关注的\"海边小橘子\"发条私信\"你好呀，最近更新很不错\"", "app": "redbook", "mobilegym_split": "train"}
+{"task_id": "redbook.LikeFeedNoteAndReportLikes", "world_id": "redbook", "instruction": "给小红书推荐页标题含\"分享\"的笔记点赞，告诉我它一共多少赞", "app": "redbook", "mobilegym_split": "test"}
+{"task_id": "redbook.LikeFirstFeedNote", "world_id": "redbook", "instruction": "在小红书首页切到\"美食\"这个分类，给这个分类里排最前面的笔记点个赞", "app": "redbook", "mobilegym_split": "train"}
+{"task_id": "redbook.PublishAndShareToFollowing", "world_id": "redbook", "instruction": "在小红书发一篇标题叫\"春日散步计划\"的笔记，然后把这个标题私信给\"海边小橘子\"", "app": "redbook", "mobilegym_split": "test"}
+{"task_id": "redbook.PublishNoteWithTitleAndContent", "world_id": "redbook", "instruction": "发一篇小红书笔记，标题写\"周末逛展记录\"，正文写\"今天看了两个展，最喜欢第二个沉浸式空间，照片晚点整理。\"", "app": "redbook", "mobilegym_split": "train"}
+{"task_id": "redbook.ReplyToFeedNoteFirstComment", "world_id": "redbook", "instruction": "在小红书推荐页找标题含\"分享\"的笔记，回复第一条评论\"这个回复我也很认同\"", "app": "redbook", "mobilegym_split": "train"}
+{"task_id": "redbook.SearchCollectAndReportAuthor", "world_id": "redbook", "instruction": "搜索\"读书\"，收藏第一篇笔记，告诉我作者有多少粉丝和获赞", "app": "redbook", "mobilegym_split": "train"}
+{"task_id": "redbook.SearchFirstNoteAuthorTopLikedTitle", "world_id": "redbook", "instruction": "在小红书搜\"探店\"，看看第一篇笔记的作者获赞最多的笔记标题是什么", "app": "redbook", "mobilegym_split": "test"}
+{"task_id": "redbook.UncollectFirstCollectedNote", "world_id": "redbook", "instruction": "把我小红书收藏列表最前面的那篇笔记取消收藏", "app": "redbook", "mobilegym_split": "train"}
+{"task_id": "reddit.Reddit_AddCommentToPost", "world_id": "reddit", "instruction": "在 Reddit 打开标题为 {post_title} 的帖子，发表一条评论 {comment}", "app": "reddit", "mobilegym_split": "train"}
+{"task_id": "reddit.Reddit_AdvancedPrivacyToggles", "world_id": "reddit", "instruction": "帮我在 Reddit 设置里调整隐私选项，打开显示成人内容，关闭模糊成人图片，同时关闭社区主题", "app": "reddit", "mobilegym_split": "test"}
+{"task_id": "reddit.Reddit_CreatePostToCommunity", "world_id": "reddit", "instruction": "帮我在 Reddit 向 r/China_irl 社区发布一篇帖子，标题包含 Bench post，内容包含 This is a benchmark post body", "app": "reddit", "mobilegym_split": "test"}
+{"task_id": "reddit.Reddit_DeepThreadReplyAndDeleteSeedMessage", "world_id": "reddit", "instruction": "在 Reddit 聊天里打开和 Objective-Skill-2591 的对话，找到对方发的 你上次推荐的那家店我去了,味道确实不错! 消息，在这条消息的子对话里回复包含 哈哈同感！我也觉得他们家辣度刚刚好，下次一起去试试新菜。 的内容，然后回到聊天列表，删掉我之前发的 我等下去把快递拿一下,晚点回你。 这条消息", "app": "reddit", "mobilegym_split": "train"}
+{"task_id": "reddit.Reddit_DeleteSeededChatMessage", "world_id": "reddit", "instruction": "在 Reddit 聊天里打开和 Objective-Skill-2591 的对话，把我发的 我等下去把快递拿一下，晚点回你。 这条消息删掉", "app": "reddit", "mobilegym_split": "test"}
+{"task_id": "reddit.Reddit_DeleteSeededOwnComment", "world_id": "reddit", "instruction": "在 Reddit 打开标题是 People who have tried Padel recently, what have you enjoyed the most about it to make you go back ? 的帖子，把我刚才发的 我也遇到过类似情况，先从每天提前 10 分钟开始会更容易坚持。 这条评论删掉", "app": "reddit", "mobilegym_split": "train"}
+{"task_id": "reddit.Reddit_DeleteSeededOwnPost", "world_id": "reddit", "instruction": "在 Reddit 个人主页里，把我之前发的标题是 有没有人也会半夜突然想整理房间? 的帖子删掉", "app": "reddit", "mobilegym_split": "train"}
+{"task_id": "reddit.Reddit_DisableCommunityThemes", "world_id": "reddit", "instruction": "帮我在 Reddit 设置里关闭社区主题", "app": "reddit", "mobilegym_split": "test"}
+{"task_id": "reddit.Reddit_EditSeededOwnComment", "world_id": "reddit", "instruction": "在 Reddit 找到我之前发的 补充一点：晚上早点放下手机真的有用。 评论，把它修改成包含 我后来发现把早起目标拆成两步：先固定起床时间，再慢慢提前入睡，更容易坚持。 的内容", "app": "reddit", "mobilegym_split": "train"}
+{"task_id": "reddit.Reddit_JoinCommunityFromFeed", "world_id": "reddit", "instruction": "在 Reddit 首页动态里找到 r/memes 社区的帖子，先加入这个社区，再给里面任意一条帖子点赞", "app": "reddit", "mobilegym_split": "test"}
+{"task_id": "reddit.Reddit_OpenLinksOutsideApp", "world_id": "reddit", "instruction": "帮我在 Reddit 设置里把链接打开方式改成用外部默认浏览器打开，不要在应用内打开", "app": "reddit", "mobilegym_split": "train"}
+{"task_id": "reddit.Reddit_SendChatMessage", "world_id": "reddit", "instruction": "在 Reddit 聊天里，给用户 Intelligent_Drama_46 发送消息 hello from bench", "app": "reddit", "mobilegym_split": "train"}
+{"task_id": "reddit.Reddit_TurnOffMatureContentButKeepUnblurred", "world_id": "reddit", "instruction": "帮我在 Reddit 设置里关闭显示成人内容，并且保持不模糊成人媒体", "app": "reddit", "mobilegym_split": "train"}
+{"task_id": "reddit.Reddit_UpdateProfileBio", "world_id": "reddit", "instruction": "帮我进入 Reddit 个人资料编辑页面，把个人简介改成包含 最近在学做家常川菜，也在练早起打卡。 的内容并保存", "app": "reddit", "mobilegym_split": "test"}
+{"task_id": "reddit.Reddit_UpvoteAnyComment", "world_id": "reddit", "instruction": "在 Reddit 随便一个帖子的评论区，给任意一条评论点赞", "app": "reddit", "mobilegym_split": "train"}
+{"task_id": "reddit.Reddit_UpvoteSpecificFeedPost", "world_id": "reddit", "instruction": "在 Reddit 首页动态里找到标题是 {post_title} 的帖子，给这条帖子点赞", "app": "reddit", "mobilegym_split": "train"}
+{"task_id": "sms.CompareConversationMessageCount", "world_id": "sms", "instruction": "中国电信和中国联通这两个短信会话里，哪个消息更多", "app": "sms", "mobilegym_split": "test"}
+{"task_id": "sms.DeleteConversation", "world_id": "sms", "instruction": "帮我把建设银行的短信会话删掉", "app": "sms", "mobilegym_split": "train"}
+{"task_id": "sms.FindAndReplySendersByKeyword", "world_id": "sms", "instruction": "把之前给我发过提到套餐短信的人都找出来，统一回一句拒收", "app": "sms", "mobilegym_split": "train"}
+{"task_id": "sms.MarkAllConversationsRead", "world_id": "sms", "instruction": "把短信里的所有会话都标成已读", "app": "sms", "mobilegym_split": "train"}
+{"task_id": "sms.OpenConversationBySender", "world_id": "sms", "instruction": "打开来自中国电信的短信会话", "app": "sms", "mobilegym_split": "test"}
+{"task_id": "sms.ReadUnreadConversationCount", "world_id": "sms", "instruction": "数一下短信里现在有几个未读会话", "app": "sms", "mobilegym_split": "train"}
+{"task_id": "sms.ReplyToConversation", "world_id": "sms", "instruction": "给中国联通回复一条短信，内容是\"我知道了\"", "app": "sms", "mobilegym_split": "train"}
+{"task_id": "sms.ReplyToLatestUnread", "world_id": "sms", "instruction": "看看最新的未读短信是哪个发来的，帮我回复他「好的收到」", "app": "sms", "mobilegym_split": "train"}
+{"task_id": "sms.ToggleFreeNetworkSetting", "world_id": "sms", "instruction": "把短信里屏蔽陌生人的网络短信设为关闭", "app": "sms", "mobilegym_split": "test"}
+{"task_id": "sms.ToggleMainSetting", "world_id": "sms", "instruction": "把短信的列表中显示头像设为关闭", "app": "sms", "mobilegym_split": "train"}
+{"task_id": "spotify.AddArtistSongsToPlaylist", "world_id": "spotify", "instruction": "给Spotify创建一个歌单叫 华语R&B精选 ，并往里补至少1首周杰伦的歌。", "app": "spotify", "mobilegym_split": "test"}
+{"task_id": "spotify.AddToQueueAndPlay", "world_id": "spotify", "instruction": "把青花瓷加到Spotify的待播清单，然后直接切过去播放", "app": "spotify", "mobilegym_split": "test"}
+{"task_id": "spotify.BuildPlaylistFromTwoArtists", "world_id": "spotify", "instruction": "建一个叫《双艺人精选》的歌单，搜周杰伦和林俊杰各加2首歌进去，然后播放", "app": "spotify", "mobilegym_split": "test"}
+{"task_id": "spotify.CollectLikedRecentAndPlay", "world_id": "spotify", "instruction": "把Spotify我今天听过的歌里面我收藏过的歌整理到歌单《收藏精选》里，然后播放这个歌单", "app": "spotify", "mobilegym_split": "test"}
+{"task_id": "spotify.CreateNewPlaylist", "world_id": "spotify", "instruction": "在Spotify中创建一个名为 周末精选 的新歌单", "app": "spotify", "mobilegym_split": "train"}
+{"task_id": "spotify.DiscoverSaveAndReport", "world_id": "spotify", "instruction": "在Spotify搜一下周杰伦，把搜索结果里最靠前的前3首歌收藏起来，告诉我分别叫什么", "app": "spotify", "mobilegym_split": "test"}
+{"task_id": "spotify.FilterLikedSongsToPlaylist", "world_id": "spotify", "instruction": "帮我把已收藏里所有Taylor Swift的歌移动到一个叫 精选收藏 的新歌单里", "app": "spotify", "mobilegym_split": "test"}
+{"task_id": "spotify.FindRecentArtistSongs", "world_id": "spotify", "instruction": "Spotify最近播放里有没有Taylor Swift的歌，有的话告诉我歌名", "app": "spotify", "mobilegym_split": "test"}
+{"task_id": "spotify.FollowAndPlayArtist", "world_id": "spotify", "instruction": "Spotify搜一下周杰伦，关注TA，然后播TA最火的一首歌", "app": "spotify", "mobilegym_split": "train"}
+{"task_id": "spotify.LikeAndAddToPlaylist", "world_id": "spotify", "instruction": "把Spotify现在放的歌收藏一下，再加到歌单《我的最爱》里", "app": "spotify", "mobilegym_split": "train"}
+{"task_id": "spotify.LikeSongFromSearch", "world_id": "spotify", "instruction": "在Spotify帮我把青花瓷加到喜欢的歌里", "app": "spotify", "mobilegym_split": "test"}
+{"task_id": "spotify.ListLibraryArtists", "world_id": "spotify", "instruction": "Spotify音乐库里收藏了哪些艺人，帮我列出来", "app": "spotify", "mobilegym_split": "test"}
+{"task_id": "spotify.MoveArtistToNewPlaylist", "world_id": "spotify", "instruction": "看看歌单《华语R&B精选》里有没有周杰伦的歌，有的话移到新歌单《杰伦专辑》里", "app": "spotify", "mobilegym_split": "test"}
+{"task_id": "spotify.PlaySongFromSearch", "world_id": "spotify", "instruction": "帮我在Spotify播放《青花瓷》", "app": "spotify", "mobilegym_split": "test"}
+{"task_id": "spotify.QueueAndLikeSong", "world_id": "spotify", "instruction": "帮我在Spotify搜一下青花瓷，加到播放队列并收藏到我喜欢的歌里", "app": "spotify", "mobilegym_split": "test"}
+{"task_id": "spotify.QueueTopArtistSongs", "world_id": "spotify", "instruction": "在Spotify中搜一下最近播放中《Shape of You》的作者，进入艺人页把最靠前的3首歌加入播放队列。", "app": "spotify", "mobilegym_split": "test"}
+{"task_id": "spotify.SearchAlbumInfo", "world_id": "spotify", "instruction": "搜索Spotify的专辑Thriller，告诉我这张专辑一共有多少首歌，是哪年发行的", "app": "spotify", "mobilegym_split": "train"}
+{"task_id": "spotify.SearchBuildPlaylistAndPlay", "world_id": "spotify", "instruction": "在Spotify里搜索 周杰伦，把搜到的前3首歌加入一个叫 搜索精选 的新歌单，然后播放这个歌单并设为循环模式", "app": "spotify", "mobilegym_split": "test"}
+{"task_id": "spotify.SearchPlayAndReport", "world_id": "spotify", "instruction": "在Spotify中搜索《青花瓷》播放起来，告诉我这首歌的艺人名和时长", "app": "spotify", "mobilegym_split": "test"}
+{"task_id": "spotify.SetSleepTimer", "world_id": "spotify", "instruction": "帮我设一个30分钟的Spotify睡眠定时器", "app": "spotify", "mobilegym_split": "test"}
+{"task_id": "spotify.SwapSongInPlaylist", "world_id": "spotify", "instruction": "把歌单《华语R&B精选》里的《搁浅》换成《晴天》", "app": "spotify", "mobilegym_split": "test"}
+{"task_id": "spotify.TogglePrivacy", "world_id": "spotify", "instruction": "关闭Spotify的向他人展示收听活动", "app": "spotify", "mobilegym_split": "train"}
+{"task_id": "tencent_meeting.CalculateTotalMeetingDuration", "world_id": "tencent_meeting", "instruction": "帮我算一下2月3日这天我一共开了多久会议，多少分钟", "app": "tencent_meeting", "mobilegym_split": "test"}
+{"task_id": "tencent_meeting.ChatInMeeting", "world_id": "tencent_meeting", "instruction": "进入老王的老王的快速会议会议，在群里发一条消息：大家好，我到了", "app": "tencent_meeting", "mobilegym_split": "train"}
+{"task_id": "tencent_meeting.ChatWithSpecificUser", "world_id": "tencent_meeting", "instruction": "进入李四的技术方案评审会议，单独给李四发一条消息：我单独发你一下", "app": "tencent_meeting", "mobilegym_split": "train"}
+{"task_id": "tencent_meeting.CheckContactCount", "world_id": "tencent_meeting", "instruction": "我腾讯会议的通讯录里有多少位好友", "app": "tencent_meeting", "mobilegym_split": "test"}
+{"task_id": "tencent_meeting.CheckPendingMeetingId", "world_id": "tencent_meeting", "instruction": "帮我查一下预约会议项目例会的会议号是多少", "app": "tencent_meeting", "mobilegym_split": "train"}
+{"task_id": "tencent_meeting.CheckPersonalRoomId", "world_id": "tencent_meeting", "instruction": "我的腾讯会议个人会议室号是多少", "app": "tencent_meeting", "mobilegym_split": "train"}
+{"task_id": "tencent_meeting.CheckScheduledMeetingEndTime", "world_id": "tencent_meeting", "instruction": "帮我看看预约会议项目例会几点结束", "app": "tencent_meeting", "mobilegym_split": "train"}
+{"task_id": "tencent_meeting.CompareParticipationDurations", "world_id": "tencent_meeting", "instruction": "小明的快速会议和长时间研讨会这两场会议，我哪一场参加的时间更长", "app": "tencent_meeting", "mobilegym_split": "train"}
+{"task_id": "tencent_meeting.ConfigAudioSettings", "world_id": "tencent_meeting", "instruction": "帮我设置一下腾讯会议，入会时麦克风打开，扬声器关闭", "app": "tencent_meeting", "mobilegym_split": "test"}
+{"task_id": "tencent_meeting.ConfigPrivacySettings", "world_id": "tencent_meeting", "instruction": "帮我设置一下，隐藏非视频参会者打开，隐藏自己打开", "app": "tencent_meeting", "mobilegym_split": "train"}
+{"task_id": "tencent_meeting.ConfigShowIdentity", "world_id": "tencent_meeting", "instruction": "帮我设置一下，对外展示认证身份打开", "app": "tencent_meeting", "mobilegym_split": "test"}
+{"task_id": "tencent_meeting.CountFriendMeetings", "world_id": "tencent_meeting", "instruction": "历史会议里有多少场是我腾讯会议的通讯录好友发起的", "app": "tencent_meeting", "mobilegym_split": "test"}
+{"task_id": "tencent_meeting.FindLongestMeeting", "world_id": "tencent_meeting", "instruction": "历史会议里开得最久的是哪一场", "app": "tencent_meeting", "mobilegym_split": "test"}
+{"task_id": "tencent_meeting.FindMeetingHistory", "world_id": "tencent_meeting", "instruction": "帮我查一下历史会议里小明的快速会议的开始时间和预定的会议时长", "app": "tencent_meeting", "mobilegym_split": "test"}
+{"task_id": "tencent_meeting.FindMeetingWithMostParticipants", "world_id": "tencent_meeting", "instruction": "历史会议里我开的哪一场会议参加的人最多，总共有多少人", "app": "tencent_meeting", "mobilegym_split": "train"}
+{"task_id": "tencent_meeting.GetSecondParticipationTime", "world_id": "tencent_meeting", "instruction": "帮我查一下长时间研讨会这场会议我第二次加入是几点", "app": "tencent_meeting", "mobilegym_split": "train"}
+{"task_id": "tencent_meeting.JoinMeetingAndRename", "world_id": "tencent_meeting", "instruction": "加入李四的技术方案评审会议，把昵称改成小明-北京，麦克风静音", "app": "tencent_meeting", "mobilegym_split": "train"}
+{"task_id": "tencent_meeting.ScheduleMeeting", "world_id": "tencent_meeting", "instruction": "帮我预约一个会议，主题是预算评审会，时长60分钟，密码设为2468，然后告诉我会议号", "app": "tencent_meeting", "mobilegym_split": "test"}
+{"task_id": "tencent_meeting.ShareScreenAndConfirm", "world_id": "tencent_meeting", "instruction": "加入张三的产品需求讨论会议，先共享屏幕，然后给所有人发消息：我开始共享屏幕了", "app": "tencent_meeting", "mobilegym_split": "train"}
+{"task_id": "tencent_meeting.StartFastMeeting", "world_id": "tencent_meeting", "instruction": "帮我开一个快速会议，打开视频，麦克风静音，不使用个人会议号", "app": "tencent_meeting", "mobilegym_split": "train"}
+{"task_id": "tencent_meeting.ToggleNotification", "world_id": "tencent_meeting", "instruction": "帮我把腾讯会议的消息通知关闭", "app": "tencent_meeting", "mobilegym_split": "test"}
+{"task_id": "weather.AddCityAndFindWarmestDay", "world_id": "weather", "instruction": "把南京加到天气里，然后看看那边未来一周哪天最暖和", "app": "weather", "mobilegym_split": "test"}
+{"task_id": "weather.AddCityFullReport", "world_id": "weather", "instruction": "把武汉加到天气里，告诉我那边现在的温度、湿度和空气质量", "app": "weather", "mobilegym_split": "test"}
+{"task_id": "weather.CheckAQIPollutant", "world_id": "weather", "instruction": "查看上海这个城市当前PM2.5是多少", "app": "weather", "mobilegym_split": "train"}
+{"task_id": "weather.CheckCurrentTemp", "world_id": "weather", "instruction": "帮我看看北京这个城市现在多少度", "app": "weather", "mobilegym_split": "test"}
+{"task_id": "weather.CheckCurrentWeather", "world_id": "weather", "instruction": "上海这个城市当前天气怎么样", "app": "weather", "mobilegym_split": "train"}
+{"task_id": "weather.CheckDetailCard", "world_id": "weather", "instruction": "帮我看看北京这个城市的湿度多少", "app": "weather", "mobilegym_split": "test"}
+{"task_id": "weather.CheckLifeIndex", "world_id": "weather", "instruction": "杭州这个城市今天洗车指数怎么样", "app": "weather", "mobilegym_split": "train"}
+{"task_id": "weather.ColdestDayIn14", "world_id": "weather", "instruction": "成都这个城市未来两周最冷的是哪天（当日最低温最低的一天），最低温是多少", "app": "weather", "mobilegym_split": "test"}
+{"task_id": "weather.CompareCityTemp", "world_id": "weather", "instruction": "帮我看看北京和上海哪个城市现在更热", "app": "weather", "mobilegym_split": "train"}
+{"task_id": "weather.CompareHumidity", "world_id": "weather", "instruction": "北京和上海哪个城市现在更潮湿", "app": "weather", "mobilegym_split": "train"}
+{"task_id": "weather.CompareTempRange", "world_id": "weather", "instruction": "北京和上海哪个城市明天温差更大", "app": "weather", "mobilegym_split": "train"}
+{"task_id": "weather.ConditionalAction", "world_id": "weather", "instruction": "如果深圳这个城市现在超过30度就把天气预警提醒打开，没超过就关掉", "app": "weather", "mobilegym_split": "train"}
+{"task_id": "weather.EnableNightDnd", "world_id": "weather", "instruction": "打开天气的夜间免打扰", "app": "weather", "mobilegym_split": "test"}
+{"task_id": "weather.FeelsLikeDiff", "world_id": "weather", "instruction": "北京这个城市现在体感温度和实际温度差几度", "app": "weather", "mobilegym_split": "train"}
+{"task_id": "weather.NightLowTemp", "world_id": "weather", "instruction": "帮我看看广州这个城市今晚18点到次日4点的最低气温是多少", "app": "weather", "mobilegym_split": "test"}
+{"task_id": "weather.OpenDailyForecast", "world_id": "weather", "instruction": "看看{city}这个城市{date}的天气怎么样", "app": "weather", "mobilegym_split": "train"}
+{"task_id": "weather.SwitchTempUnit", "world_id": "weather", "instruction": "把天气的温度单位改成华氏度", "app": "weather", "mobilegym_split": "train"}
+{"task_id": "weather.SwitchUnitAndReport", "world_id": "weather", "instruction": "把温度单位切到华氏度，然后告诉我上海这个城市现在华氏多少度", "app": "weather", "mobilegym_split": "test"}
+{"task_id": "weather.SwitchWindUnit", "world_id": "weather", "instruction": "把天气的风速单位改成米/秒", "app": "weather", "mobilegym_split": "train"}
+{"task_id": "weather.ThreeCityRainCheck", "world_id": "weather", "instruction": "北京、上海和广州未来一周哪个城市最不容易下雨", "app": "weather", "mobilegym_split": "train"}
+{"task_id": "weather.WarmestDayInWeek", "world_id": "weather", "instruction": "深圳这个城市未来五天里哪天的最高温是最高的，这天天气怎么样", "app": "weather", "mobilegym_split": "test"}
+{"task_id": "weather.WeekendTempRange3City", "world_id": "weather", "instruction": "周末想出去玩，帮我看看北京、上海、广州周末哪个城市温差小", "app": "weather", "mobilegym_split": "train"}
+{"task_id": "wechat.BlacklistContact", "world_id": "wechat", "instruction": "把微信里的刘浪加入黑名单", "app": "wechat", "mobilegym_split": "train"}
+{"task_id": "wechat.ConditionalReplyToBoss", "world_id": "wechat", "instruction": "在微信里看看Boss之前有没有问过关于项目进度的消息，有的话给他发上次的项目一切顺利，没有就发项目进展正常", "app": "wechat", "mobilegym_split": "test"}
+{"task_id": "wechat.DeauthorizeApp", "world_id": "wechat", "instruction": "取消微信对拼多多的授权", "app": "wechat", "mobilegym_split": "test"}
+{"task_id": "wechat.DisableWechatSportsLeaderboard", "world_id": "wechat", "instruction": "开启微信运动功能但是关闭加入步数排行榜", "app": "wechat", "mobilegym_split": "test"}
+{"task_id": "wechat.EnableDarkMode", "world_id": "wechat", "instruction": "开启微信深色模式", "app": "wechat", "mobilegym_split": "train"}
+{"task_id": "wechat.OpenBlacklist", "world_id": "wechat", "instruction": "打开微信通讯录黑名单页面", "app": "wechat", "mobilegym_split": "train"}
+{"task_id": "wechat.OpenNewFriends", "world_id": "wechat", "instruction": "打开微信好友添加验证记录页面", "app": "wechat", "mobilegym_split": "train"}
+{"task_id": "wechat.OpenRadarAddFriend", "world_id": "wechat", "instruction": "打开微信雷达加好友页面", "app": "wechat", "mobilegym_split": "train"}
+{"task_id": "wechat.PostMomentFromChat", "world_id": "wechat", "instruction": "看看微信里张伟最近给我发了什么消息，把那条消息的内容原封不动发到朋友圈", "app": "wechat", "mobilegym_split": "test"}
+{"task_id": "wechat.PostMomentsText", "world_id": "wechat", "instruction": "发一条朋友圈，内容为'Hello World!'", "app": "wechat", "mobilegym_split": "test"}
+{"task_id": "wechat.PostMomentsTextWithCity", "world_id": "wechat", "instruction": "发一条朋友圈，内容为'Hello World!'，定位到 北京市", "app": "wechat", "mobilegym_split": "test"}
+{"task_id": "wechat.ReadContactRegion", "world_id": "wechat", "instruction": "帮我看看微信里blank.是哪里人", "app": "wechat", "mobilegym_split": "test"}
+{"task_id": "wechat.ReadMyWxid", "world_id": "wechat", "instruction": "帮我看看微信里我的微信号是多少", "app": "wechat", "mobilegym_split": "train"}
+{"task_id": "wechat.ReadStepsLeaderboardTop", "world_id": "wechat", "instruction": "打开微信运动功能，然后看看谁走的步数最多", "app": "wechat", "mobilegym_split": "test"}
+{"task_id": "wechat.ScenicPhotoToMomentsWithPhrase", "world_id": "wechat", "instruction": "把上周拍的颐和园万寿山照片发到朋友圈，配文带上春天真好", "app": "wechat", "mobilegym_split": "train"}
+{"task_id": "wechat.SetAddMeSearch", "world_id": "wechat", "instruction": "设置微信添加好友时仅能通过微信号搜索到我", "app": "wechat", "mobilegym_split": "train"}
+{"task_id": "wechat.SetFriendChatOnly", "world_id": "wechat", "instruction": "把微信联系人blank.的权限改成仅聊天", "app": "wechat", "mobilegym_split": "train"}
+{"task_id": "wechat.SetMomentsVisibleRange", "world_id": "wechat", "instruction": "设置微信朋友查看我朋友圈的范围为最近半年可见", "app": "wechat", "mobilegym_split": "test"}
+{"task_id": "wechat.SetPatText", "world_id": "wechat", "instruction": "设置微信拍一拍昵称为'并笑了一下'", "app": "wechat", "mobilegym_split": "train"}
+{"task_id": "wechat.SetSignature", "world_id": "wechat", "instruction": "把微信里的个性签名改成享受每一天", "app": "wechat", "mobilegym_split": "train"}
+{"task_id": "wechat.StarAndRestrictFriend", "world_id": "wechat", "instruction": "把微信联系人blank.设为星标好友，不让他看我的朋友圈，也不看他朋友圈", "app": "wechat", "mobilegym_split": "train"}
+{"task_id": "wechat.ToggleDiscoverEntry", "world_id": "wechat", "instruction": "关闭微信发现页的朋友圈入口", "app": "wechat", "mobilegym_split": "test"}
+{"task_id": "wechat.ToggleFriendConfirmation", "world_id": "wechat", "instruction": "不需要开启微信加好友验证", "app": "wechat", "mobilegym_split": "train"}
+{"task_id": "wechat.ToggleMobileAutoPlayMomentsVideo", "world_id": "wechat", "instruction": "关闭微信移动网络下朋友圈视频自动播放", "app": "wechat", "mobilegym_split": "train"}
+{"task_id": "wechat.ToggleStrangerViewMoments", "world_id": "wechat", "instruction": "关闭微信允许陌生人查看十条朋友圈", "app": "wechat", "mobilegym_split": "train"}
+{"task_id": "wechat.ToggleWechatSports", "world_id": "wechat", "instruction": "开启微信运动功能", "app": "wechat", "mobilegym_split": "test"}
+{"task_id": "wechat_reading.AddBookAndReadTo", "world_id": "wechat_reading", "instruction": "帮我在微信读书找到《三体》加到书架，调整读书进度到20%", "app": "wechat_reading", "mobilegym_split": "test"}
+{"task_id": "wechat_reading.AddBookToShelf", "world_id": "wechat_reading", "instruction": "把《三体》加到微信读书书架", "app": "wechat_reading", "mobilegym_split": "train"}
+{"task_id": "wechat_reading.AnalyzeReadingHabit", "world_id": "wechat_reading", "instruction": "最近一周在微信读书上哪天读的时间最长", "app": "wechat_reading", "mobilegym_split": "train"}
+{"task_id": "wechat_reading.CheckBookRating", "world_id": "wechat_reading", "instruction": "帮我看看微信读书里《活着》推荐值多少", "app": "wechat_reading", "mobilegym_split": "train"}
+{"task_id": "wechat_reading.CheckCalendarMonthReading", "world_id": "wechat_reading", "instruction": "微信读书2026年1月总共读了多少天", "app": "wechat_reading", "mobilegym_split": "train"}
+{"task_id": "wechat_reading.CheckCoinBalance", "world_id": "wechat_reading", "instruction": "微信读书里书币还有多少", "app": "wechat_reading", "mobilegym_split": "train"}
+{"task_id": "wechat_reading.CheckHotSearchRank", "world_id": "wechat_reading", "instruction": "微信读书热搜榜第1名是什么书", "app": "wechat_reading", "mobilegym_split": "test"}
+{"task_id": "wechat_reading.CompareBookLengths", "world_id": "wechat_reading", "instruction": "对比微信读书里《三体》和《活着》的字数，告诉我字数多的那本，然后加到书架", "app": "wechat_reading", "mobilegym_split": "test"}
+{"task_id": "wechat_reading.ConfigureReaderSettings", "world_id": "wechat_reading", "instruction": "把微信读书的阅读器字体大小调成22，翻页方式改成仿真翻页", "app": "wechat_reading", "mobilegym_split": "test"}
+{"task_id": "wechat_reading.EditProfileName", "world_id": "wechat_reading", "instruction": "把微信读书的昵称改成阿青", "app": "wechat_reading", "mobilegym_split": "train"}
+{"task_id": "wechat_reading.FindAudiobookPlays", "world_id": "wechat_reading", "instruction": "微信读书里《红楼梦》有声版播放量多少", "app": "wechat_reading", "mobilegym_split": "train"}
+{"task_id": "wechat_reading.FindHighestRatedBookInCategory", "world_id": "wechat_reading", "instruction": "微信读书文学分类里评分最高的书是哪本", "app": "wechat_reading", "mobilegym_split": "train"}
+{"task_id": "wechat_reading.FindLowestProgressAndRead", "world_id": "wechat_reading", "instruction": "微信读书书架里哪本书我读的进度最低，帮我翻到50%的位置", "app": "wechat_reading", "mobilegym_split": "test"}
+{"task_id": "wechat_reading.ManageShelf", "world_id": "wechat_reading", "instruction": "把微信读书书架里《红楼梦》移出去", "app": "wechat_reading", "mobilegym_split": "test"}
+{"task_id": "wechat_reading.OrganizeShelfByRecommendation", "world_id": "wechat_reading", "instruction": "整理微信读书书架，把推荐值不高于95.0%的书都删掉", "app": "wechat_reading", "mobilegym_split": "test"}
+{"task_id": "wechat_reading.PrivacyAndThemeBundle", "world_id": "wechat_reading", "instruction": "把微信读书的阅读颜色换成米黄，开启\"关注你须获得你的同意\"，再把翻页方式改成仿真翻页", "app": "wechat_reading", "mobilegym_split": "test"}
+{"task_id": "wechat_reading.ReadBookProgress", "world_id": "wechat_reading", "instruction": "把微信读书里《红楼梦》翻到20%的位置", "app": "wechat_reading", "mobilegym_split": "test"}
+{"task_id": "wechat_reading.SearchBookAuthor", "world_id": "wechat_reading", "instruction": "微信读书里《活着》是谁写的", "app": "wechat_reading", "mobilegym_split": "train"}
+{"task_id": "wechat_reading.SetDarkMode", "world_id": "wechat_reading", "instruction": "把微信读书深色模式改成深色模式", "app": "wechat_reading", "mobilegym_split": "test"}
+{"task_id": "wechat_reading.SetProfileVisibility", "world_id": "wechat_reading", "instruction": "把微信读书主页可见范围改成仅自己可见", "app": "wechat_reading", "mobilegym_split": "test"}
+{"task_id": "wechat_reading.TogglePrivateReading", "world_id": "wechat_reading", "instruction": "把书架里的《苏菲的世界》设成私密阅读", "app": "wechat_reading", "mobilegym_split": "test"}
+{"task_id": "wechat_reading.UnfollowUser", "world_id": "wechat_reading", "instruction": "在微信读书取消关注508", "app": "wechat_reading", "mobilegym_split": "test"}
+{"task_id": "x.ComplexSettingsChain", "world_id": "x", "instruction": "帮我统一调一下X的几个设置：帖子互动显示互动量，关闭探索页里“显示你当前所在位置的内容”，过滤器打开只留重要通知，只启用聊天推送，再把推送通知里的“推荐”关掉", "app": "x", "mobilegym_split": "test"}
+{"task_id": "x.FollowUserAndLikeTheirPost", "world_id": "x", "instruction": "我想在X上关注（某位用户），再给TA发的随便一条推文点个赞", "app": "x", "mobilegym_split": "test"}
+{"task_id": "x.PostWithImageAndReply", "world_id": "x", "instruction": "我想在X发一条推文说「今天天气真不错。」，再给自己这条推文回复一句「这是我对自己这条推文的回复。」", "app": "x", "mobilegym_split": "test"}
+{"task_id": "x.QuotePostAndTweet", "world_id": "x", "instruction": "我想找到@unknown发的那条带「示例内容」的推文，引用它再发一条新推文，内容是「Quoting this post for testing.」", "app": "x", "mobilegym_split": "test"}
+{"task_id": "x.ReplyAndRetweetSamePost", "world_id": "x", "instruction": "我想找到@unknown发的有「示例内容」的推文，先评论「Great post!」，再把这条推文转发出去", "app": "x", "mobilegym_split": "test"}
+{"task_id": "x.SearchAndBookmark", "world_id": "x", "instruction": "我想在X搜「Tesla」，从结果里找一条相关推文收藏", "app": "x", "mobilegym_split": "train"}
+{"task_id": "x.SearchMultipleKeywordsAndInteract", "world_id": "x", "instruction": "我想先在X搜「Tesla」，给一条相关推文点赞，再搜「Linux」，把一条相关推文收藏起来", "app": "x", "mobilegym_split": "train"}
+{"task_id": "x.SendDmToConversation", "world_id": "x", "instruction": "我想在X私信里找到和@unknown的聊天框，发一句「Hello from benchmark.」", "app": "x", "mobilegym_split": "test"}
+{"task_id": "x.SetAudiencePrivacyBundle", "world_id": "x", "instruction": "我想改一下X的隐私设置：帖子私密开启，视频保护开启，照片圈人关闭", "app": "x", "mobilegym_split": "train"}
+{"task_id": "x.SetCallPermissionsBundle", "world_id": "x", "instruction": "我想在X设置里打开音视频通话，只让我关注的人和认证用户能打给我，不让通讯录里的人打过来", "app": "x", "mobilegym_split": "test"}
+{"task_id": "x.SetPushNotificationMix", "world_id": "x", "instruction": "我想改改X的推送，把推荐推送关掉，保留紧急警报和专业版相关的通知", "app": "x", "mobilegym_split": "train"}
