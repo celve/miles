@@ -204,6 +204,50 @@ def test_new_contains_finds_only_rows_the_episode_added():
     assert not mobilegym_synth.assertion_check(twice, judge_input(STATE, final), APPS)["passed"]
 
 
+@pytest.mark.parametrize("op", ["new_contains", "new_contains_exactly_once"])
+def test_an_existing_row_edited_in_place_is_not_new(op):
+    final = copy.deepcopy(STATE)
+    final["apps"]["notes"]["notes"][0] = {"id": "n1", "title": "Alipay Balance", "content": "100023.46"}
+    assertion = {"path": "notes.notes", "op": op, "expected": {"title": "Alipay Balance", "content": "100023.46"}}
+    assert not mobilegym_synth.assertion_check(assertion, judge_input(STATE, final), APPS)["passed"]
+    final["apps"]["notes"]["notes"].append({"id": "n9", "title": "Alipay Balance", "content": "100023.46"})
+    assert mobilegym_synth.assertion_check(assertion, judge_input(STATE, final), APPS)["passed"]
+
+
+def test_rows_without_an_identity_are_new_only_beyond_the_rows_already_there():
+    init = {"apps": {"notes": {"tags": [{"name": "a"}]}}, "os": {}}
+    final = {"apps": {"notes": {"tags": [{"name": "a"}, {"name": "a"}]}}, "os": {}}
+    assertion = {"path": "notes.tags", "op": "new_contains_exactly_once", "expected": {"name": "a"}}
+    assert mobilegym_synth.assertion_check(assertion, judge_input(init, final), ["notes"])["passed"]
+    assert not mobilegym_synth.assertion_check(assertion, judge_input(init, init), ["notes"])["passed"]
+
+
+@pytest.mark.parametrize(
+    "op,expected,answer,passed",
+    [
+        ("contains", "超出预算", "超出预算", True),
+        ("contains", "超出预算", "价格 3401.11 元，超出预算。", True),
+        ("contains", "超出预算", "没有超出预算", False),
+        ("contains", "在预算内", "不在预算内", False),
+        ("not_contains", "超出预算", "没有超出预算", True),
+        ("contains", "over budget", "It is not over budget", False),
+        ("contains", "wxid_boss_007", "Boss 的微信号是wxid_boss_007", True),
+        ("contains", "wxid_boss_007", "wxid_boss_0079", False),
+        ("contains", "100023.46", "余额 100023.46 元", True),
+        ("contains", "100023.46", "100023.467", False),
+        ("eq", "1", "1条", True),
+        ("eq", 1, "现在私密便签共有1条", True),
+        ("eq", "1", "11", False),
+        ("eq", "1", "从2条变成1条", False),
+        ("eq", "Site Visit", "site visit.", True),
+        ("eq", "Site Visit", "Site Visit tomorrow", False),
+    ],
+)
+def test_answer_assertions_match_whole_tokens_and_respect_negation(op, expected, answer, passed):
+    assertion = {"source": "answer", "path": "", "op": op, "expected": expected}
+    assert mobilegym_synth.assertion_check(assertion, judge_input(STATE, STATE, answer), APPS)["passed"] is passed
+
+
 # ---- with MobileGym's bench_env --------------------------------------------------------------------------------
 
 
