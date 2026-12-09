@@ -11,9 +11,12 @@ import importlib
 import json
 import logging
 import os
+import queue
 import random
 import time
 from collections import Counter
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
@@ -21,7 +24,7 @@ from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.generator import ChatClient, CostLedger, Generator, InvalidCandidate, prompt_hash
 from examples.experimental.cua_synth.record import GateResult, Provenance, TaskRecord
 from examples.experimental.cua_synth.splits import SplitError, SplitFile, load_or_create
-from examples.experimental.cua_synth.strategy import Strategy
+from examples.experimental.cua_synth.strategy import Request, Strategy
 from examples.experimental.cua_synth.substrate import Substrate
 
 logger = logging.getLogger(__name__)
@@ -71,6 +74,137 @@ def _emit_or_abort(record: TaskRecord, split_file: SplitFile, substrate: Substra
     return record.gate.status
 
 
+@dataclass
+class _Outcome:
+    """What one worker produced for one request; the main thread does all bookkeeping from it."""
+
+    request: Request
+    provenance: Provenance
+    record: TaskRecord | None = None
+    invalid: InvalidCandidate | None = None
+
+
+def _work(
+    req: Request,
+    provenance: Provenance,
+    *,
+    family: str,
+    split: str,
+    substrate: Substrate,
+    generator: Generator | None,
+    screen,
+    admitted_ids: set[str],
+    attempts: int,
+) -> _Outcome:
+    """Generate, screen and gate one candidate; it skips the gate for an id already admitted."""
+    outcome = _Outcome(request=req, provenance=provenance)
+    try:
+        candidate = req.candidate if req.candidate is not None else generator.generate(req.messages)
+    except InvalidCandidate as e:
+        outcome.invalid = e
+        return outcome
+    except Exception:
+        logger.warning("generator call failed for %s", req.world_id, exc_info=True)
+        return outcome
+    record = TaskRecord.from_candidate(
+        candidate,
+        substrate=substrate.name,
+        world_id=req.world_id,
+        world_family=family,
+        split=split,
+        provenance=provenance,
+    )
+    outcome.record = record
+    if record.id in admitted_ids:
+        return outcome
+    cause = screen(req, candidate) if screen is not None else None
+    if cause is not None:
+        record.gate = GateResult(status="rejected", reason=f"screen_{cause}")
+    else:
+        record.gate = run_gate(substrate, record, attempts=attempts)
+    return outcome
+
+
+class _Books:
+    """Output files, counts, causes and admitted ids, touched only by the main thread."""
+
+    def __init__(self, out_dir: Path, split_file: SplitFile, substrate: Substrate):
+        self.files = {k: (out_dir / f"{k}.jsonl").open("x") for k in _OUTPUTS}
+        self.split_file, self.substrate = split_file, substrate
+        self.counts, self.causes, self.admitted_ids = Counter(), Counter(), set()
+
+    def take(self, outcome: _Outcome) -> None:
+        if outcome.invalid is not None:
+            self.counts["invalid"] += 1
+            self.causes["invalid_candidate"] += 1
+            row = {
+                "world_id": outcome.request.world_id,
+                "provenance": outcome.provenance.model_dump(),
+                "error": str(outcome.invalid),
+                "raw": outcome.invalid.raw,
+            }
+            self.files["invalid"].write(json.dumps(row) + "\n")
+            self.files["invalid"].flush()
+            return
+        record = outcome.record
+        if record is None:
+            self.causes["generator_error"] += 1
+            return
+        if record.gate is None or (record.gate.status == "admitted" and record.id in self.admitted_ids):
+            self.causes["duplicate"] += 1
+            return
+        status = record.gate.status
+        if status == "admitted":
+            status = _emit_or_abort(record, self.split_file, self.substrate, self.files["admitted"])
+        if status == "admitted":
+            self.admitted_ids.add(record.id)
+        self.counts[status] += 1
+        if status != "admitted":
+            self.causes[record.gate.reason.split(":")[0]] += 1
+            self.files[status].write(record.to_jsonl() + "\n")
+        self.files[status].flush()
+
+    def close(self) -> None:
+        for f in self.files.values():
+            f.close()
+
+
+class _Pool:
+    """Runs work on up to `size` threads, handing each outcome to `take` in true completion order; size 1 runs inline."""
+
+    def __init__(self, size: int, take):
+        self.size, self.take, self.in_flight = size, take, 0
+        self.executor = ThreadPoolExecutor(max_workers=size) if size > 1 else None
+        self.done: queue.Queue[Future] = queue.Queue()
+
+    def submit(self, fn, /, **kwargs) -> None:
+        if self.executor is None:
+            self.take(fn(**kwargs))
+            return
+        self.executor.submit(fn, **kwargs).add_done_callback(self.done.put)
+        self.in_flight += 1
+        if self.in_flight >= self.size:
+            self._take_next()
+
+    def _take_next(self) -> None:
+        future = self.done.get()
+        self.in_flight -= 1
+        self.take(future.result())
+
+    def drain(self) -> None:
+        """Record every submitted outcome, even after a failure, then raise the first error among them."""
+        first = None
+        while self.in_flight:
+            try:
+                self._take_next()
+            except Exception as e:
+                first = first or e
+        if self.executor is not None:
+            self.executor.shutdown()
+        if first is not None:
+            raise first
+
+
 def run(
     *,
     substrate: Substrate,
@@ -81,7 +215,12 @@ def run(
     out_dir: Path,
     seed: int = 0,
     attempts: int = 3,
+    concurrency: int = 1,
 ) -> dict:
+    """Generate and gate up to `concurrency` candidates at once (1 runs on the caller's thread), recording outcomes
+    in completion order; a failed run still records the work already submitted and writes a summary with `error`."""
+    if concurrency < 1:
+        raise ValueError("concurrency must be at least 1")
     all_worlds = substrate.list_worlds()
     pool = split_file.assignments(all_worlds)
     worlds = [w for w in all_worlds if pool[w.id][1] == "train"]
@@ -89,11 +228,12 @@ def run(
     screen = getattr(strategy, "screen", None)  # config-access-exempt: Strategy.screen is optional
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    files = {k: (out_dir / f"{k}.jsonl").open("x") for k in _OUTPUTS}
-    counts, causes, admitted_ids = Counter(), Counter(), set()
-    start = time.monotonic()
+    books = _Books(out_dir, split_file, substrate)
+    workers = _Pool(concurrency, books.take)
+    start, failure, drain_failure = time.monotonic(), None, None
     try:
-        for req in strategy.requests(substrate, worlds, count, random.Random(seed)):
+        for yielded in strategy.requests(substrate, worlds, count, random.Random(seed)):
+            req = yielded.model_copy(deep=True)  # the strategy may reuse and mutate what it yielded
             if req.world_id not in assignment:
                 raise SplitError(
                     f"strategy {strategy.name} asked for world {req.world_id!r}, which is not in the pool's train split"
@@ -109,49 +249,31 @@ def run(
                 generator_model=None if built else generator.model,
                 prompt_hash=None if built else prompt_hash(req.messages),
             )
-            try:
-                candidate = req.candidate if built else generator.generate(req.messages)
-            except InvalidCandidate as e:
-                counts["invalid"] += 1
-                causes["invalid_candidate"] += 1
-                row = {"world_id": req.world_id, "provenance": provenance.model_dump(), "error": str(e), "raw": e.raw}
-                files["invalid"].write(json.dumps(row) + "\n")
-                continue
-            except Exception:
-                logger.warning("generator call failed for %s", req.world_id, exc_info=True)
-                causes["generator_error"] += 1
-                continue
-            record = TaskRecord.from_candidate(
-                candidate,
-                substrate=substrate.name,
-                world_id=req.world_id,
-                world_family=family,
-                split=split,
-                provenance=provenance,
-            )
-            if record.id in admitted_ids:
-                causes["duplicate"] += 1
-                continue
-            cause = screen(req, candidate) if screen is not None else None
-            if cause is not None:
-                record.gate = GateResult(status="rejected", reason=f"screen_{cause}")
-            else:
-                record.gate = run_gate(substrate, record, attempts=attempts)
-            status = record.gate.status
-            if status == "admitted":
-                status = _emit_or_abort(record, split_file, substrate, files["admitted"])
-            if status == "admitted":
-                admitted_ids.add(record.id)
-            counts[status] += 1
-            if status != "admitted":
-                causes[record.gate.reason.split(":")[0]] += 1
-                files[status].write(record.to_jsonl() + "\n")
-    finally:
-        for f in files.values():
-            f.close()
+            workers.submit(
+                _work, req=req, provenance=provenance, family=family, split=split, substrate=substrate,
+                generator=generator, screen=screen, admitted_ids=books.admitted_ids, attempts=attempts,
+            )  # fmt: skip
+    except BaseException as e:
+        failure = e
+    try:
+        workers.drain()
+    except Exception as e:
+        if failure is None:
+            failure = e
+        else:
+            drain_failure = e
+            logger.error("recording submitted work after %r also failed", failure, exc_info=True)
+    books.close()
     ledger = generator.ledger if generator is not None else CostLedger()
-    summary = _summary(substrate.name, strategy.name, count, counts, causes, ledger, time.monotonic() - start)
+    summary = _summary(
+        substrate.name, strategy.name, count, books.counts, books.causes, ledger, time.monotonic() - start
+    )
+    for key, error in (("error", failure), ("drain_error", drain_failure)):
+        if error is not None:
+            summary[key] = f"{type(error).__name__}: {error}"
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
+    if failure is not None:
+        raise failure
     return summary
 
 
@@ -210,6 +332,7 @@ def main(argv: list[str] | None = None) -> dict:
     p.add_argument("--max-tokens", type=int, default=4096)
     p.add_argument("--attempts", type=int, default=3, help="tries per gate check before an infra abort")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--concurrency", type=int, default=1, help="candidates generated and gated at once")
     args = p.parse_args(argv)
 
     substrate = load(args.substrate, SUBSTRATES)(**json.loads(args.substrate_kwargs))
@@ -236,6 +359,7 @@ def main(argv: list[str] | None = None) -> dict:
         out_dir=args.out,
         seed=args.seed,
         attempts=args.attempts,
+        concurrency=args.concurrency,
     )
     print(json.dumps(summary, indent=2))
     return summary

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 
 import httpx
@@ -82,15 +83,17 @@ class CostLedger:
     def __init__(self, prices: dict[str, tuple[float, float]] | None = None):
         self.prices = prices or {}
         self.models: dict[str, ModelCost] = {}
+        self._lock = threading.Lock()
 
     def add(self, model: str, completion: Completion, wall_s: float) -> None:
-        cost = self.models.setdefault(model, ModelCost())
         p_in, p_out = self.prices.get(model, (0.0, 0.0))
-        cost.calls += 1
-        cost.prompt_tokens += completion.prompt_tokens
-        cost.completion_tokens += completion.completion_tokens
-        cost.wall_s += wall_s
-        cost.usd += (completion.prompt_tokens * p_in + completion.completion_tokens * p_out) / 1e6
+        with self._lock:  # the runner's workers generate concurrently
+            cost = self.models.setdefault(model, ModelCost())
+            cost.calls += 1
+            cost.prompt_tokens += completion.prompt_tokens
+            cost.completion_tokens += completion.completion_tokens
+            cost.wall_s += wall_s
+            cost.usd += (completion.prompt_tokens * p_in + completion.completion_tokens * p_out) / 1e6
 
     @property
     def total_usd(self) -> float:
