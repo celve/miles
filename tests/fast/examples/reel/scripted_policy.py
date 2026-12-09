@@ -204,12 +204,14 @@ def view_tail_and_memory(observed: Observed) -> str:
     return xml_call("view_memories", {"snapshot_id": observed.registry["snapshot_id"], "items": items})
 
 
-def plan_from_tail(tail_effect: str = "exact_opening_state", tail_timeline: str = "opening") -> Step:
-    """A plan that opens on the previous shot's tail frame and keeps the fox's look from the memory viewed with it."""
+def plan_from_tail(tail: tuple[str, str] | None = ("exact_opening_state", "opening")) -> Step:
+    """A plan that keeps the fox's look from the memory viewed with the previous shot's tail frame, and binds that tail
+    with ``tail``'s effect and timeline role first, unless ``tail`` is None."""
 
     def step(observed: Observed) -> str:
-        tail, memory = observed.tool("view_memories")["items"]
-        uses = [(tail, tail_effect, tail_timeline), (memory, "identity_reference", "timeless")]
+        viewed_tail, memory = observed.tool("view_memories")["items"]
+        uses = [(viewed_tail, *tail)] if tail else []
+        uses.append((memory, "identity_reference", "timeless"))
         bindings = [
             {
                 "binding_id": f"bind_{rank}",
@@ -381,7 +383,8 @@ def finish(*, staged: bool = True) -> Step:
 
 
 def later_shot(**plan_kwargs) -> list[Step]:
-    """A window's later shot: it opens on the previous shot's tail frame, keeps the carried memory, stages nothing."""
+    """A window's later shot: it views the previous shot's tail frame and the carried memory, plans from them
+    (``plan_from_tail``), and stages nothing."""
     return [
         registry,
         search,

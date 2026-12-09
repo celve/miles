@@ -185,15 +185,25 @@ def episode_shots(reel: Mapping[str, Any], prompt: Any, metadata: Mapping[str, A
 
 async def play_window(specs: list[tuple[dict, dict]], **shot_kwargs) -> list["ShotResult"]:
     """REEL's ``_execute_episode_shots``: every shot in order, each later one seeded from the previous shot's carry by
-    REEL's ``_inherit_online_state``; only an infrastructure failure stops the window."""
+    REEL's ``_inherit_online_state`` and opening on its accepted tail frame; only an infrastructure failure stops the
+    window."""
     shots: list[ShotResult] = []
     for shot_spec, seed in specs:
+        opening_frame = None
         if shots:
             seed = inherit_online_state(seed, shots[-1].carry)
-        shots.append(await run_shot(shot_spec=shot_spec, state_seed=seed, **shot_kwargs))
+            opening_frame = tail_frame(shots[-1].carry)
+        shots.append(await run_shot(shot_spec=shot_spec, state_seed=seed, opening_frame=opening_frame, **shot_kwargs))
         if shots[-1].record["infrastructure_failures"]:
             break
     return shots
+
+
+def tail_frame(carry: Mapping[str, Any]) -> str | None:
+    """The image of the accepted tail frame a shot carries on, which only a shot that finished with a clip has."""
+    for record in carry["previous_evidence"].values():
+        return str(record["representations"][record["default_representation_id"]]["path"])
+    return None
 
 
 def _shot_summary(record: Mapping[str, Any]) -> dict:
@@ -220,10 +230,11 @@ async def run_shot(
     shot_spec: Mapping[str, Any],
     state_seed: Mapping[str, Any],
     max_seq_len: int | None = None,
+    opening_frame: str | None = None,
 ) -> ShotResult:
     """One shot from ``state_seed``; the result's ``carry`` seeds the next shot of a window (REEL's
-    ``_inherit_online_state``). ``chat(messages)`` returns ``(assistant message, finish_reason, usage, response id)``.
-    """
+    ``_inherit_online_state``). ``chat(messages)`` returns ``(assistant message, finish_reason, usage, response id)``;
+    ``opening_frame`` is the image H3 opens each clip on, the previous shot's tail frame in a window."""
     requirement = str(shot_spec["shot_requirement"])
     loop = asyncio.get_running_loop()
     video = models[VIDEO_MODEL]
@@ -237,6 +248,7 @@ async def run_shot(
         request_fields=functools.partial(h3_fields, target),
         artifact_root=episode_dir / "h3",
         loop=loop,
+        opening_frame=opening_frame,
     )
     runtime, record, shot_dir = create_runtime(
         episode_dir=episode_dir,
