@@ -1,0 +1,333 @@
+"""Build the Harbor-worlds index: one entry per WildAWM world and WebHarbor site, each with a prompt-sized context.
+
+    python -m examples.experimental.cua_synth.adapters.harbor_worlds_index --tasks-dir /data/harbor_tasks \
+        --webharbor-seeds /data/webharbor_env --contract wa/tools/contracts/completion_contract.md --out worlds.json
+
+``--tasks-dir`` holds task dirs prepared by ``examples/experimental/harbor/prepare_web_tasks.py``. A WildAWM
+world is one ``world.tar.zst`` (tasks sharing ``world_blob_sha256``); its SQLite schemas come from that archive.
+A WebHarbor world is one site; its schema comes from the site's seed DB under ``--webharbor-seeds``
+(``<site>/**/instance_seed/<db>``, unpacked from ChilleD/WebHarbor). WebHarbor tasks whose verifier calls an
+LLM are left out and listed in the index's ``excluded``.
+"""
+
+import argparse
+import ast
+import json
+import logging
+import sqlite3
+import tarfile
+import tempfile
+import tomllib
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+from examples.experimental.cua_synth.adapters.harbor_worlds import WorldEntry, WorldIndex
+from examples.experimental.cua_synth.substrate import World, WorldContext
+
+logger = logging.getLogger(__name__)
+
+# The WebHarbor sites every WildAWM world serves, by the name WildAWM's verifier SDK uses, and their DB files.
+WILDAWM_WEB_DB = {
+    "allrecipes": "allrecipes.db",
+    "amazon": "amazon_store.db",
+    "apple": "apple_store.db",
+    "arxiv": "arxiv.db",
+    "bbc_news": "bbc_news.db",
+    "booking": "booking.db",
+    "github": "github_mirror.db",
+    "google_flights": "google_flights.db",
+    "google_map": "gmaps.db",
+    "google_search": "google_search.db",
+    "huggingface": "hf.db",
+    "wolfram_alpha": "wolfram_alpha.db",
+    "cambridge_dictionary": "cambridge.db",
+    "coursera": "coursera.db",
+    "espn": "espn.db",
+}
+_LLM_CALLS = ("llm_", "_chat")
+DEFAULT_BUDGET = 16000
+
+
+def main(argv: list[str] | None = None) -> WorldIndex:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--tasks-dir", type=Path, required=True)
+    p.add_argument("--webharbor-seeds", type=Path, help="unpacked ChilleD/WebHarbor site dirs (needed for WebHarbor)")
+    p.add_argument("--contract", type=Path, help="WildAWM's completion contract, appended to emitted instructions")
+    p.add_argument("--budget", type=int, default=DEFAULT_BUDGET, help="most characters of JSON per world context")
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--catalog", type=Path, help="also write {task_id, world_id, instruction, app} per pooled upstream task")
+    args = p.parse_args(argv)
+    index = build_index(
+        args.tasks_dir,
+        webharbor_seeds=args.webharbor_seeds,
+        contract=args.contract.read_text() if args.contract else None,
+        budget=args.budget,
+    )
+    args.out.write_text(index.model_dump_json(indent=1))
+    if args.catalog:
+        with args.catalog.open("w") as f:
+            for row in catalog(index):
+                f.write(json.dumps(row) + "\n")
+    sizes = sorted(len(w.context.model_dump_json()) for w in index.worlds)
+    by_kind = defaultdict(int)
+    for w in index.worlds:
+        by_kind[w.kind] += 1
+    print(
+        f"{len(index.worlds)} worlds {dict(by_kind)}, {sum(len(w.tasks) for w in index.worlds)} tasks, "
+        f"{len(index.excluded)} excluded; context chars median {sizes[len(sizes) // 2] if sizes else 0}, "
+        f"max {sizes[-1] if sizes else 0}; multi-app worlds {sum(len(w.context.apps) >= 2 for w in index.worlds)}"
+    )
+    return index
+
+
+def build_index(
+    tasks_dir: Path, *, webharbor_seeds: Path | None, contract: str | None, budget: int = DEFAULT_BUDGET
+) -> WorldIndex:
+    groups: dict[tuple[str, str], list[tuple[str, dict]]] = defaultdict(list)
+    excluded: dict[str, str] = {}
+    for task_dir in sorted(p for p in Path(tasks_dir).iterdir() if (p / "task.toml").is_file()):
+        config = tomllib.loads((task_dir / "task.toml").read_text())
+        kind = task_kind(config)
+        if kind == "webharbor":
+            module = config["environment"]["env"]["WH_VERIFY_MODULE"]
+            if llm := llm_calls(task_dir / "tests", module):
+                excluded[task_dir.name] = f"verifier calls an LLM ({', '.join(sorted(llm))})"
+                continue
+            key = config["metadata"]["website"]
+        else:
+            key = config["metadata"]["world_blob_sha256"]
+        groups[(kind, key)].append((task_dir.name, config))
+    worlds = []
+    for (kind, _), tasks in sorted(groups.items()):
+        tasks.sort(key=lambda t: _task_order(t[0]))
+        examples = [_instruction(tasks_dir / name, contract) for name, _ in tasks]
+        if kind == "wildawm":
+            context = wildawm_context(tasks_dir / tasks[0][0], [c for _, c in tasks], examples, budget=budget)
+        else:
+            if webharbor_seeds is None:
+                raise ValueError("WebHarbor tasks need --webharbor-seeds")
+            context = webharbor_context(tasks[0][1], webharbor_seeds, examples, budget=budget)
+        names = [n for n, _ in tasks]
+        worlds.append(
+            WorldEntry(
+                kind=kind, context=context, base_task=names[0], tasks=names, instructions=dict(zip(names, examples, strict=True))
+            )
+        )
+    ids = [w.context.world.id for w in worlds]
+    if len(set(ids)) != len(ids):
+        raise ValueError(f"two worlds share an id: {sorted(i for i in ids if ids.count(i) > 1)[:5]}")
+    return WorldIndex(worlds=worlds, wildawm_contract=contract, excluded=excluded)
+
+
+def catalog(index: WorldIndex) -> list[dict]:
+    """The pooled upstream tasks keyed by task dir name, as the failure-driven strategy maps trial records."""
+    rows = []
+    for w in index.worlds:
+        app = w.context.apps[0] if w.kind == "webharbor" else None
+        for task in w.tasks:
+            rows.append({"task_id": task, "world_id": w.context.world.id, "instruction": w.instructions[task], "app": app})
+    return rows
+
+
+def task_kind(config: dict) -> str:
+    if config.get("metadata", {}).get("benchmark") == "webharbor":
+        return "webharbor"
+    if str(config.get("task", {}).get("name", "")).startswith("wildawm/"):
+        return "wildawm"
+    raise ValueError(f"neither a WildAWM nor a WebHarbor task: {config.get('task', {}).get('name')!r}")
+
+
+def _task_order(name: str) -> tuple:
+    head, _, num = name.rpartition("--")
+    return (head, int(num)) if num.isdigit() else (name, 0)
+
+
+def _instruction(task_dir: Path, contract: str | None) -> str:
+    text = (task_dir / "instruction.md").read_text()
+    if contract and text.rstrip().endswith(contract.strip()):
+        text = text.rstrip()[: -len(contract.strip())]
+    return text.strip()
+
+
+def llm_calls(tests_dir: Path, module: str) -> set[str]:
+    """LLM helpers the verify module reaches, directly or through a function of a module beside it."""
+    defs: dict[str, set[str]] = {}
+    for path in tests_dir.glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                defs.setdefault(node.name, set()).update(_called_names(node))
+    reaching = {name for name in defs if name.startswith(_LLM_CALLS)}
+    changed = True
+    while changed:
+        grown = {name for name, calls in defs.items() if calls & reaching} | reaching
+        changed, reaching = grown != reaching, grown
+    top = _called_names(ast.parse((tests_dir / f"{module}.py").read_text()))
+    return {c for c in top if c in reaching or c.startswith(_LLM_CALLS)}
+
+
+def _called_names(tree: ast.AST) -> set[str]:
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            f = node.func
+            if isinstance(f, ast.Name):
+                names.add(f.id)
+            elif isinstance(f, ast.Attribute):
+                names.add(f.attr)
+    return names
+
+
+def wildawm_context(base_task: Path, configs: list[dict], examples: list[str], *, budget: int) -> WorldContext:
+    meta = configs[0]["metadata"]
+    persona, day = meta["persona"], int(meta["day"])
+    with tempfile.TemporaryDirectory() as tmp:
+        world = extract_world(base_task / "environment" / "world.tar.zst", Path(tmp))
+        clock = json.loads((world / "meta.json").read_text())
+        mcp = {db.stem: sqlite_summary(db) for db in sorted((world / "data").glob("*.db")) if db.stat().st_size > 0}
+        web = {
+            site: {"db": dbfile, "tables": sqlite_summary(world / "webharbor" / dbfile, samples=0)}
+            for site, dbfile in WILDAWM_WEB_DB.items()
+            if (world / "webharbor" / dbfile).is_file()
+        }
+        files = sorted(
+            str(p.relative_to(world / "workspace")) for p in (world / "workspace").rglob("*") if p.is_file()
+        )
+    used_sites = {s for c in configs for s in c["metadata"].get("sites", [])}
+    apps = [*(app for app, tables in mcp.items() if any(t["rows"] for t in tables.values())), *(f"web:{s}" for s in web)]
+    if files:
+        apps.append("files")
+    description = (
+        f"WildAWM world: the working day of persona {persona}, day {day}, clock frozen at "
+        f"{clock.get('frozen_clock_date')} {clock.get('frozen_clock_time', '')}. The agent reaches the MCP apps "
+        f"({', '.join(mcp)}) as tools, the {len(web)} web sites through a browser at their real domains (local "
+        f"mirrors holding this persona's accounts), and the workspace /workspace through a shell."
+    )
+    world_id = f"wildawm.{persona[:6]}-d{day}"
+    schema = {"mcp": mcp, "web": web}
+    context = WorldContext(
+        world=World(id=world_id, family=f"wildawm.{persona}"),
+        description=description,
+        state_schema=schema,
+        apps=apps,
+        files=files,
+        example_tasks=examples,
+    )
+    return fit_budget(context, used_sites=used_sites, budget=budget)
+
+
+def webharbor_context(config: dict, seeds: Path, examples: list[str], *, budget: int) -> WorldContext:
+    site, env = config["metadata"]["website"], config["environment"]["env"]
+    matches = sorted((seeds / site).rglob(f"instance_seed/{env['WH_DB_NAME']}"))
+    if not matches:
+        raise FileNotFoundError(f"no seed DB {env['WH_DB_NAME']} for {site} under {seeds / site}")
+    description = (
+        f"WebHarbor mirror of {config['metadata'].get('upstream_url', site)}, served at {env['WH_START_URL']} "
+        f"in the sandbox with the same pages and behaviour, backed by one SQLite DB "
+        f"(/opt/WebSyn/{site}/instance/{env['WH_DB_NAME']}; the untouched seed is /var/lib/webharbor/initial.db)."
+    )
+    context = WorldContext(
+        world=World(id=f"webharbor.{site}", family=f"webharbor.{site}"),
+        description=description,
+        state_schema={"db": env["WH_DB_NAME"], "url": env["WH_START_URL"], "tables": sqlite_summary(matches[0])},
+        apps=[f"web:{site}"],
+        example_tasks=examples,
+    )
+    return fit_budget(context, used_sites=set(), budget=budget)
+
+
+def extract_world(archive: Path, dst: Path) -> Path:
+    """Unpack a WildAWM ``world.tar.zst`` (members under ``world/``) into ``dst``; return the world dir."""
+    import zstandard  # only the index build reads world archives
+
+    with archive.open("rb") as raw, zstandard.ZstdDecompressor().stream_reader(raw) as stream:
+        with tarfile.open(fileobj=stream, mode="r|") as tf:
+            tf.extractall(dst, filter="data")
+    return dst / "world"
+
+
+def sqlite_summary(path: Path, *, samples: int = 3, width: int = 60) -> dict[str, dict[str, Any]]:
+    """Each table's columns, row count and first rows as records (values cut to ``width``), read without touching the file."""
+    conn = sqlite3.connect(f"file:{path}?immutable=1", uri=True)
+    try:
+        tables = [
+            r[0]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+        ]
+        out = {}
+        for table in tables:
+            quoted = '"' + table.replace('"', '""') + '"'
+            cols = [f"{r[1]} {r[2]}".strip() for r in conn.execute(f"PRAGMA table_info({quoted})")]
+            rows = conn.execute(f"SELECT COUNT(*) FROM {quoted}").fetchone()[0]
+            entry: dict[str, Any] = {"columns": cols, "rows": rows}
+            if samples and rows:
+                cur = conn.execute(f"SELECT * FROM {quoted} LIMIT {samples}")
+                names = [d[0] for d in cur.description]
+                entry["sample"] = [{n: _cut(v, width) for n, v in zip(names, row, strict=True)} for row in cur.fetchall()]
+            out[table] = entry
+        return out
+    finally:
+        conn.close()
+
+
+def _cut(value: Any, width: int) -> Any:
+    if isinstance(value, bytes):
+        return f"<{len(value)} bytes>"
+    if isinstance(value, str) and len(value) > width:
+        return value[:width] + "…"
+    return value
+
+
+def fit_budget(context: WorldContext, *, used_sites: set[str], budget: int) -> WorldContext:
+    """Shed detail, least useful first, until the context's JSON fits ``budget`` characters."""
+    for step in _SHRINK_STEPS:
+        if len(context.model_dump_json()) <= budget:
+            break
+        context = step(context, used_sites)
+    if (size := len(context.model_dump_json())) > budget:
+        logger.warning("context of %s is %d characters, over the %d budget", context.world.id, size, budget)
+    return context
+
+
+def _web_names_only(context: WorldContext, used: set[str]) -> WorldContext:
+    web = context.state_schema.get("web")
+    if not web:
+        return context
+    slim = {s: v if s in used else {"db": v["db"], "tables": sorted(v["tables"])} for s, v in web.items()}
+    return context.model_copy(update={"state_schema": {**context.state_schema, "web": slim}})
+
+
+def _fewer_examples(context: WorldContext, used: set[str]) -> WorldContext:
+    return context.model_copy(update={"example_tasks": [e[:600] for e in context.example_tasks[:4]]})
+
+
+def _no_samples(context: WorldContext, used: set[str]) -> WorldContext:
+    def strip(tables: dict) -> dict:
+        return {t: {k: v for k, v in d.items() if k != "sample"} for t, d in tables.items()}
+
+    schema = dict(context.state_schema)
+    if "mcp" in schema:
+        schema["mcp"] = {app: strip(tables) for app, tables in schema["mcp"].items()}
+    if "tables" in schema:
+        schema["tables"] = strip(schema["tables"])
+    return context.model_copy(update={"state_schema": schema})
+
+
+def _fewer_files(context: WorldContext, used: set[str]) -> WorldContext:
+    return context.model_copy(update={"files": context.files[:40]})
+
+
+def _web_used_only(context: WorldContext, used: set[str]) -> WorldContext:
+    web = context.state_schema.get("web")
+    if not web:
+        return context
+    slim = {s: v for s, v in web.items() if s in used} | {"other_sites": sorted(set(web) - used)}
+    return context.model_copy(update={"state_schema": {**context.state_schema, "web": slim}})
+
+
+_SHRINK_STEPS = (_web_names_only, _fewer_examples, _no_samples, _fewer_files, _web_used_only)
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    main()
