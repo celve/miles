@@ -14,7 +14,6 @@ import asyncio
 import functools
 import hashlib
 import json
-import logging
 import threading
 from pathlib import Path
 from typing import Any, Literal
@@ -28,8 +27,6 @@ from examples.experimental.cua_synth.substrate import InfraError, ScriptResult, 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from miles.rollout.agentic.errors import InfraAbort
-
-logger = logging.getLogger(__name__)
 
 CATALOG = Path(__file__).resolve().parent / "browser_page_catalog.json"
 BENCHMARK_TASKS = mobilegym_template.HERE / "tasks" / "test.jsonl"
@@ -45,11 +42,13 @@ SIM_READY_JS = "() => Boolean(window.__SIM__?.setState)"
 APPS_STATE_JS = "() => window.__SIM__.getState().apps"
 SCRIPT_TIMEOUT_MS = 60_000
 _CALL_TIMEOUT_S = 900
-# the world part of a generator prompt: Qwen3.8 reads the catalog's contexts at 0.37-0.41 tokens a character (about
-# 50k tokens here), and no part of one above 0.95, so even that stays under 123k, its 164k window less 40k for output
-CONTEXT_CHARS = 120_000
-# (rows per list, characters per string, characters per screen description) for the sample state, tried in order
-CONTEXT_RUNGS = ((6, 120, 400), (4, 100, 300), (3, 80, 200), (2, 60, 120), (1, 40, 80))
+# the world part of a generator prompt, in UTF-8 bytes: a byte-level BPE token covers at least one byte, so this bounds
+# its tokens, leaving 13k of Qwen3.8's 123k prompt window (164k less 40k for output) for the rest of the prompt
+CONTEXT_BYTES = 110_000
+# (rows per list, characters per string, characters per screen description; 0 drops it) for the sample state and
+# screens, tried in order
+CONTEXT_RUNGS = ((6, 120, 400), (4, 100, 300), (3, 80, 200), (2, 60, 120), (1, 40, 60), (1, 24, 0))
+TEXT_CHARS = 400  # per string of a template or example task
 
 SCRIPT_API = """MobileGym simulates an Android phone in a browser page; app state is JSON at window.__SIM__.getState()
 ({"apps": {<app>: {...}}, "os": {...}}). The state fields under each world's apps are what scripts write and verifiers read.
@@ -123,12 +122,16 @@ class BrowserPageWorldContext(WorldContext):
     screens: dict[str, list[dict[str, str]]] = Field(default_factory=dict)
 
 
+class ContextTooLarge(ValueError):
+    """A world's context stays over ``CONTEXT_BYTES`` with everything that can be cut cut; refused before generation."""
+
+
 class CandidateError(Exception):
     """The record cannot be set up or run; the candidate's fault, never infra."""
 
 
-def _sample(value: Any, rows: int, chars: int) -> Any:
-    """*value* with each list cut to its first *rows* rows and each string to *chars* characters."""
+def _sample(value: Any, rows: int | None, chars: int) -> Any:
+    """*value* with each list cut to its first *rows* rows (None keeps them) and each string to *chars* characters."""
     if isinstance(value, str):
         return value if len(value) <= chars else value[:chars] + "…"
     if isinstance(value, list):
@@ -136,6 +139,17 @@ def _sample(value: Any, rows: int, chars: int) -> Any:
     if isinstance(value, dict):
         return {k: _sample(v, rows, chars) for k, v in value.items()}
     return value
+
+
+def _screen(screen: dict, chars: int) -> dict:
+    if not chars:
+        return {k: v for k, v in screen.items() if k != "states"}
+    return {**screen, "states": _sample(screen.get("states", ""), 1, chars)}
+
+
+def context_bytes(ctx: WorldContext) -> int:
+    """The UTF-8 size of what a prompt shows of *ctx*, which no byte-level BPE tokenizer exceeds in tokens."""
+    return len(ctx.shown().encode()) + len(ctx.script_api.encode())
 
 
 def load_catalog(path: Path = CATALOG) -> dict:
@@ -263,9 +277,10 @@ class BrowserPageSubstrate:
 
     def world_context(self, world_id: str) -> BrowserPageWorldContext:
         """The world as the generator sees it, its sample state and screens cut down a rung at a time until it fits
-        ``CONTEXT_CHARS``; ``state_fields`` is shown compactly, and records are still checked against every field."""
+        ``CONTEXT_BYTES``, or a ``ContextTooLarge``; ``state_fields`` is shown compactly, and records are still checked
+        against every field."""
         world = self.catalog["worlds"][world_id]
-        apps, templates = world["apps"], generator_templates(world)
+        apps, templates = world["apps"], _sample(generator_templates(world), None, TEXT_CHARS)
         known = [app for app in apps if app in self.catalog["apps"]]
         for rows, chars, screen_chars in CONTEXT_RUNGS:
             ctx = BrowserPageWorldContext(
@@ -280,18 +295,15 @@ class BrowserPageSubstrate:
                     app: browser_page_fields.render(self.fields[app], (app,)) for app in apps if app in self.fields
                 },
                 screens={
-                    app: [
-                        {**s, "states": _sample(s.get("states", ""), rows, screen_chars)}
-                        for s in self.catalog["apps"][app]["screens"]
-                    ]
-                    for app in known
+                    app: [_screen(s, screen_chars) for s in self.catalog["apps"][app]["screens"]] for app in known
                 },
             )
-            if len(ctx.shown()) + len(ctx.script_api) <= CONTEXT_CHARS:
-                break
-        else:
-            logger.warning("the context of %s is over %d characters on the last rung", world_id, CONTEXT_CHARS)
-        return ctx
+            size = context_bytes(ctx)
+            if size <= CONTEXT_BYTES:
+                return ctx
+        raise ContextTooLarge(
+            f"world {world_id!r} is {size} bytes on the last rung, over CONTEXT_BYTES={CONTEXT_BYTES}"
+        )
 
     # ---- sessions --------------------------------------------------------------------------------------------
 

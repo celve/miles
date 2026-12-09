@@ -25,6 +25,8 @@ _ROW_APPEND = re.compile(r"^(?P<field>\w+)\[\]$", re.ASCII)
 # typed into before submission: eBay's search page syncs search.current on every keystroke (apps/Ebay/pages/SearchPage.tsx)
 INPUT_MIRRORS = (("ebay", "search", "current"),)
 _DRAFT_SUFFIX = "Draft"
+# a member of a field's type union: a JSON string literal, which may hold "|", or anything up to the next "|"
+_UNION_MEMBER = re.compile(r'"(?:[^"\\]|\\.)*"|[^|]+')
 
 
 def load(catalog_apps: dict, path: Path = FIELDS) -> dict:
@@ -184,7 +186,15 @@ def render(node: Any, path: tuple[str, ...]) -> str:
     if isinstance(node, list):
         row = render(node[0], (*path, "[]"))
         return f"({row})[]" if "|" in row and not row.startswith("{") else row + "[]"
-    return "|".join("'" + json.loads(p) + "'" if p.startswith('"') else p for p in str(node).split("|"))
+    return "|".join(_member(m.group()) for m in _UNION_MEMBER.finditer(str(node)))
+
+
+def _member(member: str) -> str:
+    """A union member as shown: a string literal in single quotes when that needs no escape, else in JSON's quotes."""
+    if not member.startswith('"'):
+        return member
+    text = json.loads(member)
+    return f"'{text}'" if text.isprintable() and not set(text) & {"'", "\\"} else member
 
 
 def _keys(keys: list[str]) -> str:
