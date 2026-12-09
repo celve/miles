@@ -11,7 +11,6 @@ import subprocess
 import sys
 
 import pytest
-
 from examples.experimental.cua_synth.adapters import desktop_upstream
 from examples.experimental.cua_synth.adapters.desktop import (
     APPS,
@@ -22,12 +21,7 @@ from examples.experimental.cua_synth.adapters.desktop import (
     parse_reward,
 )
 from examples.experimental.cua_synth.adapters.desktop_harbor import _PARSE, harbor_task, write_task_dir
-from examples.experimental.cua_synth.adapters.desktop_osworld import (
-    OSWorldJudge,
-    in_cache,
-    recording_controller,
-    refused,
-)
+from examples.experimental.cua_synth.adapters.desktop_osworld import OSWorldJudge, in_cache, lost_requests, refused
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.record import Probe, Provenance, Script, TaskRecord, Verdict
 from examples.experimental.cua_synth.runner import SUBSTRATES, load
@@ -281,13 +275,13 @@ def test_generated_evaluators_are_held_to_the_vocabulary(change, why):
 
 
 class _Env:
-    def __init__(self, evaluate, lost=()):
-        self.evaluate, self.controller = evaluate, type("Controller", (), {"lost": list(lost)})()
+    def __init__(self, evaluate):
+        self.evaluate = evaluate
 
 
-def _judge(evaluate, reachable=None, lost=()):
+def _judge(evaluate, reachable=None):
     judge = object.__new__(OSWorldJudge)
-    judge._env = lambda *args: _Env(evaluate, lost)
+    judge._env = lambda *args: _Env(evaluate)
     judge._reachable = reachable or (lambda server: None)
     return judge
 
@@ -331,39 +325,66 @@ def test_a_malformed_evaluator_is_a_verdict_error_not_infra(trusted):
     assert verdict.error
 
 
-@pytest.mark.parametrize("evaluate", [lambda *a: 0.0, _raises(TypeError("'NoneType' is not subscriptable"))])
-def test_a_guest_read_that_never_arrived_is_infra_even_when_upstream_swallowed_it(evaluate):
-    judge = _judge(evaluate, lost=["/file: ConnectionError: reset"])
-    with pytest.raises(InfraError, match="guest requests failed"):
-        judge.verdict("h:1:2:3:4", _OK, "t", "/c", trusted=True)
-
-
-def test_recording_controller_notes_requests_that_never_reached_the_guest(monkeypatch):
+@pytest.fixture
+def guest(monkeypatch):
+    """`requests` answered per path: an int is a status, an exception is raised, a list is consumed per call."""
     import requests
 
-    class Base:
-        def __init__(self, **kwargs):
-            self.http_server, self.retry_times, self.retry_interval = "http://h:1", 2, 0
-            self.pkgs_prefix = "{command}"
+    answers = {}
 
-    answers = []
-
-    def post(url, **kwargs):
-        answer = answers.pop(0)
+    def send(adapter, request, **kwargs):
+        path = request.path_url
+        answer = answers[path].pop(0) if isinstance(answers[path], list) else answers[path]
         if isinstance(answer, Exception):
             raise answer
-        return type("Response", (), {"status_code": answer, "content": b"data", "json": lambda self: {"output": ""}})()
+        response = requests.Response()
+        response.status_code, response._content, response.url = answer, b"{}", request.url
+        return response
 
-    monkeypatch.setattr(requests, "post", post)
-    controller = recording_controller(Base)()
-    answers[:] = [requests.exceptions.ConnectionError("reset"), 200]
-    assert controller.get_file("/a") == b"data" and controller.lost == []
-    answers[:] = [404, 404]
-    assert controller.get_file("/missing") is None and controller.lost == []
-    answers[:] = [requests.exceptions.ConnectionError("reset"), requests.exceptions.ReadTimeout("slow")]
-    assert controller.execute_python_command("print(1)") is None and controller.lost[0].startswith(
-        "/execute: ReadTimeout"
-    )
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    return answers
+
+
+def _swallowing_getter(path):
+    """What desktop_env's controller does: three tries, exceptions logged, `None` scored as missing state."""
+    import requests
+
+    def evaluate():
+        for _ in range(3):
+            try:
+                if requests.get(f"http://h:1{path}", timeout=1).status_code == 200:
+                    return 1.0
+            except Exception:  # noqa: BLE001
+                pass
+        return 0.0
+
+    return evaluate
+
+
+def test_a_guest_read_that_never_arrived_is_infra_even_when_upstream_swallowed_it(guest):
+    import requests
+
+    guest["/accessibility"] = requests.exceptions.ConnectionError("reset")
+    with pytest.raises(InfraError, match="GET /accessibility: ConnectionError"):
+        _judge(_swallowing_getter("/accessibility")).verdict("h:1:2:3:4", _OK, "t", "/c", trusted=True)
+    guest["/file"] = [requests.exceptions.ConnectionError("reset"), 200]
+    assert _judge(_swallowing_getter("/file")).verdict("h:1:2:3:4", _OK, "t", "/c", trusted=True).score == 1.0
+    guest["/missing"] = 404
+    assert _judge(_swallowing_getter("/missing")).verdict("h:1:2:3:4", _OK, "t", "/c", trusted=True).score == 0.0
+
+
+def test_lost_requests_are_noted_only_on_the_judging_thread(guest):
+    import threading
+
+    import requests
+
+    guest["/x"] = requests.exceptions.ConnectionError("reset")
+    with lost_requests() as lost:
+        other = threading.Thread(target=_swallowing_getter("/x"))
+        other.start(), other.join()
+        assert lost == {}
+        _swallowing_getter("/x")()
+        assert list(lost.values()) == ["GET /x: ConnectionError: reset"]
 
 
 def test_file_metrics_take_only_judge_cache_paths(tmp_path):

@@ -8,13 +8,12 @@ that opens a file taking only a judge-cache path, so model output never makes th
 or run code.
 """
 
+import contextlib
 import importlib
-import json
 import os
 import re
 import sys
 import threading
-import time
 from pathlib import Path
 from typing import Any
 
@@ -153,24 +152,23 @@ class OSWorldJudge:
             return Verdict(error=f"evaluator outside the vocabulary: {bad}")
         server = "http://{}:{}".format(*vm_ip.split(":")[:2])
         self._reachable(server)
-        env = None
-        try:
-            env = self._env(vm_ip, evaluator, task_id, cache_dir, trusted)
-            score = float(env.evaluate())
-        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, ConnectionError, TimeoutError) as e:
-            raise InfraError(f"guest unreachable while judging: {type(e).__name__}: {e}") from e
-        except Exception as e:
-            self._raise_lost(env)
-            return Verdict(error=f"{type(e).__name__}: {e}"[:1000])
-        self._raise_lost(env)
+        with lost_requests() as lost:
+            try:
+                score = float(self._env(vm_ip, evaluator, task_id, cache_dir, trusted).evaluate())
+            except (
+                requests.exceptions.ConnectionError,
+                requests.exceptions.Timeout,
+                ConnectionError,
+                TimeoutError,
+            ) as e:
+                raise InfraError(f"guest unreachable while judging: {type(e).__name__}: {e}") from e
+            except Exception as e:
+                _raise_lost(lost)
+                return Verdict(error=f"{type(e).__name__}: {e}"[:1000])
+        _raise_lost(lost)
         # vm_command_line's own request propagates; this catches a guest that died after the last one.
         self._reachable(server)
         return Verdict(score=score, success=abs(score - 1) < 1e-6)
-
-    @staticmethod
-    def _raise_lost(env) -> None:
-        if env is not None and env.controller.lost:
-            raise InfraError(f"guest requests failed while judging: {env.controller.lost[:3]}")
 
     @staticmethod
     def _reachable(server: str) -> None:
@@ -189,7 +187,7 @@ class OSWorldJudge:
         env.server_port, env.chromium_port, env.vnc_port, env.vlc_port = int(server), int(chromium), int(vnc), int(vlc)
         env.client_password, env.screen_width, env.screen_height = "password", 1920, 1080
         env.cache_dir_base, env.action_history, env.is_environment_used = cache_dir, [], False
-        env.controller = recording_controller(PythonController)(os_type="Ubuntu", vm_ip=ip, server_port=int(server))
+        env.controller = PythonController(os_type="Ubuntu", vm_ip=ip, server_port=int(server))
         env.setup_controller = SetupController(
             os_type="Ubuntu",
             vm_ip=ip,
@@ -231,44 +229,48 @@ def in_cache(metric, cache_dir: str):
     return checked
 
 
-def recording_controller(base):
-    """desktop_env's PythonController with its guest reads noting each request that never reached the guest.
+_THREAD = threading.local()
+_SEND_WRAPPED = False
 
-    Upstream logs and swallows those, and its getters turn the `None` into a score; a guest that answered with an
-    error status still gives `None` and is not noted, so a missing file scores as upstream scores it.
+
+def _raise_lost(lost: dict) -> None:
+    if lost:
+        raise InfraError(f"guest requests failed while judging: {list(lost.values())[:3]}")
+
+
+@contextlib.contextmanager
+def lost_requests():
+    """Collect, for this thread, every `requests` call that got no response and was not retried to one.
+
+    desktop_env's controller and getters log and swallow those, then score the `None` as missing state; an HTTP
+    error status is a response, so a file the guest reports missing still scores as upstream scores it.
     """
+    global _SEND_WRAPPED
     import requests
 
-    class Recording(base):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            self.lost: list[str] = []
+    with _LOAD_LOCK:
+        if not _SEND_WRAPPED:
+            send = requests.sessions.Session.send
 
-        def _post(self, endpoint: str, **kwargs):
-            failure = None
-            for _ in range(self.retry_times):
+            def recording_send(session, request, **kwargs):
+                lost = vars(_THREAD).get("lost")
+                body = request.body if isinstance(request.body, (bytes, str)) else None
+                key = (request.method, request.url, body)
                 try:
-                    response = requests.post(self.http_server + endpoint, **kwargs)
-                    if response.status_code == 200:
-                        return response
-                    failure = None
-                except requests.exceptions.RequestException as e:
-                    failure = e
-                time.sleep(self.retry_interval)
-            if failure is not None:
-                self.lost.append(f"{endpoint}: {type(failure).__name__}: {failure}")
-            return None
+                    response = send(session, request, **kwargs)
+                except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+                    if lost is not None:
+                        lost[key] = f"{request.method} {request.path_url}: {type(e).__name__}: {e}"[:300]
+                    raise
+                if lost is not None:
+                    lost.pop(key, None)
+                return response
 
-        def get_file(self, file_path: str):
-            response = self._post("/file", data={"file_path": file_path})
-            return response.content if response is not None else None
-
-        def execute_python_command(self, command: str):
-            payload = json.dumps(
-                {"command": ["python", "-c", self.pkgs_prefix.format(command=command)], "shell": False}
-            )
-            headers = {"Content-Type": "application/json"}
-            response = self._post("/execute", headers=headers, data=payload, timeout=120)
-            return response.json() if response is not None else None
-
-    return Recording
+            # Every requests call in the process passes here; it only notes failures on a thread inside a judge.
+            requests.sessions.Session.send = recording_send
+            _SEND_WRAPPED = True
+    _THREAD.lost = {}
+    try:
+        yield _THREAD.lost
+    finally:
+        del _THREAD.lost
