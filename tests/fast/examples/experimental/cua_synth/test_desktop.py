@@ -114,7 +114,8 @@ def test_world_context_lists_apps_records_and_vocabulary():
 
     upstream = {"scalecua-os": [{"task_id": "t1", "instruction": "Do it.", "files": ["/home/user/a.txt"]}]}
     ctx = DesktopSubstrate(judge=Judge(), upstream=upstream).world_context("scalecua-os")
-    assert len(ctx.apps) == len(APPS) >= 12 and any(a.startswith("LibreOffice Calc") for a in ctx.apps)
+    assert ctx.apps == list(APPS) and len(ctx.apps) >= 12 and "libreoffice:Calc" in ctx.apps
+    assert "  libreoffice:Calc: LibreOffice Calc" in ctx.script_api
     assert ctx.state_schema["upstream_tasks"][0]["task_id"] == "t1" and ctx.files == ["/home/user/a.txt"]
     assert ctx.example_tasks == ["Do it."]
     assert "Getters (type = name without get_): vm_file" in ctx.script_api and "Metrics: exact_match" in ctx.script_api

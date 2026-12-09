@@ -74,24 +74,24 @@ FAMILY = {
     "vs_code": "vscode",
 }
 # Every app on both templates (LIN-2125's cuagym-desktop), each its own entry so two-app tasks can pair them.
-APPS = (
-    "Google Chrome 130 (google-chrome; tasks open DevTools with --remote-debugging-port=1337 and socat 9222->1337)",
-    "Firefox (firefox)",
-    "LibreOffice Calc (libreoffice --calc; .xlsx/.ods/.csv)",
-    "LibreOffice Writer (libreoffice --writer; .docx/.odt)",
-    "LibreOffice Impress (libreoffice --impress; .pptx/.odp)",
-    "Visual Studio Code (code; settings in ~/.config/Code/User)",
-    "VLC media player (vlc; config ~/.config/vlc/vlcrc, HTTP interface on :8080 when started with it)",
-    "Thunderbird (thunderbird; one profile under ~/.thunderbird with a Local Folders account)",
-    "GIMP (gimp; config ~/.config/GIMP/2.10)",
-    "Evince PDF viewer (evince)",
-    "Files / Nautilus file manager (nautilus)",
-    "GNOME Terminal (gnome-terminal)",
-    "gedit text editor (gedit)",
-    "Eye of GNOME image viewer (eog)",
-    "The file system and shell (bash, python3 with openpyxl, python-docx, python-pptx, PyMuPDF, Pillow, pandas)",
-    "GNOME settings through gsettings/dconf (e.g. org.gnome.desktop.interface)",
-)
+# Ids are `<package>:<name>`; LIN-3780's handoff screen matches the name after ":" in an instruction.
+APPS = {
+    "chrome:Chrome": "Google Chrome 130 (google-chrome; tasks open DevTools with --remote-debugging-port=1337 and socat 9222->1337)",
+    "firefox:Firefox": "Firefox (firefox)",
+    "libreoffice:Calc": "LibreOffice Calc (libreoffice --calc; .xlsx/.ods/.csv)",
+    "libreoffice:Writer": "LibreOffice Writer (libreoffice --writer; .docx/.odt)",
+    "libreoffice:Impress": "LibreOffice Impress (libreoffice --impress; .pptx/.odp)",
+    "vscode:VS Code": "Visual Studio Code (code; settings in ~/.config/Code/User/settings.json)",
+    "vlc:VLC": "VLC media player (vlc; config ~/.config/vlc/vlcrc, HTTP interface on :8080 when started with it)",
+    "thunderbird:Thunderbird": "Thunderbird (thunderbird; one profile under ~/.thunderbird with a Local Folders account)",
+    "gimp:GIMP": "GIMP (gimp; config ~/.config/GIMP/2.10)",
+    "evince:PDF Viewer": "Evince PDF viewer (evince)",
+    "nautilus:Files": "Files, the Nautilus file manager (nautilus), and the file system under /home/user",
+    "gnome-terminal:Terminal": "GNOME Terminal (gnome-terminal): bash, python3 with openpyxl, python-docx, python-pptx, PyMuPDF, Pillow, pandas",
+    "gedit:gedit": "gedit text editor (gedit)",
+    "eog:Image Viewer": "Eye of GNOME image viewer (eog)",
+    "gnome:Settings": "GNOME settings through gsettings/dconf (e.g. org.gnome.desktop.interface)",
+}
 HOME_TREE = (
     "/home/user/Desktop",
     "/home/user/Documents",
@@ -103,7 +103,12 @@ HOME_TREE = (
     "/home/user/Videos",
 )
 
-SCRIPT_API = """Every task starts from a fresh desktop sandbox (Ubuntu 22.04, XFCE on display :0, user `user`, home /home/user, sudo password `password`, 1920x1080).
+_APP_LINES = "\n".join(f"  {app}: {about}" for app, about in APPS.items())
+SCRIPT_API = (
+    "Apps on the desktop:\n"
+    + _APP_LINES
+    + """
+Every task starts from a fresh desktop sandbox (Ubuntu 22.04, XFCE on display :0, user `user`, home /home/user, sudo password `password`, 1920x1080).
 reset: {"config": [steps], "files": {"<name>": "<base64>"}}. Steps are OSWorld setup steps run in order before the agent starts:
   {"type": "download", "parameters": {"files": [{"url": "./<name in files> or https://...", "path": "/home/user/..."}]}}
   {"type": "execute", "parameters": {"command": ["python3", "-c", "..."] or "shell text", "shell": false}}   (also "command")
@@ -118,6 +123,7 @@ verifier, lang "python-reward": a Python 3 script run in the guest as `user` aft
   It must print REWARD: 0.0 (not crash) on a wrong state. It may press Ctrl+S with pyautogui first to save open documents.
 verifier, lang "osworld-evaluator" (ScaleCUA worlds only): an OSWorld evaluator JSON {"func": metric, "result": {"type": getter, ...}, "expected": {"type": getter, ...}, "options": {...}},
   or lists of each with "conj"; getters read the guest through its server (vm_command_line, vm_file, ...). Only the vocabulary below is accepted."""
+)
 
 
 def world_id(source: str, domain: str) -> str:
