@@ -247,7 +247,7 @@ def test_cli_runs_a_registered_strategy_with_its_kwargs(tmp_path, stub_endpoint)
     summary = main(
         ["--substrate", f"{OfficeSubstrate.__module__}:OfficeSubstrate", "--strategy", "failure_driven",
          "--strategy-kwargs", kwargs, "--count", "2", "--out", str(tmp_path / "run"),
-         "--split-file", str(tmp_path / "splits.json"), "--held-out-fraction", "0", "--base-url", base_url, "--model", "stub"]
+         "--split-file", str(tmp_path / "splits.json"), "--held-out-fraction", "0", "--base-url", base_url, "--model", "stub", "--no-near-misses"]
     )  # fmt: skip
     assert (summary["strategy"], summary["admitted"], summary["invalid"]) == ("failure_driven", 2, 0)
     assert all("compose" in p for p in stub.prompts)

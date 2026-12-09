@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
+from examples.experimental.cua_synth.fidelity import Fidelity
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.generator import ChatClient, CostLedger, Generator, InvalidCandidate, prompt_hash
 from examples.experimental.cua_synth.record import GateResult, Provenance, TaskRecord
@@ -97,6 +98,7 @@ def _work(
     screen,
     admitted_ids: set[str],
     attempts: int,
+    fidelity: Fidelity | None = None,
 ) -> _Outcome:
     """Generate, screen and gate one candidate; it skips the gate for an id already admitted."""
     outcome = _Outcome(request=req, provenance=provenance)
@@ -122,6 +124,8 @@ def _work(
     cause = screen(req, candidate) if screen is not None else None
     if cause is not None:
         record.gate = GateResult(status="rejected", reason=f"screen_{cause}")
+    elif fidelity is not None:
+        record.gate = fidelity.gate(substrate, record, attempts=attempts)
     else:
         record.gate = run_gate(substrate, record, attempts=attempts)
     return outcome
@@ -218,6 +222,7 @@ def run(
     seed: int = 0,
     attempts: int = 3,
     concurrency: int = 1,
+    fidelity: Fidelity | None = None,
 ) -> dict:
     """Generate and gate up to `concurrency` candidates at once (1 runs on the caller's thread), recording outcomes
     in completion order; a failed run still records the work already submitted and writes a summary with `error`."""
@@ -254,6 +259,7 @@ def run(
             workers.submit(
                 _work, req=req, provenance=provenance, family=family, split=split, substrate=substrate,
                 generator=generator, screen=screen, admitted_ids=books.admitted_ids, attempts=attempts,
+                fidelity=fidelity,
             )  # fmt: skip
     except BaseException as e:
         failure = e
@@ -309,6 +315,30 @@ def _parse_prices(items: list[str]) -> dict[str, tuple[float, float]]:
     return prices
 
 
+def add_fidelity_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--near-misses", action=argparse.BooleanOptionalAction, default=None,
+                   help="gate on near misses from a separate adversarial call (default: on whenever a model is set)")  # fmt: skip
+    p.add_argument("--fidelity-judge", action="store_true", help="reject what a fidelity judge says disagrees")
+    p.add_argument("--fidelity-temperature", type=float, default=0.6, help="sampling temperature of both calls")
+
+
+def fidelity_from_args(args: argparse.Namespace, generator: Generator | None) -> Fidelity | None:
+    """Both fidelity calls go to the generator's endpoint and model, billed to its ledger; near misses default to on
+    with a model and off without one, and `--no-near-misses` turns them off for an ablation."""
+    near_misses = generator is not None if args.near_misses is None else args.near_misses
+    if not (near_misses or args.fidelity_judge):
+        return None
+    if generator is None:
+        raise ValueError("--near-misses and --fidelity-judge need a model: set --base-url and --model")
+    client = ChatClient(
+        base_url=generator.client.base_url, model=generator.client.model, api_key=generator.client.api_key,
+        temperature=args.fidelity_temperature, max_tokens=generator.client.max_tokens,
+        timeout_s=generator.client.timeout_s,
+    )  # fmt: skip
+    return Fidelity(Generator(client, generator.ledger), near_misses=near_misses, judge=args.fidelity_judge,
+                    attempts=args.attempts)  # fmt: skip
+
+
 def main(argv: list[str] | None = None) -> dict:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--substrate", required=True, help=f"one of {sorted(SUBSTRATES)} or module:Class")
@@ -336,6 +366,7 @@ def main(argv: list[str] | None = None) -> dict:
     p.add_argument("--attempts", type=int, default=3, help="tries per gate check before an infra abort")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--concurrency", type=int, default=1, help="candidates generated and gated at once")
+    add_fidelity_args(p)
     args = p.parse_args(argv)
 
     substrate = load(args.substrate, SUBSTRATES)(**json.loads(args.substrate_kwargs))
@@ -355,6 +386,7 @@ def main(argv: list[str] | None = None) -> dict:
         )
         generator = Generator(client, CostLedger(_parse_prices(args.price)))
     summary = run(
+        fidelity=fidelity_from_args(args, generator),
         substrate=substrate,
         strategy=strategy,
         generator=generator,

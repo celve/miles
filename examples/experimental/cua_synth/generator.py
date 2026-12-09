@@ -6,10 +6,13 @@ import os
 import re
 import threading
 import time
+from typing import TypeVar
 
 import httpx
 from examples.experimental.cua_synth.record import Candidate
 from pydantic import BaseModel, ValidationError
+
+T = TypeVar("T", bound=BaseModel)
 
 
 class Completion(BaseModel):
@@ -108,7 +111,11 @@ def prompt_hash(messages: list[dict]) -> str:
 
 
 def parse_candidate(text: str) -> Candidate:
-    """Validate the last top-level JSON object in the reply, fenced or not, that is a candidate; a reply may first
+    return parse_reply(text, Candidate)
+
+
+def parse_reply(text: str, schema: type[T]) -> T:
+    """Validate the last top-level JSON object in the reply, fenced or not, that fits `schema`; a reply may first
     echo the schema it was shown, which is itself an object."""
     decoder = json.JSONDecoder()
     spans, pos = [], 0
@@ -124,14 +131,14 @@ def parse_candidate(text: str) -> Candidate:
     # Validated from the JSON text, as before, so a lone surrogate escape fails here rather than at emit.
     for span in reversed(spans):
         try:
-            return Candidate.model_validate_json(span)
+            return schema.model_validate_json(span)
         except ValidationError:
             pass
     match = re.search(r"\{.*\}", text, re.DOTALL)
     if match is None:
         raise InvalidCandidate("no JSON object in the reply", text)
     try:
-        return Candidate.model_validate_json(match.group(0))
+        return schema.model_validate_json(match.group(0))
     except ValidationError as e:
         raise InvalidCandidate(str(e), text) from e
 
@@ -145,7 +152,10 @@ class Generator:
         return self.client.model
 
     def generate(self, messages: list[dict]) -> Candidate:
+        return self.ask(messages, Candidate)
+
+    def ask(self, messages: list[dict], schema: type[T]) -> T:
         start = time.monotonic()
         completion = self.client.complete(messages)
         self.ledger.add(self.client.model, completion, time.monotonic() - start)
-        return parse_candidate(completion.text)
+        return parse_reply(completion.text, schema)
