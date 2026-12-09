@@ -95,9 +95,8 @@ In `reason`, name the concrete counterexample for each false."""
 
 
 def _task_block(ctx: WorldContext, record: TaskRecord) -> str:
-    world = ctx.model_dump(exclude={"script_api"})
     return (
-        f"World:\n{json.dumps(world, indent=1)}\n\nHow scripts reach this world:\n{ctx.script_api}\n\n"
+        f"World:\n{ctx.shown()}\n\nHow scripts reach this world:\n{ctx.script_api}\n\n"
         f"Instruction:\n{record.instruction}\n\nChanges the task makes to the world's start state (reset):\n"
         f"{json.dumps(record.reset, indent=1)}\n\n"
     )
