@@ -24,8 +24,8 @@ class Probe(BaseModel):
     name: str
     kind: Literal[PROBE_KINDS]
     script: Script
-    requirement: str | None = None  # the instruction's requirement this state breaks, for a near miss
-    quote: str | None = None  # the instruction's own words stating that requirement
+    requirement_id: str | None = None  # for a near miss: the id of the one requirement this state breaks
+    requirement: str | None = None  # that requirement's text
 
 
 class Candidate(BaseModel):

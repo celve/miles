@@ -74,12 +74,20 @@ def _judge(name: str, failed_script: ScriptResult | None, verdict: Verdict | Non
     return check, None if check.passed else cause
 
 
-def run_gate(substrate: Substrate, record: TaskRecord, *, attempts: int = 3, min_probes: int = 1) -> GateResult:
-    """Run every check from a fresh reset, stopping at the first that fails; infra failures abort, never reject."""
-    if len(record.probes) < min_probes:
-        return GateResult(status="rejected", reason="no_probes")
-    plan = [("untouched", None), ("oracle", record.oracle)] + [(f"probe:{p.name}", p.script) for p in record.probes]
-    plan += [(f"near_miss:{p.name}", p.script) for p in record.near_misses]
+def run_gate(
+    substrate: Substrate, record: TaskRecord, *, attempts: int = 3, min_probes: int = 1, near_misses_only: bool = False
+) -> GateResult:
+    """Run every check from a fresh reset, stopping at the first that fails; infra failures abort, never reject.
+    `near_misses_only` runs just the near-miss checks, for a record whose other checks already passed."""
+    plan = [(f"near_miss:{p.name}", p.script) for p in record.near_misses]
+    if not near_misses_only:
+        if len(record.probes) < min_probes:
+            return GateResult(status="rejected", reason="no_probes")
+        plan = (
+            [("untouched", None), ("oracle", record.oracle)]
+            + [(f"probe:{p.name}", p.script) for p in record.probes]
+            + plan
+        )
     requirements = {f"near_miss:{p.name}": p.requirement for p in record.near_misses}
     session = _Session(substrate, record.world_id)
     checks: list[Check] = []

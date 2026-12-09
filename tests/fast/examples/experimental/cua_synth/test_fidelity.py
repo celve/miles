@@ -20,12 +20,12 @@ LOOSE = checks({"path": PHONE, "equals": "999"})  # misses "leave everything els
 PROBES = [Probe(name="bob_phone", kind="wrong_entity", script=set_ops((["contacts", "bob", "phone"], "999")))]
 
 NEAR_MISSES = {
-    "requirements": [{"text": "Alice's phone is 999", "quote": "phone number to 999"},
-                     {"text": "nothing else changes", "quote": "leave everything else as it is"}],
+    "requirements": [{"id": "R1", "text": "Alice's phone is 999", "quote": "phone number to 999"},
+                     {"id": "R2", "text": "nothing else changes", "quote": "leave everything else as it is"}],
     "near_misses": [
-        {"name": "phone_998", "kind": "requirement", "requirement": "Alice's phone is 999", "quote": "phone number to 999",
+        {"name": "phone_998", "kind": "requirement", "requirement_id": "R1",
          "script": {"lang": "kv-ops", "source": json.dumps([{"op": "set", "path": PHONE, "value": "998"}])}},
-        {"name": "city_too", "kind": "requirement", "requirement": "nothing else changes", "quote": "leave everything else as it is",
+        {"name": "city_too", "kind": "requirement", "requirement_id": "R2",
          "script": {"lang": "kv-ops", "source": json.dumps(
              [{"op": "set", "path": PHONE, "value": "999"}, {"op": "set", "path": CITY, "value": "Nice"}])}},
     ],
@@ -84,11 +84,17 @@ def test_a_tight_verifier_passes_every_near_miss_and_keeps_them_on_the_record():
 
 
 def test_the_adversary_never_sees_the_verifier_or_the_probes_but_sees_the_authors_requirements():
-    client = Routed(near=[NEAR_MISSES])
-    _fidelity(client, near_misses=True).gate(FakeSubstrate(), _record(LOOSE, requirements=["phone is 999"]))
+    reply = {
+        **NEAR_MISSES,
+        "requirements": [{**NEAR_MISSES["requirements"][0], "id": "A1"}, NEAR_MISSES["requirements"][1]],
+        "near_misses": [{**NEAR_MISSES["near_misses"][0], "requirement_id": "A1"}, NEAR_MISSES["near_misses"][1]],
+    }
+    client = Routed(near=[reply])
+    gate = _fidelity(client, near_misses=True).gate(FakeSubstrate(), _record(LOOSE, requirements=["phone is 999"]))
     prompt = client.prompts[ADVERSARY_SYSTEM][0][1]["content"]
     assert not _shown(LOOSE.source, prompt) and "bob_phone" not in prompt
-    assert INSTRUCTION in prompt and "- phone is 999" in prompt
+    assert INSTRUCTION in prompt and "- A1: phone is 999" in prompt
+    assert gate.reason == "near_miss_not_zero:city_too: nothing else changes"
 
 
 def test_a_near_miss_that_cannot_run_or_crashes_the_verifier_is_no_evidence_so_the_record_is_inconclusive():
@@ -126,7 +132,7 @@ def test_a_stated_requirement_without_a_near_miss_that_ran_is_never_admitted():
     "replies",
     [
         ["not json"] * 3,
-        [{**NEAR_MISSES, "near_misses": [{**NEAR_MISSES["near_misses"][0], "requirement": None}]}] * 3,
+        [{**NEAR_MISSES, "near_misses": [{**NEAR_MISSES["near_misses"][0], "requirement_id": None}]}] * 3,
     ],
     ids=["unparseable", "no-usable-near-miss"],
 )
@@ -140,9 +146,9 @@ def test_a_failed_adversary_aborts_the_record_and_never_rejects_it(replies):
 def test_a_bad_near_miss_entry_is_dropped_and_another_kind_read_as_requirement():
     entries = [
         {**NEAR_MISSES["near_misses"][1], "kind": "wrong_value"},
-        {**NEAR_MISSES["near_misses"][0], "requirement": ""},
-        {"name": "no_script", "kind": "requirement", "requirement": "x", "quote": "Alice's"},
-        {**NEAR_MISSES["near_misses"][0], "name": "no_quote", "quote": None},
+        {**NEAR_MISSES["near_misses"][0], "requirement_id": ""},
+        {"name": "no_script", "kind": "requirement", "requirement_id": "R2"},
+        {**NEAR_MISSES["near_misses"][0], "name": "unknown_id", "requirement_id": "R9"},
         {**NEAR_MISSES["near_misses"][1], "kind": "negation"},
     ]
     record = _record(LOOSE)
@@ -156,20 +162,47 @@ def test_a_bad_near_miss_entry_is_dropped_and_another_kind_read_as_requirement()
 
 
 def test_a_near_miss_on_a_requirement_the_instruction_never_states_is_dropped():
-    invented = {
-        **NEAR_MISSES["near_misses"][1],
-        "name": "invented",
-        "requirement": "Bob's city stays",
-        "quote": "keep Bob's city",
-    }
-    requirements = [NEAR_MISSES["requirements"][0], {"text": "Bob's city stays", "quote": "keep Bob's city"}]
+    invented = {**NEAR_MISSES["near_misses"][1], "name": "invented", "requirement_id": "R3"}
+    requirements = [
+        NEAR_MISSES["requirements"][0],
+        {"id": "R3", "text": "Bob's city stays", "quote": "keep Bob's city"},
+    ]
     record = _record(LOOSE)
     client = Routed(near=[{"requirements": requirements, "near_misses": [NEAR_MISSES["near_misses"][0], invented]}])
     gate = _fidelity(client, near_misses=True).gate(FakeSubstrate(), record)
     assert gate.status == "admitted" and [p.name for p in record.near_misses] == ["phone_998"]
     only_invented = Routed(near=[{"requirements": requirements[1:], "near_misses": [invented]}] * 3)
     gate = _fidelity(only_invented, near_misses=True, attempts=3).gate(FakeSubstrate(), _record(LOOSE))
-    assert gate.status == "aborted" and "no requirement or near miss quotes the instruction" in gate.reason
+    assert gate.status == "aborted" and "no requirement quotes the instruction" in gate.reason
+
+
+def test_one_near_miss_covers_only_its_own_requirement_even_when_quotes_are_shared():
+    shared = [{**r, "quote": INSTRUCTION} for r in NEAR_MISSES["requirements"]]
+    client = Routed(near=[{"requirements": shared, "near_misses": NEAR_MISSES["near_misses"][:1]}] * 3)
+    gate = _fidelity(client, near_misses=True, attempts=3).gate(FakeSubstrate(), _record(LOOSE))
+    assert gate.status == "aborted" and gate.reason.endswith("no near miss for: nothing else changes")
+
+
+def test_a_requirement_the_author_listed_must_come_back_from_the_adversary():
+    client = Routed(near=[NEAR_MISSES] * 3)
+    gate = _fidelity(client, near_misses=True, attempts=3).gate(
+        FakeSubstrate(), _record(LOOSE, requirements=["nothing else changes"])
+    )
+    assert gate.status == "aborted" and gate.reason.endswith("author requirements missing: A1")
+
+
+def test_near_misses_are_written_only_after_the_base_gate_admits_and_its_checks_are_kept():
+    client = Routed()
+    always_one = _fidelity(client, near_misses=True).gate(FakeSubstrate(), _record(checks()))
+    assert always_one.reason == "untouched_not_zero" and client.prompts[ADVERSARY_SYSTEM] == []
+    failing = _fidelity(Routed(near=["not json"] * 3), near_misses=True, attempts=3).gate(
+        FakeSubstrate(), _record(LOOSE)
+    )
+    assert failing.status == "aborted" and [c.name for c in failing.checks] == [
+        "untouched",
+        "oracle",
+        "probe:bob_phone",
+    ]
 
 
 def test_the_judge_rejects_a_disagreeing_task_with_its_reason_and_admits_an_agreeing_one():
