@@ -356,7 +356,9 @@ def task_files(
             f"tests/{module}.py": _expect(record.verifier, "webharbor-verify").source,
             "tests/wh_verify.py": WEBHARBOR_VERIFY_KIT.read_text(),
         }
-        toml_values[("verifier", "env", "WH_TASK_QUES")] = record.instruction
+        if instruction.strip() != (base_dir / "instruction.md").read_text().strip():
+            # A new task's question; an upstream task keeps its own, which some verifiers compare word for word.
+            toml_values[("verifier", "env", "WH_TASK_QUES")] = record.instruction
     files["instruction.md"] = instruction
     files["task.toml"] = set_toml_values(base_toml, toml_values)
     files.update(solution_files(kind, script))

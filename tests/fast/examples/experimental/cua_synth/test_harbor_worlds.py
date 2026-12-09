@@ -140,6 +140,9 @@ def test_untouched_check_runs_a_no_op_and_webharbor_gets_both_kits(pool, tmp_pat
     assert (dst / "tests/verify_0.py").read_text() == "V" and (dst / "tests/wh_verify.py").is_file()
     assert (dst / "tests/verify_lib.py").is_file()
     assert tomllib.loads((dst / "task.toml").read_text())["verifier"]["env"]["WH_TASK_QUES"] == record.instruction
+    upstream = record.model_copy(update={"instruction": "Find the kettle 0.\n"})
+    files, _ = task_files("webharbor", base_dir=base, record=upstream, script=None, index=index)
+    assert tomllib.loads(files["task.toml"])["verifier"]["env"]["WH_TASK_QUES"] == "Find the <kettle>"
     files, _ = task_files("webharbor", base_dir=base, record=record, script=record.oracle, index=index)
     assert files["solution/oracle.py"] == "O" and "class Site" in files["solution/wh_oracle.py"]
     with pytest.raises(ValueError, match="runs no 'wildawm-golden'"):
