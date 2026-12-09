@@ -196,22 +196,27 @@ _ROOTS = ("/tmp/webharbor_run_dir", "/var/lib/webharbor", "/var/log", "/opt/WebS
             "infra: test.sh could not prepare the run: .*/trajectory.json missing",
         ),
         ("upstream_load_run", "", None, "error: run_package_invalid"),
-        ("fails_a_check", "", "initial.db", "infra: test.sh could not prepare the run: .*/initial.db .*missing"),
+        ("fails_a_check", "", "initial.db", "infra: test.sh recorded no preparation"),
         (
             "fails_a_check",
             "",
             "after_state copy",
             "infra: test.sh could not prepare the run: .*/after_state/shop.db missing",
         ),
+        ("fails_a_check", "", "after_state partial copy", "infra: test.sh recorded no preparation"),
     ],
 )
 def test_webharbor_test_sh_verdicts_reach_the_gate_as_score_error_or_infra(tmp_path, verifier, answer, drop, expect):
     src = _run_dir(tmp_path, answer=answer, added=True)
     script = webharbor_test_sh(WEBHARBOR_TEST_SH).replace("timeout 240", "timeout 2")
+    after_state_copy = 'cp "/opt/WebSyn/${WH_SITE}/instance/${WH_DB_NAME}" "$RUN_DIR/after_state/${WH_DB_NAME}"'
     if drop == "after_state copy":
-        script = script.replace(
-            'cp "/opt/WebSyn/${WH_SITE}/instance/${WH_DB_NAME}" "$RUN_DIR/after_state/${WH_DB_NAME}"', "true"
+        script = script.replace(after_state_copy, "true")
+    if drop == "after_state partial copy":
+        partial = (
+            'head -c 100 "/opt/WebSyn/${WH_SITE}/instance/${WH_DB_NAME}" > "$RUN_DIR/after_state/${WH_DB_NAME}"; false'
         )
+        script = script.replace(after_state_copy, partial)
     box = {root: tmp_path / "box" / root.strip("/").replace("/", "_") for root in _ROOTS}
     for i, root in enumerate(_ROOTS):
         script = script.replace(root, f"@{i}@")
@@ -239,9 +244,14 @@ def test_webharbor_test_sh_verdicts_reach_the_gate_as_score_error_or_infra(tmp_p
     }
     subprocess.run(["bash", str(tmp_path / "test.sh")], env=env, capture_output=True, timeout=60)
     logs = box["/logs"] / "verifier"
-    rewards = json.loads((logs / "reward.json").read_text())
+    rewards = json.loads((logs / "reward.json").read_text()) if (logs / "reward.json").exists() else None
     out = classify(
-        "webharbor", exception_type=None, exception_message="", rewards=rewards, verifier_dir=logs, agent_dir=tmp_path
+        "webharbor",
+        exception_type=None if rewards else "RewardFileNotFoundError",
+        exception_message="",
+        rewards=rewards,
+        verifier_dir=logs,
+        agent_dir=tmp_path,
     )
     if out.infra:
         got = f"infra: {out.infra}"

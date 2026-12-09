@@ -58,8 +58,10 @@ _VERIFIER_FAILURES = {
     "VerifierTimeoutError",
 }
 
-# Lines added to WebHarbor-Tasks' test.sh (one script for all 3,518 tasks): every input its setup produces, checked
-# after setup and before any verifier code runs, and the verifier's raw stdout, which test.sh would otherwise reparse.
+# Lines added to WebHarbor-Tasks' test.sh (one script for all 3,518 tasks): setup stops at its first failing command,
+# a record that every input it produced exists is written before any verifier code runs, and the verifier's raw
+# stdout is kept, which test.sh would otherwise reparse.
+_WH_SETUP_START = "set -uo pipefail\n"
 _WH_VERIFIER_RUN = 'VERDICT_JSON=$(cd "$SITE_DIR/verify" && PATH="$SHIM_DIR:$PATH" timeout '
 _WH_RECORD_PREPARED = (
     "mkdir -p /logs/verifier; missing=''\n"
@@ -68,6 +70,7 @@ _WH_RECORD_PREPARED = (
     '"$SITE_DIR/verify/$WH_VERIFY_MODULE.py"; do [ -s "$f" ] || missing="$missing $f"; done\n'
     'for f in "$SITE_DIR/tasks.jsonl" "$SHIM_DIR/docker"; do [ -f "$f" ] || missing="$missing $f"; done\n'
     'printf \'{"missing": "%s"}\\n\' "${missing# }" > /logs/verifier/prepared.json\n'
+    "set +e\n"
 )
 _WH_STDOUT_AFTER = "VERDICT_JSON=$(cat /tmp/verdict_stdout.txt 2>/dev/null || true)\n"
 _WH_KEEP_STDOUT = "cp /tmp/verdict_stdout.txt /logs/verifier/verifier_stdout.txt 2>/dev/null || true\n"
@@ -387,11 +390,13 @@ def _last_json_object(text: str) -> Any:
 
 def webharbor_test_sh(upstream: str) -> str:
     """WebHarbor's test.sh with the preparation record and the raw stdout kept; refuses a test.sh it does not know."""
-    for anchor in (_WH_VERIFIER_RUN, _WH_STDOUT_AFTER):
+    for anchor in (_WH_SETUP_START, _WH_VERIFIER_RUN, _WH_STDOUT_AFTER):
         if upstream.count(anchor) != 1:
             raise ValueError(f"WebHarbor test.sh no longer holds {anchor.strip()!r} exactly once")
-    return upstream.replace(_WH_VERIFIER_RUN, _WH_RECORD_PREPARED + _WH_VERIFIER_RUN).replace(
-        _WH_STDOUT_AFTER, _WH_STDOUT_AFTER + _WH_KEEP_STDOUT
+    return (
+        upstream.replace(_WH_SETUP_START, "set -euo pipefail\n")
+        .replace(_WH_VERIFIER_RUN, _WH_RECORD_PREPARED + _WH_VERIFIER_RUN)
+        .replace(_WH_STDOUT_AFTER, _WH_STDOUT_AFTER + _WH_KEEP_STDOUT)
     )
 
 
