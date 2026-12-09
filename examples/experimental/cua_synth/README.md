@@ -27,6 +27,8 @@ Substrate-neutral core for synthesizing computer-use tasks on existing frozen wo
 
 The runner hands every strategy only train-split worlds and refuses a request for any other world before generating; the strategies filter their inputs (parents, trajectories) to those worlds, parents must be admitted records, and trajectories come only from tasks in the adapter's train-task map. A request may carry a `candidate` the strategy built itself, which the runner gates without a generator (the CLI needs `--base-url`/`--model` only when a request asks a model). A strategy's optional `screen(request, candidate) -> cause | None` rejects a candidate as `screen_<cause>` before the gate. The gate is the correctness check for every record, and `provenance.binding` records how a variant was made, so the D5 audit can stratify by it.
 
+A substrate's `slots` offers entity and value slots only where it can rebind the instruction exactly, never by guessing which words name a token: the fake offers them only for an instruction rendered by its `instruction_for(ops)` template, which `fill` re-renders from the filled ops, so a free-text parent gets the model path.
+
 Trajectories are converted from rollout records first, with a catalog (`{task_id, world_id, instruction?, app?}` JSONL from the substrate's adapter) mapping task ids to that adapter's world ids:
 
 ```bash
