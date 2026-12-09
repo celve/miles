@@ -16,6 +16,7 @@ Substrate-neutral core for synthesizing computer-use tasks on existing frozen wo
 | `fake.py` | in-memory key-value substrate whose scripts and verifiers are JSON data (no code runs), so live-model output is safe on it |
 | `runner.py` | `run()` and the CLI |
 | `adapters/browser_page*.py` | the browser-page (MobileGym) substrate, its catalog builder and its live checks |
+| `adapters/harbor_worlds*.py` | the Harbor-worlds (WildAWM, WebHarbor) substrate, its world index, its tools (catalog, import, corrupt, gate, emit, replay) and the WebHarbor oracle and verifier kits |
 | `adapters/desktop*.py` | the no-KVM desktop (ScaleCUA, HybridCUA) substrate, its in-guest replayer, OSWorld judge, Harbor emit, upstream loader and hand oracles |
 
 ## Adapters
@@ -33,6 +34,20 @@ Substrate-neutral core for synthesizing computer-use tasks on existing frozen wo
 - `to_native` is a record of the recipe's task JSONL, and `mobilegym_agent.write_data(tasks=admitted.jsonl)` turns the runner's output into prompt data.
 
 `adapters/browser_page_live.py` lifts existing MobileGym tasks into records, gates them and corrupted-verifier copies, emits the admitted ones with the runner's `emit`, and replays that file's prompt data through `mobilegym_agent.run`.
+
+### Harbor worlds (`adapters/harbor_worlds*.py`)
+
+WildAWM persona-day worlds (`wildawm.<persona>-d<day>`, family = persona) and WebHarbor site mirrors (`webharbor.<site>`, family = site), run through Harbor on any sandbox backend (AgentENV by default). Every gate check is one Harbor trial with Harbor's oracle agent: `solution/` holds the check's script, `tests/` the record's verifier, which Harbor uploads only after the script has run. Each world's context lists its apps (every MCP app, `web:<site>` and `files` in a WildAWM world), SQLite schemas with sample records, workspace files and upstream instructions, and its `script_api` gives the script languages: `wildawm-check`/`wildawm-golden` on WildAWM's verification SDK, `webharbor-verify`/`webharbor-oracle` on the kits in `adapters/harbor_worlds_kit/`. WebHarbor tasks whose verifier calls an LLM are left out.
+
+```bash
+# task dirs prepared by examples/experimental/harbor/prepare_web_tasks.py, all in one dir
+python -m examples.experimental.cua_synth.adapters.harbor_worlds_index --tasks-dir /data/harbor_tasks \
+    --webharbor-seeds /data/webharbor_seeds --contract wa/tools/contracts/completion_contract.md --out worlds.json
+python -m examples.experimental.cua_synth.runner --substrate harbor_worlds \
+    --substrate-kwargs '{"index": "worlds.json", "tasks_dir": "/data/harbor_tasks"}' ...
+```
+
+`harbor_worlds_tools.py` holds the rest: the strategies' train-task `catalog`, upstream tasks as records (`import`), corrupted-verifier copies (`corrupt`), a parallel `gate`, native `emit` to a `HARBOR_TASKS_DIR`, and `replay` through the Harbor example's agent function with the oracle agent; its docstring has the commands.
 
 ### `desktop`: ScaleCUA and HybridCUA on the no-KVM desktop templates
 
