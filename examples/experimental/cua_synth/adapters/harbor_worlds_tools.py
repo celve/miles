@@ -3,6 +3,7 @@
     T=python -m examples.experimental.cua_synth.adapters.harbor_worlds_tools
     K='--index worlds.json --tasks-dir /data/harbor_tasks'
     $T import $K --split-file splits.json --tasks 16bfe8-d14-h2 4shared--0 --webharbor-oracles oracles/ --out upstream.jsonl
+    $T catalog $K --split-file splits.json --out catalog.jsonl         # train-split upstream tasks, for strategies
     $T corrupt --records upstream.jsonl --out corrupted.jsonl
     $T gate $K --records upstream.jsonl --out gated.jsonl --concurrency 8
     $T emit $K --records gated.jsonl --out /data/emitted              # admitted records -> <out>/<kind>/ + rows
@@ -37,6 +38,7 @@ from examples.experimental.cua_synth.adapters.harbor_worlds import (
     emit_native,
     wildawm_checks,
 )
+from examples.experimental.cua_synth.adapters.harbor_worlds_index import catalog
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.record import Probe, Provenance, Script, TaskRecord
 from examples.experimental.cua_synth.splits import load_or_create
@@ -79,14 +81,15 @@ _ALWAYS_PASS = {
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("import", "gate", "emit"):
+    for name in ("import", "catalog", "gate", "emit"):
         s = sub.add_parser(name)
         s.add_argument("--index", type=Path, required=True)
         s.add_argument("--tasks-dir", type=Path, required=True)
         s.add_argument("--out", type=Path, required=True)
-        if name != "import":
+        if name in ("gate", "emit"):
             s.add_argument("--records", type=Path, required=True)
-    sub.choices["import"].add_argument("--split-file", type=Path, required=True)
+        if name in ("import", "catalog"):
+            s.add_argument("--split-file", type=Path, required=True)
     sub.choices["import"].add_argument("--tasks", nargs="+", required=True, help="upstream task dir names")
     sub.choices["import"].add_argument("--webharbor-oracles", type=Path)
     sub.choices["gate"].add_argument("--concurrency", type=int, default=8)
@@ -101,7 +104,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--out", type=Path, required=True)
     s.add_argument("--concurrency", type=int, default=8)
     args = p.parse_args(argv)
-    {"import": _cmd_import, "corrupt": _cmd_corrupt, "gate": _cmd_gate, "emit": _cmd_emit, "replay": _cmd_replay}[
+    {"import": _cmd_import, "catalog": _cmd_catalog, "corrupt": _cmd_corrupt, "gate": _cmd_gate, "emit": _cmd_emit, "replay": _cmd_replay}[
         args.cmd
     ](args)
 
@@ -132,6 +135,15 @@ def _cmd_import(args) -> None:
             refused[task] = str(e)
     _write(args.out, records)
     print(json.dumps({"imported": len(records), "refused": refused}, indent=1))
+
+
+def _cmd_catalog(args) -> None:
+    substrate = HarborWorlds(str(args.index), str(args.tasks_dir))
+    worlds = substrate.list_worlds()
+    splits = {w: split for w, (_, split) in load_or_create(args.split_file, worlds).assignments(worlds).items()}
+    rows = catalog(substrate.index, splits)
+    args.out.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    print(json.dumps({"train_tasks": len(rows), "train_worlds": len({r["world_id"] for r in rows})}))
 
 
 def import_task(task_dir: Path, world: WorldEntry, *, split: str, oracles: Path | None) -> TaskRecord:

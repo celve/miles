@@ -57,7 +57,6 @@ def main(argv: list[str] | None = None) -> WorldIndex:
     p.add_argument("--contract", type=Path, help="WildAWM's completion contract, appended to emitted instructions")
     p.add_argument("--budget", type=int, default=DEFAULT_BUDGET, help="most characters of JSON per world context")
     p.add_argument("--out", type=Path, required=True)
-    p.add_argument("--catalog", type=Path, help="also write {task_id, world_id, instruction, app} per pooled upstream task")
     args = p.parse_args(argv)
     index = build_index(
         args.tasks_dir,
@@ -66,10 +65,6 @@ def main(argv: list[str] | None = None) -> WorldIndex:
         budget=args.budget,
     )
     args.out.write_text(index.model_dump_json(indent=1))
-    if args.catalog:
-        with args.catalog.open("w") as f:
-            for row in catalog(index):
-                f.write(json.dumps(row) + "\n")
     sizes = sorted(len(w.context.model_dump_json()) for w in index.worlds)
     by_kind = defaultdict(int)
     for w in index.worlds:
@@ -125,10 +120,13 @@ def build_index(
     return WorldIndex(worlds=worlds, wildawm_contract=contract, excluded=excluded)
 
 
-def catalog(index: WorldIndex) -> list[dict]:
-    """The pooled upstream tasks keyed by task dir name, as the failure-driven strategy maps trial records."""
+def catalog(index: WorldIndex, splits: dict[str, str] | None = None) -> list[dict]:
+    """The pooled upstream tasks keyed by task dir name, as the failure-driven strategy maps trial records; with
+    ``splits`` (world id to split), only the train-split worlds' tasks."""
     rows = []
     for w in index.worlds:
+        if splits is not None and splits[w.context.world.id] != "train":
+            continue
         app = w.context.apps[0] if w.kind == "webharbor" else None
         for task in w.tasks:
             rows.append({"task_id": task, "world_id": w.context.world.id, "instruction": w.instructions[task], "app": app})

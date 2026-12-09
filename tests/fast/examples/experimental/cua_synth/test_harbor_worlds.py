@@ -101,6 +101,8 @@ def test_catalog_maps_upstream_tasks_to_worlds(pool):
     rows = hwi.catalog(pool[2])
     assert {"task_id": "shop--2", "world_id": "webharbor.shop", "instruction": "Find the kettle 2.", "app": "web:shop"} in rows
     assert {r["task_id"] for r in rows} == {"abc123-d3-h1", "abc123-d3-m2", "def456-d5-h1", "shop--0", "shop--2"}
+    splits = {"wildawm.abc123-d3": "train", "wildawm.def456-d5": "held_out", "webharbor.shop": "train"}
+    assert {r["task_id"] for r in hwi.catalog(pool[2], splits)} == {"abc123-d3-h1", "abc123-d3-m2", "shop--0", "shop--2"}
 
 
 def test_llm_calls_follow_helpers_beside_the_module(tmp_path):
