@@ -10,6 +10,7 @@ import argparse
 import importlib
 import json
 import logging
+import os
 import random
 import time
 from collections import Counter
@@ -18,7 +19,7 @@ from typing import IO
 
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.generator import ChatClient, CostLedger, Generator, InvalidCandidate, prompt_hash
-from examples.experimental.cua_synth.record import Candidate, GateResult, Provenance, TaskRecord
+from examples.experimental.cua_synth.record import GateResult, Provenance, TaskRecord
 from examples.experimental.cua_synth.splits import SplitError, SplitFile, load_or_create
 from examples.experimental.cua_synth.strategy import Strategy
 from examples.experimental.cua_synth.substrate import Substrate
@@ -71,7 +72,7 @@ def run(
     *,
     substrate: Substrate,
     strategy: Strategy,
-    generator: Generator,
+    generator: Generator | None,
     split_file: SplitFile,
     count: int,
     out_dir: Path,
@@ -96,6 +97,8 @@ def run(
                 )
             family, split = assignment[req.world_id]
             built = req.candidate is not None
+            if not built and generator is None:
+                raise ValueError(f"strategy {strategy.name} needs a generator: set --base-url and --model")
             provenance = Provenance(
                 strategy=req.strategy,
                 parent_task=req.parent_task,
@@ -114,9 +117,6 @@ def run(
                 logger.warning("generator call failed for %s", req.world_id, exc_info=True)
                 causes["generator_error"] += 1
                 continue
-            screened = screen(req, candidate) if screen is not None else candidate
-            if isinstance(screened, Candidate):
-                candidate = screened
             record = TaskRecord.from_candidate(
                 candidate,
                 substrate=substrate.name,
@@ -128,8 +128,9 @@ def run(
             if record.id in admitted_ids:
                 causes["duplicate"] += 1
                 continue
-            if isinstance(screened, str):
-                record.gate = GateResult(status="rejected", reason=f"screen_{screened}")
+            cause = screen(req, candidate) if screen is not None else None
+            if cause is not None:
+                record.gate = GateResult(status="rejected", reason=f"screen_{cause}")
             else:
                 record.gate = run_gate(substrate, record, attempts=attempts)
             status = record.gate.status
@@ -144,9 +145,8 @@ def run(
     finally:
         for f in files.values():
             f.close()
-    summary = _summary(
-        substrate.name, strategy.name, count, counts, causes, generator.ledger, time.monotonic() - start
-    )
+    ledger = generator.ledger if generator is not None else CostLedger()
+    summary = _summary(substrate.name, strategy.name, count, counts, causes, ledger, time.monotonic() - start)
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
     return summary
 
@@ -213,14 +213,16 @@ def main(argv: list[str] | None = None) -> dict:
     split_file = load_or_create(
         args.split_file, substrate.list_worlds(), held_out_fraction=args.held_out_fraction, seed=args.split_seed
     )
-    client = ChatClient.from_env(
-        base_url=args.base_url,
-        model=args.model,
-        key_env=args.api_key_env,
-        temperature=args.temperature,
-        max_tokens=args.max_tokens,
-    )
-    generator = Generator(client, CostLedger(_parse_prices(args.price)))
+    generator = None
+    if args.base_url or args.model or os.environ.get("CUA_SYNTH_BASE_URL") or os.environ.get("CUA_SYNTH_MODEL"):
+        client = ChatClient.from_env(
+            base_url=args.base_url,
+            model=args.model,
+            key_env=args.api_key_env,
+            temperature=args.temperature,
+            max_tokens=args.max_tokens,
+        )
+        generator = Generator(client, CostLedger(_parse_prices(args.price)))
     summary = run(
         substrate=substrate,
         strategy=strategy,

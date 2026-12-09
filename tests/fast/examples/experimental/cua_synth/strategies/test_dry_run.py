@@ -7,7 +7,7 @@ import threading
 import pytest
 from examples.experimental.cua_synth.fake import checks, set_ops
 from examples.experimental.cua_synth.generator import CostLedger, Generator
-from examples.experimental.cua_synth.record import Candidate, Provenance, TaskRecord
+from examples.experimental.cua_synth.record import Candidate, GateResult, Provenance, TaskRecord
 from examples.experimental.cua_synth.runner import main, run
 from examples.experimental.cua_synth.splits import SplitError
 from examples.experimental.cua_synth.strategies.common import PlannedRequest
@@ -24,18 +24,18 @@ from tests.fast.examples.experimental.cua_synth.strategies.stub import (
 )
 
 
-def parent_record(world_id, instruction, split="train", entity="alice", prefix=("crm",)):
-    path = [*prefix, "contacts", entity, "phone"]
+def parent_record(world_id, instruction, split="train", path=("crm", "contacts", "alice", "phone"), value="555"):
+    path = list(path)
     cand = Candidate(
         instruction=instruction,
-        verifier=checks({"path": path, "equals": "555"}, {"only_changed": [path]}),
-        oracle=set_ops((path, "555")),
+        verifier=checks({"path": path, "equals": value}, {"only_changed": [path]}),
+        oracle=set_ops((path, value)),
     )
-    family = SPLITS.worlds.get(world_id, "crm")
-    return TaskRecord.from_candidate(
-        cand, substrate="fake", world_id=world_id, world_family=family, split=split,
+    rec = TaskRecord.from_candidate(
+        cand, substrate="fake", world_id=world_id, world_family=SPLITS.worlds.get(world_id, "crm"), split=split,
         provenance=Provenance(strategy="zero_shot"),
     )  # fmt: skip
+    return rec.model_copy(update={"gate": GateResult(status="admitted")})
 
 
 def write_jsonl(path, rows):
@@ -65,15 +65,20 @@ def trajectories(tmp_path):
     return write_jsonl(tmp_path / "traj.jsonl", rows)
 
 
+DRAFT_BODY = ("mail", "drafts", "d1", "body")
+
+
 def strategies(tmp_path):
     parents = [
         parent_record("office-a", "Change Alice's phone to 555."),
-        parent_record("vault-a", HELD_OUT_SECRET, split="held_out", entity="zed"),
+        parent_record("office-a", "Set draft d1's body to 'meet at noon'.", path=DRAFT_BODY, value="meet at noon"),
+        parent_record("vault-a", HELD_OUT_SECRET, split="held_out", path=("crm", "contacts", "zed", "phone")),
     ]
+    path = write_jsonl(tmp_path / "parents.jsonl", parents)
     return {
-        "parameter_variation": ParameterVariation(parents=write_jsonl(tmp_path / "parents.jsonl", parents)),
+        "parameter_variation": ParameterVariation(parents=path),
         "failure_driven": FailureDriven(trajectories=trajectories(tmp_path)),
-        "two_app_handoff": TwoAppHandoff(),
+        "two_app_handoff": TwoAppHandoff(parents=path),
     }
 
 
@@ -81,7 +86,7 @@ def _jsonl(path):
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
-@pytest.mark.parametrize("name, count", [("parameter_variation", 2), ("failure_driven", 8), ("two_app_handoff", 8)])
+@pytest.mark.parametrize("name, count", [("parameter_variation", 2), ("failure_driven", 8), ("two_app_handoff", 3)])
 def test_stub_dry_run_admits_well_formed_candidates_on_train_worlds_only(tmp_path, name, count):
     sub = OfficeSubstrate()
     client = StubClient(sub)
@@ -91,7 +96,7 @@ def test_stub_dry_run_admits_well_formed_candidates_on_train_worlds_only(tmp_pat
                   count=count, out_dir=out)  # fmt: skip
 
     assert (summary["admitted"], summary["rejected"], summary["invalid"], summary["aborted"]) == (count, 0, 0, 0)
-    assert (name == "parameter_variation") == (client.prompts == [])
+    assert (name == "failure_driven") == (client.prompts != [])
     for row in _jsonl(out / "admitted.jsonl"):
         rec = TaskRecord.model_validate(row)
         assert rec.split == "train" and rec.world_id != "vault-a"
@@ -125,17 +130,11 @@ def test_zero_shot_sees_only_train_worlds(tmp_path):
     assert len(client.prompts) == 6 and not any(HELD_OUT_SECRET in p or "vault" in p for p in client.prompts)
 
 
-def _run_mutated(tmp_path, strategy, mutate):
-    sub = OfficeSubstrate()
-    return run(substrate=sub, strategy=strategy, generator=Generator(StubClient(sub, mutate), CostLedger()),
-               split_file=SPLITS, count=4, out_dir=tmp_path / "run")  # fmt: skip
-
-
 def test_parameter_variants_are_the_parent_with_the_record_swapped(tmp_path):
-    sub = OfficeSubstrate()
-    run(substrate=sub, strategy=strategies(tmp_path)["parameter_variation"], generator=Generator(StubClient(sub), CostLedger()),
-        split_file=SPLITS, count=2, out_dir=tmp_path / "run")  # fmt: skip
     parent = parent_record("office-a", "Change Alice's phone to 555.")
+    strategy = ParameterVariation(parents=write_jsonl(tmp_path / "p.jsonl", [parent]))
+    run(substrate=OfficeSubstrate(), strategy=strategy, generator=None, split_file=SPLITS, count=2,
+        out_dir=tmp_path / "run")  # fmt: skip
     rows = _jsonl(tmp_path / "run" / "admitted.jsonl")
     assert sorted(r["instruction"] for r in rows) == ["Change Bob's phone to 555.", "Change Carol's phone to 555."]
     for r in rows:
@@ -144,36 +143,53 @@ def test_parameter_variants_are_the_parent_with_the_record_swapped(tmp_path):
         assert r["provenance"]["generator_model"] is None and r["provenance"]["parent_task"] == parent.id
 
 
-def test_a_handoff_with_the_value_written_out_is_refused(tmp_path):
-    def literal(cand):
-        return {**cand, "oracle": {**cand["oracle"], "source": cand["oracle"]["source"].replace("{{VALUE}}", "111")}}
-
-    summary = _run_mutated(tmp_path, TwoAppHandoff(), literal)
-    assert (summary["admitted"], summary["rejection_causes"]) == (0, {"screen_no_value_placeholder": 4})
-
-
-def test_a_handoff_verifier_blind_to_the_written_value_fails_the_built_probe(tmp_path):
-    def blind(cand):
-        b = json.loads(cand["oracle"]["source"])[0]["path"]
-        return {**cand, "verifier": checks({"changed": True}, {"only_changed": [b]}, {"path": ["x"], "unchanged": True,
-                                                                                      "note": "{{VALUE}}"}).model_dump()}  # fmt: skip
-
-    summary = _run_mutated(tmp_path, TwoAppHandoff(), blind)
-    assert (summary["admitted"], summary["rejection_causes"]) == (0, {"probe_not_zero": 4})
+def test_handoffs_write_a_real_value_of_app_a_where_the_parent_wrote_its_literal(tmp_path):
+    sub = OfficeSubstrate()
+    run(substrate=sub, strategy=strategies(tmp_path)["two_app_handoff"], generator=None, split_file=SPLITS, count=3,
+        out_dir=tmp_path / "run")  # fmt: skip
+    rows = _jsonl(tmp_path / "run" / "admitted.jsonl")
+    contacts = sub.worlds["office-a"][1]["crm"]["contacts"]
+    assert sorted(r["instruction"] for r in rows) == [
+        f"Set draft d1's body to 'the city of {who} in crm'." for who in ("alice", "bob", "carol")
+    ]
+    for r in rows:
+        who = r["instruction"].split(" of ")[1].split()[0]
+        assert json.loads(r["oracle"]["source"]) == [
+            {"op": "set", "path": list(DRAFT_BODY), "value": contacts[who]["city"]}
+        ]
+        probes = {p["name"]: json.loads(p["script"]["source"])[0] for p in r["probes"]}
+        assert probes["wrong_value_from_a"]["path"] == list(DRAFT_BODY)
+        assert probes["wrong_value_from_a"]["value"] in {c["city"] for c in contacts.values()} - {
+            contacts[who]["city"]
+        }
+        assert probes["original_value"]["value"] == "meet at noon"
+        assert [c["name"] for c in r["gate"]["checks"]] == [
+            "untouched",
+            "oracle",
+            "probe:wrong_value_from_a",
+            "probe:original_value",
+        ]
 
 
 def test_screen_rejections_are_counted_and_never_gated(tmp_path):
     sub = OfficeSubstrate()
 
-    def drop_required_probes(cand):
-        return {**cand, "instruction": "Copy it into the draft."}
+    def drop_partial(cand):
+        return {**cand, "probes": [{**p, "kind": "wrong_value"} for p in cand["probes"]]}
 
     resets_before = sub.resets
-    summary = run(substrate=sub, strategy=TwoAppHandoff(), generator=Generator(StubClient(sub, drop_required_probes), CostLedger()),
+    strategy = FailureDriven(trajectories=trajectories(tmp_path), modes=["compose"])
+    summary = run(substrate=sub, strategy=strategy, generator=Generator(StubClient(sub, drop_partial), CostLedger()),
                   split_file=SPLITS, count=3, out_dir=tmp_path / "run")  # fmt: skip
     assert (summary["admitted"], summary["rejected"]) == (0, 3)
-    assert summary["rejection_causes"] == {"screen_source_record_unnamed": 3}
+    assert summary["rejection_causes"] == {"screen_no_partial_probe": 3}
     assert sub.resets == resets_before
+
+
+def test_a_strategy_that_needs_a_model_without_one_stops_before_generating(tmp_path):
+    with pytest.raises(ValueError, match="needs a generator"):
+        run(substrate=OfficeSubstrate(), strategy=strategies(tmp_path)["failure_driven"], generator=None,
+            split_file=SPLITS, count=1, out_dir=tmp_path / "run")  # fmt: skip
 
 
 @pytest.fixture
@@ -208,3 +224,15 @@ def test_cli_runs_a_registered_strategy_with_its_kwargs(tmp_path, stub_endpoint)
     )  # fmt: skip
     assert (summary["strategy"], summary["admitted"], summary["invalid"]) == ("failure_driven", 2, 0)
     assert all("compose" in p for p in stub.prompts)
+
+
+def test_cli_runs_a_strategy_that_builds_its_own_candidates_without_a_model(tmp_path, monkeypatch):
+    monkeypatch.delenv("CUA_SYNTH_BASE_URL", raising=False)
+    monkeypatch.delenv("CUA_SYNTH_MODEL", raising=False)
+    parents = write_jsonl(tmp_path / "p.jsonl", [parent_record("office-a", "Change Alice's phone to 555.")])
+    summary = main(
+        ["--substrate", f"{OfficeSubstrate.__module__}:OfficeSubstrate", "--strategy", "parameter_variation",
+         "--strategy-kwargs", json.dumps({"parents": parents}), "--count", "2", "--out", str(tmp_path / "run"),
+         "--split-file", str(tmp_path / "splits.json"), "--held-out-fraction", "0"]
+    )  # fmt: skip
+    assert (summary["admitted"], summary["total_usd"]) == (2, 0)

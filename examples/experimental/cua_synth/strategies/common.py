@@ -1,11 +1,15 @@
 """Pieces the three strategies share: a request that carries its plan, plan rendering, and cycling through jobs."""
 
+import builtins
 import json
+import keyword
 import random
 import re
 from collections.abc import Iterator, Sequence
+from pathlib import Path
 from typing import Any
 
+from examples.experimental.cua_synth.record import Script, TaskRecord
 from examples.experimental.cua_synth.strategy import Request
 from pydantic import Field
 
@@ -90,3 +94,54 @@ def substitute(text: str, old: str, new: str) -> str:
         return new
 
     return re.sub(rf"(?<![\w-]){re.escape(old)}(?![\w-])", keep_case, text, flags=re.IGNORECASE)
+
+
+def substitute_script(script: Script, old: str, new: str) -> Script:
+    return script.model_copy(update={"source": substitute(script.source, old, new)})
+
+
+def load_parents(paths: list[str]) -> list[TaskRecord]:
+    """Admitted train-split `TaskRecord`s from JSONL files (an admitted.jsonl, or re-admitted upstream tasks)."""
+    parents = []
+    for path in paths:
+        for line in Path(path).read_text().splitlines():
+            if line.strip():
+                rec = TaskRecord.model_validate_json(line)
+                if rec.split == "train" and rec.gate is not None and rec.gate.status == "admitted":
+                    parents.append(rec)
+    return parents
+
+
+def positions(state: Any, ident: str, path: tuple = ()) -> set[tuple]:
+    """Every place `ident` occurs as a whole token in a JSON state: (path, "key") or (path, "value")."""
+    found = set()
+    if isinstance(state, dict):
+        for k, v in state.items():
+            if mentions(str(k), ident):
+                found.add((path + (k,), "key"))
+            found |= positions(v, ident, path + (k,))
+    elif isinstance(state, list):
+        for i, v in enumerate(state):
+            found |= positions(v, ident, path + (i,))
+    elif isinstance(state, (str, int, float)) and mentions(str(state), ident):
+        found.add((path, "value"))
+    return found
+
+
+def unambiguous(state: Any, collection: list, rid: str, script_api: str) -> bool:
+    """`rid` names only that record: it occurs nowhere in the state but as its id, nor in the script API or Python."""
+    if keyword.iskeyword(rid) or rid in vars(builtins) or mentions(script_api, rid):
+        return False
+    if str(collection[-1]).startswith("*."):
+        field, base = collection[-1][2:], tuple(collection[:-1])
+        index = next(i for i, d in enumerate(_at(state, base)) if str(d.get(field)) == rid)
+        allowed = {(base + (index, field), "value")}
+    else:
+        allowed = {(tuple(collection) + (next(k for k in _at(state, tuple(collection)) if str(k) == rid),), "key")}
+    return positions(state, rid) == allowed
+
+
+def _at(state: Any, path: tuple) -> Any:
+    for key in path:
+        state = state[key]
+    return state
