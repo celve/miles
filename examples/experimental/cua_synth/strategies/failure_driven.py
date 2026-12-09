@@ -22,17 +22,13 @@ MODES = ("intermediate", "compose")
 BOOKKEEPING = {"submitted", "submit", "done", "complete", "completed", "finished", "ended"}
 
 
-def _norm(action: str) -> str:
-    return " ".join(action.split()).lower()
-
-
 def first_deviation(failed: Trajectory, successes: list[Trajectory]) -> dict | None:
     """The first step where a failure leaves a success's path on the same world and task, after a shared prefix."""
     for ref in successes:
         if (ref.world_id, ref.task_id) != (failed.world_id, failed.task_id) or not (failed.steps and ref.steps):
             continue
         pairs = zip(failed.steps, ref.steps, strict=False)
-        k = next((i for i, (a, b) in enumerate(pairs) if _norm(a.action) != _norm(b.action)), None)
+        k = next((i for i, (a, b) in enumerate(pairs) if a.action != b.action), None)
         if k is None:
             k = min(len(failed.steps), len(ref.steps))
         learner = failed.steps[k].action if k < len(failed.steps) else None
