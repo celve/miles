@@ -58,6 +58,9 @@ def test_task_record_accepts_synthesized_records(record):
         {"params": ["entry"]},
         {"instruction": "  "},
         {"patches": {"apps": {}}},
+        {"patches": [{"apps": 5}]},
+        {"patches": [{"dom": {}}]},
+        {"verifier": {"kind": "assert", "assertions": [{"op": "any_of", "expected": [5]}]}},
         {"reference": "yes"},
         {"verifier": {"kind": "js"}},
         {"verifier": {"kind": "assert", "assertions": []}},
@@ -84,8 +87,9 @@ STATE = {
         "notes": {"notes": [{"id": "n1", "title": "Old"}], "settings": {"sort": "date"}},
         "wechat": {"contacts": [{"wxid": "u1", "name": "Alice", "city": "Paris"}]},
     },
-    "os": {"wifi": True},
+    "os": {"hardware": {"wifi": True}, "activeAppId": "notes", "runningApps": ["notes", "wechat"]},
 }
+APPS = ["notes", "wechat"]
 
 
 @pytest.mark.parametrize(
@@ -107,7 +111,7 @@ STATE = {
         ({"path": "wechat.contacts[name=Bob].city", "op": "absent"}, None, None, True),
         ({"path": "notes.settings.sort", "op": "changed"}, None, None, False),
         ({"path": "notes.settings.sort", "op": "changed"}, ("notes", "settings", "sort", "x"), None, True),
-        ({"source": "os", "path": "wifi", "op": "eq", "expected": True}, None, None, True),
+        ({"source": "os", "path": "hardware.wifi", "op": "eq", "expected": True}, None, None, True),
         ({"source": "answer", "op": "contains", "expected": "paris"}, None, "It is PARIS", True),
         ({"source": "answer", "op": "contains", "expected": "paris"}, None, None, False),
         ({"path": "notes.notes", "op": "contains", "expected": {"title": "Old"}}, None, None, True),
@@ -119,7 +123,7 @@ STATE = {
                 "op": "any_of",
                 "expected": [
                     {"path": "notes.settings.sort", "expected": "x"},
-                    {"source": "os", "path": "wifi", "expected": True},
+                    {"source": "os", "path": "hardware.wifi", "expected": True},
                 ],
             },
             None,
@@ -137,20 +141,60 @@ def test_assertions_follow_openmobile2_semantics(assertion, final_change, answer
         for key in path[:-1]:
             node = node[key]
         node[path[-1]] = value
-    check = mobilegym_synth.assertion_check(assertion, judge_input(STATE, final, answer))
+    check = mobilegym_synth.assertion_check(assertion, judge_input(STATE, final, answer), APPS)
     assert check["passed"] is passed
+
+
+@pytest.mark.parametrize(
+    "assertion",
+    [
+        {"path": "", "op": "contains", "expected": {"wechat": {}}},
+        {"path": "wechat.contacts", "op": "nonempty"},
+        {"source": "os", "path": "activeAppId", "op": "eq", "expected": "wechat"},
+        {"source": "route", "path": "path", "op": "eq", "expected": "/chat/u1"},
+    ],
+)
+def test_assertions_observe_only_the_tasks_apps(assertion):
+    final = copy.deepcopy(STATE)
+    final["os"]["activeAppId"] = "wechat"
+    route = {"app": "wechat", "path": "/chat/u1"}
+    assert mobilegym_synth.assertion_check(assertion, judge_input(STATE, final, route=route), APPS)["passed"]
+    assert not mobilegym_synth.assertion_check(assertion, judge_input(STATE, final, route=route), ["notes"])["passed"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"patches": [{"apps": {"wechat": {"contacts": []}}}]},
+        {"patches": [{"os": {"providers": {}}}]},
+        {"verifier": {"kind": "assert", "assertions": [{"path": "", "op": "nonempty"}]}},
+        {"verifier": {"kind": "assert", "assertions": [{"path": "wechat.contacts", "op": "nonempty"}]}},
+        {"verifier": {"kind": "assert", "assertions": [{"op": "any_of", "expected": [{"path": "wechat.x"}]}]}},
+        {"verifier": {"kind": "assert", "assertions": [{"source": "os", "path": "notifications", "op": "nonempty"}]}},
+        {"verifier": {**FREE["verifier"], "expected_changes": ["apps.wechat.contacts"]}},
+    ],
+)
+def test_a_record_sets_up_and_judges_only_its_tasks_apps(change):
+    record = {**FREE, **change}
+    mobilegym_adapter.task_record(record)
+    with pytest.raises(mobilegym_synth.InvalidRecord):
+        mobilegym_synth.check_scope(record, ["notes"])
+    mobilegym_synth.check_scope(FREE, ["notes"])
+    mobilegym_synth.check_scope({**FREE, "patches": [{"os": {"hardware": {"wifi": False}}}]}, ["notes"])
 
 
 def test_new_contains_finds_only_rows_the_episode_added():
     final = copy.deepcopy(STATE)
     final["apps"]["notes"]["notes"].append({"id": "n2", "title": "Groceries", "body": "milk"})
     assertion = {"path": "notes.notes", "op": "new_contains", "expected": {"title": "groceries"}}
-    assert not mobilegym_synth.assertion_check(assertion, judge_input(STATE, final))["passed"]  # exact field match
+    assert not mobilegym_synth.assertion_check(assertion, judge_input(STATE, final), APPS)[
+        "passed"
+    ]  # exact field match
     assertion["expected"] = {"title": "Groceries"}
-    assert mobilegym_synth.assertion_check(assertion, judge_input(STATE, final))["passed"]
+    assert mobilegym_synth.assertion_check(assertion, judge_input(STATE, final), APPS)["passed"]
     twice = {**assertion, "op": "new_contains_exactly_once"}
     final["apps"]["notes"]["notes"].append({"id": "n3", "title": "Groceries"})
-    assert not mobilegym_synth.assertion_check(twice, judge_input(STATE, final))["passed"]
+    assert not mobilegym_synth.assertion_check(twice, judge_input(STATE, final), APPS)["passed"]
 
 
 # ---- with MobileGym's bench_env --------------------------------------------------------------------------------

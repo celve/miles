@@ -15,6 +15,10 @@ Runs in the sandbox beside ``mobilegym_adapter.py``, which calls it only for a r
 
 Assertions follow OpenMobile-2's RL task format (MobileGym++ ``bench_env/task/workflows/verifier_v1.py``,
 Apache-2.0): ``{"source": "apps"|"os"|"route"|"answer", "path": "wechat.chats[id=c1].messages", "op": ..., "expected": ...}``.
+
+A record sets up and judges only its task's apps (``check_scope``): its patches, assertions and expected changes name
+no other app, and its assertions read a view of the state holding only those apps, the foreground route when it is
+one of them, and the device-level ``OS_FIELDS`` (``scoped_roots``). The side-effect diff still reads the whole state.
 """
 
 import random
@@ -39,6 +43,9 @@ OPS = (
 )
 _SELECTOR = re.compile(r"^(?P<field>[^[]+)\[(?P<key>[^=]+)=(?P<value>[^]]+)\]$")
 _RESAMPLE_TRIES = 16
+# device-level OS fields, which carry no app's identity or data except activeAppId, shown only for the task's own apps
+OS_FIELDS = ("activeAppId", "locale", "time", "location", "hardware", "settings")
+PATCH_KEYS = ("apps", "os")
 # MobileGymEnv.set_state's write, without the try/except that hides a failing patch
 SET_STATE_JS = "({patch}) => { window.__SIM__.setState(patch, {deep: true, reload: false}); }"
 
@@ -60,8 +67,8 @@ def check_record(record: dict) -> None:
     if "instruction" in record and (not isinstance(instruction, str) or not instruction.strip()):
         raise InvalidRecord("instruction must be a non-empty string")
     patches = record.get("patches", [])
-    if not isinstance(patches, list) or not all(isinstance(p, dict) for p in patches):
-        raise InvalidRecord("patches must be a list of state patch objects")
+    if not isinstance(patches, list) or not all(_is_patch(p) for p in patches):
+        raise InvalidRecord('patches must be a list of {"apps": {...}, "os": {...}} state patch objects')
     if not isinstance(record.get("reference", False), bool):
         raise InvalidRecord("reference must be a boolean")
     verifier = record.get("verifier")
@@ -77,6 +84,53 @@ def check_record(record: dict) -> None:
         raise InvalidRecord(f"synth.difficulty must be one of {DIFFICULTIES}")
     if instruction is None or verifier is None or verifier["kind"] != "assert" or params:
         raise InvalidRecord("a synth task needs an instruction and an assert verifier, and takes no params")
+
+
+def _is_patch(patch: Any) -> bool:
+    return isinstance(patch, dict) and all(k in PATCH_KEYS and isinstance(v, dict) for k, v in patch.items())
+
+
+def check_scope(record: dict, apps: list[str]) -> None:
+    """Raise ``InvalidRecord`` when a checked record sets up or judges anything but *apps* and the device-level OS."""
+    allowed = set(apps)
+    for patch in record.get("patches", []):
+        outside = sorted(set(patch.get("apps", {})) - allowed) + sorted(
+            f"os.{k}" for k in set(patch.get("os", {})) - set(OS_FIELDS) - {"activeAppId"}
+        )
+        if outside:
+            raise InvalidRecord(f"a start patch writes {outside}, outside the task's apps {sorted(allowed)}")
+    verifier = record.get("verifier") or {}
+    for assertion in verifier.get("assertions", []) if verifier.get("kind") == "assert" else []:
+        _check_assertion_scope(assertion, allowed)
+    for change in verifier.get("expected_changes", []):
+        app = _change_app(change, apps)
+        if app is not None and app not in allowed:
+            raise InvalidRecord(f"expected change {change!r} is outside the task's apps {sorted(allowed)}")
+
+
+def _check_assertion_scope(assertion: dict, allowed: set[str]) -> None:
+    if assertion.get("op", "eq") == "any_of":
+        for option in assertion["expected"]:
+            _check_assertion_scope(option, allowed)
+        return
+    source, head = assertion.get("source", "apps"), _head(assertion.get("path", ""))
+    if source == "apps" and head not in allowed:
+        raise InvalidRecord(f"an apps assertion must start at one of the task's apps {sorted(allowed)}, not {head!r}")
+    if source == "os" and head not in OS_FIELDS:
+        raise InvalidRecord(f"an os assertion may read only {OS_FIELDS}, not {head!r}")
+
+
+def _change_app(path: str, apps: list[str]) -> str | None:
+    """The app an expected change belongs to, resolved as bench_env's ``BaseTask`` evaluation does; None for ``os.``."""
+    if path.startswith("os."):
+        return None
+    if path.startswith("apps."):
+        return _head(path.removeprefix("apps."))
+    return apps[0] if len(apps) == 1 else _head(path)
+
+
+def _head(path: str) -> str:
+    return path.split(".", 1)[0].split("[", 1)[0]
 
 
 def _check_verifier(verifier: Any) -> None:
@@ -130,6 +184,7 @@ def load_task(flow, record: dict):
         # what BaseTask.__init__ does with **params: MobileGym's sampler leaves user params alone
         task.params.update(params)
         task._user_params.update(params)
+    check_scope(record, task.apps)
     if "instruction" in record:
         task.task_name = record["instruction"]
     return task
@@ -190,12 +245,12 @@ def judge_task(task, record: dict):
         _check_params(task, params)
         task.params.update(params)
         return task
-    assertions = verifier["assertions"]
+    assertions, apps = verifier["assertions"], list(task.apps)
     return _bare_task(
-        task.apps,
+        apps,
         task.difficulty,
         record,
-        checks=lambda input: [assertion_check(a, input) for a in assertions],
+        checks=lambda input: [assertion_check(a, input, apps) for a in assertions],
         expected_changes=verifier.get("expected_changes", []),
     )
 
@@ -253,11 +308,35 @@ def _is_number(x: Any) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool)
 
 
-def assertion_check(assertion: dict, input) -> dict:
-    """One bench_env check dict for *assertion* over a ``JudgeInput``."""
+def scoped_roots(input, apps: list[str]) -> dict[str, tuple[Any, Any]]:
+    """(initial, final) per assertion source: what an assert verifier over *apps* may observe of a ``JudgeInput``."""
+    allowed = set(apps)
+
+    def app_states(state):
+        return {app: value for app, value in (state or {}).items() if app in allowed}
+
+    def device(os_state):
+        view = {k: os_state[k] for k in OS_FIELDS if k in (os_state or {})}
+        if view.get("activeAppId") not in allowed:
+            view["activeAppId"] = None
+        return view
+
+    def foreground(route):
+        return route if isinstance(route, dict) and route.get("app") in allowed else {}
+
+    return {
+        "apps": (app_states(input.apps_init), app_states(input.apps)),
+        "os": (device(input.os_init), device(input.os)),
+        "route": (foreground(input.init_obs.route), foreground(input.route)),
+        "answer": (None, input.answer or ""),
+    }
+
+
+def assertion_check(assertion: dict, input, apps: list[str]) -> dict:
+    """One bench_env check dict for *assertion* over the view of a ``JudgeInput`` that a task on *apps* may observe."""
     op = assertion.get("op", "eq")
     if op == "any_of":
-        checks = [assertion_check(option, input) for option in assertion["expected"]]
+        checks = [assertion_check(option, input, apps) for option in assertion["expected"]]
         return {
             "field": assertion.get("field") or "any_of",
             "expected": [c["expected"] for c in checks],
@@ -265,12 +344,7 @@ def assertion_check(assertion: dict, input) -> dict:
             "passed": any(c["passed"] for c in checks),
         }
     source = assertion.get("source", "apps")
-    initial_root, final_root = {
-        "apps": (input.apps_init, input.apps),
-        "os": (input.os_init, input.os),
-        "route": (input.init_obs.route, input.route),
-        "answer": (None, input.answer or ""),
-    }[source]
+    initial_root, final_root = scoped_roots(input, apps)[source]
     path = assertion.get("path", "")
     initial = resolve(initial_root, path) if initial_root is not None else None
     actual = resolve(final_root, path)
