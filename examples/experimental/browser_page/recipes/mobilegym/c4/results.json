@@ -1,6 +1,6 @@
 {
  "facts": {
-  "alias": "mobilegym-6b58e9422c",
+  "alias": "mobilegym-f3314252d0",
   "device_matches": true,
   "webgl": true
  },
@@ -2757,11 +2757,11 @@
      "aborted_after_goal_success": 0.0,
      "wrong_answer_submitted": 1.0
     },
-    "instruction": "12月31号到3月11号隔了多少天 然后打开 答题卡 APP 在里面回答问题并提交",
+    "instruction": "1月3号到3月14号隔了多少天 然后打开 答题卡 APP 在里面回答问题并提交",
     "max_steps": 40,
     "params": {
-     "date1": "2026-12-31",
-     "date2": "2027-03-11"
+     "date1": "2027-01-03",
+     "date2": "2027-03-14"
     },
     "patches": [
      {
@@ -2846,18 +2846,18 @@
      "aborted_after_goal_success": 0.0,
      "wrong_answer_submitted": 1.0
     },
-    "instruction": "1月5号和12月9号哪天安排更多 然后打开 答题卡 APP 在里面回答问题并提交",
+    "instruction": "1月8号和12月12号哪天安排更多 然后打开 答题卡 APP 在里面回答问题并提交",
     "max_steps": 70,
     "params": {
-     "date1": "2027-01-05",
-     "date2": "2026-12-09"
+     "date1": "2027-01-08",
+     "date2": "2026-12-12"
     },
     "patches": [
      {
       "apps": {
        "answer_sheet": {
         "answers": {
-         "0": "2027-01-05"
+         "0": "2027-01-08"
         },
         "submitted": true
        }
@@ -2888,8 +2888,8 @@
     "goal_checks": [
      {
       "field": "answer_sheet.安排更多的一天",
-      "expected": "2026-12-09",
-      "actual": "2027-01-05",
+      "expected": "2026-12-12",
+      "actual": "2027-01-08",
       "passed": false
      },
      {
@@ -2935,10 +2935,10 @@
      "aborted_after_goal_success": 0.0,
      "wrong_answer_submitted": 1.0
     },
-    "instruction": "从1月4号往后数42天是几月几号 然后打开 答题卡 APP 在里面回答问题并提交",
+    "instruction": "从1月7号往后数42天是几月几号 然后打开 答题卡 APP 在里面回答问题并提交",
     "max_steps": 40,
     "params": {
-     "date": "2027-01-04",
+     "date": "2027-01-07",
      "days": 42
     },
     "patches": [
@@ -2977,7 +2977,7 @@
     "goal_checks": [
      {
       "field": "answer_sheet.计算结果日期",
-      "expected": "2027-02-15",
+      "expected": "2027-02-18",
       "actual": "zzz-wrong",
       "passed": false
      },
@@ -3024,10 +3024,10 @@
      "aborted_after_goal_success": 0.0,
      "wrong_answer_submitted": 1.0
     },
-    "instruction": "12月14号最早的安排是什么，几点开始 然后打开 答题卡 APP 在里面回答问题并提交",
+    "instruction": "12月17号最早的安排是什么，几点开始 然后打开 答题卡 APP 在里面回答问题并提交",
     "max_steps": 55,
     "params": {
-     "date": "2026-12-14"
+     "date": "2026-12-17"
     },
     "patches": [
      {
