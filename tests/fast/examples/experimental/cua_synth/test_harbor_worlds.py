@@ -220,6 +220,11 @@ def test_classify_maps_trials_to_gate_terms(tmp_path):
         "recorded no preparation"
         in classify("webharbor", exception_type=None, exception_message="", rewards={"reward": 0}, **kw).infra
     )
+    (v / "prepared.json").write_text(json.dumps({"missing": "/tmp/webharbor_run_dir/after_state.db"}))
+    unprepared = classify(
+        "webharbor", exception_type="RewardFileNotFoundError", exception_message="", rewards=None, **kw
+    )
+    assert "after_state.db missing" in unprepared.infra
 
 
 class _ScriptedTrials(HarborWorlds):

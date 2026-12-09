@@ -58,12 +58,15 @@ _VERIFIER_FAILURES = {
     "VerifierTimeoutError",
 }
 
-# Two lines added to WebHarbor-Tasks' test.sh (one script for all 3,518 tasks): which inputs its setup produced,
-# recorded before any verifier code runs, and the verifier's raw stdout, which test.sh would otherwise reparse.
-_WH_PREPARED_AFTER = 'cp "/opt/WebSyn/${WH_SITE}/instance/${WH_DB_NAME}" "$RUN_DIR/after_state.db"\n'
+# Lines added to WebHarbor-Tasks' test.sh (one script for all 3,518 tasks): every input its setup produces, checked
+# after setup and before any verifier code runs, and the verifier's raw stdout, which test.sh would otherwise reparse.
+_WH_VERIFIER_RUN = 'VERDICT_JSON=$(cd "$SITE_DIR/verify" && PATH="$SHIM_DIR:$PATH" timeout '
 _WH_RECORD_PREPARED = (
     "mkdir -p /logs/verifier; missing=''\n"
-    'for f in trajectory.json initial.db after.db; do [ -s "$RUN_DIR/$f" ] || missing="$missing $f"; done\n'
+    'for f in "$RUN_DIR/trajectory.json" "$RUN_DIR/initial.db" "$RUN_DIR/after.db" "$RUN_DIR/initial_state.db" '
+    '"$RUN_DIR/after_state.db" "$RUN_DIR/initial_state/$WH_DB_NAME" "$RUN_DIR/after_state/$WH_DB_NAME" '
+    '"$SITE_DIR/verify/$WH_VERIFY_MODULE.py"; do [ -s "$f" ] || missing="$missing $f"; done\n'
+    'for f in "$SITE_DIR/tasks.jsonl" "$SHIM_DIR/docker"; do [ -f "$f" ] || missing="$missing $f"; done\n'
     'printf \'{"missing": "%s"}\\n\' "${missing# }" > /logs/verifier/prepared.json\n'
 )
 _WH_STDOUT_AFTER = "VERDICT_JSON=$(cat /tmp/verdict_stdout.txt 2>/dev/null || true)\n"
@@ -306,18 +309,17 @@ def classify(
         return TrialOutcome(
             script_ok=False, script_details={"error": f"{exception_type}: {exception_message}", "log": tail}
         )
+    graded = exception_type is None or exception_type in _VERIFIER_FAILURES
+    if kind == "webharbor" and graded and (unprepared := _webharbor_unprepared(verifier_dir)):
+        return TrialOutcome(infra=unprepared)
     if exception_type in _VERIFIER_FAILURES:
         return TrialOutcome(verdict=Verdict(error=f"{exception_type}: {_verifier_error_detail(kind, verifier_dir)}"))
     if exception_type is not None:
         return TrialOutcome(infra=f"{exception_type}: {exception_message}")
     if not rewards or "reward" not in rewards:
         return TrialOutcome(infra=f"the verifier ran but wrote no reward: {rewards!r}")
-    if kind == "webharbor":
-        infra, broken = _webharbor_fault(verifier_dir, float(rewards["reward"]))
-        if infra:
-            return TrialOutcome(infra=infra)
-        if broken:
-            return TrialOutcome(verdict=Verdict(error=broken))
+    if kind == "webharbor" and (broken := _webharbor_fault(verifier_dir, float(rewards["reward"]))):
+        return TrialOutcome(verdict=Verdict(error=broken))
     score = float(rewards["reward"])
     checks = {k: v for k, v in rewards.items() if k != "reward"}
     return TrialOutcome(verdict=Verdict(score=score, success=score == 1.0, details={"checks": checks}))
@@ -344,25 +346,28 @@ def _verifier_error_detail(kind: str, verifier_dir: Path) -> str:
     return _tail(verifier_dir / "test-stderr.txt", 600)
 
 
-def _webharbor_fault(verifier_dir: Path, reward: float) -> tuple[str | None, str | None]:
-    """(infra, verifier error) from what the patched test.sh recorded; both None for a valid verdict."""
+def _webharbor_unprepared(verifier_dir: Path) -> str | None:
+    """Why the patched test.sh's setup did not produce every input, or None when it did."""
     try:
         missing = json.loads((verifier_dir / "prepared.json").read_text())["missing"]
     except (OSError, json.JSONDecodeError, KeyError, TypeError):
-        return "test.sh recorded no preparation", None
-    if missing:
-        return f"test.sh could not prepare the run: {missing} missing", None
+        return "test.sh recorded no preparation"
+    return f"test.sh could not prepare the run: {missing} missing" if missing else None
+
+
+def _webharbor_fault(verifier_dir: Path, reward: float) -> str | None:
+    """Why a prepared WebHarbor run's verdict is unusable, or None for a valid verdict."""
     stderr = _tail(verifier_dir / "test-stderr.txt", 600)
     if "verifier_exit=124" in stderr:
-        return None, f"verifier timed out: {stderr}"
+        return f"verifier timed out: {stderr}"
     verdict = _last_json_object(_tail(verifier_dir / "verifier_stdout.txt", 10**6))
     if not isinstance(verdict, dict) or not isinstance(verdict.get("pass"), bool):
-        return None, f"verifier printed no verdict with a boolean pass: {stderr}"
+        return f"verifier printed no verdict with a boolean pass: {stderr}"
     if verdict.get("infra_error"):
-        return None, f"{verdict.get('reason')}: {(verdict.get('evidence') or [''])[0]}"[:600]
+        return f"{verdict.get('reason')}: {(verdict.get('evidence') or [''])[0]}"[:600]
     if reward != float(verdict["pass"]):
-        return None, f"test.sh's reward {reward} disagrees with the verdict's pass {verdict['pass']}"
-    return None, None
+        return f"test.sh's reward {reward} disagrees with the verdict's pass {verdict['pass']}"
+    return None
 
 
 def _last_json_object(text: str) -> Any:
@@ -382,10 +387,10 @@ def _last_json_object(text: str) -> Any:
 
 def webharbor_test_sh(upstream: str) -> str:
     """WebHarbor's test.sh with the preparation record and the raw stdout kept; refuses a test.sh it does not know."""
-    for anchor in (_WH_PREPARED_AFTER, _WH_STDOUT_AFTER):
+    for anchor in (_WH_VERIFIER_RUN, _WH_STDOUT_AFTER):
         if upstream.count(anchor) != 1:
             raise ValueError(f"WebHarbor test.sh no longer holds {anchor.strip()!r} exactly once")
-    return upstream.replace(_WH_PREPARED_AFTER, _WH_PREPARED_AFTER + _WH_RECORD_PREPARED).replace(
+    return upstream.replace(_WH_VERIFIER_RUN, _WH_RECORD_PREPARED + _WH_VERIFIER_RUN).replace(
         _WH_STDOUT_AFTER, _WH_STDOUT_AFTER + _WH_KEEP_STDOUT
     )
 

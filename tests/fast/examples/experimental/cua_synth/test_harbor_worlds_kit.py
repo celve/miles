@@ -4,6 +4,7 @@ import http.server
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -188,14 +189,29 @@ _ROOTS = ("/tmp/webharbor_run_dir", "/var/lib/webharbor", "/var/log", "/opt/WebS
         ("dies_before_printing", "", None, "error: verifier printed no verdict"),
         ("hangs", "", None, "error: verifier timed out"),
         ("omits_pass", "", None, "error: verifier printed no verdict"),
-        ("upstream_load_run", "", "trajectory.json", "infra: test.sh could not prepare the run: trajectory.json"),
+        (
+            "upstream_load_run",
+            "",
+            "trajectory.json",
+            "infra: test.sh could not prepare the run: .*/trajectory.json missing",
+        ),
         ("upstream_load_run", "", None, "error: run_package_invalid"),
-        ("fails_a_check", "", "initial.db", "infra: test.sh could not prepare the run: initial.db"),
+        ("fails_a_check", "", "initial.db", "infra: test.sh could not prepare the run: .*/initial.db .*missing"),
+        (
+            "fails_a_check",
+            "",
+            "after_state copy",
+            "infra: test.sh could not prepare the run: .*/after_state/shop.db missing",
+        ),
     ],
 )
 def test_webharbor_test_sh_verdicts_reach_the_gate_as_score_error_or_infra(tmp_path, verifier, answer, drop, expect):
     src = _run_dir(tmp_path, answer=answer, added=True)
     script = webharbor_test_sh(WEBHARBOR_TEST_SH).replace("timeout 240", "timeout 2")
+    if drop == "after_state copy":
+        script = script.replace(
+            'cp "/opt/WebSyn/${WH_SITE}/instance/${WH_DB_NAME}" "$RUN_DIR/after_state/${WH_DB_NAME}"', "true"
+        )
     box = {root: tmp_path / "box" / root.strip("/").replace("/", "_") for root in _ROOTS}
     for i, root in enumerate(_ROOTS):
         script = script.replace(root, f"@{i}@")
@@ -233,7 +249,7 @@ def test_webharbor_test_sh_verdicts_reach_the_gate_as_score_error_or_infra(tmp_p
         got = f"error: {out.verdict.error}"
     else:
         got = f"score {out.verdict.score:g}"
-    assert got.startswith(expect), got
+    assert re.match(expect, got), got
 
 
 def test_webharbor_test_sh_patch_refuses_an_unknown_script():
