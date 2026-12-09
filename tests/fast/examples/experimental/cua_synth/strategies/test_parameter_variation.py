@@ -55,7 +55,7 @@ def test_entity_sets_find_record_dicts_and_keyed_record_lists_but_not_apps():
 def test_the_fake_rebinds_the_record_in_every_script_and_keeps_the_operation():
     sub = _sub()
     ((rebind, cand), _) = structural_variants(sub, sub.world_context("w"), _parent())
-    assert rebind["to"] == "erin" and cand.instruction == 'Set contacts/erin/phone to "555".'
+    assert rebind["to"] == "erin" and cand.instruction == 'Set ["contacts", "erin", "phone"] to "555".'
     erin = ["contacts", "erin", "phone"]
     assert cand.oracle == set_ops((erin, "555")) and cand.verifier == checks(
         {"path": erin, "equals": "555"}, {"only_changed": [erin]}
@@ -144,3 +144,13 @@ def test_a_free_text_parent_gets_no_structural_variant():
     assert {s.kind for s in sub.slots(parent)} == {"write"} and structural_variants(
         sub, sub.world_context("w"), parent
     ) == []
+
+
+def test_a_key_holding_a_slash_renders_apart_from_the_nested_path_it_spells():
+    flat, nested = ["crm", "contacts", "mira/north", "phone"], ["crm", "contacts", "mira", "north", "phone"]
+    assert instruction_for(json.loads(set_ops((flat, "5")).source)) != instruction_for(
+        json.loads(set_ops((nested, "5")).source)
+    )
+    sub = _sub({"contacts": {"dana": {"phone": "111"}, "mira/north": {"phone": "222"}}})
+    ((rebind, cand),) = structural_variants(sub, sub.world_context("w"), _parent())
+    assert rebind["to"] == "mira/north" and cand.instruction == 'Set ["contacts", "mira/north", "phone"] to "555".'

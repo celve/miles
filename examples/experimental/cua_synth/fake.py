@@ -41,10 +41,11 @@ def set_ops(*assignments: tuple[list, Any]) -> Script:
 
 
 def instruction_for(ops: list[dict], phrases: dict[int, str] | None = None) -> str:
-    """The templated instruction for kv ops, one sentence per op; `phrases[i]` stands in for op i's value."""
+    """The templated instruction for kv ops, one sentence per op, each path a JSON array so keys holding "/" stay
+    unambiguous; `phrases[i]` stands in for op i's value."""
     said = []
     for i, op in enumerate(ops):
-        where = "/".join(map(str, op["path"]))
+        where = json.dumps(op["path"], ensure_ascii=False)
         if op["op"] == "set":
             value = (phrases or {}).get(i) or json.dumps(op["value"], ensure_ascii=False)
             said.append(f"Set {where} to {value}.")

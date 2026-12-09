@@ -161,10 +161,10 @@ def test_parameter_variants_are_the_parent_with_the_record_swapped(tmp_path):
         out_dir=tmp_path / "run")  # fmt: skip
     rows = _jsonl(tmp_path / "run" / "admitted.jsonl")
     assert sorted(r["instruction"] for r in rows) == [
-        f'Set crm/contacts/{to}/phone to "555".' for to in ("bob", "carol")
+        f'Set ["crm", "contacts", "{to}", "phone"] to "555".' for to in ("bob", "carol")
     ]
     for r in rows:
-        to = r["instruction"].split("/")[2]
+        to = r["instruction"].split('"')[5]
         assert r["oracle"]["source"] == parent.oracle.source.replace('"alice"', f'"{to}"')
         assert r["provenance"]["generator_model"] is None and r["provenance"]["parent_task"] == parent.id
 
@@ -176,7 +176,7 @@ def test_handoffs_write_a_real_value_of_app_a_where_the_parent_wrote_its_literal
     rows = _jsonl(tmp_path / "run" / "admitted.jsonl")
     contacts = sub.worlds["office-a"][1]["crm"]["contacts"]
     assert sorted(r["instruction"] for r in rows) == [
-        f"Set mail/drafts/d1/body to the city of {who} in crm." for who in ("alice", "bob", "carol")
+        f'Set ["mail", "drafts", "d1", "body"] to the city of {who} in crm.' for who in ("alice", "bob", "carol")
     ]
     for r in rows:
         who = r["instruction"].split(" of ")[1].split()[0]

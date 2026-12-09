@@ -34,7 +34,7 @@ def test_the_fill_reads_a_real_value_of_app_a_and_keeps_the_b_destination():
     built = structural_handoffs(SUB, CTX, _draft())
     assert {plan["source"]["record"] for plan, _ in built} == set(CITIES)
     plan, cand = next(b for b in built if b[0]["source"]["record"] == "bob")
-    assert cand.instruction == "Set mail/drafts/d1/body to the city of bob in crm."
+    assert cand.instruction == 'Set ["mail", "drafts", "d1", "body"] to the city of bob in crm.'
     assert cand.oracle == set_ops((list(DRAFT_BODY), CITIES["bob"]))
     probes = {p.name: json.loads(p.script.source)[0] for p in cand.probes}
     assert probes["wrong_value_from_a"] == {"op": "set", "path": list(DRAFT_BODY), "value": plan["source"]["wrong"]}
