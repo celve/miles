@@ -27,7 +27,7 @@ Substrate-neutral core for synthesizing computer-use tasks on existing frozen wo
 - Verifiers are data judged in the sandbox by MobileGym's own code: `mobilegym-judge` (the template's check under given params) or `mobilegym-assert` (OpenMobile-2-style state assertions plus declared expected changes; any other change is a side effect).
 - Oracles and probes are `mobilegym-patch` (state patches and a final answer) or `mobilegym-js` (a function run in the sandbox page, never in the runner).
 - `verify` reads MobileGym's reward as success only: 1 when every check passes with no side effect and the agent completes, else 0. The partial-progress reward stays the training reward and is in the verdict's details.
-- A record is bound to its world: a template the generator sees there, and only the world's apps in the reset, start patches, assertions and expected changes; `to_native` refuses any other.
+- A record is bound to its world: a template the generator sees there, or a new task over the world's apps. Its start patches, assertions and expected changes may name only the task's apps and device-level OS fields, and its assertions observe only those, with the foreground route only while it is in one of them (`mobilegym_synth.check_scope`, `scoped_roots`); `to_native` refuses any other record.
 - A record the recipe refuses as `InvalidRecord` (bad template, params, verifier, or a start patch the page throws on) is a candidate fault: `verifier_error:untouched` with a `reset:` detail. Every other page-server failure, sandbox and transport fault is `InfraError`.
 - `to_native` is a record of the recipe's task JSONL, and `mobilegym_agent.write_data(tasks=admitted.jsonl)` turns the runner's output into prompt data.
 

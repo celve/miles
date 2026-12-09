@@ -46,7 +46,7 @@ PROBE_KINDS = {
     "partial": "partial",
     "side_effect": "unrelated_write",
 }
-ALWAYS_PASS = {"assertions": [{"source": "os", "path": "", "op": "nonempty"}], "expected_changes": []}
+ALWAYS_PASS = {"assertions": [{"source": "os", "path": "hardware", "op": "nonempty"}], "expected_changes": []}
 
 
 def pick(substrate: BrowserPageSubstrate, count: int) -> list[dict]:

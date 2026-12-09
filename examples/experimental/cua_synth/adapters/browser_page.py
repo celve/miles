@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from examples.experimental.browser_page.page_client import PageClient, PageError
-from examples.experimental.browser_page.recipes.mobilegym import mobilegym_adapter, mobilegym_template
+from examples.experimental.browser_page.recipes.mobilegym import mobilegym_adapter, mobilegym_synth, mobilegym_template
 from examples.experimental.browser_page.sandbox import SandboxSpec, open_sandbox
 from examples.experimental.cua_synth.record import Script, TaskRecord, Verdict
 from examples.experimental.cua_synth.substrate import InfraError, ScriptResult, World, WorldContext
@@ -121,10 +121,10 @@ def generator_templates(world: dict) -> list[dict]:
 def native_task(record: TaskRecord, world: dict) -> dict:
     """The MobileGym task JSONL record for *record*, as the recipe's agent function loads it.
 
-    *world* is the catalog entry of ``record.world_id``. Everything the record sets up or judges stays in that world:
-    a template the generator sees there (never a held-out benchmark one), and only that world's apps in the reset's
-    apps, its start patches, the verifier's state assertions and its expected changes. Oracle and probe scripts are
-    the candidate's actions and may write anywhere: the verifier judges what they leave.
+    *world* is the catalog entry of ``record.world_id``. The task is a template the generator sees there (never a
+    held-out benchmark one) or a new task over the world's apps, and the recipe's ``check_scope`` keeps what the record
+    sets up and judges to the task's apps; its assertions also observe only those (``mobilegym_synth.scoped_roots``).
+    Oracle and probe scripts are the candidate's actions and may write anywhere: the verifier judges what they leave.
     """
     if record.world_family != record.world_id:
         raise ValueError(f"a browser-page world is its own family: {record.world_id!r} is not {record.world_family!r}")
@@ -134,7 +134,7 @@ def native_task(record: TaskRecord, world: dict) -> dict:
         raise ValueError(f"{reset.task_id!r} is not a template of world {record.world_id!r} open to synthesis")
     verifier = _verifier(record.verifier)
     task_apps = reset.apps if reset.task_id is None else templates[reset.task_id]["apps"]
-    outside = _apps_named(reset, verifier, task_apps) - set(world["apps"])
+    outside = set(task_apps) - set(world["apps"])
     if outside:
         raise ValueError(f"apps {sorted(outside)} are not in world {record.world_id!r}")
     seed = reset.task_seed
@@ -161,42 +161,9 @@ def native_task(record: TaskRecord, world: dict) -> dict:
             native["difficulty"] = reset.difficulty
     if reset.patches:
         native["patches"] = reset.patches
-    return mobilegym_adapter.task_record(native)
-
-
-def _apps_named(reset: BrowserPageReset, verifier: dict, task_apps: list[str]) -> set[str]:
-    """Every app the record's setup or verifier names: reset apps, start-patch app keys, assertion and change paths.
-
-    An expected change resolves as MobileGym's judge does (``BaseTask`` evaluation): ``apps.<app>...`` names its app,
-    ``os.`` none, and any other path is relative to the task's one app, or starts with the app on a multi-app task.
-    """
-    apps = set(reset.apps or [])
-    for patch in reset.patches:
-        apps |= set(patch.get("apps") or {})
-
-    def assertion_apps(assertion) -> set[str]:
-        if not isinstance(assertion, dict):
-            return set()
-        if assertion.get("op") == "any_of":
-            return set().union(*(assertion_apps(a) for a in assertion.get("expected") or []))
-        if assertion.get("source", "apps") != "apps":
-            return set()
-        return {_first_segment(str(assertion.get("path", "")))}
-
-    for assertion in verifier.get("assertions") or []:
-        apps |= assertion_apps(assertion)
-    for change in verifier.get("expected_changes") or []:
-        if not isinstance(change, str) or change.startswith("os."):
-            continue
-        if change.startswith("apps."):
-            apps.add(_first_segment(change.removeprefix("apps.")))
-        elif len(task_apps) != 1:
-            apps.add(_first_segment(change))
-    return apps - {""}
-
-
-def _first_segment(path: str) -> str:
-    return path.split(".", 1)[0].split("[", 1)[0]
+    native = mobilegym_adapter.task_record(native)
+    mobilegym_synth.check_scope(native, task_apps)
+    return native
 
 
 def _verifier(script: Script) -> dict:

@@ -18,7 +18,10 @@ from examples.experimental.cua_synth.splits import load_or_create
 from examples.experimental.cua_synth.substrate import InfraError
 from miles.rollout.agentic.errors import InfraAbort
 
-START = {"apps": {"notes": {"notes": [{"id": "n1", "title": "Old"}], "sort": "date"}}, "os": {"wifi": True}}
+START = {
+    "apps": {"notes": {"notes": [{"id": "n1", "title": "Old"}], "sort": "date"}},
+    "os": {"hardware": {"wifi": True}},
+}
 CATALOG = {
     "version": 1,
     "worlds": {
@@ -120,7 +123,8 @@ class FakePage:
             route={},
             answer=task["episode"]["answer"],
         )
-        checks = [mobilegym_synth.assertion_check(a, judged) for a in verifier["assertions"]]
+        apps = task.get("apps") or [task["suite"]]
+        checks = [mobilegym_synth.assertion_check(a, judged, apps) for a in verifier["assertions"]]
         passed = sum(c["passed"] for c in checks)
         return {"reward": passed / len(checks), "is_correct": passed == len(checks), "goal_checks": checks}
 
@@ -166,7 +170,10 @@ def test_gate_admits_a_good_task_and_sends_what_to_native_emits(sub):
 @pytest.mark.parametrize(
     "verifier,reason",
     [
-        ({"assertions": [{"source": "os", "path": "wifi", "op": "eq", "expected": True}]}, "untouched_not_zero"),
+        (
+            {"assertions": [{"source": "os", "path": "hardware.wifi", "op": "eq", "expected": True}]},
+            "untouched_not_zero",
+        ),
         ({"assertions": [{"path": "notes.missing", "op": "eq", "expected": 1}]}, "oracle_not_one"),
         ({"assertions": [{"path": "notes.sort", "op": "changed"}]}, "probe_not_zero:wrong"),
     ],
@@ -373,10 +380,14 @@ def test_a_record_on_a_benchmark_test_template_is_refused(suffix):
         ),
         (None, {"assertions": GOOD["assertions"], "expected_changes": ["sort", "apps.wechat.chats"]}),
         ({"apps": ["notes", "calendar"]}, {"assertions": GOOD["assertions"], "expected_changes": ["calendar.events"]}),
+        (None, {"assertions": [{"path": "", "op": "contains", "expected": {"wechat": {}}}]}),
+        (None, {"assertions": [{"path": "[id=u1]", "op": "nonempty"}]}),
+        (None, {"assertions": [{"source": "os", "path": "runningApps", "op": "contains", "expected": "wechat"}]}),
+        ({"apps": ["notes"], "patches": [{"os": {"providers": {"sms": {}}}}]}, GOOD),
     ],
 )
 def test_a_record_sets_up_and_judges_only_its_worlds_apps(sub, reset, verifier):
-    with pytest.raises(ValueError, match="not in world 'notes'"):
+    with pytest.raises(ValueError, match="not in world 'notes'|outside the task's apps|must start at|may read only"):
         sub.to_native(record(verifier=verifier, reset=reset))
     relative = {"assertions": GOOD["assertions"], "expected_changes": ["sort", "os.wifi", "apps.notes.notes"]}
     assert sub.to_native(record(verifier=relative))["verifier"]["expected_changes"] == relative["expected_changes"]
@@ -390,3 +401,21 @@ def test_the_runners_admitted_file_is_the_recipes_prompt_data(sub, tmp_path):
     mobilegym_agent.write_data(str(tmp_path / "prompt_data"), tasks=tmp_path / "admitted.jsonl")
     (row,) = [json.loads(line) for line in (tmp_path / "prompt_data" / "admitted.jsonl").read_text().splitlines()]
     assert row["metadata"]["task"] == sub.to_native(rec)
+
+
+@pytest.mark.parametrize(
+    "reset, verifier",
+    [
+        ({"apps": ["notes"], "patches": [{"apps": 5}]}, GOOD),
+        ({"apps": ["notes"], "patches": [{"dom": {}}]}, GOOD),
+        (None, {"assertions": [{"op": "any_of", "expected": [5]}]}),
+        (None, {"assertions": [{"op": "any_of", "expected": 5}]}),
+    ],
+)
+def test_a_malformed_record_is_rejected_once_not_retried_as_infra(sub, reset, verifier):
+    rec = record(verifier=verifier, reset=reset)
+    with pytest.raises(ValueError):
+        sub.to_native(rec)
+    result = run_gate(sub, rec)
+    assert (result.status, result.reason) == ("rejected", "verifier_error:untouched")
+    assert [entry for entry in sub.log if entry[0] == "task_reset"] == []
