@@ -1,12 +1,14 @@
 """The desktop adapter against a scripted stand-in sandbox, its guest replayer run locally, and its Harbor emit."""
 
 import base64
+import contextlib
+import hashlib
+import io
 import json
 import os
 import re
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -20,9 +22,10 @@ from examples.experimental.cua_synth.adapters.desktop import (
     parse_reward,
 )
 from examples.experimental.cua_synth.adapters.desktop_harbor import _PARSE, harbor_task, write_task_dir
-from examples.experimental.cua_synth.adapters.desktop_osworld import _runs_host_code
+from examples.experimental.cua_synth.adapters.desktop_osworld import OSWorldJudge, refused
 from examples.experimental.cua_synth.gate import run_gate
-from examples.experimental.cua_synth.record import Probe, Provenance, Script, TaskRecord
+from examples.experimental.cua_synth.record import Probe, Provenance, Script, TaskRecord, Verdict
+from examples.experimental.cua_synth.runner import SUBSTRATES, load
 from examples.experimental.cua_synth.substrate import InfraError
 
 
@@ -38,7 +41,7 @@ class CommandExitException(Exception):
 
 
 class FakeSandbox:
-    """Scripts are `key=value` lines applied to a dict; a reward script is a Python expression over `state`."""
+    """Scripts are `key=value` lines applied to a dict; a reward script is Python run with that dict as `state`."""
 
     def __init__(self, template, log):
         self.template, self.written, self.state, self.log = template, {}, None, log
@@ -56,6 +59,8 @@ class FakeSandbox:
                 raise CommandExitException(_Result(1, "", "step failed"))
             self.state = {}
             return _Result()
+        if command == "cat /tmp/cua_synth-reset.log":
+            return _Result(0, '{"ok": true, "index": 0, "type": "download", "sha256": {"./a": "00"}}\nnoise\n')
         if f"{GUEST_DIR}/run/script" in command:
             source = self.written[f"{GUEST_DIR}/run/script"].decode()
             if source == "exit 3":
@@ -65,10 +70,17 @@ class FakeSandbox:
                 self.state[key] = value
             return _Result()
         if f"{GUEST_DIR}/verify/reward.py" in command:
-            expr = self.written[f"{GUEST_DIR}/verify/reward.py"].decode()
-            if expr == "crash":
-                raise CommandExitException(_Result(1, "", "Traceback"))
-            return _Result(0, f"checking\nREWARD: {float(eval(expr, {'state': self.state}))}\n")
+            out, code = io.StringIO(), 0
+            with contextlib.redirect_stdout(out):
+                try:
+                    exec(self.written[f"{GUEST_DIR}/verify/reward.py"].decode(), {"state": self.state})
+                except SystemExit as e:
+                    code = e.code if isinstance(e.code, int) else 1
+                except Exception:  # noqa: BLE001
+                    code = 1
+            if code:
+                raise CommandExitException(_Result(code, out.getvalue(), "Traceback"))
+            return _Result(0, out.getvalue())
         raise AssertionError(f"unexpected command {command}")
 
     def kill(self):
@@ -79,7 +91,10 @@ def _substrate(log, **kwargs):
     return DesktopSubstrate(sandbox_factory=lambda t: FakeSandbox(t, log), after_script_s=0, **kwargs)
 
 
-def _record(world="hybridcua-os", verifier="1.0 if state.get('x') == '1' else 0.0", probes=None, reset=None, **kw):
+_SOUND = "print('checking'); print('REWARD:', 1.0 if state.get('x') == '1' else 0.0)"
+
+
+def _record(world="hybridcua-os", verifier=_SOUND, probes=None, reset=None, **kw):
     probes = (
         probes
         if probes is not None
@@ -109,17 +124,29 @@ def test_worlds_share_app_families_across_templates():
 
 
 def test_world_context_lists_apps_records_and_vocabulary():
-    class Judge:
-        vocabulary = {"getters": ["vm_file"], "metrics": ["exact_match"]}
-
     upstream = {"scalecua-os": [{"task_id": "t1", "instruction": "Do it.", "files": ["/home/user/a.txt"]}]}
-    ctx = DesktopSubstrate(judge=Judge(), upstream=upstream).world_context("scalecua-os")
-    assert ctx.apps == list(APPS) and len(ctx.apps) >= 12 and "libreoffice:Calc" in ctx.apps
+    ctx = DesktopSubstrate(upstream=upstream).world_context("scalecua-os")
+    assert ctx.apps == list(APPS) and {"libreoffice:Calc", "libreoffice:Draw", "xterm:XTerm"} <= set(ctx.apps)
     assert "  libreoffice:Calc: LibreOffice Calc" in ctx.script_api
     assert ctx.state_schema["upstream_tasks"][0]["task_id"] == "t1" and ctx.files == ["/home/user/a.txt"]
     assert ctx.example_tasks == ["Do it."]
-    assert "Getters (type = name without get_): vm_file" in ctx.script_api and "Metrics: exact_match" in ctx.script_api
-    assert "python-reward verifiers only" in DesktopSubstrate().world_context("hybridcua-os").script_api
+    assert "Getters (type = name without get_): bookmarks, default_search_engine" in ctx.script_api
+    assert "python-reward verifiers only" in DesktopSubstrate(upstream={}).world_context("hybridcua-os").script_api
+
+
+def test_runner_builds_a_populated_substrate_from_data_paths(tmp_path):
+    bundle = tmp_path / "b1"
+    bundle.mkdir()
+    config = {"type": "execute", "parameters": {"command": "python3 /home/user/initial_setup.py"}}
+    (bundle / "config.json").write_text(json.dumps({"instruction": "Fix it.", "app_type": "os", "config": [config]}))
+    (bundle / "initial_setup.py").write_text(
+        "open('/home/user/notes/todo.txt', 'w'); open('/home/user/.cache/x', 'w')"
+    )
+    substrate = load("examples.experimental.cua_synth.adapters.desktop:DesktopSubstrate", SUBSTRATES)(
+        hybridcua_bundles=str(tmp_path)
+    )
+    ctx = substrate.world_context("hybridcua-os")
+    assert ctx.example_tasks == ["Fix it."] and ctx.files == ["/home/user/notes/todo.txt"]
 
 
 def test_gate_admits_a_sound_task_and_rejects_corrupted_copies():
@@ -129,20 +156,27 @@ def test_gate_admits_a_sound_task_and_rejects_corrupted_copies():
     assert run_gate(sub, record).status == "admitted"
     assert [entry[1] for entry in log if entry[0] == "create"] == ["cuagym-desktop"] * 3
     for kind, cause in (("always_one", "untouched_not_zero"), ("always_zero", "oracle_not_one")):
-        bad = desktop_upstream.corrupted(record, kind)
-        assert bad.verifier.source == desktop_upstream.CORRUPTIONS[kind]["python-reward"]
-        bad.verifier = Script(lang="python-reward", source="1.0" if kind == "always_one" else "0.0")
-        assert run_gate(sub, bad).reason == cause
+        assert run_gate(sub, desktop_upstream.corrupted(record, kind)).reason == cause
 
 
 def test_gate_causes_from_the_guest():
     sub = _substrate([])
     assert run_gate(sub, _record(oracle="exit 3")).reason == "oracle_error"
-    assert run_gate(sub, _record(verifier="crash")).reason == "verifier_error:untouched"
-    blind = _record(verifier="1.0 if state.get('x') else 0.0")
+    assert run_gate(sub, _record(verifier="raise RuntimeError('boom')")).reason == "verifier_error:untouched"
+    blind = _record(verifier="print('REWARD:', 1.0 if state.get('x') else 0.0)")
     assert run_gate(sub, blind).reason == "probe_not_zero:two"
     broken = run_gate(sub, _record(reset={"config": [{"type": "fail"}]}), attempts=2)
     assert broken.status == "aborted" and broken.reason.startswith("infra:untouched:InfraError: reset failed")
+
+
+def test_a_reward_script_that_fails_is_a_broken_verifier_whatever_it_printed():
+    failing = _record(verifier=_SOUND + "\nraise SystemExit(2)")
+    assert run_gate(_substrate([]), failing).reason == "verifier_error:untouched"
+
+
+def test_verdicts_carry_the_reset_log():
+    gate = run_gate(_substrate([]), _record())
+    assert gate.checks[0].details["reset"] == [{"ok": True, "index": 0, "type": "download", "sha256": {"./a": "00"}}]
 
 
 def test_sandbox_create_failure_is_infra():
@@ -153,28 +187,99 @@ def test_sandbox_create_failure_is_infra():
     assert gate.status == "aborted" and "no capacity" in gate.reason
 
 
-def test_osworld_evaluator_needs_a_scalecua_world_and_the_vocabulary():
+def test_osworld_evaluator_needs_a_scalecua_world_and_trusts_only_upstream():
     class Judge:
-        vocabulary = {"getters": [], "metrics": []}
+        def __init__(self):
+            self.trusted = []
 
-        def refused(self, evaluator):
-            return ["get_custom"]
+        def verdict(self, vm_ip, evaluator, task_id, cache_dir, *, trusted):
+            self.trusted.append(trusted)
+            return Verdict(score=1.0, success=True)
 
-    sub = _substrate([], judge=Judge())
+    class Bridge:
+        vm_ip = "127.0.0.1:1:2:3:4"
+
+    judge = Judge()
+    sub = _substrate([], judge=judge)
     session = sub.open("hybridcua-os")
     sub.reset(session, _record())
-    verdict = sub.verify(session, _record(lang="osworld-evaluator", verifier="{}"))
-    assert "needs a ScaleCUA world" in verdict.error
+    assert "needs a ScaleCUA world" in sub.verify(session, _record(lang="osworld-evaluator", verifier="{}")).error
     session = sub.open("scalecua-os")
     sub.reset(session, _record(world="scalecua-os"))
-    verdict = sub.verify(session, _record(world="scalecua-os", lang="osworld-evaluator", verifier='{"func": "x"}'))
-    assert verdict.error == "getters or metrics outside the vocabulary: ['get_custom']"
+    session["bridge"] = Bridge()
+    for strategy in ("upstream", "zero_shot"):
+        record = _record(world="scalecua-os", lang="osworld-evaluator", verifier="{}", strategy=strategy)
+        assert sub.verify(session, record).success
+    assert judge.trusted == [True, False]
+
+
+_OK = {
+    "func": "check_include_exclude",
+    "result": {"type": "vm_command_line", "command": ["cat", "/home/user/a"], "shell": False},
+    "expected": {"type": "rule", "rules": {"include": ["x"], "exclude": []}},
+}
+
+
+@pytest.mark.parametrize(
+    "change, why",
+    [
+        ({"result": {"type": "host_file", "path": "/etc/passwd"}}, "getter:host_file"),
+        ({"result": {"type": "cache_file", "path": "https://example.com"}}, "getter:cache_file"),
+        ({"result": {"type": "vm_file", "path": "/home/user/a", "dest": "../../x"}}, "not-bare:dest"),
+        ({"result": {"type": "vm_command_line", "command": "ls", "url": "x"}}, "getter-arg:vm_command_line.url"),
+        ({"func": "compare_python_pure_text"}, "metric:compare_python_pure_text"),
+        ({"expected": {"type": "cloud_file", "path": "x"}}, "expected: only {type: rule, rules}"),
+        ({"options": {"file": "/etc/passwd"}}, "options"),
+        ({"postconfig": [{"type": "execute", "parameters": {}}]}, "postconfig:execute"),
+    ],
+)
+def test_generated_evaluators_are_held_to_the_vocabulary(change, why):
+    assert refused(_OK) == []
+    assert why in refused({**_OK, **change})
+
+
+def _judge(evaluate, reachable=None):
+    judge = object.__new__(OSWorldJudge)
+    judge._evaluate = evaluate
+    judge._reachable = reachable or (lambda server: None)
+    return judge
+
+
+def _raises(error):
+    def evaluate(*args):
+        raise error
+
+    return evaluate
+
+
+def test_judge_tells_a_broken_evaluator_from_a_lost_guest():
+    import requests
+
+    assert _judge(lambda *a: 1.0).verdict("h:1:2:3:4", _OK, "t", "/c", trusted=False).success
+    refused_one = _judge(_raises(AssertionError("must not run")))
+    assert "outside the vocabulary" in refused_one.verdict("h:1:2:3:4", {"func": "x"}, "t", "/c", trusted=False).error
+    assert "KeyError" in _judge(_raises(KeyError("rules"))).verdict("h:1:2:3:4", _OK, "t", "/c", trusted=True).error
+    with pytest.raises(InfraError, match="unreachable while judging"):
+        _judge(_raises(requests.exceptions.ConnectionError("reset"))).verdict(
+            "h:1:2:3:4", _OK, "t", "/c", trusted=True
+        )
+    calls = []
+
+    def dies_during_judging(server):
+        calls.append(server)
+        if len(calls) == 2:
+            raise InfraError("guest server unreachable")
+
+    with pytest.raises(InfraError):
+        _judge(lambda *a: 0.0, dies_during_judging).verdict("h:1:2:3:4", _OK, "t", "/c", trusted=True)
+    assert calls == ["http://h:1", "http://h:1"]
 
 
 def test_parse_reward_takes_the_last_line_and_errors_without_one():
     assert parse_reward("REWARD: 0.5\nREWARD: 1.0\n", "", 0).success
     assert parse_reward("REWARD: 0.25", "", 0).score == 0.25 and not parse_reward("REWARD: 0.25", "", 0).success
-    assert parse_reward("nothing", "Traceback", 1).error.startswith("no REWARD line (exit 1)")
+    assert parse_reward("nothing", "", 0).error.startswith("no REWARD line")
+    assert parse_reward("REWARD: 1.0", "Traceback", 1).error.startswith("reward script exited 1")
 
 
 def test_reset_files_must_be_bare_names():
@@ -204,6 +309,7 @@ def test_replay_runs_steps_in_direct_mode(tmp_path):
     )
     lines = [json.loads(line) for line in out.stdout.splitlines()]
     assert out.returncode == 1 and [line["ok"] for line in lines] == [True, True, True, False]
+    assert lines[0]["sha256"] == {"./seed.txt": hashlib.sha256(b"seed").hexdigest()}
     assert (home / "out-1920.txt").read_text() == "seed"
 
 
@@ -233,8 +339,28 @@ def test_harbor_task_dir_carries_reset_oracle_and_hidden_verifier(tmp_path):
     for script in ("environment/cua_synth/reset.sh", "solution/solve.sh", "tests/test.sh"):
         assert subprocess.run(["sh", "-n", str(root / script)]).returncode == 0
     osworld = harbor_task(_record(world="scalecua-os", lang="osworld-evaluator", verifier="{}"), "scalecua")
-    assert osworld["verifier_import_path"].endswith("desktop_harbor:DesktopVerifier")
-    assert "tests/evaluator.json" in osworld["files"] and "tests/reward.py" not in osworld["files"]
+    assert (
+        osworld["verifier_import_path"].endswith("desktop_harbor:DesktopVerifier")
+        and "tests/reward.py" not in osworld["files"]
+    )
+    assert json.loads(base64.b64decode(osworld["files"]["tests/evaluator.json"])) == {
+        "trusted": False,
+        "evaluator": {},
+    }
+
+
+@pytest.mark.parametrize("tail, reward", [("", "1.0"), ("\nraise SystemExit(1)", None)])
+def test_harbor_test_sh_scores_only_a_reward_script_that_exits_0(tmp_path, tail, reward):
+    native = harbor_task(_record(verifier="print('REWARD: 1.0')" + tail), "hybridcua")
+    root = write_task_dir(native, tmp_path / "tasks")
+    script = (root / "tests/test.sh").read_text()
+    for old, new in (("/logs/verifier", "logs"), ("/tmp/cua_synth-", "x-"), ("/home/user", "")):
+        script = script.replace(old, str(tmp_path / new))
+    (root / "tests/local.sh").write_text(script.replace("python3 ", f"{sys.executable} "))
+    done = subprocess.run(["sh", str(root / "tests/local.sh")], capture_output=True, text=True)
+    out = tmp_path / "logs/reward.txt"
+    assert (done.returncode == 0) == (reward is not None)
+    assert (out.read_text().strip() if out.exists() else None) == reward
 
 
 def test_harbor_reward_parse_matches_the_gate():
@@ -249,7 +375,7 @@ def test_catalog_and_records_from_upstream_files(tmp_path):
     task_dir = tmp_path / "scalecua/osworld/rl_tasks/os"
     task_dir.mkdir(parents=True)
     evaluator = {"func": "exact_match", "result": {"type": "vm_file", "path": "/home/user/a"}}
-    config = [{"type": "download", "parameters": {"files": [{"url": "https://x/a", "path": "/home/user/a"}]}}, "junk"]
+    config = [{"type": "download", "parameters": {"files": [{"url": "https://x/a", "path": "/home/user/a"}]}}]
     (task_dir / "t1_traj_verify_0.json").write_text(
         json.dumps({"instruction": "Fix a.", "config": config, "evaluator": evaluator})
     )
@@ -257,11 +383,13 @@ def test_catalog_and_records_from_upstream_files(tmp_path):
     bundle.mkdir(parents=True)
     (bundle / "config.json").write_text(json.dumps({"instruction": "Fix b.", "app_type": "vlc", "config": []}))
     (bundle / "reward.py").write_text("print('REWARD: 0.0')")
-    (bundle / "initial_setup.py").write_text("pass")
+    (bundle / "initial_setup.py").write_text("open('~/Videos/clip.mp4.'); open('/home/user/Videos')")
+    unsupported = {"instruction": "Close it.", "config": [{"type": "chrome_close_tabs", "parameters": {}}, "junk"]}
+    (task_dir / "t2_traj_verify_0.json").write_text(json.dumps({**unsupported, "evaluator": evaluator}))
     rows = desktop_upstream.catalog(scalecua_data=tmp_path / "scalecua", hybridcua_bundles=tmp_path / "hybrid")
     assert [(r["task_id"], r["world_id"], r["app"], r["files"]) for r in rows] == [
         ("t1_traj_verify_0", "scalecua-os", "os", ["/home/user/a"]),
-        ("b1", "hybridcua-vlc", "vlc", []),
+        ("b1", "hybridcua-vlc", "vlc", ["/home/user/Videos/clip.mp4"]),
     ]
     solution = {"oracle": {"lang": "bash", "source": "true"}, "probes": []}
     s = desktop_upstream.scalecua_record(task_dir / "t1_traj_verify_0.json", solution)
@@ -279,23 +407,3 @@ def test_every_hand_oracle_has_a_probe():
     for key, entry in entries.items():
         assert entry["probes"] and Script(**entry["oracle"]).lang == "bash", key
         assert all(re.fullmatch(r"[a-z0-9-]+", p["name"]) for p in entry["probes"])
-
-
-def _spawns(cmd):
-    import subprocess as sp
-
-    return sp.run(cmd)
-
-
-def _reads(path):
-    return Path(path).read_text()
-
-
-def _loads(path):
-    import importlib.util
-
-    return importlib.util.spec_from_file_location("m", path)
-
-
-def test_host_code_check_refuses_processes_and_dynamic_loads():
-    assert _runs_host_code(_spawns) and _runs_host_code(_loads) and not _runs_host_code(_reads)

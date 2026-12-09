@@ -10,6 +10,7 @@ Prints one JSON line per step and exits 1 at the first failed step. Stdlib only,
 `chrome_open_tabs`; runs as `user` with the desktop's environment.
 """
 
+import hashlib
 import json
 import os
 import shlex
@@ -66,13 +67,16 @@ def fetch(url, bundle):
 
 
 def download(params, bundle):
+    sha256 = {}
     for f in params["files"]:
         dest = os.path.expandvars(os.path.expanduser(f["path"]))
         if os.path.dirname(dest):
             os.makedirs(os.path.dirname(dest), exist_ok=True)
+        data = fetch(f["url"], bundle)
         with open(dest, "wb") as out:
-            out.write(fetch(f["url"], bundle))
-    return {"ok": True}
+            out.write(data)
+        sha256[f["url"]] = hashlib.sha256(data).hexdigest()
+    return {"ok": True, "sha256": sha256}
 
 
 def chrome_open_tabs(params):

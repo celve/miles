@@ -21,6 +21,7 @@ import base64
 import json
 import logging
 import os
+import re
 import sys
 import time
 from collections import Counter
@@ -28,7 +29,13 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from examples.experimental.cua_synth.adapters import desktop_oracles
-from examples.experimental.cua_synth.adapters.desktop import FAMILY, SOURCES, DesktopSubstrate, world_id
+from examples.experimental.cua_synth.adapters.desktop import (
+    FAMILY,
+    SOURCES,
+    SUPPORTED_STEPS,
+    DesktopSubstrate,
+    world_id,
+)
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.record import Candidate, Provenance, Script, TaskRecord
 from examples.experimental.cua_synth.splits import SplitFile, load_or_create
@@ -70,13 +77,33 @@ def _hybridcua_bundles(bundles: str | Path | None) -> dict[str, Path]:
     return {d.name: d for d in sorted(Path(bundles).iterdir()) if (d / "config.json").exists()}
 
 
+_HOME_PATH = re.compile(r"(?:/home/user|~)(/[\w.-]+)+")
+
+
+def _home_files(*texts: str) -> list[str]:
+    """Agent-visible paths under the home dir that a bundle's config or setup script names."""
+    found = set()
+    for text in texts:
+        for m in _HOME_PATH.finditer(text):
+            path = "/home/user" + m.group(0).removeprefix("~").removeprefix("/home/user").rstrip(".")
+            if not any(part.startswith(".") for part in path.split("/")) and path != "/home/user/initial_setup.py":
+                found.add(path)
+    return sorted(p for p in found if not any(q.startswith(p + "/") for q in found))
+
+
+def _replayable(config: list) -> bool:
+    return all(isinstance(s, dict) and s.get("type") in SUPPORTED_STEPS for s in config)
+
+
 def catalog(*, scalecua_data=None, hybridcua_bundles=None) -> list[dict]:
-    """One row per upstream task: `{task_id, world_id, instruction, app, files}`."""
+    """One row per upstream task the replayer can reset: `{task_id, world_id, instruction, app, files}`."""
     rows = []
     for stem, (domain, path) in _scalecua_tasks(scalecua_data).items():
         if domain not in SOURCES["scalecua"].domains:
             continue
         task = json.loads(path.read_text())
+        if not _replayable(task.get("config") or []):
+            continue
         steps = [s for s in task.get("config") or [] if isinstance(s, dict) and s.get("type") == "download"]
         files = [f["path"] for s in steps for f in s["parameters"]["files"]]
         rows.append(
@@ -90,15 +117,16 @@ def catalog(*, scalecua_data=None, hybridcua_bundles=None) -> list[dict]:
         )
     for name, d in _hybridcua_bundles(hybridcua_bundles).items():
         cfg = json.loads((d / "config.json").read_text())
-        if cfg.get("app_type") not in SOURCES["hybridcua"].domains:
+        if cfg.get("app_type") not in SOURCES["hybridcua"].domains or not _replayable(cfg.get("config") or []):
             continue
+        setup = [p.read_text(errors="replace") for p in sorted(d.glob("*.py")) if p.name != "reward.py"]
         rows.append(
             {
                 "task_id": name,
                 "world_id": world_id("hybridcua", cfg["app_type"]),
                 "instruction": cfg["instruction"],
                 "app": FAMILY[cfg["app_type"]],
-                "files": [],
+                "files": _home_files(json.dumps(cfg), *setup),
             }
         )
     return rows
@@ -193,7 +221,7 @@ def _gate_one(substrate: DesktopSubstrate, record: TaskRecord, attempts: int) ->
 
 
 def gate_main(args) -> dict:
-    substrate = DesktopSubstrate.from_paths(
+    substrate = DesktopSubstrate(
         scalecua_dir=args.scalecua_dir, scalecua_data=args.scalecua_data, hybridcua_bundles=args.hybridcua_bundles
     )
     split_file = load_or_create(args.split_file, substrate.list_worlds())
@@ -263,7 +291,7 @@ def replay_main(args) -> list[dict]:
         metadata = {**native["row"]["metadata"], "agent_name": args.agent}
         started = time.monotonic()
         try:
-            out = await harbor_agent_function.run("http://127.0.0.1:1/v1", native["row"]["prompt"], {}, metadata)
+            out = await harbor_agent_function.run(args.base_url, native["row"]["prompt"], {}, metadata)
         except Exception as e:  # InfraAbort and setup errors
             out = {"error": f"{type(e).__name__}: {e}"[:1000]}
         return {
@@ -312,8 +340,9 @@ def main(argv: list[str] | None = None):
     replay.add_argument("--admitted", required=True)
     replay.add_argument("--tasks-dir", required=True)
     replay.add_argument(
-        "--agent", default="oracle", help="Harbor agent to run: oracle, or nop for the untouched control"
+        "--agent", default="oracle", help="Harbor agent to run: oracle, nop for the untouched control, or computer-1"
     )
+    replay.add_argument("--base-url", default="http://127.0.0.1:1/v1", help="model endpoint for a model-driven agent")
     args = p.parse_args(argv)
     if args.cmd == "catalog":
         rows = catalog(scalecua_data=args.scalecua_data, hybridcua_bundles=args.hybridcua_bundles)

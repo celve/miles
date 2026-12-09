@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from examples.experimental.cua_synth.adapters.desktop_osworld import VOCABULARY, VOCABULARY_RULES
 from examples.experimental.cua_synth.record import Script, TaskRecord, Verdict
 from examples.experimental.cua_synth.substrate import InfraError, ScriptResult, World, WorldContext
 
@@ -30,6 +31,20 @@ logger = logging.getLogger(__name__)
 
 GUEST_DIR = "/tmp/cua_synth"
 REPLAY = Path(__file__).with_name("desktop_guest") / "replay.py"
+# Setup step types `desktop_guest/replay.py` runs; upstream tasks with any other step stay out of the catalog.
+SUPPORTED_STEPS = frozenset(
+    {
+        "download",
+        "execute",
+        "command",
+        "launch",
+        "open",
+        "activate_window",
+        "close_window",
+        "chrome_open_tabs",
+        "sleep",
+    }
+)
 SCRIPT_LANGS = ("bash", "python")
 VERIFIER_LANGS = ("python-reward", "osworld-evaluator")
 _REWARD = re.compile(r"REWARD:\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)")
@@ -80,6 +95,7 @@ APPS = {
     "firefox:Firefox": "Firefox (firefox)",
     "libreoffice:Calc": "LibreOffice Calc (libreoffice --calc; .xlsx/.ods/.csv)",
     "libreoffice:Writer": "LibreOffice Writer (libreoffice --writer; .docx/.odt)",
+    "libreoffice:Draw": "LibreOffice Draw (libreoffice --draw; .odg)",
     "libreoffice:Impress": "LibreOffice Impress (libreoffice --impress; .pptx/.odp)",
     "vscode:VS Code": "Visual Studio Code (code; settings in ~/.config/Code/User/settings.json)",
     "vlc:VLC": "VLC media player (vlc; config ~/.config/vlc/vlcrc, HTTP interface on :8080 when started with it)",
@@ -88,6 +104,7 @@ APPS = {
     "evince:PDF Viewer": "Evince PDF viewer (evince)",
     "nautilus:Files": "Files, the Nautilus file manager (nautilus), and the file system under /home/user",
     "gnome-terminal:Terminal": "GNOME Terminal (gnome-terminal): bash, python3 with openpyxl, python-docx, python-pptx, PyMuPDF, Pillow, pandas",
+    "xterm:XTerm": "XTerm terminal (xterm)",
     "gedit:gedit": "gedit text editor (gedit)",
     "eog:Image Viewer": "Eye of GNOME image viewer (eog)",
     "gnome:Settings": "GNOME settings through gsettings/dconf (e.g. org.gnome.desktop.interface)",
@@ -156,6 +173,8 @@ def reset_script(source: Source) -> str:
     return f"""#!/bin/sh
 # Puts a fresh sandbox in the task's start state once; Harbor runs it as the environment healthcheck.
 [ -f /tmp/cua_synth-reset.done ] && exit 0
+# computer-1's existing-desktop mode drives display :1; the template's Xvfb is :0 and takes any client (-ac).
+ln -sfn X0 /tmp/.X11-unix/X1 || exit 1
 if [ "$(id -u)" = 0 ]; then run="runuser -u user --"; else run=""; fi
 $run env DISPLAY=:0 python3 {GUEST_DIR}/replay.py {GUEST_DIR}/reset.json {GUEST_DIR}/bundle {source.mode} \\
   > /tmp/cua_synth-reset.log 2>&1 || {{ tail -c 3000 /tmp/cua_synth-reset.log; exit 1; }}
@@ -184,8 +203,15 @@ def reward_command(path: str) -> str:
     return f"timeout 120 python3 -c {shlex.quote(code)} {path}"
 
 
+def is_upstream(record: TaskRecord) -> bool:
+    """Only verifiers shipped with ScaleCUA's tasks may use getters and metrics outside `VOCABULARY`."""
+    return record.provenance.strategy == "upstream"
+
+
 def parse_reward(stdout: str, stderr: str, exit_code: int) -> Verdict:
     values = _REWARD.findall(stdout)
+    if exit_code != 0:
+        return Verdict(error=f"reward script exited {exit_code}: {(stderr or stdout)[-500:]}")
     if not values:
         return Verdict(error=f"no REWARD line (exit {exit_code}): {(stderr or stdout)[-500:]}")
     score = float(values[-1])
@@ -227,9 +253,10 @@ def _e2b_sandbox(template: str):
 
 
 class DesktopSubstrate:
-    """`judge` evaluates osworld-evaluator verifiers (`desktop_osworld.OSWorldJudge`); without one they are refused.
+    """The runner builds it from `--substrate-kwargs`: a SCALE-CUA checkout and the two datasets, each optional.
 
-    `upstream` maps world ids to upstream task summaries for the world context (`desktop_upstream.summaries`).
+    `scalecua_dir` with `scalecua_data` enables osworld-evaluator verifiers; the datasets fill each world's upstream
+    tasks. `judge`, `upstream` and `sandbox_factory` replace those for tests.
     """
 
     name = "desktop"
@@ -237,6 +264,9 @@ class DesktopSubstrate:
     def __init__(
         self,
         *,
+        scalecua_dir: str | None = None,
+        scalecua_data: str | None = None,
+        hybridcua_bundles: str | None = None,
         sources: tuple[str, ...] = tuple(SOURCES),
         judge=None,
         upstream: dict[str, list[dict]] | None = None,
@@ -244,35 +274,24 @@ class DesktopSubstrate:
         script_timeout_s: float = 300,
         after_script_s: float = 3.0,
     ):
+        from examples.experimental.cua_synth.adapters import desktop_upstream
+
         unknown = set(sources) - set(SOURCES)
         if unknown:
             raise ValueError(f"unknown desktop sources {sorted(unknown)}")
-        self.sources, self.judge, self.upstream = tuple(sources), judge, upstream or {}
+        if judge is None and scalecua_dir and scalecua_data:
+            from examples.experimental.cua_synth.adapters.desktop_osworld import OSWorldJudge
+
+            judge = OSWorldJudge(scalecua_dir, Path(scalecua_data) / "osworld/judge_functions/rl_tasks")
+        if upstream is None:
+            rows = desktop_upstream.catalog(scalecua_data=scalecua_data, hybridcua_bundles=hybridcua_bundles)
+            upstream = desktop_upstream.summaries(rows)
+        self.sources, self.judge, self.upstream = tuple(sources), judge, upstream
         self.sandbox_factory, self.script_timeout_s, self.after_script_s = (
             sandbox_factory,
             script_timeout_s,
             after_script_s,
         )
-
-    @classmethod
-    def from_paths(
-        cls,
-        *,
-        scalecua_dir: str | None = None,
-        scalecua_data: str | None = None,
-        hybridcua_bundles: str | None = None,
-        **kwargs,
-    ) -> "DesktopSubstrate":
-        """The runner's `--substrate-kwargs` entry point: a SCALE-CUA checkout and the two datasets, any of them optional."""
-        from examples.experimental.cua_synth.adapters import desktop_upstream
-
-        judge = None
-        if scalecua_dir and scalecua_data:
-            from examples.experimental.cua_synth.adapters.desktop_osworld import OSWorldJudge
-
-            judge = OSWorldJudge(scalecua_dir, Path(scalecua_data) / "osworld/judge_functions/rl_tasks")
-        catalog = desktop_upstream.catalog(scalecua_data=scalecua_data, hybridcua_bundles=hybridcua_bundles)
-        return cls(judge=judge, upstream=desktop_upstream.summaries(catalog), **kwargs)
 
     def list_worlds(self) -> list[World]:
         return [World(id=world_id(s, d), family=FAMILY[d]) for s in self.sources for d in SOURCES[s].domains]
@@ -281,10 +300,12 @@ class DesktopSubstrate:
         source, domain = split_world(world)
         tasks = self.upstream.get(world, [])
         api = SCRIPT_API
-        if source == "scalecua" and self.judge is not None:
-            vocab = self.judge.vocabulary
-            api += f"\nGetters (type = name without get_): {', '.join(vocab['getters'])}\nMetrics: {', '.join(vocab['metrics'])}"
-        elif source != "scalecua":
+        if source == "scalecua":
+            api += (
+                f"\nGetters (type = name without get_): {', '.join(VOCABULARY['getters'])}"
+                f"\nMetrics: {', '.join(VOCABULARY['metrics'])}\n{VOCABULARY_RULES}"
+            )
+        else:
             api += "\nThis world has no guest server: use python-reward verifiers only."
         return WorldContext(
             world=World(id=world, family=FAMILY[domain]),
@@ -321,6 +342,8 @@ class DesktopSubstrate:
         code, out, err = guest.run(f"sh {GUEST_DIR}/reset.sh", timeout=1200)
         if code != 0:
             raise InfraError(f"reset failed (exit {code}): {(out + err)[-1500:]}")
+        _, log, _ = guest.run("cat /tmp/cua_synth-reset.log", timeout=60)
+        session["reset_log"] = [json.loads(line) for line in log.splitlines() if line.startswith("{")]
 
     def run_script(self, session: dict, script: Script) -> ScriptResult:
         guest = session["guest"]
@@ -335,6 +358,12 @@ class DesktopSubstrate:
         return ScriptResult(ok=code == 0, details=details)
 
     def verify(self, session: dict, record: TaskRecord) -> Verdict:
+        verdict = self._verify(session, record)
+        # Each setup step's outcome, downloads with their sha256, so a verdict names the start state it judged.
+        verdict.details.setdefault("reset", session.get("reset_log", []))
+        return verdict
+
+    def _verify(self, session: dict, record: TaskRecord) -> Verdict:
         guest, lang = session["guest"], record.verifier.lang
         if lang == "python-reward":
             guest.write({"verify/reward.py": record.verifier.source.encode()}, GUEST_DIR)
@@ -349,15 +378,14 @@ class DesktopSubstrate:
                 evaluator = json.loads(record.verifier.source)
             except ValueError as e:
                 return Verdict(error=f"evaluator is not JSON: {e}")
-            refused = [] if record.provenance.strategy == "upstream" else self.judge.refused(evaluator)
-            if refused:
-                return Verdict(error=f"getters or metrics outside the vocabulary: {refused}")
             if session["bridge"] is None:
                 from examples.experimental.scalecua_desktop.bridge import SandboxBridge
 
                 session["bridge"] = SandboxBridge(guest.sandbox)
             with tempfile.TemporaryDirectory() as cache:
-                return self.judge.verdict(session["bridge"].vm_ip, evaluator, record.id, cache)
+                return self.judge.verdict(
+                    session["bridge"].vm_ip, evaluator, record.id, cache, trusted=is_upstream(record)
+                )
         return Verdict(error=f"verifier lang must be one of {VERIFIER_LANGS}, got {lang!r}")
 
     def close(self, session: dict) -> None:

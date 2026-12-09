@@ -23,6 +23,7 @@ from examples.experimental.cua_synth.adapters.desktop import (
     SOURCES,
     as_user,
     guest_files,
+    is_upstream,
     reward_command,
     script_command,
 )
@@ -72,7 +73,8 @@ retries = 1
         f"{oracle}\nrc=$?\nsleep 3\nexit $rc\n"
     ).encode()
     if osworld:
-        files["tests/evaluator.json"] = record.verifier.source.encode()
+        wrapped = {"trusted": is_upstream(record), "evaluator": json.loads(record.verifier.source)}
+        files["tests/evaluator.json"] = json.dumps(wrapped).encode()
         files["tests/test.sh"] = (
             f"#!/bin/sh\necho 'this task needs HARBOR_VERIFIER_IMPORT_PATH={VERIFIER_IMPORT_PATH}' >&2\nexit 1\n"
         ).encode()
@@ -81,7 +83,9 @@ retries = 1
         run = as_user(reward_command("/tmp/cua_synth-reward.py"))
         files["tests/test.sh"] = (
             f'#!/bin/sh\n{_COPY_HERE}\ncp "$here/reward.py" /tmp/cua_synth-reward.py && chmod 644 /tmp/cua_synth-reward.py\n'
-            f"mkdir -p /logs/verifier\n({run}) > /tmp/cua_synth-reward.out\ncat /tmp/cua_synth-reward.out\n"
+            f"mkdir -p /logs/verifier\n({run}) > /tmp/cua_synth-reward.out\nrc=$?\ncat /tmp/cua_synth-reward.out\n"
+            # A reward script that fails is a broken verifier, so no reward.txt, as the gate's parse_reward rules.
+            '[ "$rc" = 0 ] || { echo "reward.py exited $rc" >&2; exit 1; }\n'
             "python3 -c " + shlex.quote(_PARSE) + " < /tmp/cua_synth-reward.out > /logs/verifier/reward.txt\n"
         ).encode()
     return {
@@ -148,16 +152,16 @@ class DesktopVerifier(BaseVerifier):
                 verifier_env=self.verifier_env,
                 step_name=self.step_name,
             ).verify()
-        evaluator = json.loads(evaluator_path.read_text())
+        wrapped = json.loads(evaluator_path.read_text())
         sandbox = self.environment._sandbox
-        verdict = await asyncio.to_thread(self._judge_in_thread, sandbox, evaluator)
+        verdict = await asyncio.to_thread(self._judge_in_thread, sandbox, wrapped["evaluator"], wrapped["trusted"])
         if verdict.error is not None:
             raise RuntimeError(f"osworld evaluator failed: {verdict.error}")
         return VerifierResult(rewards={"reward": verdict.score})
 
-    def _judge_in_thread(self, sandbox, evaluator: dict):
+    def _judge_in_thread(self, sandbox, evaluator: dict, trusted: bool):
         from examples.experimental.scalecua_desktop.bridge import SandboxBridge
 
         judge = self._judge()
         with SandboxBridge(sandbox) as bridge, tempfile.TemporaryDirectory() as cache:
-            return judge.verdict(bridge.vm_ip, evaluator, self.task.name, cache)
+            return judge.verdict(bridge.vm_ip, evaluator, self.task.name, cache, trusted=trusted)
