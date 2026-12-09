@@ -78,6 +78,13 @@ def test_task_record_refuses_a_malformed_synthesized_record(change):
         mobilegym_adapter.task_record({**FREE, **change})
 
 
+@pytest.mark.parametrize("changes", [[5], ["wechat.discover"], "x"])
+def test_a_judge_verifier_takes_no_expected_changes(changes):
+    record = {**TEMPLATE, "verifier": {"kind": "judge", "params": {}, "expected_changes": changes}}
+    with pytest.raises(mobilegym_synth.InvalidRecord, match="expected_changes"):
+        mobilegym_adapter.task_record(record)
+
+
 def test_plain_records_take_the_unchanged_path():
     assert not mobilegym_synth.has_fields({"task_id": "alipay.CheckBalance", "task_seed": 1})
 

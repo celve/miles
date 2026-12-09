@@ -139,6 +139,8 @@ def _check_verifier(verifier: Any) -> None:
     if verifier["kind"] == "judge":
         if not isinstance(verifier.get("params", {}), dict):
             raise InvalidRecord("verifier.params must be an object")
+        if "expected_changes" in verifier:
+            raise InvalidRecord("a judge verifier takes no expected_changes: the template declares its own")
         return
     assertions = verifier.get("assertions")
     if not isinstance(assertions, list) or not assertions:

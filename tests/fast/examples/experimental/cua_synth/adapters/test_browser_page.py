@@ -435,3 +435,15 @@ def test_gates_run_concurrently_on_one_substrate(sub):
     assert [r.status for r in results] == ["admitted", "rejected"] * 4
     assert {r.reason for r in results[1::2]} == {"oracle_not_one"}
     assert [e[0] for e in sub.log].count("open") == 8 == [e[0] for e in sub.log].count("close")
+
+
+def test_a_judge_verifier_with_expected_changes_is_rejected_once(sub):
+    rec = record(
+        verifier={"task_id": "notes.SetSort", "expected_changes": [5]},
+        reset={"task_id": "notes.SetSort"},
+        lang="mobilegym-judge",
+    )
+    with pytest.raises(ValueError, match="expected_changes"):
+        sub.to_native(rec)
+    assert run_gate(sub, rec).reason == "verifier_error:untouched"
+    assert not any(e[0] == "task_reset" for e in sub.log)
