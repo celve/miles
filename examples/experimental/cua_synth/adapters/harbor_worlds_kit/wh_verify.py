@@ -4,7 +4,7 @@ Copied into ``tests/`` beside a ``webharbor-verify`` module. The task's ``test.s
 rebuilds the run from evidence the agent cannot write: the site's access log, the agent's final answer and
 termination record, and copies of the seed DB (``initial.db``) and the served DB (``after.db``). It then runs
 ``python3 <module>.py --run_dir <dir>`` and reads one JSON object from stdout: ``pass`` gives the reward, and
-``infra_error`` marks the verifier itself broken.
+``infra_error`` marks a missing input (``input_missing``) or the verifier itself broken.
 
     from wh_verify import Run
     run = Run.load()
@@ -44,12 +44,14 @@ class Run:
         p = argparse.ArgumentParser()
         p.add_argument("--run_dir", required=True)
         args, _ = p.parse_known_args()
+        run_dir = Path(args.run_dir)
+        missing = [n for n in ("trajectory.json", "initial.db", "after.db") if not (run_dir / n).is_file()]
+        if missing:
+            _fail("input_missing", f"{run_dir} lacks {', '.join(missing)}")
         try:
-            return cls(Path(args.run_dir))
+            return cls(run_dir)
         except (OSError, ValueError) as e:
-            _emit({"task_id": os.environ.get("WH_TASK_ID", ""), "pass": False, "infra_error": True,
-                   "reason": "trajectory_unavailable", "evidence": [f"[FAIL] {e}"]})
-            raise SystemExit(1) from e
+            _fail("trajectory_unreadable", str(e))
 
     # ---- what the agent did
     @property
@@ -119,14 +121,23 @@ class Run:
         out = []
         for r in self.query(f'SELECT *, {key} AS _k FROM "{table}"'):
             if r["_k"] in before and before[r["_k"]] != r:
-                out.append(({k: v for k, v in before[r["_k"]].items() if k != "_k"}, {k: v for k, v in r.items() if k != "_k"}))
+                out.append(
+                    (
+                        {k: v for k, v in before[r["_k"]].items() if k != "_k"},
+                        {k: v for k, v in r.items() if k != "_k"},
+                    )
+                )
         return out
 
     def unchanged(self, *tables: str) -> bool:
         """Whether each table (every table when none is named) holds exactly its seed rows."""
-        names = tables or [r["name"] for r in self.query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+        names = tables or [
+            r["name"]
+            for r in self.query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+        ]
         return all(
-            sorted(map(repr, self.query(f'SELECT * FROM "{t}"', initial=True))) == sorted(map(repr, self.query(f'SELECT * FROM "{t}"')))
+            sorted(map(repr, self.query(f'SELECT * FROM "{t}"', initial=True)))
+            == sorted(map(repr, self.query(f'SELECT * FROM "{t}"')))
             for t in names
         )
 
@@ -154,13 +165,33 @@ def _emit(verdict: dict) -> None:
     print(json.dumps(verdict, ensure_ascii=False, indent=1))
 
 
+def _fail(reason: str, detail: str) -> None:
+    _emit(
+        {
+            "task_id": os.environ.get("WH_TASK_ID", ""),
+            "pass": False,
+            "infra_error": True,
+            "reason": reason,
+            "evidence": [f"[FAIL] {reason}: {detail}"],
+        }
+    )
+    raise SystemExit(1)
+
+
 def guard(main) -> None:
     """Run ``main(run)``; a verifier that raises reports itself broken instead of failing the agent."""
     run = Run.load()
     try:
         main(run)
     except Exception as e:  # noqa: BLE001 — any error in the verifier's own code is the verifier's
-        _emit({"task_id": run.task_id, "pass": False, "infra_error": True, "reason": "verifier_error",
-               "evidence": [f"[FAIL] {type(e).__name__}: {e}"]})
+        _emit(
+            {
+                "task_id": run.task_id,
+                "pass": False,
+                "infra_error": True,
+                "reason": "verifier_error",
+                "evidence": [f"[FAIL] {type(e).__name__}: {e}"],
+            }
+        )
         sys.exit(1)
     run.finish()

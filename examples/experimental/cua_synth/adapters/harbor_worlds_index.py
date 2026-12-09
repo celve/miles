@@ -47,13 +47,15 @@ WILDAWM_WEB_DB = {
     "espn": "espn.db",
 }
 _LLM_CALLS = ("llm_", "_chat")
-DEFAULT_BUDGET = 16000
+DEFAULT_BUDGET = 32000
 
 
 def main(argv: list[str] | None = None) -> WorldIndex:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--tasks-dir", type=Path, required=True)
-    p.add_argument("--webharbor-seeds", type=Path, help="dir of <site>.db, each image's initial.db (needed for WebHarbor)")
+    p.add_argument(
+        "--webharbor-seeds", type=Path, help="dir of <site>.db, each image's initial.db (needed for WebHarbor)"
+    )
     p.add_argument("--contract", type=Path, help="WildAWM's completion contract, appended to emitted instructions")
     p.add_argument("--budget", type=int, default=DEFAULT_BUDGET, help="most characters of JSON per world context")
     p.add_argument("--out", type=Path, required=True)
@@ -111,7 +113,11 @@ def build_index(
         names = [n for n, _ in tasks]
         worlds.append(
             WorldEntry(
-                kind=kind, context=context, base_task=names[0], tasks=names, instructions=dict(zip(names, examples, strict=True))
+                kind=kind,
+                context=context,
+                base_task=names[0],
+                tasks=names,
+                instructions=dict(zip(names, examples, strict=True)),
             )
         )
     ids = [w.context.world.id for w in worlds]
@@ -129,7 +135,9 @@ def catalog(index: WorldIndex, splits: dict[str, str] | None = None) -> list[dic
             continue
         app = w.context.apps[0] if w.kind == "webharbor" else None
         for task in w.tasks:
-            rows.append({"task_id": task, "world_id": w.context.world.id, "instruction": w.instructions[task], "app": app})
+            rows.append(
+                {"task_id": task, "world_id": w.context.world.id, "instruction": w.instructions[task], "app": app}
+            )
     return rows
 
 
@@ -195,7 +203,7 @@ def wildawm_context(base_task: Path, configs: list[dict], examples: list[str], *
         clock = json.loads((world / "meta.json").read_text())
         mcp = {db.stem: sqlite_summary(db) for db in sorted((world / "data").glob("*.db")) if db.stat().st_size > 0}
         web = {
-            site: {"db": dbfile, "tables": sqlite_summary(world / "webharbor" / dbfile, samples=0)}
+            site: {"db": dbfile, "tables": compact_tables(sqlite_summary(world / "webharbor" / dbfile, samples=0))}
             for site, dbfile in WILDAWM_WEB_DB.items()
             if (world / "webharbor" / dbfile).is_file()
         }
@@ -203,7 +211,10 @@ def wildawm_context(base_task: Path, configs: list[dict], examples: list[str], *
             str(p.relative_to(world / "workspace")) for p in (world / "workspace").rglob("*") if p.is_file()
         )
     used_sites = {s for c in configs for s in c["metadata"].get("sites", [])}
-    apps = [*(app for app, tables in mcp.items() if any(t["rows"] for t in tables.values())), *(f"web:{s}" for s in web)]
+    apps = [
+        *(app for app, tables in mcp.items() if any(t["rows"] for t in tables.values())),
+        *(f"web:{s}" for s in web),
+    ]
     if files:
         apps.append("files")
     description = (
@@ -261,7 +272,9 @@ def sqlite_summary(path: Path, *, samples: int = 3, width: int = 60) -> dict[str
     try:
         tables = [
             r[0]
-            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            )
         ]
         out = {}
         for table in tables:
@@ -272,11 +285,18 @@ def sqlite_summary(path: Path, *, samples: int = 3, width: int = 60) -> dict[str
             if samples and rows:
                 cur = conn.execute(f"SELECT * FROM {quoted} LIMIT {samples}")
                 names = [d[0] for d in cur.description]
-                entry["sample"] = [{n: _cut(v, width) for n, v in zip(names, row, strict=True)} for row in cur.fetchall()]
+                entry["sample"] = [
+                    {n: _cut(v, width) for n, v in zip(names, row, strict=True)} for row in cur.fetchall()
+                ]
             out[table] = entry
         return out
     finally:
         conn.close()
+
+
+def compact_tables(tables: dict[str, dict[str, Any]]) -> dict[str, str]:
+    """Each table as one line of column names and its row count."""
+    return {t: f"{', '.join(c.split()[0] for c in d['columns'])} ({d['rows']} rows)" for t, d in tables.items()}
 
 
 def _cut(value: Any, width: int) -> Any:
@@ -298,27 +318,30 @@ def fit_budget(context: WorldContext, *, used_sites: set[str], budget: int) -> W
     return context
 
 
-def _web_names_only(context: WorldContext, used: set[str]) -> WorldContext:
-    web = context.state_schema.get("web")
-    if not web:
-        return context
-    slim = {s: v if s in used else {"db": v["db"], "tables": sorted(v["tables"])} for s, v in web.items()}
-    return context.model_copy(update={"state_schema": {**context.state_schema, "web": slim}})
-
-
 def _fewer_examples(context: WorldContext, used: set[str]) -> WorldContext:
     return context.model_copy(update={"example_tasks": [e[:600] for e in context.example_tasks[:4]]})
 
 
+def _one_sample(context: WorldContext, used: set[str]) -> WorldContext:
+    return _samples(context, 1)
+
+
 def _no_samples(context: WorldContext, used: set[str]) -> WorldContext:
-    def strip(tables: dict) -> dict:
-        return {t: {k: v for k, v in d.items() if k != "sample"} for t, d in tables.items()}
+    return _samples(context, 0)
+
+
+def _samples(context: WorldContext, n: int) -> WorldContext:
+    def cut(tables: dict) -> dict:
+        return {
+            t: {k: v[:n] if k == "sample" else v for k, v in d.items() if k != "sample" or n}
+            for t, d in tables.items()
+        }
 
     schema = dict(context.state_schema)
     if "mcp" in schema:
-        schema["mcp"] = {app: strip(tables) for app, tables in schema["mcp"].items()}
+        schema["mcp"] = {app: cut(tables) for app, tables in schema["mcp"].items()}
     if "tables" in schema:
-        schema["tables"] = strip(schema["tables"])
+        schema["tables"] = cut(schema["tables"])
     return context.model_copy(update={"state_schema": schema})
 
 
@@ -330,11 +353,11 @@ def _web_used_only(context: WorldContext, used: set[str]) -> WorldContext:
     web = context.state_schema.get("web")
     if not web:
         return context
-    slim = {s: v for s, v in web.items() if s in used} | {"other_sites": sorted(set(web) - used)}
+    slim = {s: v if s in used else {"db": v["db"], "tables": sorted(v["tables"])} for s, v in web.items()}
     return context.model_copy(update={"state_schema": {**context.state_schema, "web": slim}})
 
 
-_SHRINK_STEPS = (_web_names_only, _fewer_examples, _no_samples, _fewer_files, _web_used_only)
+_SHRINK_STEPS = (_fewer_examples, _one_sample, _fewer_files, _no_samples, _web_used_only)
 
 
 if __name__ == "__main__":

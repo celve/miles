@@ -95,20 +95,34 @@ def test_context_sheds_detail_to_fit_the_budget(pool):
         return next(w.context for w in index.worlds if w.kind == "wildawm")
 
     full = wildawm(10**6)
+    assert full.state_schema["web"]["google_map"] == {"db": "gmaps.db", "tables": {"place": "id, name (1 rows)"}}
     first = wildawm(len(full.model_dump_json()) - 1)
-    assert first.state_schema["web"]["espn"] == {"db": "espn.db", "tables": ["team"]}
-    assert "columns" in first.state_schema["web"]["google_map"]["tables"]["place"]
+    assert (
+        first.state_schema["web"] == full.state_schema["web"]
+        and "sample" in first.state_schema["mcp"]["email"]["messages"]
+    )
     last = wildawm(100)
-    assert last.state_schema["web"]["other_sites"] == ["espn"] and "sample" not in last.state_schema["mcp"]["email"]["messages"]
-    assert last.apps == full.apps
+    assert last.state_schema["web"]["espn"] == {"db": "espn.db", "tables": ["team"]}
+    assert last.state_schema["web"]["google_map"] == full.state_schema["web"]["google_map"]
+    assert "sample" not in last.state_schema["mcp"]["email"]["messages"] and last.apps == full.apps
 
 
 def test_catalog_maps_upstream_tasks_to_worlds(pool):
     rows = hwi.catalog(pool[2])
-    assert {"task_id": "shop--2", "world_id": "webharbor.shop", "instruction": "Find the kettle 2.", "app": "web:shop"} in rows
+    assert {
+        "task_id": "shop--2",
+        "world_id": "webharbor.shop",
+        "instruction": "Find the kettle 2.",
+        "app": "web:shop",
+    } in rows
     assert {r["task_id"] for r in rows} == {"abc123-d3-h1", "abc123-d3-m2", "def456-d5-h1", "shop--0", "shop--2"}
     splits = {"wildawm.abc123-d3": "train", "wildawm.def456-d5": "held_out", "webharbor.shop": "train"}
-    assert {r["task_id"] for r in hwi.catalog(pool[2], splits)} == {"abc123-d3-h1", "abc123-d3-m2", "shop--0", "shop--2"}
+    assert {r["task_id"] for r in hwi.catalog(pool[2], splits)} == {
+        "abc123-d3-h1",
+        "abc123-d3-m2",
+        "shop--0",
+        "shop--2",
+    }
 
 
 def test_llm_calls_follow_helpers_beside_the_module(tmp_path):
@@ -120,11 +134,18 @@ def test_llm_calls_follow_helpers_beside_the_module(tmp_path):
 def test_wildawm_task_dir_swaps_the_check_and_links_the_environment(pool, tmp_path):
     _, tasks, index = pool
     base = tasks / "abc123-d3-h1"
-    record = _record("wildawm.abc123-d3", Script(lang="wildawm-check", source="NEW CHECK"), Script(lang="bash", source="x"))
+    record = _record(
+        "wildawm.abc123-d3", Script(lang="wildawm-check", source="NEW CHECK"), Script(lang="bash", source="x")
+    )
     oracle = Script(lang="wildawm-golden", source="print('golden')")
     files, drop = task_files("wildawm", base_dir=base, record=record, script=oracle, index=index)
     dst = materialize(base, tmp_path / "out", files=files, drop=drop)
-    assert sorted(p.name for p in (dst / "tests").iterdir()) == ["_verify_sdk.py", "check.py", "test.sh", "verify_wrapper.py"]
+    assert sorted(p.name for p in (dst / "tests").iterdir()) == [
+        "_verify_sdk.py",
+        "check.py",
+        "test.sh",
+        "verify_wrapper.py",
+    ]
     assert (dst / "tests/check.py").read_text() == "NEW CHECK"
     assert (dst / "solution/golden.py").read_text() == "print('golden')"
     assert "restore_webharbor.sh" in (dst / "solution/solve.sh").read_text()
@@ -139,7 +160,9 @@ def test_wildawm_task_dir_swaps_the_check_and_links_the_environment(pool, tmp_pa
 def test_untouched_check_runs_a_no_op_and_webharbor_gets_both_kits(pool, tmp_path):
     _, tasks, index = pool
     base = tasks / "shop--0"
-    record = _record("webharbor.shop", Script(lang="webharbor-verify", source="V"), Script(lang="webharbor-oracle", source="O"))
+    record = _record(
+        "webharbor.shop", Script(lang="webharbor-verify", source="V"), Script(lang="webharbor-oracle", source="O")
+    )
     files, drop = task_files("webharbor", base_dir=base, record=record, script=None, index=index)
     dst = materialize(base, tmp_path / "out", files=files, drop=drop)
     assert (dst / "solution/solve.sh").read_text() == "#!/bin/bash\ntrue\n"
@@ -152,7 +175,9 @@ def test_untouched_check_runs_a_no_op_and_webharbor_gets_both_kits(pool, tmp_pat
     files, _ = task_files("webharbor", base_dir=base, record=record, script=record.oracle, index=index)
     assert files["solution/oracle.py"] == "O" and "class Site" in files["solution/wh_oracle.py"]
     with pytest.raises(ValueError, match="runs no 'wildawm-golden'"):
-        task_files("webharbor", base_dir=base, record=record, script=Script(lang="wildawm-golden", source=""), index=index)
+        task_files(
+            "webharbor", base_dir=base, record=record, script=Script(lang="wildawm-golden", source=""), index=index
+        )
 
 
 def test_set_toml_values_changes_only_the_named_keys():
@@ -168,20 +193,48 @@ def test_classify_maps_trials_to_gate_terms(tmp_path):
     v.mkdir(), a.mkdir()
     (a / "oracle.txt").write_text("Traceback: boom")
     kw = dict(verifier_dir=v, agent_dir=a)
-    failed = classify("wildawm", exception_type="NonZeroAgentExitCodeError", exception_message="code 1", rewards=None, **kw)
+    failed = classify(
+        "wildawm", exception_type="NonZeroAgentExitCodeError", exception_message="code 1", rewards=None, **kw
+    )
     assert not failed.script_ok and "boom" in failed.script_details["log"]
     (v / "l1_verdict.json").write_text(
-        json.dumps({"verdict": "world_imperfect", "scripts": [{"name": "check.py", "verdict": "world_imperfect", "errors": {"c": "missing db"}}]})
+        json.dumps(
+            {
+                "verdict": "world_imperfect",
+                "scripts": [{"name": "check.py", "verdict": "world_imperfect", "errors": {"c": "missing db"}}],
+            }
+        )
     )
     broken = classify("wildawm", exception_type="RewardFileNotFoundError", exception_message="", rewards=None, **kw)
     assert broken.script_ok and "missing db" in broken.verdict.error
-    assert classify("wildawm", exception_type="EnvironmentStartTimeoutError", exception_message="slow", rewards=None, **kw).infra
-    scored = classify("wildawm", exception_type=None, exception_message="", rewards={"reward": 1, "check.py:a": 1}, **kw)
+    assert classify(
+        "wildawm", exception_type="EnvironmentStartTimeoutError", exception_message="slow", rewards=None, **kw
+    ).infra
+    scored = classify(
+        "wildawm", exception_type=None, exception_message="", rewards={"reward": 1, "check.py:a": 1}, **kw
+    )
     assert scored.verdict == Verdict(score=1.0, success=True, details={"checks": {"check.py:a": 1}})
-    (v / "verifier_verdict.json").write_text(json.dumps({"pass": False, "infra_error": True, "reason": "verifier_error", "evidence": ["[FAIL] KeyError"]}))
-    assert "KeyError" in classify("webharbor", exception_type=None, exception_message="", rewards={"reward": 0}, **kw).verdict.error
+    (v / "verifier_verdict.json").write_text(
+        json.dumps({"pass": False, "infra_error": True, "reason": "verifier_error", "evidence": ["[FAIL] KeyError"]})
+    )
+    assert (
+        "KeyError"
+        in classify("webharbor", exception_type=None, exception_message="", rewards={"reward": 0}, **kw).verdict.error
+    )
     (v / "verifier_verdict.json").write_text(json.dumps({"pass": False, "evidence": []}))
-    assert classify("webharbor", exception_type=None, exception_message="", rewards={"reward": 0}, **kw).verdict.score == 0
+    assert (
+        classify("webharbor", exception_type=None, exception_message="", rewards={"reward": 0}, **kw).verdict.score
+        == 0
+    )
+    (v / "verifier_verdict.json").write_text(
+        json.dumps(
+            {"pass": False, "infra_error": True, "reason": "database_unavailable", "evidence": ["[FAIL] no after DB"]}
+        )
+    )
+    assert (
+        "no after DB"
+        in classify("webharbor", exception_type=None, exception_message="", rewards={"reward": 0}, **kw).infra
+    )
 
 
 class _ScriptedTrials(HarborWorlds):
@@ -222,7 +275,9 @@ def test_gate_through_the_adapter_admits_rejects_and_aborts(pool):
     assert not list((root / "work/tasks").iterdir())
     blind = substrate(lambda s: _verdict(0 if "true" in s else 1))
     assert run_gate(blind, record).reason == "probe_not_zero:wrong"
-    crash = substrate(lambda s: TrialOutcome(script_ok=False, script_details={"error": "x"}) if "oracle" in s else _verdict(0))
+    crash = substrate(
+        lambda s: TrialOutcome(script_ok=False, script_details={"error": "x"}) if "oracle" in s else _verdict(0)
+    )
     assert run_gate(crash, record).reason == "oracle_error"
     down = substrate(lambda s: TrialOutcome(infra="sandbox gone"))
     result = run_gate(down, record, attempts=2)
@@ -251,7 +306,11 @@ def test_upstream_wildawm_import_makes_one_partial_probe_per_interface(pool):
     assert golden_writes(GOLDEN, {**meta, "interface_flow": "mcp: y -> web: z"}) == ["web", "mcp"]
     assert record.provenance.parent_task == "abc123-d3-h1" and record.instruction == "Plan the visit for abc123-d3-h1."
     probe = golden_minus(GOLDEN, "mcp")
-    assert GOLDEN.rstrip() in probe and "cp -a /baseline/data/. /world/data/" in probe and probe.index("golden.py --work") < probe.index("cp -a")
+    assert (
+        GOLDEN.rstrip() in probe
+        and "cp -a /baseline/data/. /world/data/" in probe
+        and probe.index("golden.py --work") < probe.index("cp -a")
+    )
     assert json.loads(record.verifier.source) == {"check.py": CHECK}
     (tasks / "abc123-d3-h1/tests/check_more.py").write_text("MORE")
     two = import_task(tasks / "abc123-d3-h1", world, split="train", oracles=None)
@@ -291,16 +350,27 @@ def test_corruptions_always_pass_and_swap_every_checked_value_the_oracle_writes(
     assert corruptions(webharbor)["value_swap"].verifier.source == (
         "card = 'Blue Kettle 2L by Acme swapped'\nanswer = 'Blue Kettle 2L swapped'\n"
     )
+    accented = "note = 'Elena Vásquez — CFO'; to = 'elena@vela.com'\n"
+    assert value_swap(accented, "Elena Vásquez — CFO wrote elena@vela.com") == (
+        "note = 'Elena Vásquez — CFO swapped'; to = 'elena@vela.com swapped'\n",
+        2,
+    )
 
 
 def test_native_row_and_emitted_dir_round_trip(pool, tmp_path):
     root, tasks, _ = pool
     substrate = HarborWorlds(str(root / "index.json"), str(tasks))
     record = _record(
-        "webharbor.shop", Script(lang="webharbor-verify", source="V"), Script(lang="webharbor-oracle", source="O"), parent="shop--2"
+        "webharbor.shop",
+        Script(lang="webharbor-verify", source="V"),
+        Script(lang="webharbor-oracle", source="O"),
+        parent="shop--2",
     )
     native = json.loads(json.dumps(substrate.to_native(record)))
-    assert native["row"] == {"prompt": record.instruction, "metadata": {"instance_id": record.id, "agent_name": "openwebrl"}}
+    assert native["row"] == {
+        "prompt": record.instruction,
+        "metadata": {"instance_id": record.id, "agent_name": "openwebrl"},
+    }
     assert native["base_task"] == "shop--2"
     dst = emit_native(native, tasks, tmp_path / "emitted")
     assert dst.name == record.id and (dst / "tests/verify_2.py").read_text() == "V"

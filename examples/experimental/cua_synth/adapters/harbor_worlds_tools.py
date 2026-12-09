@@ -104,9 +104,14 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--out", type=Path, required=True)
     s.add_argument("--concurrency", type=int, default=8)
     args = p.parse_args(argv)
-    {"import": _cmd_import, "catalog": _cmd_catalog, "corrupt": _cmd_corrupt, "gate": _cmd_gate, "emit": _cmd_emit, "replay": _cmd_replay}[
-        args.cmd
-    ](args)
+    {
+        "import": _cmd_import,
+        "catalog": _cmd_catalog,
+        "corrupt": _cmd_corrupt,
+        "gate": _cmd_gate,
+        "emit": _cmd_emit,
+        "replay": _cmd_replay,
+    }[args.cmd](args)
 
 
 def _read(path: Path) -> list[TaskRecord]:
@@ -191,7 +196,8 @@ def golden_writes(golden: str, meta: dict) -> list[str]:
     writes = {
         "web": any(WILDAWM_WEB_DB.get(site, "\0") in golden for site in meta.get("sites", [])),
         "mcp": any(f"{app}.db" in golden for app in meta.get("mcp_domains", [])),
-        "cli": re.search(r"\bcli\b", meta.get("interface_flow", "")) is not None and _WRITES_FILE.search(golden) is not None,
+        "cli": re.search(r"\bcli\b", meta.get("interface_flow", "")) is not None
+        and _WRITES_FILE.search(golden) is not None,
     }
     return [iface for iface, written in writes.items() if written]
 
@@ -252,16 +258,18 @@ def corruptions(record: TaskRecord) -> dict[str, TaskRecord | None]:
         swapped = None if swap is None else Script(lang=lang, source=swap[0])
     copies = {"always_pass": always, "value_swap": swapped}
     return {
-        kind: None
-        if script is None
-        else record.model_copy(
-            update={
-                "id": f"{record.id}-{kind}",
-                "verifier": script,
-                "gate": None,
-                "native": None,
-                "provenance": record.provenance.model_copy(update={"strategy": f"corrupt:{kind}"}),
-            }
+        kind: (
+            None
+            if script is None
+            else record.model_copy(
+                update={
+                    "id": f"{record.id}-{kind}",
+                    "verifier": script,
+                    "gate": None,
+                    "native": None,
+                    "provenance": record.provenance.model_copy(update={"strategy": f"corrupt:{kind}"}),
+                }
+            )
         )
         for kind, script in copies.items()
     }
@@ -309,9 +317,10 @@ def _is_value(text: str) -> bool:
 
 
 def _replace_constants(source: str, tree: ast.AST, values: set[str]) -> str:
-    lines = source.splitlines(keepends=True)
+    # ast column offsets count UTF-8 bytes, so splice the encoded source.
+    data = source.encode()
     offsets = [0]
-    for line in lines:
+    for line in data.splitlines(keepends=True):
         offsets.append(offsets[-1] + len(line))
     spans = sorted(
         (
@@ -322,8 +331,8 @@ def _replace_constants(source: str, tree: ast.AST, values: set[str]) -> str:
         reverse=True,
     )
     for start, end, value in spans:
-        source = source[:start] + repr(f"{value} swapped") + source[end:]
-    return source
+        data = data[:start] + repr(f"{value} swapped").encode() + data[end:]
+    return data.decode()
 
 
 def _cmd_gate(args) -> None:
@@ -369,7 +378,9 @@ def _cmd_replay(args) -> None:
     os.environ.setdefault("HARBOR_ENV_TYPE", "agentenv")
     import harbor_agent_function
 
-    rows = [json.loads(line) for line in (args.emitted / f"{args.kind}.jsonl").read_text().splitlines() if line.strip()]
+    rows = [
+        json.loads(line) for line in (args.emitted / f"{args.kind}.jsonl").read_text().splitlines() if line.strip()
+    ]
     results = asyncio.run(_replay(harbor_agent_function, rows, args.concurrency))
     args.out.write_text("".join(json.dumps(r) + "\n" for r in results))
     scores = Counter(r.get("reward") for r in results)
@@ -386,7 +397,10 @@ async def _replay(agent_function, rows: list[dict], concurrency: int) -> list[di
                 out = await agent_function.run("http://127.0.0.1:9/v1", row["prompt"], {}, metadata)
             except Exception as e:  # an InfraAbort or setup error: recorded, not scored
                 return {"instance_id": metadata["instance_id"], "error": f"{type(e).__name__}: {e}"}
-        return {"instance_id": metadata["instance_id"], **{k: out.get(k) for k in ("reward", "exit_status", "eval_report", "trial_dir")}}
+        return {
+            "instance_id": metadata["instance_id"],
+            **{k: out.get(k) for k in ("reward", "exit_status", "eval_report", "trial_dir")},
+        }
 
     return await asyncio.gather(*(one(r) for r in rows))
 

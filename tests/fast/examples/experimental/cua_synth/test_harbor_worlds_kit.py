@@ -12,7 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from examples.experimental.cua_synth.adapters.harbor_worlds import WEBHARBOR_ORACLE_KIT
+from examples.experimental.cua_synth.adapters.harbor_worlds import WEBHARBOR_ORACLE_KIT, classify
+
+from .harbor_fixtures import WH_TEST_SH
 
 KIT = WEBHARBOR_ORACLE_KIT.parent
 
@@ -79,7 +81,13 @@ def test_oracle_kit_logs_in_through_the_form_and_finishes_like_a_harness(shop, t
     assert json.loads((tmp_path / "termination.json").read_text())["termination_reason"] == "agent_done"
     calls = [s["tool_calls"][0] for s in json.loads((tmp_path / "trajectory.json").read_text())["steps"]]
     assert [c["function_name"] for c in calls] == [
-        "browser_navigate", "browser_navigate", "browser_type", "browser_type", "browser_click", "browser_snapshot", "browser_navigate"
+        "browser_navigate",
+        "browser_navigate",
+        "browser_type",
+        "browser_type",
+        "browser_click",
+        "browser_snapshot",
+        "browser_navigate",
     ]
     assert calls[2]["arguments"] == {"element": "email", "text": "a@b.c"}
     with pytest.raises(ValueError, match="no form"):
@@ -91,7 +99,15 @@ def _run_dir(root: Path, *, answer: str, added: bool) -> Path:
     run.mkdir()
     steps = [{"url": "http://localhost:40100/search?q=kettle"}, {"url": "http://localhost:40100/item/7/"}]
     (run / "trajectory.json").write_text(
-        json.dumps({"task_id": "shop--0", "steps": steps, "final_answer": answer, "terminated": True, "termination_reason": "agent_done"})
+        json.dumps(
+            {
+                "task_id": "shop--0",
+                "steps": steps,
+                "final_answer": answer,
+                "terminated": True,
+                "termination_reason": "agent_done",
+            }
+        )
     )
     for name, rows in (("initial.db", [(1, "Blue")]), ("after.db", [(1, "Blue")] + ([(2, "Red")] if added else []))):
         conn = sqlite3.connect(run / name)
@@ -136,3 +152,48 @@ def test_verifier_kit_judges_a_run_dir_as_test_sh_runs_it(tmp_path, answer, adde
     result = json.loads(out.stdout)
     assert {k: result.get(k) for k in verdict} == verdict
     assert out.returncode == (0 if verdict["pass"] else 1)
+
+
+WRAPPED = {
+    "fails_a_check": VERIFIER.format(crash=""),
+    "raises_in_main": VERIFIER.format(crash="run.query('SELECT * FROM nope')"),
+    "dies_before_printing": "import sys\nsys.exit('boom')\n",
+    "hangs": "import time\ntime.sleep(30)\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("verifier", "drop", "expect"),
+    [
+        ("fails_a_check", None, "score 0"),
+        ("raises_in_main", None, "error: verifier_error"),
+        ("dies_before_printing", None, "error: verifier printed no verdict"),
+        ("hangs", None, "error: verifier timed out"),
+        ("fails_a_check", "after.db", "infra: input_missing"),
+    ],
+)
+def test_wrapper_verdicts_reach_the_gate_as_score_error_or_infra(tmp_path, verifier, drop, expect):
+    run = _run_dir(tmp_path, answer="It is the Blue Kettle, 3L.", added=True)
+    if drop:
+        (run / drop).unlink()
+    tests, logs = tmp_path / "tests", tmp_path / "logs"
+    tests.mkdir(), logs.mkdir()
+    (tests / "wh_verify.py").write_text((KIT / "wh_verify.py").read_text())
+    (tests / "verify_0.py").write_text(WRAPPED[verifier])
+    (tmp_path / "test.sh").write_text(WH_TEST_SH)
+    subprocess.run(
+        ["bash", str(tmp_path / "test.sh"), str(run), str(logs), "2", str(tests / "verify_0.py")],
+        check=True,
+        timeout=60,
+    )
+    rewards = json.loads((logs / "reward.json").read_text())
+    out = classify(
+        "webharbor", exception_type=None, exception_message="", rewards=rewards, verifier_dir=logs, agent_dir=tmp_path
+    )
+    if out.infra:
+        got = f"infra: {out.infra}"
+    elif out.verdict.error:
+        got = f"error: {out.verdict.error}"
+    else:
+        got = f"score {out.verdict.score:g}"
+    assert got.startswith(expect), got

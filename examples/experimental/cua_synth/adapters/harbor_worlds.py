@@ -58,6 +58,19 @@ _VERIFIER_FAILURES = {
     "VerifierTimeoutError",
 }
 
+# Fail-closed reasons that name an input test.sh supplies whatever the script did; the rest blame the verifier.
+WEBHARBOR_MISSING_INPUTS = frozenset(
+    {
+        "input_missing",
+        "database_unavailable",
+        "no_initial_db",
+        "no_after_db",
+        "snapshot_unavailable",
+        "missing_run_dir",
+        "initial_snapshot_invalid",
+    }
+)
+
 WILDAWM_SCRIPT_API = """Scripts run as root in the world's sandbox, after it booted. State lives in three places:
   /world/data/<app>.db            SQLite of each MCP app (email, slack, calendar, ...), as served to the agent
   /world/webharbor/<site db>      SQLite of each web site (state_schema.web names the files), synced into the served sites
@@ -234,7 +247,9 @@ class HarborWorlds:
 
     def _check(self, entry: WorldEntry, record: TaskRecord, script: Script | None) -> TrialOutcome:
         base = self._base_task(entry, record)
-        files, drop = task_files(entry.kind, base_dir=self.tasks_dir / base, record=record, script=script, index=self.index)
+        files, drop = task_files(
+            entry.kind, base_dir=self.tasks_dir / base, record=record, script=script, index=self.index
+        )
         task_dir = self.work_dir / "tasks" / f"{record.id}.{uuid.uuid4().hex[:8]}"
         materialize(self.tasks_dir / base, task_dir, files=files, drop=drop)
         try:
@@ -290,15 +305,21 @@ def classify(
     """Map a finished trial to the gate's terms: script failure, verifier verdict or error, or infra."""
     if exception_type in _SCRIPT_FAILURES:
         tail = _tail(agent_dir / "oracle.txt")
-        return TrialOutcome(script_ok=False, script_details={"error": f"{exception_type}: {exception_message}", "log": tail})
+        return TrialOutcome(
+            script_ok=False, script_details={"error": f"{exception_type}: {exception_message}", "log": tail}
+        )
     if exception_type in _VERIFIER_FAILURES:
         return TrialOutcome(verdict=Verdict(error=f"{exception_type}: {_verifier_error_detail(kind, verifier_dir)}"))
     if exception_type is not None:
         return TrialOutcome(infra=f"{exception_type}: {exception_message}")
     if not rewards or "reward" not in rewards:
         return TrialOutcome(infra=f"the verifier ran but wrote no reward: {rewards!r}")
-    if kind == "webharbor" and (broken := _webharbor_verifier_error(verifier_dir)):
-        return TrialOutcome(verdict=Verdict(error=broken))
+    if kind == "webharbor":
+        infra, broken = _webharbor_fault(verifier_dir)
+        if infra:
+            return TrialOutcome(infra=infra)
+        if broken:
+            return TrialOutcome(verdict=Verdict(error=broken))
     score = float(rewards["reward"])
     checks = {k: v for k, v in rewards.items() if k != "reward"}
     return TrialOutcome(verdict=Verdict(score=score, success=score == 1.0, details={"checks": checks}))
@@ -318,20 +339,31 @@ def _verifier_error_detail(kind: str, verifier_dir: Path) -> str:
             l1 = json.loads((verifier_dir / "l1_verdict.json").read_text())
         except (OSError, json.JSONDecodeError):
             return _tail(verifier_dir / "test-stdout.txt", 600)
-        errors = {s["name"]: s.get("errors") or s["verdict"] for s in l1.get("scripts", []) if s["verdict"] != "failed"}
+        errors = {
+            s["name"]: s.get("errors") or s["verdict"] for s in l1.get("scripts", []) if s["verdict"] != "failed"
+        }
         return f"verdict {l1.get('verdict')}: {json.dumps(errors)[:600]}"
     return _tail(verifier_dir / "test-stderr.txt", 600)
 
 
-def _webharbor_verifier_error(verifier_dir: Path) -> str | None:
-    """WebHarbor verifiers fail closed with pass false; `infra_error` marks the verifier itself broken."""
+def _webharbor_fault(verifier_dir: Path) -> tuple[str | None, str | None]:
+    """(infra, verifier error) from the verdict WebHarbor's test.sh kept; both None for a real verdict."""
+    stderr = _tail(verifier_dir / "test-stderr.txt", 600)
+    if "verifier_exit=124" in stderr:
+        return None, f"verifier timed out: {stderr}"
     try:
         verdict = json.loads((verifier_dir / "verifier_verdict.json").read_text())
     except (OSError, json.JSONDecodeError):
-        return "verifier_verdict.json is missing or not JSON"
-    if isinstance(verdict, dict) and verdict.get("infra_error"):
-        return f"{verdict.get('reason')}: {(verdict.get('evidence') or [''])[0]}"[:600]
-    return None
+        return None, "verifier_verdict.json is missing or not JSON"
+    # test.sh turns stdout it cannot parse into a bare {"pass": false}.
+    if not isinstance(verdict, dict) or set(verdict) <= {"pass"}:
+        return None, f"verifier printed no verdict: {stderr}"
+    if not verdict.get("infra_error"):
+        return None, None
+    detail = f"{verdict.get('reason')}: {(verdict.get('evidence') or [''])[0]}"[:600]
+    if verdict.get("reason") in WEBHARBOR_MISSING_INPUTS:
+        return detail, None
+    return None, detail
 
 
 def task_files(
@@ -387,7 +419,10 @@ def solution_files(kind: str, script: Script | None) -> dict[str, str]:
         source = script.source if script.source.startswith("#!") else "#!/bin/bash\n" + script.source
         return {"solution/solve.sh": source}
     if kind == "wildawm" and script.lang == "wildawm-golden":
-        return {"solution/golden.py": script.source, "solution/solve.sh": "#!/bin/bash\nset -euo pipefail\n" + WILDAWM_GOLDEN_RUN}
+        return {
+            "solution/golden.py": script.source,
+            "solution/solve.sh": "#!/bin/bash\nset -euo pipefail\n" + WILDAWM_GOLDEN_RUN,
+        }
     if kind == "webharbor" and script.lang == "webharbor-oracle":
         return {
             "solution/oracle.py": script.source,
@@ -469,4 +504,6 @@ def _link_or_copy(src: Path, target: Path) -> None:
 def emit_native(native: dict[str, Any], tasks_dir: Path, out_dir: Path) -> Path:
     """Write one emitted record's task dir under ``out_dir`` (a HARBOR_TASKS_DIR)."""
     instance_id = native["row"]["metadata"]["instance_id"]
-    return materialize(tasks_dir / native["base_task"], out_dir / instance_id, files=native["files"], drop=set(native["drop"]))
+    return materialize(
+        tasks_dir / native["base_task"], out_dir / instance_id, files=native["files"], drop=set(native["drop"])
+    )
