@@ -27,10 +27,11 @@ Substrate-neutral core for synthesizing computer-use tasks on existing frozen wo
 - Verifiers are data judged in the sandbox by MobileGym's own code: `mobilegym-judge` (the template's check under given params) or `mobilegym-assert` (OpenMobile-2-style state assertions plus declared expected changes; any other change is a side effect).
 - Oracles and probes are `mobilegym-patch` (state patches and a final answer) or `mobilegym-js` (a function run in the sandbox page, never in the runner).
 - `verify` reads MobileGym's reward as success only: 1 when every check passes with no side effect and the agent completes, else 0. The partial-progress reward stays the training reward and is in the verdict's details.
-- A record the recipe cannot set up (bad template, params or patches) is a candidate fault: `verifier_error:untouched` with a `reset:` detail. Sandbox and transport faults are `InfraError`.
-- `to_native` is a record of the recipe's task JSONL, so `mobilegym_agent.dataset_row` loads it.
+- A record is bound to its world: a template the generator sees there, and only the world's apps in the reset, start patches, assertions and expected changes; `to_native` refuses any other.
+- A record the recipe refuses as `InvalidRecord` (bad template, params, verifier, or a start patch the page throws on) is a candidate fault: `verifier_error:untouched` with a `reset:` detail. Every other page-server failure, sandbox and transport fault is `InfraError`.
+- `to_native` is a record of the recipe's task JSONL, and `mobilegym_agent.write_data(tasks=admitted.jsonl)` turns the runner's output into prompt data.
 
-`adapters/browser_page_live.py` lifts existing MobileGym tasks into records, gates them and corrupted-verifier copies, and replays admitted ones through the MobileGym agent function's episode loop.
+`adapters/browser_page_live.py` lifts existing MobileGym tasks into records, gates them and corrupted-verifier copies, emits the admitted ones with the runner's `emit`, and replays that file's prompt data through `mobilegym_agent.run`.
 
 ## Strategies
 

@@ -8,11 +8,13 @@ from types import SimpleNamespace
 import pytest
 
 from examples.experimental.browser_page.page_client import PageError
-from examples.experimental.browser_page.recipes.mobilegym import mobilegym_synth
+from examples.experimental.browser_page.recipes.mobilegym import mobilegym_agent, mobilegym_synth
 from examples.experimental.cua_synth.adapters import browser_page, browser_page_catalog
 from examples.experimental.cua_synth.adapters.browser_page import BrowserPageSubstrate
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.record import Probe, Provenance, Script, TaskRecord
+from examples.experimental.cua_synth.runner import emit
+from examples.experimental.cua_synth.splits import load_or_create
 from examples.experimental.cua_synth.substrate import InfraError
 from miles.rollout.agentic.errors import InfraAbort
 
@@ -23,7 +25,9 @@ CATALOG = {
         "notes": {
             "apps": ["notes"],
             "description": "notes suite",
-            "templates": [{"task_id": "notes.SetSort", "example": "Sort notes by title", "parameters": {}}],
+            "templates": [
+                {"task_id": "notes.SetSort", "apps": ["notes"], "example": "Sort notes by title", "parameters": {}}
+            ],
         }
     },
     "apps": {"notes": {"state": START["apps"]["notes"], "screens": [{"path": "/", "states": "list"}]}},
@@ -351,3 +355,38 @@ def test_a_record_on_a_benchmark_test_template_is_refused(suffix):
     rec = record(verifier={"task_id": held}, reset={"task_id": held}, lang="mobilegym-judge", world=suite)
     with pytest.raises(ValueError, match="not a template of world"):
         sub.to_native(rec)
+
+
+@pytest.mark.parametrize(
+    "reset, verifier",
+    [
+        ({"apps": ["notes"], "patches": [{"apps": {"wechat": {"chats": []}}}]}, GOOD),
+        (None, {"assertions": [{"path": "wechat.chats", "op": "nonempty"}], "expected_changes": ["sort"]}),
+        (
+            None,
+            {
+                "assertions": [
+                    {"op": "any_of", "expected": [GOOD["assertions"][0], {"path": "sms.x", "op": "absent"}]}
+                ],
+                "expected_changes": ["sort"],
+            },
+        ),
+        (None, {"assertions": GOOD["assertions"], "expected_changes": ["sort", "apps.wechat.chats"]}),
+        ({"apps": ["notes", "calendar"]}, {"assertions": GOOD["assertions"], "expected_changes": ["calendar.events"]}),
+    ],
+)
+def test_a_record_sets_up_and_judges_only_its_worlds_apps(sub, reset, verifier):
+    with pytest.raises(ValueError, match="not in world 'notes'"):
+        sub.to_native(record(verifier=verifier, reset=reset))
+    relative = {"assertions": GOOD["assertions"], "expected_changes": ["sort", "os.wifi", "apps.notes.notes"]}
+    assert sub.to_native(record(verifier=relative))["verifier"]["expected_changes"] == relative["expected_changes"]
+
+
+def test_the_runners_admitted_file_is_the_recipes_prompt_data(sub, tmp_path):
+    split_file = load_or_create(tmp_path / "splits.json", sub.list_worlds())
+    rec = record().model_copy(update={"split": split_file.assignments(sub.list_worlds())["notes"][1]})
+    with (tmp_path / "admitted.jsonl").open("w") as out:
+        emit(rec, split_file, sub, out)
+    mobilegym_agent.write_data(str(tmp_path / "prompt_data"), tasks=tmp_path / "admitted.jsonl")
+    (row,) = [json.loads(line) for line in (tmp_path / "prompt_data" / "admitted.jsonl").read_text().splitlines()]
+    assert row["metadata"]["task"] == sub.to_native(rec)

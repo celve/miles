@@ -307,10 +307,15 @@ def jpeg_part(png: bytes) -> dict:
 
 
 def dataset_row(record: dict) -> dict:
-    """A Miles prompt-data row for one task record: the system prompt, and the record as ``metadata["task"]``."""
+    """A Miles prompt-data row for one task record: the system prompt, and the record as ``metadata["task"]``.
+
+    *record* is a ``tasks/*.jsonl`` record, or a CUA synthesis ``TaskRecord`` as its runner emits it, whose ``native``
+    field is that task record.
+    """
+    task = record["native"] if isinstance(record.get("native"), dict) and "schema_version" in record else record
     return {
         "prompt": [{"role": "system", "content": SYSTEM_PROMPT}],
-        "metadata": {"task": mobilegym_adapter.task_record(record)},
+        "metadata": {"task": mobilegym_adapter.task_record(task)},
     }
 
 
@@ -367,7 +372,7 @@ async def preflight(args) -> None:
 
 def write_data(out_dir: str, tasks: Path | None = None) -> None:
     """Task records as Miles prompt data (``dataset_row``) under *out_dir*: ``tasks/{train,test}.jsonl``, or *tasks*,
-    a task file such as the CUA synthesis core emits, written under its own name."""
+    another file of them, such as the CUA synthesis runner's ``admitted.jsonl``, written under its own name."""
     Path(out_dir).mkdir(parents=True, exist_ok=True)
     sources = [Path(tasks)] if tasks else [TASKS_DIR / f"{split}.jsonl" for split in ("train", "test")]
     for source in sources:

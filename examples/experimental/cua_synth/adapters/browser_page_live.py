@@ -7,15 +7,15 @@
   ``always_fail``, and ``wrong_entity`` (the template's check under params sampled with another seed).
 - ``synthesized``: hand-written records of the shapes a generator emits (a new task over a world's apps with start
   data, patch and JavaScript oracles, an answer from a script), gated the same way.
-- ``replay``: the admitted records' ``to_native`` lines written as a task file, turned into Miles prompt data by
-  ``mobilegym_agent.write_data``, and each row run through ``mobilegym_agent.run`` with a scripted policy (WAIT, the
+- ``replay``: the admitted records written by the core runner's ``emit`` to ``admitted.jsonl``, that file turned
+  into Miles prompt data by ``mobilegym_agent.write_data``, and each row run through ``mobilegym_agent.run`` with a scripted policy (WAIT, the
   oracle's ANSWER if any, COMPLETE); the oracle is written to the page before the first action.
 
     python -m examples.experimental.cua_synth.adapters.browser_page_live --count 24 --out /tmp/cua_synth/bp-live \\
         --split-file /tmp/cua_synth/bp-splits.json [--workers 6]
 
 Takes the endpoint and key variables ``browser_page/template/build_template.py`` documents; writes ``gate.jsonl`` (each
-record, its gate result and its copies'), ``admitted.jsonl``, ``tasks.jsonl`` and ``prompt_data/``, ``replay.jsonl`` and
+record, its gate result and its copies'), ``admitted.jsonl`` and ``prompt_data/``, ``replay.jsonl`` and
 ``summary.json`` to ``--out``.
 """
 
@@ -36,6 +36,7 @@ from examples.experimental.browser_page.recipes.mobilegym import mobilegym_adapt
 from examples.experimental.cua_synth.adapters.browser_page import SET_STATE_JS, BrowserPageSubstrate
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.record import Candidate, Probe, Provenance, Script, TaskRecord
+from examples.experimental.cua_synth.runner import emit
 from examples.experimental.cua_synth.splits import load_or_create
 
 ANSWER_SHEET_SUFFIX = " 然后打开 答题卡 APP 在里面回答问题并提交"
@@ -303,7 +304,9 @@ def _reply(action: dict) -> str:
     return f"<THINK>\nreplaying the oracle\n</THINK>\n<ANSWER>\n{json.dumps(action, ensure_ascii=False)}\n</ANSWER>"
 
 
-async def replay_file(rows_path: Path, oracles: dict[str, Script], template: str) -> list[dict]:
+async def replay_file(
+    rows_path: Path, oracles: dict[str, Script], template: str, limit: int | None = None
+) -> list[dict]:
     """Each prompt row of *rows_path* through ``mobilegym_agent.run``, the agent function Miles calls, oracle injected."""
     replay = _Replay()
 
@@ -331,7 +334,7 @@ async def replay_file(rows_path: Path, oracles: dict[str, Script], template: str
     os.environ[mobilegym_agent.TEMPLATE_ENV] = template
     out = []
     try:
-        for line in rows_path.read_text().splitlines():
+        for line in rows_path.read_text().splitlines()[:limit]:
             row = json.loads(line)
             task_name = row["metadata"]["task"]["task_name"]
             replay.oracle, replay.answer, replay.turns = oracles[task_name], None, 0
@@ -373,7 +376,8 @@ def main() -> None:
 
     host = _provenance()  # before anything runs, so a checkout that moves during the run is not credited
     substrate = BrowserPageSubstrate(template=args.template)
-    split_of = load_or_create(args.split_file, substrate.list_worlds()).assignments(substrate.list_worlds())
+    split_file = load_or_create(args.split_file, substrate.list_worlds())
+    split_of = split_file.assignments(substrate.list_worlds())
     args.out.mkdir(parents=True, exist_ok=False)
     start = time.monotonic()
     with ThreadPoolExecutor(args.workers) as pool:
@@ -382,15 +386,14 @@ def main() -> None:
     rows = upstream + synth
     (args.out / "gate.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
     admitted = [TaskRecord.model_validate(r["record"]) for r in rows if r.get("status") == "admitted"]
-    for record in admitted:
-        record.native = substrate.to_native(record)
-    (args.out / "admitted.jsonl").write_text("".join(r.to_jsonl() + "\n" for r in admitted))
-    # the emitted task file, written to Miles prompt data by the recipe's own writer, is what the replay runs
-    replayed = admitted[: args.replay]
-    (args.out / "tasks.jsonl").write_text("".join(json.dumps(r.native, ensure_ascii=False) + "\n" for r in replayed))
-    mobilegym_agent.write_data(str(args.out / "prompt_data"), tasks=args.out / "tasks.jsonl")
-    oracles = {r.id: r.oracle for r in replayed}
-    replays = asyncio.run(replay_file(args.out / "prompt_data" / "tasks.jsonl", oracles, substrate.spec.template))
+    # admitted.jsonl is written by the core runner's own emit, and the recipe's writer turns that file into prompt data
+    with (args.out / "admitted.jsonl").open("x") as out:
+        for record in admitted:
+            emit(record, split_file, substrate, out)
+    mobilegym_agent.write_data(str(args.out / "prompt_data"), tasks=args.out / "admitted.jsonl")
+    oracles = {r.id: r.oracle for r in admitted}
+    rows_path = args.out / "prompt_data" / "admitted.jsonl"
+    replays = asyncio.run(replay_file(rows_path, oracles, substrate.spec.template, limit=args.replay))
     (args.out / "replay.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in replays))
     gated = [r for r in upstream if "status" in r]
     copies = [c for r in gated for c in r["corrupted"]]
