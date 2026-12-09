@@ -89,6 +89,7 @@ SCALECUA = {
         "oracle": bash("ls ~/Documents/Novels/'Pass Through'/*.txt | wc -l > ~/chapter_count.txt"),
         "probes": [probe("off-by-one", "wrong_value", "echo 6 > ~/chapter_count.txt")],
     },
+    # Its VeriGen metric gives 0.5 to the jpg-only copy, so the strict-zero probe rule rejects the task.
     "23393935-50c7-4a86-aeea-2b78fd089c5c_traj_verify_5": {
         "oracle": bash(
             "mkdir -p ~/Desktop/cpjpg ~/Desktop/cppng && find ~/Desktop/photos -name '*.jpg' -exec cp {} ~/Desktop/cpjpg/ \\; "
@@ -108,6 +109,7 @@ SCALECUA = {
             probe("referrers", "wrong_entity", _CHROME_PREF.format(edit="d.setdefault('enable_referrers', False)"))
         ],
     },
+    # VeriGen's get_active_url_from_accessTree never matches Chrome's frame names; LIN-3736's VM scores this oracle 0 too.
     "0d8b7de3-e8de-4d86-b9fd-dd2dce58a217_traj_verify_4": {
         "oracle": bash(_CDP_TAB.format(url="https://www.wikipedia.org/")),
         "probes": [probe("wikimedia", "wrong_entity", _CDP_TAB.format(url="https://www.wikimedia.org/"))],

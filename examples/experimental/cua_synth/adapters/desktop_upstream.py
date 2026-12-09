@@ -1,7 +1,7 @@
 """Upstream ScaleCUA and HybridCUA tasks as desktop records: the catalog, the live re-admission gate, and the Harbor replay.
 
-    # the catalog JSONL failure-driven generation maps learner failures through
-    python -m examples.experimental.cua_synth.adapters.desktop_upstream catalog \\
+    # the catalog JSONL failure-driven generation maps learner failures through (train families only)
+    python -m examples.experimental.cua_synth.adapters.desktop_upstream catalog --split-file splits.json \\
         --scalecua-data <HF extreme1228/ScaleCUA snapshot> --hybridcua-bundles <HybridCUA-8K rlvr/ dir> --out catalog.jsonl
 
     # D2: gate every task that has a hand oracle, plus an always-1 and an always-0 copy of each
@@ -31,7 +31,7 @@ from examples.experimental.cua_synth.adapters import desktop_oracles
 from examples.experimental.cua_synth.adapters.desktop import FAMILY, SOURCES, DesktopSubstrate, world_id
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.record import Candidate, Provenance, Script, TaskRecord
-from examples.experimental.cua_synth.splits import load_or_create
+from examples.experimental.cua_synth.splits import SplitFile, load_or_create
 
 logger = logging.getLogger(__name__)
 
@@ -233,7 +233,7 @@ def gate_main(args) -> dict:
 
 
 def replay_main(args) -> list[dict]:
-    """Run each admitted record's Harbor task through harbor_agent_function.run with Harbor's oracle agent."""
+    """Run each admitted record's Harbor task through harbor_agent_function.run with Harbor's oracle (or nop) agent."""
     from examples.experimental.cua_synth.adapters.desktop_harbor import write_task_dir
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "harbor"))
@@ -260,7 +260,7 @@ def replay_main(args) -> list[dict]:
         else:
             os.environ.pop("HARBOR_VERIFIER_IMPORT_PATH", None)
             os.environ.pop("HARBOR_VERIFIER_KWARGS", None)
-        metadata = {**native["row"]["metadata"], "agent_name": "oracle"}
+        metadata = {**native["row"]["metadata"], "agent_name": args.agent}
         started = time.monotonic()
         try:
             out = await harbor_agent_function.run("http://127.0.0.1:1/v1", native["row"]["prompt"], {}, metadata)
@@ -299,6 +299,9 @@ def main(argv: list[str] | None = None):
         s.add_argument("--hybridcua-bundles", help="directory of extracted HybridCUA-8K RL bundles")
         s.add_argument("--scalecua-dir", help="SCALE-CUA checkout (for osworld-evaluator verifiers)")
         s.add_argument("--out", required=True)
+    sub.choices["catalog"].add_argument(
+        "--split-file", help="keep only tasks whose app family is train in this split file"
+    )
     gate = sub.choices["gate"]
     gate.add_argument("--split-file", required=True)
     gate.add_argument("--concurrency", type=int, default=8)
@@ -308,9 +311,15 @@ def main(argv: list[str] | None = None):
     replay = sub.choices["replay"]
     replay.add_argument("--admitted", required=True)
     replay.add_argument("--tasks-dir", required=True)
+    replay.add_argument(
+        "--agent", default="oracle", help="Harbor agent to run: oracle, or nop for the untouched control"
+    )
     args = p.parse_args(argv)
     if args.cmd == "catalog":
         rows = catalog(scalecua_data=args.scalecua_data, hybridcua_bundles=args.hybridcua_bundles)
+        if args.split_file:
+            families = SplitFile.model_validate_json(Path(args.split_file).read_text()).families
+            rows = [r for r in rows if families.get(r["app"]) == "train"]
         Path(args.out).write_text(
             "".join(json.dumps({k: r[k] for k in ("task_id", "world_id", "instruction", "app")}) + "\n" for r in rows)
         )

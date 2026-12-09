@@ -29,6 +29,8 @@ from examples.experimental.cua_synth.adapters.desktop import (
 from examples.experimental.cua_synth.record import TaskRecord
 
 VERIFIER_IMPORT_PATH = "examples.experimental.cua_synth.adapters.desktop_harbor:DesktopVerifier"
+# Harbor uploads environment/ into the workdir, which must already exist, so GUEST_DIR's parent is the workdir.
+_WORKDIR, _GUEST_NAME = GUEST_DIR.rsplit("/", 1)
 _COPY_HERE = 'here="$(cd "$(dirname "$0")" && pwd)"'
 
 
@@ -40,7 +42,7 @@ def harbor_task(record: TaskRecord, source: str, agent_name: str = "computer-1")
     """The record as a Harbor task dir (`files`, base64 by relative path) plus its prompt row and run settings."""
     template = SOURCES[source].template
     osworld = record.verifier.lang == "osworld-evaluator"
-    files = {f"environment/{rel}": data for rel, data in guest_files(record, source).items()}
+    files = {f"environment/{_GUEST_NAME}/{rel}": data for rel, data in guest_files(record, source).items()}
     files["instruction.md"] = record.instruction.encode()
     files["task.toml"] = (
         f"""[metadata]
@@ -55,7 +57,7 @@ timeout_sec = 1800.0
 timeout_sec = 600.0
 
 [environment]
-workdir = {_toml_str(GUEST_DIR)}
+workdir = {_toml_str(_WORKDIR)}
 
 [environment.healthcheck]
 command = {_toml_str(f"sh {GUEST_DIR}/reset.sh")}

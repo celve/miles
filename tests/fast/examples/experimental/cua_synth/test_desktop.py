@@ -216,10 +216,10 @@ def test_harbor_task_dir_carries_reset_oracle_and_hidden_verifier(tmp_path):
     assert native["row"] == {"prompt": "Set x to 1.", "metadata": {"instance_id": "r1", "agent_name": "computer-1"}}
     root = write_task_dir(native, tmp_path)
     assert sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()) == [
-        "environment/bundle/seed.txt",
-        "environment/replay.py",
-        "environment/reset.json",
-        "environment/reset.sh",
+        "environment/cua_synth/bundle/seed.txt",
+        "environment/cua_synth/replay.py",
+        "environment/cua_synth/reset.json",
+        "environment/cua_synth/reset.sh",
         "instruction.md",
         "solution/oracle",
         "solution/solve.sh",
@@ -228,8 +228,8 @@ def test_harbor_task_dir_carries_reset_oracle_and_hidden_verifier(tmp_path):
         "tests/test.sh",
     ]
     toml = (root / "task.toml").read_text()
-    assert f'workdir = "{GUEST_DIR}"' in toml and f'command = "sh {GUEST_DIR}/reset.sh"' in toml
-    for script in ("environment/reset.sh", "solution/solve.sh", "tests/test.sh"):
+    assert 'workdir = "/tmp"' in toml and f'command = "sh {GUEST_DIR}/reset.sh"' in toml
+    for script in ("environment/cua_synth/reset.sh", "solution/solve.sh", "tests/test.sh"):
         assert subprocess.run(["sh", "-n", str(root / script)]).returncode == 0
     osworld = harbor_task(_record(world="scalecua-os", lang="osworld-evaluator", verifier="{}"), "scalecua")
     assert osworld["verifier_import_path"].endswith("desktop_harbor:DesktopVerifier")
