@@ -65,6 +65,7 @@ class Site:
         self.start = (start_url or os.environ["WH_START_URL"]).rstrip("/")
         self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
         self.page: _Page | None = None
+        self.html = ""
         self.url = self.start + "/"
         self.shots = 0
         self.steps: list[dict] = []
@@ -124,7 +125,7 @@ class Site:
                 "source": "agent",
                 "message": "",
                 "tool_calls": [{"tool_call_id": str(len(self.steps)), "function_name": tool, "arguments": arguments}],
-                "observation": {"results": [{"content": f"Page Title: {title}"}]},
+                "observation": {"results": [{"content": f"Page URL: {self.url}\nPage Title: {title}"}]},
             }
         )
 
@@ -135,10 +136,15 @@ class Site:
         with self.opener.open(request, timeout=60) as resp:
             self.url = resp.geturl()
             body = resp.read().decode(resp.headers.get_content_charset() or "utf-8", errors="replace")
+        self.html = body
         self.page = _Page()
         self.page.feed(body)
         text = "\n".join(self.page.text)
         self._screenshot(text)
+        if self.steps:  # what the last action showed, in the page-snapshot form WebHarbor's trajectory builder reads
+            lines = "\n".join(f"- text [ref=e{i}]: {line}" for i, line in enumerate(text.splitlines()))
+            content = f"Page URL: {self.url}\nPage Title: {self.page.title.strip()}\n{lines}"
+            self.steps[-1]["observation"] = {"results": [{"content": content}]}
         return text
 
     def _screenshot(self, text: str) -> None:
