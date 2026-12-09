@@ -12,7 +12,7 @@ brings a scorer config (``scorer_config.yaml`` unless ``--scorer-config`` names 
 to ``smoke_reward.completion_reward`` (1 for a finished shot), for checking the harness.
 
 Needs: the SFT checkpoint at ``<model-dir>/redflash6-sft``; Z-Image-Turbo and MiniMax-H3 under ``--model-dir``; the rows
-at ``<data-dir>/reel/train.jsonl`` (``prepare_data.py``). ``prepare`` clones REEL's code at its pin to ``--reel-dir`` and,
+at ``<data-dir>/reel/train.jsonl``, or ``train_window4.jsonl`` for windows (``prepare_data.py``). ``prepare`` clones REEL's code at its pin to ``--reel-dir`` and,
 to train, converts the checkpoint.
 
 Args:
@@ -20,6 +20,8 @@ Args:
     --policy-gpus, --h3-gpus, --zimage-gpus, --judge-gpus, --train-gpus: the job's GPUs, one node.
     --reward-path, --scorer-config, --judge: the reward function, its scorers' YAML and the judge model under
         --model-dir (a frozen ``role: reward`` model named ``judge``).
+    --window-size: 1 plays single shots; 4 plays REEL's 4-shot windows, one agent call per window and one sample per
+        shot (each shot's conversation is its own).
     --max-seq-len: where the session server cuts a shot's conversation.
     --model-dir, --data-dir, --output-dir: models, rows and the run's outputs; trajectories go to
         <output-dir>/<run-id>/episodes.
@@ -37,7 +39,7 @@ from pathlib import Path
 import typer
 import yaml
 
-from examples.reel.paths import RECORD_DIR_ENV_VAR, REEL_COMMIT, REEL_REPO, ROOT_ENV_VAR
+from examples.reel.paths import RECORD_DIR_ENV_VAR, REEL_COMMIT, REEL_REPO, ROOT_ENV_VAR, WINDOW_SIZE
 from miles.utils.external_utils import command_utils
 from miles.utils.file_arg_utils import PSEUDO_FILE_PREFIX
 
@@ -74,6 +76,7 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     reward_path: str | None = None
     scorer_config: str | None = None
     judge: str | None = None
+    window_size: int = 1
     num_rollout: int = 400
     rollout_batch_size: int = 4
     n_samples_per_prompt: int = 8
@@ -91,6 +94,7 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
 
     def __post_init__(self):
         assert self.num_nodes == 1, "the recipe places its trainer and engines on one node"
+        assert self.window_size in (1, WINDOW_SIZE), f"prepare_data writes single shots and {WINDOW_SIZE}-shot windows"
         if self.rollout_only:
             self.train_gpus = 0
         assert (self.judge is None) == (self.judge_gpus == 0), "--judge and --judge-gpus go together"
@@ -117,6 +121,10 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     @property
     def policy_path(self) -> str:
         return f"{self.model_dir}/{CHECKPOINT}"
+
+    @property
+    def prompt_file(self) -> str:
+        return "train.jsonl" if self.window_size == 1 else f"train_window{self.window_size}.jsonl"
 
     @property
     def run_dir(self) -> str:
@@ -224,7 +232,7 @@ def _train_args(args: ScriptArgs) -> str:
     )
 
     rollout_args = (
-        f"--prompt-data {args.data_dir}/reel/train.jsonl --input-key messages --metadata-key metadata "
+        f"--prompt-data {args.data_dir}/reel/{args.prompt_file} --input-key messages --metadata-key metadata "
         "--rollout-shuffle "
         f"--num-rollout {args.num_rollout} --rollout-batch-size {args.rollout_batch_size} "
         f"--n-samples-per-prompt {args.n_samples_per_prompt} --global-batch-size {episodes} "

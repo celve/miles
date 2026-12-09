@@ -160,7 +160,8 @@ class VideoTool(_DiffusionTool):
 
     ``request_fields(seconds, reference_images)`` returns the model's own request fields for one call, such as H3's
     ``target``, from the length and reference paths already checked against this tool's limits. Make it a
-    module-level function, so it can be handed to an agent process.
+    module-level function, so it can be handed to an agent process. With ``first_frame``, a call may also name an
+    image the clip opens on, which goes to the engine as its frame-0 keyframe.
     """
 
     name = VIDEO_TOOL
@@ -177,6 +178,7 @@ class VideoTool(_DiffusionTool):
         max_references: int | None = None,
         request_fields: Callable[[int, tuple[str, ...]], Mapping[str, Any]] | None = None,
         media_dir: str | None = None,
+        first_frame: bool = False,
     ) -> None:
         if not 1 <= min_seconds <= max_seconds:
             raise ValueError(f"need 1 <= min_seconds <= max_seconds, got {min_seconds} and {max_seconds}")
@@ -186,16 +188,19 @@ class VideoTool(_DiffusionTool):
         self._min_seconds, self._max_seconds = min_seconds, max_seconds
         self._min_references, self._max_references = min_references, max_references
         self._request_fields = request_fields
+        self._first_frame = first_frame
         self.spec = _video_spec(
             min_seconds=min_seconds,
             max_seconds=max_seconds,
             min_references=min_references,
             max_references=max_references,
+            first_frame=first_frame,
         )
         self._client = VideoGenerationClient.for_model(model, clip_dir=self.media_dir, max_retries=_MAX_RETRIES)
 
     async def _generate_media(self, arguments: dict) -> tuple[str, int]:
-        _check_keys(arguments, required={"prompt"}, optional={"seconds", "reference_images"})
+        optional = {"seconds", "reference_images", *(("first_frame",) if self._first_frame else ())}
+        _check_keys(arguments, required={"prompt"}, optional=optional)
         seconds = arguments.get("seconds", self._max_seconds)
         if (
             isinstance(seconds, bool)
@@ -207,9 +212,13 @@ class VideoTool(_DiffusionTool):
             )
         prompt = _text(arguments, "prompt")
         reference_images = self._reference_images(arguments.get("reference_images", []))
+        first_frame = arguments.get("first_frame")
+        if first_frame is not None:
+            self._check_media_path(first_frame, "first_frame")
         request = VideoRequest(
             prompt=prompt,
             reference_images=reference_images,
+            first_frame=first_frame,
             seed=self._next_seed(),
             seconds=seconds,
             fields=self._request_fields(seconds, reference_images) if self._request_fields else {},
@@ -225,10 +234,15 @@ class VideoTool(_DiffusionTool):
         if len(paths) < (least := self._min_references):
             raise _ToolCallError(f"at least {least} reference image(s), got {len(paths)}")
         for path in paths:
-            # Engines read what a reference names, so it must be a file in the shared media directory.
-            if not (os.path.isabs(path) and _is_within(path, self.media_dir) and os.path.isfile(path)):
-                raise _ToolCallError(f"reference image {path!r} is not a file in {self.media_dir}")
+            self._check_media_path(path, "reference image")
         return tuple(paths)
+
+    def _check_media_path(self, path: Any, what: str) -> None:
+        # Engines read what a call names, so it must be a file in the shared media directory.
+        if not (
+            isinstance(path, str) and os.path.isabs(path) and _is_within(path, self.media_dir) and os.path.isfile(path)
+        ):
+            raise _ToolCallError(f"{what} {path!r} is not a file in {self.media_dir}")
 
 
 async def _generate(generation, *, refused: type[NonRetryableError]):
@@ -288,7 +302,15 @@ def _image_spec() -> dict:
     )
 
 
-def _video_spec(*, min_seconds: int, max_seconds: int, min_references: int, max_references: int | None) -> dict:
+def _video_spec(
+    *, min_seconds: int, max_seconds: int, min_references: int, max_references: int | None, first_frame: bool
+) -> dict:
+    opening = {
+        "first_frame": {
+            "type": "string",
+            "description": "Path of an image from an earlier reply that the clip opens on.",
+        }
+    }
     return _function_spec(
         VIDEO_TOOL,
         "Generate one video clip from a text prompt. The reply shows the clip and gives its path.",
@@ -307,6 +329,7 @@ def _video_spec(*, min_seconds: int, max_seconds: int, min_references: int, max_
                 **({"minItems": min_references} if min_references else {}),
                 **({} if max_references is None else {"maxItems": max_references}),
             },
+            **(opening if first_frame else {}),
         },
         required=["prompt", "reference_images"] if min_references else ["prompt"],
     )
