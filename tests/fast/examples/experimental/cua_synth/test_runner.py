@@ -3,13 +3,15 @@
 import http.server
 import json
 import threading
+import time
+from pathlib import Path
 
 import pytest
 
 from examples.experimental.cua_synth.fake import FakeSubstrate, checks, set_ops
 from examples.experimental.cua_synth.generator import Completion, CostLedger, Generator
 from examples.experimental.cua_synth.record import Candidate
-from examples.experimental.cua_synth.runner import main, run
+from examples.experimental.cua_synth.runner import _Pool, main, run
 from examples.experimental.cua_synth.splits import SplitError, SplitFile, assign_splits
 from examples.experimental.cua_synth.strategy import Request, ZeroShot
 from examples.experimental.cua_synth.substrate import InfraError, World
@@ -206,35 +208,43 @@ def test_an_output_failure_after_conversion_is_not_reported_as_a_converter_abort
     assert (tmp_path / "run" / "aborted.jsonl").read_text() == ""
 
 
-class _SlowFast(FakeSubstrate):
-    """The slow world's first check waits until the fast world's gate has closed its session."""
+def _wait_for(path, needle: str, timeout: float = 2.0) -> bool:
+    """Poll an output file the runner flushes per record, so a worker can wait on work the books really recorded."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists() and needle in path.read_text():
+            return True
+        time.sleep(0.01)
+    return False
 
-    def __init__(self):
+
+class _SlowFast(FakeSubstrate):
+    """The slow world's first check waits until the fast world's admission is in the output file."""
+
+    def __init__(self, out: str):
         super().__init__({"slow": ("slow", {}), "fast": ("fast", {})})
-        self.fast_done, self.waited = threading.Event(), False
+        self.admitted, self.waited = Path(out) / "admitted.jsonl", False
 
     def verify(self, session, record):
         if session["world_id"] == "slow" and not self.waited:
             self.waited = True
-            self.fast_done.wait(timeout=2)
+            _wait_for(self.admitted, '"world_id":"fast"')
         return super().verify(session, record)
 
-    def close(self, session):
-        super().close(session)
-        if session["world_id"] == "fast":
-            self.fast_done.set()
 
+class _Fixed:
+    """Yields one strategy-built candidate per (world_id, oracle) pair, in order."""
 
-class _SlowThenFast:
-    name = "slow_then_fast"
+    name = "fixed"
+
+    def __init__(self, items=(("slow", None), ("fast", None))):
+        self.items = items
 
     def requests(self, substrate, worlds, count, rng):
-        for world_id in ("slow", "fast"):
+        for world_id, oracle in self.items:
+            body = _candidate(GOOD_VERIFIER, oracle=oracle or GOOD_ORACLE)
             yield Request(
-                world_id=world_id,
-                messages=[],
-                strategy=self.name,
-                candidate=Candidate.model_validate_json(_candidate(GOOD_VERIFIER)),
+                world_id=world_id, messages=[], strategy=self.name, candidate=Candidate.model_validate_json(body)
             )
 
 
@@ -244,13 +254,67 @@ def test_cli_concurrency_records_a_fast_candidate_before_a_slow_one(tmp_path, mo
     out = tmp_path / "run"
     summary = main(
         [
-            "--substrate", f"{__name__}:_SlowFast", "--strategy", f"{__name__}:_SlowThenFast", "--count", "2",
-            "--out", str(out), "--split-file", str(tmp_path / "splits.json"), "--held-out-fraction", "0",
-            "--concurrency", "2",
+            "--substrate", f"{__name__}:_SlowFast", "--substrate-kwargs", json.dumps({"out": str(out)}),
+            "--strategy", f"{__name__}:_Fixed", "--count", "2", "--out", str(out),
+            "--split-file", str(tmp_path / "splits.json"), "--held-out-fraction", "0", "--concurrency", "2",
         ]
     )  # fmt: skip
     assert [r["world_id"] for r in _jsonl(out / "admitted.jsonl")] == ["fast", "slow"]
     assert (summary["admitted"], summary["rejected"], summary["aborted"]) == (2, 0, 0)
+
+
+def test_default_concurrency_runs_everything_on_the_callers_thread(tmp_path):
+    seen = set()
+
+    class Recording(FakeSubstrate):
+        def open(self, world_id):
+            seen.add(threading.get_ident())
+            return super().open(world_id)
+
+    class Screened(_Fixed):
+        def screen(self, request, candidate):
+            seen.add(threading.get_ident())
+
+    sub = Recording({"slow": ("slow", {}), "fast": ("fast", {})})
+    summary = run(substrate=sub, strategy=Screened(), generator=None, out_dir=tmp_path / "run", count=2,
+                  split_file=assign_splits(sub.list_worlds(), held_out_fraction=0, seed="s"))  # fmt: skip
+    assert summary["admitted"] == 2 and seen == {threading.get_ident()}
+
+
+class _SlowWrongOracle(FakeSubstrate):
+    """A wrong oracle (flag 3) runs only once the corrected twin with the same task id has been admitted."""
+
+    def __init__(self, out: Path, wait: bool):
+        super().__init__({"w": ("f", {})})
+        self.admitted, self.wait = out / "admitted.jsonl", wait
+
+    def run_script(self, session, script):
+        if self.wait and '"value": 3' in script.source:
+            _wait_for(self.admitted, '"world_id":"w"')
+        return super().run_script(session, script)
+
+
+@pytest.mark.parametrize("concurrency", [1, 2])
+def test_a_completed_rejection_is_logged_even_when_its_twin_is_admitted_first(tmp_path, concurrency):
+    out = tmp_path / "run"
+    sub = _SlowWrongOracle(out, wait=concurrency > 1)
+    strategy = _Fixed((("w", set_ops((["flag"], 3))), ("w", None)))
+    summary = run(substrate=sub, strategy=strategy, generator=None, out_dir=out, count=2, concurrency=concurrency,
+                  split_file=assign_splits(sub.list_worlds(), held_out_fraction=0, seed="s"))  # fmt: skip
+    assert (summary["admitted"], summary["rejected"], summary["rejection_causes"]) == (1, 1, {"oracle_not_one": 1})
+    assert [r["gate"]["reason"] for r in _jsonl(out / "rejected.jsonl")] == ["oracle_not_one"]
+
+
+def test_a_split_refusal_mid_run_still_records_submitted_work_and_a_summary(tmp_path):
+    out = tmp_path / "run"
+    sub = FakeSubstrate({"w": ("f", {})})
+    strategy = _Fixed((("w", None), ("outside", None)))
+    with pytest.raises(SplitError, match="not in the pool"):
+        run(substrate=sub, strategy=strategy, generator=None, out_dir=out, count=2, concurrency=2,
+            split_file=assign_splits(sub.list_worlds(), held_out_fraction=0, seed="s"))  # fmt: skip
+    assert [r["world_id"] for r in _jsonl(out / "admitted.jsonl")] == ["w"]
+    summary = json.loads((out / "summary.json").read_text())
+    assert summary["admitted"] == 1 and summary["error"].startswith("SplitError")
 
 
 class _ByWorldClient:
@@ -302,3 +366,24 @@ def test_concurrent_run_overlaps_and_matches_a_serial_run(tmp_path):
     assert summary["cost"]["by-world"]["calls"] == 24
     assert summary["cost"]["by-world"]["prompt_tokens"] == 2400
     assert summary["total_usd"] == pytest.approx(24 * (100 * 1 + 10 * 10) / 1e6)
+
+
+def test_pool_hands_outcomes_over_in_the_order_their_work_completed():
+    taken, gates = [], [threading.Event() for _ in range(5)]
+    pool = _Pool(8, taken.append)
+    for i in reversed(range(5)):
+        pool.submit(lambda i=i: (gates[i].wait(5), i)[1])
+    for i in range(5):
+        gates[i].set()
+        assert _poll(lambda n=i + 1: pool.done.qsize() == n)
+    pool.drain()
+    assert taken == [0, 1, 2, 3, 4]
+
+
+def _poll(condition, timeout: float = 2.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.001)
+    return False

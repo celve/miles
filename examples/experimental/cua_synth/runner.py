@@ -11,10 +11,11 @@ import importlib
 import json
 import logging
 import os
+import queue
 import random
 import time
 from collections import Counter
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
@@ -92,7 +93,7 @@ def _work(
     admitted_ids: set[str],
     attempts: int,
 ) -> _Outcome:
-    """Generate, screen and gate one candidate on a worker thread."""
+    """Generate, screen and gate one candidate; it skips the gate for an id already admitted."""
     outcome = _Outcome(request=req, provenance=provenance)
     try:
         candidate = req.candidate if req.candidate is not None else generator.generate(req.messages)
@@ -140,12 +141,13 @@ class _Books:
                 "raw": outcome.invalid.raw,
             }
             self.files["invalid"].write(json.dumps(row) + "\n")
+            self.files["invalid"].flush()
             return
         record = outcome.record
         if record is None:
             self.causes["generator_error"] += 1
             return
-        if record.id in self.admitted_ids:
+        if record.gate is None or (record.gate.status == "admitted" and record.id in self.admitted_ids):
             self.causes["duplicate"] += 1
             return
         status = record.gate.status
@@ -157,10 +159,47 @@ class _Books:
         if status != "admitted":
             self.causes[record.gate.reason.split(":")[0]] += 1
             self.files[status].write(record.to_jsonl() + "\n")
+        self.files[status].flush()
 
     def close(self) -> None:
         for f in self.files.values():
             f.close()
+
+
+class _Pool:
+    """Runs work on up to `size` threads, handing each outcome to `take` in true completion order; size 1 runs inline."""
+
+    def __init__(self, size: int, take):
+        self.size, self.take, self.in_flight = size, take, 0
+        self.executor = ThreadPoolExecutor(max_workers=size) if size > 1 else None
+        self.done: queue.Queue[Future] = queue.Queue()
+
+    def submit(self, fn, /, **kwargs) -> None:
+        if self.executor is None:
+            self.take(fn(**kwargs))
+            return
+        self.executor.submit(fn, **kwargs).add_done_callback(self.done.put)
+        self.in_flight += 1
+        if self.in_flight >= self.size:
+            self._take_next()
+
+    def _take_next(self) -> None:
+        future = self.done.get()
+        self.in_flight -= 1
+        self.take(future.result())
+
+    def drain(self) -> None:
+        """Record every submitted outcome, even after a failure, then raise the first error among them."""
+        first = None
+        while self.in_flight:
+            try:
+                self._take_next()
+            except Exception as e:
+                first = first or e
+        if self.executor is not None:
+            self.executor.shutdown()
+        if first is not None:
+            raise first
 
 
 def run(
@@ -175,7 +214,8 @@ def run(
     attempts: int = 3,
     concurrency: int = 1,
 ) -> dict:
-    """Generate and gate up to `concurrency` candidates at once; outcomes are recorded in completion order."""
+    """Generate and gate up to `concurrency` candidates at once (1 runs on the caller's thread), recording outcomes
+    in completion order; a failed run still records the work already submitted and writes a summary with `error`."""
     if concurrency < 1:
         raise ValueError("concurrency must be at least 1")
     all_worlds = substrate.list_worlds()
@@ -186,10 +226,10 @@ def run(
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     books = _Books(out_dir, split_file, substrate)
-    start = time.monotonic()
+    workers = _Pool(concurrency, books.take)
+    start, failure = time.monotonic(), None
     try:
-        with ThreadPoolExecutor(max_workers=concurrency) as workers:
-            in_flight = set()
+        try:
             for req in strategy.requests(substrate, worlds, count, random.Random(seed)):
                 if req.world_id not in assignment:
                     raise SplitError(
@@ -206,25 +246,24 @@ def run(
                     generator_model=None if built else generator.model,
                     prompt_hash=None if built else prompt_hash(req.messages),
                 )
-                in_flight.add(
-                    workers.submit(
-                        _work, req, provenance, family=family, split=split, substrate=substrate,
-                        generator=generator, screen=screen, admitted_ids=books.admitted_ids, attempts=attempts,
-                    )
+                workers.submit(
+                    _work, req=req, provenance=provenance, family=family, split=split, substrate=substrate,
+                    generator=generator, screen=screen, admitted_ids=books.admitted_ids, attempts=attempts,
                 )  # fmt: skip
-                if len(in_flight) >= concurrency:
-                    done, in_flight = wait(in_flight, return_when=FIRST_COMPLETED)
-                    for future in done:
-                        books.take(future.result())
-            for future in as_completed(in_flight):
-                books.take(future.result())
+        finally:
+            workers.drain()
+    except BaseException as e:
+        failure = e
+        raise
     finally:
         books.close()
-    ledger = generator.ledger if generator is not None else CostLedger()
-    summary = _summary(
-        substrate.name, strategy.name, count, books.counts, books.causes, ledger, time.monotonic() - start
-    )
-    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
+        ledger = generator.ledger if generator is not None else CostLedger()
+        summary = _summary(
+            substrate.name, strategy.name, count, books.counts, books.causes, ledger, time.monotonic() - start
+        )
+        if failure is not None:
+            summary["error"] = f"{type(failure).__name__}: {failure}"
+        (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
     return summary
 
 
