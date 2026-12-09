@@ -1,0 +1,59 @@
+"""The contract each substrate adapter (Harbor worlds, desktop, browser-page, the fake) implements."""
+
+from typing import Any, Protocol
+
+from examples.experimental.cua_synth.record import Script, TaskRecord, Verdict
+from pydantic import BaseModel, Field
+
+
+class InfraError(Exception):
+    """The world, sandbox or transport failed; the gate retries it and never counts it against the candidate."""
+
+
+class World(BaseModel):
+    id: str
+    family: str
+
+
+class WorldContext(BaseModel):
+    """Everything a generator sees about one world: what exists in it and how scripts reach it."""
+
+    world: World
+    description: str
+    state_schema: dict[str, Any] = Field(default_factory=dict)
+    apps: list[str] = Field(default_factory=list)
+    files: list[str] = Field(default_factory=list)
+    example_tasks: list[str] = Field(default_factory=list)
+    script_api: str = ""
+
+
+class ScriptResult(BaseModel):
+    """`ok=False` means the oracle or probe script itself failed, which rejects the candidate."""
+
+    ok: bool
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class Substrate(Protocol):
+    """Every method may raise `InfraError`; anything else a method raises is also treated as infra by the gate."""
+
+    name: str
+
+    def list_worlds(self) -> list[World]: ...
+
+    def world_context(self, world_id: str) -> WorldContext: ...
+
+    def open(self, world_id: str) -> Any:
+        """Return a session handle the other calls take."""
+
+    def reset(self, session: Any, record: TaskRecord) -> None:
+        """Put the world in the task's start state: the world's frozen start plus `record.reset`."""
+
+    def run_script(self, session: Any, script: Script) -> ScriptResult: ...
+
+    def verify(self, session: Any, record: TaskRecord) -> Verdict: ...
+
+    def close(self, session: Any) -> None: ...
+
+    def to_native(self, record: TaskRecord) -> dict[str, Any]:
+        """The task as this substrate's existing Miles agent function loads it."""

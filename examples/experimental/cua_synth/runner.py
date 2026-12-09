@@ -1,0 +1,209 @@
+"""Generate, gate and emit tasks for one substrate and strategy.
+
+Example (self-hosted generator, fake substrate):
+    python -m examples.experimental.cua_synth.runner --substrate fake --strategy zero_shot --count 20 \
+        --out /tmp/cua_synth/run1 --split-file /tmp/cua_synth/fake_splits.json \
+        --base-url http://localhost:30000/v1 --model Qwen/Qwen3-32B
+"""
+
+import argparse
+import importlib
+import json
+import logging
+import random
+import time
+from collections import Counter
+from pathlib import Path
+from typing import IO
+
+from examples.experimental.cua_synth.gate import run_gate
+from examples.experimental.cua_synth.generator import ChatClient, CostLedger, Generator, InvalidCandidate, prompt_hash
+from examples.experimental.cua_synth.record import Provenance, TaskRecord
+from examples.experimental.cua_synth.splits import SplitFile, load_or_create
+from examples.experimental.cua_synth.strategy import Strategy
+from examples.experimental.cua_synth.substrate import Substrate
+
+logger = logging.getLogger(__name__)
+
+SUBSTRATES = {"fake": "examples.experimental.cua_synth.fake:FakeSubstrate"}
+STRATEGIES = {"zero_shot": "examples.experimental.cua_synth.strategy:ZeroShot"}
+_OUTPUTS = ("admitted", "rejected", "aborted", "invalid")
+
+
+def load(spec: str, registry: dict[str, str]):
+    """Resolve a registry name or a `module:attr` path."""
+    module, attr = registry.get(spec, spec).split(":")
+    cls = getattr(importlib.import_module(module), attr)  # config-access-exempt: CLI names a class by module:attr
+    return cls
+
+
+def emit(record: TaskRecord, split_file: SplitFile, substrate: Substrate, out: IO[str]) -> None:
+    """Write an admitted record, refusing one whose world or family crosses splits."""
+    split_file.check(record)
+    record.native = substrate.to_native(record)
+    out.write(record.to_jsonl() + "\n")
+
+
+def run(
+    *,
+    substrate: Substrate,
+    strategy: Strategy,
+    generator: Generator,
+    split_file: SplitFile,
+    count: int,
+    out_dir: Path,
+    seed: int = 0,
+    attempts: int = 3,
+) -> dict:
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    files = {k: (out_dir / f"{k}.jsonl").open("x") for k in _OUTPUTS}
+    worlds = substrate.list_worlds()
+    family = {w.id: w.family for w in worlds}
+    counts, causes, seen = Counter(), Counter(), set()
+    start = time.monotonic()
+    try:
+        for req in strategy.requests(substrate, worlds, count, random.Random(seed)):
+            provenance = Provenance(
+                strategy=req.strategy,
+                parent_task=req.parent_task,
+                generator_model=generator.model,
+                prompt_hash=prompt_hash(req.messages),
+            )
+            try:
+                candidate = generator.generate(req.messages)
+            except InvalidCandidate as e:
+                counts["invalid"] += 1
+                causes["invalid_candidate"] += 1
+                files["invalid"].write(
+                    json.dumps(
+                        {
+                            "world_id": req.world_id,
+                            "provenance": provenance.model_dump(),
+                            "error": str(e),
+                            "raw": e.raw,
+                        }
+                    )
+                    + "\n"
+                )
+                continue
+            except Exception:
+                logger.warning("generator call failed for %s", req.world_id, exc_info=True)
+                causes["generator_error"] += 1
+                continue
+            record = TaskRecord.from_candidate(
+                candidate,
+                substrate=substrate.name,
+                world_id=req.world_id,
+                world_family=family[req.world_id],
+                split=split_file.split_of(req.world_id),
+                provenance=provenance,
+            )
+            if record.id in seen:
+                causes["duplicate"] += 1
+                continue
+            seen.add(record.id)
+            record.gate = run_gate(substrate, record, attempts=attempts)
+            status = record.gate.status
+            counts[status] += 1
+            if status == "admitted":
+                emit(record, split_file, substrate, files["admitted"])
+            else:
+                causes[record.gate.reason.split(":")[0]] += 1
+                files[status].write(record.to_jsonl() + "\n")
+    finally:
+        for f in files.values():
+            f.close()
+    summary = _summary(
+        substrate.name, strategy.name, count, counts, causes, generator.ledger, time.monotonic() - start
+    )
+    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
+    return summary
+
+
+def _summary(
+    substrate: str, strategy: str, requested: int, counts: Counter, causes: Counter, ledger: CostLedger, wall_s: float
+) -> dict:
+    admitted, gated = counts["admitted"], counts["admitted"] + counts["rejected"]
+    tokens = sum(c.prompt_tokens + c.completion_tokens for c in ledger.models.values())
+    return {
+        "substrate": substrate,
+        "strategy": strategy,
+        "requested": requested,
+        **{k: counts[k] for k in _OUTPUTS},
+        "yield": admitted / requested if requested else 0.0,
+        "gate_pass_rate": admitted / gated if gated else 0.0,
+        "rejection_causes": dict(causes),
+        "cost": ledger.to_dict(),
+        "total_usd": ledger.total_usd,
+        "usd_per_admitted": ledger.total_usd / admitted if admitted else None,
+        "tokens_per_admitted": tokens / admitted if admitted else None,
+        "wall_s": wall_s,
+    }
+
+
+def _parse_prices(items: list[str]) -> dict[str, tuple[float, float]]:
+    prices = {}
+    for item in items:
+        model, _, rates = item.rpartition("=")
+        p_in, p_out = (float(x) for x in rates.split(","))
+        prices[model] = (p_in, p_out)
+    return prices
+
+
+def main(argv: list[str] | None = None) -> dict:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--substrate", required=True, help=f"one of {sorted(SUBSTRATES)} or module:Class")
+    p.add_argument("--substrate-kwargs", default="{}", help="JSON object passed to the substrate's constructor")
+    p.add_argument("--strategy", default="zero_shot", help=f"one of {sorted(STRATEGIES)} or module:Class")
+    p.add_argument("--count", type=int, required=True, help="generation requests to make")
+    p.add_argument("--out", type=Path, required=True, help="new output directory for this run")
+    p.add_argument("--split-file", type=Path, required=True, help="the pool's split file; written on first use")
+    p.add_argument("--held-out-fraction", type=float, default=0.2)
+    p.add_argument("--split-seed", default="cua-synth-v1")
+    p.add_argument("--base-url", help="OpenAI-compatible base URL (default $CUA_SYNTH_BASE_URL)")
+    p.add_argument("--model", help="generator model (default $CUA_SYNTH_MODEL)")
+    p.add_argument("--api-key-env", default="CUA_SYNTH_API_KEY", help="env var holding the API key")
+    p.add_argument(
+        "--price",
+        action="append",
+        default=[],
+        metavar="MODEL=IN,OUT",
+        help="USD per 1M tokens; unpriced models are $0",
+    )
+    p.add_argument("--temperature", type=float, default=0.8)
+    p.add_argument("--max-tokens", type=int, default=4096)
+    p.add_argument("--attempts", type=int, default=3, help="tries per gate check before an infra abort")
+    p.add_argument("--seed", type=int, default=0)
+    args = p.parse_args(argv)
+
+    substrate = load(args.substrate, SUBSTRATES)(**json.loads(args.substrate_kwargs))
+    strategy = load(args.strategy, STRATEGIES)()
+    split_file = load_or_create(
+        args.split_file, substrate.list_worlds(), held_out_fraction=args.held_out_fraction, seed=args.split_seed
+    )
+    client = ChatClient.from_env(
+        base_url=args.base_url,
+        model=args.model,
+        key_env=args.api_key_env,
+        temperature=args.temperature,
+        max_tokens=args.max_tokens,
+    )
+    generator = Generator(client, CostLedger(_parse_prices(args.price)))
+    summary = run(
+        substrate=substrate,
+        strategy=strategy,
+        generator=generator,
+        split_file=split_file,
+        count=args.count,
+        out_dir=args.out,
+        seed=args.seed,
+        attempts=args.attempts,
+    )
+    print(json.dumps(summary, indent=2))
+    return summary
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    main()
