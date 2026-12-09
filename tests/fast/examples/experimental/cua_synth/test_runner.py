@@ -79,7 +79,7 @@ def test_cli_writes_admitted_rejected_invalid_and_a_costed_summary(tmp_path, end
     summary = main(
         [
             "--substrate", "fake", "--count", "6", "--out", str(out), "--split-file", str(tmp_path / "splits.json"),
-            "--base-url", base_url, "--model", "m", "--api-key-env", "TEST_SYNTH_KEY", "--price", "m=1,10",
+            "--held-out-fraction", "0", "--base-url", base_url, "--model", "m", "--api-key-env", "TEST_SYNTH_KEY", "--price", "m=1,10",
         ]
     )  # fmt: skip
 
@@ -127,7 +127,7 @@ def _run(tmp_path, substrate, replies):
         substrate=substrate,
         strategy=ZeroShot(),
         generator=Generator(client, CostLedger()),
-        split_file=assign_splits(substrate.list_worlds(), held_out_fraction=0.5, seed="s"),
+        split_file=assign_splits(substrate.list_worlds(), held_out_fraction=0, seed="s"),
         count=len(replies),
         out_dir=tmp_path / "run",
     )

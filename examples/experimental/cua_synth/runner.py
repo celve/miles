@@ -10,6 +10,7 @@ import argparse
 import importlib
 import json
 import logging
+import os
 import random
 import time
 from collections import Counter
@@ -18,7 +19,7 @@ from typing import IO
 
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.generator import ChatClient, CostLedger, Generator, InvalidCandidate, prompt_hash
-from examples.experimental.cua_synth.record import Provenance, TaskRecord
+from examples.experimental.cua_synth.record import GateResult, Provenance, TaskRecord
 from examples.experimental.cua_synth.splits import SplitError, SplitFile, load_or_create
 from examples.experimental.cua_synth.strategy import Strategy
 from examples.experimental.cua_synth.substrate import Substrate
@@ -29,7 +30,12 @@ SUBSTRATES = {
     "fake": "examples.experimental.cua_synth.fake:FakeSubstrate",
     "browser_page": "examples.experimental.cua_synth.adapters.browser_page:BrowserPageSubstrate",
 }
-STRATEGIES = {"zero_shot": "examples.experimental.cua_synth.strategy:ZeroShot"}
+STRATEGIES = {
+    "zero_shot": "examples.experimental.cua_synth.strategy:ZeroShot",
+    "parameter_variation": "examples.experimental.cua_synth.strategies.parameter_variation:ParameterVariation",
+    "failure_driven": "examples.experimental.cua_synth.strategies.failure_driven:FailureDriven",
+    "two_app_handoff": "examples.experimental.cua_synth.strategies.two_app_handoff:TwoAppHandoff",
+}
 _OUTPUTS = ("admitted", "rejected", "aborted", "invalid")
 
 
@@ -69,15 +75,18 @@ def run(
     *,
     substrate: Substrate,
     strategy: Strategy,
-    generator: Generator,
+    generator: Generator | None,
     split_file: SplitFile,
     count: int,
     out_dir: Path,
     seed: int = 0,
     attempts: int = 3,
 ) -> dict:
-    worlds = substrate.list_worlds()
-    assignment = split_file.assignments(worlds)
+    all_worlds = substrate.list_worlds()
+    pool = split_file.assignments(all_worlds)
+    worlds = [w for w in all_worlds if pool[w.id][1] == "train"]
+    assignment = {w.id: pool[w.id] for w in worlds}
+    screen = getattr(strategy, "screen", None)  # config-access-exempt: Strategy.screen is optional
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     files = {k: (out_dir / f"{k}.jsonl").open("x") for k in _OUTPUTS}
@@ -87,17 +96,21 @@ def run(
         for req in strategy.requests(substrate, worlds, count, random.Random(seed)):
             if req.world_id not in assignment:
                 raise SplitError(
-                    f"strategy {strategy.name} asked for world {req.world_id!r}, which is not in the pool"
+                    f"strategy {strategy.name} asked for world {req.world_id!r}, which is not in the pool's train split"
                 )
             family, split = assignment[req.world_id]
+            built = req.candidate is not None
+            if not built and generator is None:
+                raise ValueError(f"strategy {strategy.name} needs a generator: set --base-url and --model")
             provenance = Provenance(
                 strategy=req.strategy,
                 parent_task=req.parent_task,
-                generator_model=generator.model,
-                prompt_hash=prompt_hash(req.messages),
+                binding=req.binding,
+                generator_model=None if built else generator.model,
+                prompt_hash=None if built else prompt_hash(req.messages),
             )
             try:
-                candidate = generator.generate(req.messages)
+                candidate = req.candidate if built else generator.generate(req.messages)
             except InvalidCandidate as e:
                 counts["invalid"] += 1
                 causes["invalid_candidate"] += 1
@@ -119,7 +132,11 @@ def run(
             if record.id in admitted_ids:
                 causes["duplicate"] += 1
                 continue
-            record.gate = run_gate(substrate, record, attempts=attempts)
+            cause = screen(req, candidate) if screen is not None else None
+            if cause is not None:
+                record.gate = GateResult(status="rejected", reason=f"screen_{cause}")
+            else:
+                record.gate = run_gate(substrate, record, attempts=attempts)
             status = record.gate.status
             if status == "admitted":
                 status = _emit_or_abort(record, split_file, substrate, files["admitted"])
@@ -132,9 +149,8 @@ def run(
     finally:
         for f in files.values():
             f.close()
-    summary = _summary(
-        substrate.name, strategy.name, count, counts, causes, generator.ledger, time.monotonic() - start
-    )
+    ledger = generator.ledger if generator is not None else CostLedger()
+    summary = _summary(substrate.name, strategy.name, count, counts, causes, ledger, time.monotonic() - start)
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
     return summary
 
@@ -174,6 +190,7 @@ def main(argv: list[str] | None = None) -> dict:
     p.add_argument("--substrate", required=True, help=f"one of {sorted(SUBSTRATES)} or module:Class")
     p.add_argument("--substrate-kwargs", default="{}", help="JSON object passed to the substrate's constructor")
     p.add_argument("--strategy", default="zero_shot", help=f"one of {sorted(STRATEGIES)} or module:Class")
+    p.add_argument("--strategy-kwargs", default="{}", help="JSON object passed to the strategy's constructor")
     p.add_argument("--count", type=int, required=True, help="generation requests to make")
     p.add_argument("--out", type=Path, required=True, help="new output directory for this run")
     p.add_argument("--split-file", type=Path, required=True, help="the pool's split file; written on first use")
@@ -196,18 +213,20 @@ def main(argv: list[str] | None = None) -> dict:
     args = p.parse_args(argv)
 
     substrate = load(args.substrate, SUBSTRATES)(**json.loads(args.substrate_kwargs))
-    strategy = load(args.strategy, STRATEGIES)()
+    strategy = load(args.strategy, STRATEGIES)(**json.loads(args.strategy_kwargs))
     split_file = load_or_create(
         args.split_file, substrate.list_worlds(), held_out_fraction=args.held_out_fraction, seed=args.split_seed
     )
-    client = ChatClient.from_env(
-        base_url=args.base_url,
-        model=args.model,
-        key_env=args.api_key_env,
-        temperature=args.temperature,
-        max_tokens=args.max_tokens,
-    )
-    generator = Generator(client, CostLedger(_parse_prices(args.price)))
+    generator = None
+    if args.base_url or args.model or os.environ.get("CUA_SYNTH_BASE_URL") or os.environ.get("CUA_SYNTH_MODEL"):
+        client = ChatClient.from_env(
+            base_url=args.base_url,
+            model=args.model,
+            key_env=args.api_key_env,
+            temperature=args.temperature,
+            max_tokens=args.max_tokens,
+        )
+        generator = Generator(client, CostLedger(_parse_prices(args.price)))
     summary = run(
         substrate=substrate,
         strategy=strategy,
