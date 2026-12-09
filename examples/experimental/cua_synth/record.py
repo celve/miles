@@ -25,6 +25,7 @@ class Probe(BaseModel):
     kind: Literal[PROBE_KINDS]
     script: Script
     requirement: str | None = None  # the instruction's requirement this state breaks, for a near miss
+    quote: str | None = None  # the instruction's own words stating that requirement
 
 
 class Candidate(BaseModel):

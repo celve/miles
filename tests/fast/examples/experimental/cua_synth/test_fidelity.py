@@ -22,9 +22,9 @@ PROBES = [Probe(name="bob_phone", kind="wrong_entity", script=set_ops((["contact
 NEAR_MISSES = {
     "requirements": ["Alice's phone is 999", "nothing else changes"],
     "near_misses": [
-        {"name": "phone_998", "kind": "requirement", "requirement": "Alice's phone is 999",
+        {"name": "phone_998", "kind": "requirement", "requirement": "Alice's phone is 999", "quote": "phone number to 999",
          "script": {"lang": "kv-ops", "source": json.dumps([{"op": "set", "path": PHONE, "value": "998"}])}},
-        {"name": "city_too", "kind": "requirement", "requirement": "nothing else changes",
+        {"name": "city_too", "kind": "requirement", "requirement": "nothing else changes", "quote": "leave everything else as it is",
          "script": {"lang": "kv-ops", "source": json.dumps(
              [{"op": "set", "path": PHONE, "value": "999"}, {"op": "set", "path": CITY, "value": "Nice"}])}},
     ],
@@ -97,8 +97,9 @@ def test_a_near_miss_that_cannot_run_or_crashes_the_verifier_does_not_reject():
                 session, record)  # fmt: skip
 
     broken = {**NEAR_MISSES, "near_misses": [
-        {"name": "bad_lang", "kind": "requirement", "requirement": "x", "script": {"lang": "bash", "source": "true"}},
-        {"name": "drop_contacts", "kind": "requirement", "requirement": "y",
+        {"name": "bad_lang", "kind": "requirement", "requirement": "x", "quote": "Alice's",
+         "script": {"lang": "bash", "source": "true"}},
+        {"name": "drop_contacts", "kind": "requirement", "requirement": "y", "quote": "Alice's",
          "script": {"lang": "kv-ops", "source": json.dumps([{"op": "delete", "path": ["contacts"]}])}},
     ]}  # fmt: skip
     gate = _fidelity(Routed(near=[broken]), near_misses=True).gate(CrashesWithoutContacts(), _record(LOOSE))
@@ -125,7 +126,8 @@ def test_a_bad_near_miss_entry_is_dropped_and_another_kind_read_as_requirement()
     entries = [
         {**NEAR_MISSES["near_misses"][1], "kind": "wrong_value"},
         {**NEAR_MISSES["near_misses"][0], "requirement": ""},
-        {"name": "no_script", "kind": "requirement", "requirement": "x"},
+        {"name": "no_script", "kind": "requirement", "requirement": "x", "quote": "Alice's"},
+        {**NEAR_MISSES["near_misses"][0], "name": "no_quote", "quote": None},
         {**NEAR_MISSES["near_misses"][1], "kind": "negation"},
     ]
     record = _record(LOOSE)
@@ -137,6 +139,17 @@ def test_a_bad_near_miss_entry_is_dropped_and_another_kind_read_as_requirement()
         ("city_too_", "requirement"),
     ]
     assert gate.reason == "near_miss_not_zero:city_too: nothing else changes"
+
+
+def test_a_near_miss_on_a_requirement_the_instruction_never_states_is_dropped():
+    invented = {**NEAR_MISSES["near_misses"][1], "name": "invented", "quote": "keep Bob's city"}
+    record = _record(LOOSE)
+    client = Routed(near=[{**NEAR_MISSES, "near_misses": [NEAR_MISSES["near_misses"][0], invented]}])
+    gate = _fidelity(client, near_misses=True).gate(FakeSubstrate(), record)
+    assert gate.status == "admitted" and [p.name for p in record.near_misses] == ["phone_998"]
+    only_invented = Routed(near=[{**NEAR_MISSES, "near_misses": [invented]}] * 3)
+    gate = _fidelity(only_invented, near_misses=True, attempts=3).gate(FakeSubstrate(), _record(LOOSE))
+    assert gate.status == "aborted" and "no near miss quotes the instruction" in gate.reason
 
 
 def test_the_judge_rejects_a_disagreeing_task_with_its_reason_and_admits_an_agreeing_one():

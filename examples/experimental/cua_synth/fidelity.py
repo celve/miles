@@ -23,11 +23,11 @@ class NearMisses(BaseModel):
     @field_validator("near_misses", mode="before")
     @classmethod
     def _usable(cls, raw: list) -> list[Probe]:
-        """Keeps each entry that names the requirement it breaks and validates as a probe, any other kind (such as
+        """Keeps each entry that names the requirement it breaks and quotes it, and validates as a probe, any other kind (such as
         `wrong_value`) read as `requirement`; one bad entry does not cost the others."""
         kept, names = [], set()
         for entry in raw if isinstance(raw, list) else []:
-            if not isinstance(entry, dict) or not entry.get("requirement"):
+            if not isinstance(entry, dict) or not entry.get("requirement") or not entry.get("quote"):
                 continue
             kind = entry.get("kind") if entry.get("kind") in NEAR_MISS_KINDS else "requirement"
             try:
@@ -67,7 +67,7 @@ ADVERSARY_ASK = """1. List every requirement the instruction states for the end 
  - other_entity: write the right content for another user, account, list, contact or record than the one the instruction means.
  - contains_expected: the task asks for an answer or value; give a wrong one that contains the expected text (a longer ID, a negated phrase, extra digits).
  - forbidden_format: the instruction fixes a format (exact text, case, spacing, units, file name); give the right content in a format it forbids.
-Every near miss must leave a state a careful reader of the instruction would call wrong; never a state that is also correct. Give each a snake_case name unique in the reply."""
+Set each near miss's `quote` to the words of the instruction that state the requirement it breaks, copied exactly; a near miss whose quote is not in the instruction is discarded. Every near miss must leave a state a careful reader of the instruction would call wrong; never a state that is also correct. Give each a snake_case name unique in the reply."""
 
 JUDGE_SYSTEM = "You audit computer-use tasks for agreement between the instruction and the verifier that grades it."
 
@@ -113,6 +113,11 @@ def judge_prompt(ctx: WorldContext, record: TaskRecord) -> list[dict]:
     return [{"role": "system", "content": JUDGE_SYSTEM}, {"role": "user", "content": user}]
 
 
+def _quoted(quote: str | None, instruction: str) -> bool:
+    words = " ".join((quote or "").strip(" \"'“”‘’「」『』").split()).casefold()
+    return len(words) >= 2 and words in " ".join(instruction.split()).casefold()
+
+
 def _dump(value):
     return [v.model_dump() for v in value] if isinstance(value, list) else value.model_dump()
 
@@ -126,17 +131,26 @@ class Fidelity:
             raise ValueError("Fidelity needs near_misses, judge or both")
         self.generator, self.near_misses, self.judge, self.attempts = generator, near_misses, judge, attempts
 
-    def _ask(self, messages: list[dict], schema: type[BaseModel]):
+    def _ask(self, messages: list[dict], schema: type[BaseModel], check=None):
         for attempt in range(1, self.attempts + 1):
             try:
-                return self.generator.ask(messages, schema)
+                reply = self.generator.ask(messages, schema)
+                return check(reply) if check is not None else reply
             except Exception:
                 logger.warning("fidelity call for %s failed (attempt %d)", schema.__name__, attempt, exc_info=True)
                 if attempt == self.attempts:
                     raise
 
     def write_near_misses(self, ctx: WorldContext, record: TaskRecord) -> NearMisses:
-        return self._ask(near_miss_prompt(ctx, record), NearMisses)
+        """Only near misses whose quote is in the instruction count, so none rests on a requirement it never states."""
+
+        def grounded(reply: NearMisses) -> NearMisses:
+            kept = [p for p in reply.near_misses if _quoted(p.quote, record.instruction)]
+            if not kept:
+                raise ValueError("no near miss quotes the instruction")
+            return reply.model_copy(update={"near_misses": kept})
+
+        return self._ask(near_miss_prompt(ctx, record), NearMisses, check=grounded)
 
     def verdict(self, ctx: WorldContext, record: TaskRecord) -> FidelityVerdict:
         return self._ask(judge_prompt(ctx, record), FidelityVerdict)
