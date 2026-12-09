@@ -90,10 +90,10 @@ def test_the_adversary_never_sees_the_verifier_or_the_probes_but_sees_the_author
         "near_misses": [{**NEAR_MISSES["near_misses"][0], "requirement_id": "A1"}, NEAR_MISSES["near_misses"][1]],
     }
     client = Routed(near=[reply])
-    gate = _fidelity(client, near_misses=True).gate(FakeSubstrate(), _record(LOOSE, requirements=["phone is 999"]))
+    gate = _fidelity(client, near_misses=True).gate(FakeSubstrate(), _record(LOOSE, requirements=["Alice's phone is 999"]))
     prompt = client.prompts[ADVERSARY_SYSTEM][0][1]["content"]
     assert not _shown(LOOSE.source, prompt) and "bob_phone" not in prompt
-    assert INSTRUCTION in prompt and "- A1: phone is 999" in prompt
+    assert INSTRUCTION in prompt and "- A1: Alice's phone is 999" in prompt
     assert gate.reason == "near_miss_not_zero:city_too: nothing else changes"
 
 
@@ -189,6 +189,41 @@ def test_a_requirement_the_author_listed_must_come_back_from_the_adversary():
         FakeSubstrate(), _record(LOOSE, requirements=["nothing else changes"])
     )
     assert gate.status == "aborted" and gate.reason.endswith("author requirements missing: A1")
+
+
+def test_two_requirements_under_one_id_are_retried_never_merged():
+    one_id = [{**r, "id": "R1"} for r in NEAR_MISSES["requirements"]]
+    client = Routed(near=[{"requirements": one_id, "near_misses": NEAR_MISSES["near_misses"][:1]}] * 3)
+    gate = _fidelity(client, near_misses=True, attempts=3).gate(FakeSubstrate(), _record(LOOSE))
+    assert gate.status == "aborted" and gate.reason.endswith("requirement ids repeated: R1")
+
+
+@pytest.mark.parametrize(
+    "author_entry, cause",
+    [
+        ({**NEAR_MISSES["requirements"][0], "id": "A1"}, "author requirement A1 rewritten"),
+        ({**NEAR_MISSES["requirements"][1], "id": "A1", "quote": "leave all else alone"}, "quotes words not in"),
+    ],
+)
+def test_an_author_requirement_is_never_rewritten_or_dropped_on_a_quote_not_in_the_instruction(author_entry, cause):
+    reply = {"requirements": [author_entry, NEAR_MISSES["requirements"][0]],
+             "near_misses": [{**NEAR_MISSES["near_misses"][0], "requirement_id": author_entry["id"]},
+                             NEAR_MISSES["near_misses"][0]]}  # fmt: skip
+    client = Routed(near=[reply] * 3)
+    gate = _fidelity(client, near_misses=True, attempts=3).gate(
+        FakeSubstrate(), _record(LOOSE, requirements=["nothing else changes"])
+    )
+    assert gate.status == "aborted" and cause in gate.reason
+
+
+def test_an_author_requirement_the_instruction_does_not_state_is_set_aside_only_explicitly_and_on_the_record():
+    reply = {"requirements": [{"id": "A1", "text": "Alice's email stays", "not_stated": True},
+                              NEAR_MISSES["requirements"][0]], "near_misses": NEAR_MISSES["near_misses"][:1]}  # fmt: skip
+    gate = _fidelity(Routed(near=[reply]), near_misses=True).gate(
+        FakeSubstrate(), _record(TIGHT, requirements=["Alice's email stays"])
+    )
+    coverage = next(c for c in gate.checks if c.name == "near_miss_coverage")
+    assert gate.status == "admitted" and coverage.details["not_stated"] == ["Alice's email stays"]
 
 
 def test_near_misses_are_written_only_after_the_base_gate_admits_and_its_checks_are_kept():
