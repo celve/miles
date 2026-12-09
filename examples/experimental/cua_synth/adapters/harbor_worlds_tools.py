@@ -38,7 +38,7 @@ from examples.experimental.cua_synth.adapters.harbor_worlds import (
     emit_native,
     wildawm_checks,
 )
-from examples.experimental.cua_synth.adapters.harbor_worlds_index import catalog
+from examples.experimental.cua_synth.adapters.harbor_worlds_index import WILDAWM_WEB_DB, catalog
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.record import Probe, Provenance, Script, TaskRecord
 from examples.experimental.cua_synth.splits import load_or_create
@@ -177,18 +177,26 @@ def _wildawm_parts(task_dir: Path) -> tuple[Script, Script, list[Probe]]:
     if _GOLDEN_EOF in golden:
         raise ValueError(f"golden.py holds the heredoc marker {_GOLDEN_EOF}")
     meta = tomllib.loads((task_dir / "task.toml").read_text())["metadata"]
-    interfaces = {
-        "web": bool(meta.get("sites")),
-        "mcp": bool(meta.get("mcp_domains")),
-        "cli": re.search(r"\bcli\b", meta.get("interface_flow", "")) is not None,
-    }
     probes = [
         Probe(name=f"no_{iface}", kind="partial", script=Script(lang="bash", source=golden_minus(golden, iface)))
-        for iface, used in interfaces.items()
-        if used
+        for iface in golden_writes(golden, meta)
     ]
     verifier = Script(lang="wildawm-checks", source=json.dumps({p.name: p.read_text() for p in checks}))
     return verifier, Script(lang="wildawm-golden", source=golden), probes
+
+
+def golden_writes(golden: str, meta: dict) -> list[str]:
+    """The interfaces whose state the golden writes, read from its source: a hop that only reads gets no probe,
+    since putting back what it never changed leaves the oracle's state."""
+    writes = {
+        "web": any(WILDAWM_WEB_DB.get(site, "\0") in golden for site in meta.get("sites", [])),
+        "mcp": any(f"{app}.db" in golden for app in meta.get("mcp_domains", [])),
+        "cli": re.search(r"\bcli\b", meta.get("interface_flow", "")) is not None and _WRITES_FILE.search(golden) is not None,
+    }
+    return [iface for iface, written in writes.items() if written]
+
+
+_WRITES_FILE = re.compile(r"\.write_text\(|\.write_bytes\(|open\([^)]*,\s*['\"][wax]")
 
 
 def golden_minus(golden: str, interface: str) -> str:

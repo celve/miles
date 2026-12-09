@@ -17,7 +17,13 @@ from examples.experimental.cua_synth.adapters.harbor_worlds import (
     set_toml_values,
     task_files,
 )
-from examples.experimental.cua_synth.adapters.harbor_worlds_tools import corruptions, golden_minus, import_task, value_swap
+from examples.experimental.cua_synth.adapters.harbor_worlds_tools import (
+    corruptions,
+    golden_minus,
+    golden_writes,
+    import_task,
+    value_swap,
+)
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.record import Probe, Provenance, Script, TaskRecord, Verdict
 from examples.experimental.cua_synth.runner import SUBSTRATES, load
@@ -239,6 +245,10 @@ def test_upstream_wildawm_import_makes_one_partial_probe_per_interface(pool):
     record = import_task(tasks / "abc123-d3-h1", world, split="train", oracles=None)
     assert record.oracle == Script(lang="wildawm-golden", source=GOLDEN)
     assert [p.name for p in record.probes] == ["no_web", "no_mcp", "no_cli"]
+    meta = {"sites": ["google_map"], "mcp_domains": ["email"], "interface_flow": "cli: x -> mcp: y -> web: z"}
+    read_only_web = GOLDEN.replace("gmaps.db", "elsewhere")
+    assert golden_writes(read_only_web, meta) == ["mcp", "cli"]
+    assert golden_writes(GOLDEN, {**meta, "interface_flow": "mcp: y -> web: z"}) == ["web", "mcp"]
     assert record.provenance.parent_task == "abc123-d3-h1" and record.instruction == "Plan the visit for abc123-d3-h1."
     probe = golden_minus(GOLDEN, "mcp")
     assert GOLDEN.rstrip() in probe and "cp -a /baseline/data/. /world/data/" in probe and probe.index("golden.py --work") < probe.index("cp -a")

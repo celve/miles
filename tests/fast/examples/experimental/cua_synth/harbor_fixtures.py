@@ -20,9 +20,12 @@ r.check("email", lambda: w.email_sent(to_contains="elena", body_mentions=["March
 r.finish()
 '''
 GOLDEN = '''"""Golden."""
+import sqlite3
 HOTEL = "The Standard Spa Miami Beach"
 BODY = "Visit the week of March 9"
-print("insert", HOTEL, "elena", BODY)
+open("/workspace/visit_shortlist.txt", "w").write("Vela")
+sqlite3.connect("/world/webharbor/gmaps.db").execute("INSERT INTO saved_place VALUES (?)", (HOTEL,))
+sqlite3.connect("/world/data/email.db").execute("INSERT INTO messages VALUES (?, ?)", ("elena", BODY))
 '''
 
 
