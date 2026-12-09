@@ -7,19 +7,25 @@
 world is one ``world.tar.zst`` (tasks sharing ``world_blob_sha256``); its SQLite schemas come from that archive.
 A WebHarbor world is one site; its schema comes from ``--webharbor-seeds``/``<site>.db``, a copy of the site
 image's ``/var/lib/webharbor/initial.db``, the start state its verifier compares against. WebHarbor tasks whose verifier calls an
-LLM are left out and listed in the index's ``excluded``.
+LLM are left out and listed in the index's ``excluded``. A WildAWM context's ``state_schema.acting_user`` names the user the
+task acts as in each MCP app and web site.
 """
 
 import argparse
 import ast
+import csv
+import functools
+import io
 import json
 import logging
+import re
 import sqlite3
 import tarfile
 import tempfile
 import tomllib
 import warnings
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +52,29 @@ WILDAWM_WEB_DB = {
     "coursera": "coursera.db",
     "espn": "espn.db",
 }
+# How each WildAWM MCP server picks the user it acts as (wildawm/apps/<app>), and the columns naming that user.
+MCP_ACTING_USER = {
+    "slack": (
+        "SELECT id FROM users ORDER BY is_bot != 0, id LIMIT 1",
+        ("messages.user_id", "reactions.user_id", "files.user_id", "channel_members.user_id"),
+    ),
+    "calendar": ("SELECT MIN(user_id) FROM calendars", ("calendars.user_id",)),
+    "notification_feed": ("SELECT MIN(user_id) FROM notifications", ("notifications.user_id",)),
+    "support_tickets": ("SELECT MIN(user_id) FROM tickets", ("tickets.user_id",)),
+    "direct_messages": (
+        "SELECT MIN(user_id) FROM participants WHERE user_id > 0",
+        ("participants.user_id", "messages.sender_id"),
+    ),
+    "canvas_lms": ("SELECT MIN(user_id) FROM submissions", ("submissions.user_id",)),
+    "library_system": (
+        "SELECT MIN(id) FROM patrons",
+        ("loans.patron_id", "reservations.patron_id", "searches.patron_id"),
+    ),
+}
+EMAIL_SENDER = "user@example.com"  # wildawm/apps/email's DEFAULT_SENDER, stamped on every message the agent sends
+_VAULT = re.compile(r"credential|vault|password|secret", re.I)
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_FIELD = re.compile(r"^\W*(username|user name|login|user|password)[*_\s]*[:=][*_\s`]*([^\s`|*]+)", re.I | re.M)
 _LLM_CALLS = ("llm_", "_chat")
 DEFAULT_BUDGET = 32000
 
@@ -210,6 +239,7 @@ def wildawm_context(base_task: Path, configs: list[dict], examples: list[str], *
         files = sorted(
             str(p.relative_to(world / "workspace")) for p in (world / "workspace").rglob("*") if p.is_file()
         )
+        acting = acting_user(world, {site: entry["db"] for site, entry in web.items()})
     used_sites = {s for c in configs for s in c["metadata"].get("sites", [])}
     apps = [
         *(app for app, tables in mcp.items() if any(t["rows"] for t in tables.values())),
@@ -224,7 +254,7 @@ def wildawm_context(base_task: Path, configs: list[dict], examples: list[str], *
         f"mirrors holding this persona's accounts), and the workspace /workspace through a shell."
     )
     world_id = f"wildawm.{persona[:6]}-d{day}"
-    schema = {"mcp": mcp, "web": web}
+    schema = {"acting_user": acting, "mcp": mcp, "web": web}
     context = WorldContext(
         world=World(id=world_id, family=f"wildawm.{persona}"),
         description=description,
@@ -254,6 +284,121 @@ def webharbor_context(config: dict, seeds: Path, examples: list[str], *, budget:
         example_tasks=examples,
     )
     return fit_budget(context, used_sites=set(), budget=budget)
+
+
+def acting_user(world: Path, web_dbs: dict[str, str]) -> dict[str, Any]:
+    """Who the task acts as: each MCP app's fixed user, and on each web site the persona's own account, the one a
+    password in its credential files in the workspace (``sign_in``) signs in to; elsewhere ``account`` is None."""
+    sign_in = sorted(
+        str(p.relative_to(world / "workspace"))
+        for p in (world / "workspace").rglob("*")
+        if p.is_file() and _VAULT.search(str(p.relative_to(world / "workspace"))) and p.stat().st_size < 200_000
+    )
+    vault = vault_keys([(world / "workspace" / f).read_text(errors="replace") for f in sign_in], sign_in)
+    mcp: dict[str, Any] = {}
+    for app, (sql, columns) in MCP_ACTING_USER.items():
+        db = world / "data" / f"{app}.db"
+        if not db.is_file() or not db.stat().st_size:
+            continue
+        try:
+            uid = _scalar(db, sql)
+        except sqlite3.DatabaseError as e:
+            logger.warning("%s: no acting user for %s: %s", world, app, e)
+            continue
+        mcp[app] = {"user_id": 1 if uid is None else uid, "columns": list(columns)}  # the servers' empty-DB fallback
+    if (world / "data" / "email.db").is_file():
+        mcp["email"] = {"sender": EMAIL_SENDER, "columns": ["messages.sender"]}
+    web = {}
+    for site, dbfile in web_dbs.items():
+        if (account := web_account(world / "webharbor" / dbfile, *vault)) is not None:
+            web[site] = account
+    return {"sign_in": sign_in, "mcp": mcp, "web": web}
+
+
+def vault_keys(texts: list[str], names: list[str]) -> tuple[set[str], set[str], frozenset[str]]:
+    """The emails and usernames (lowercased) and the passwords credential files list: free text, ``Username:`` and
+    ``Password:`` lines, and CSV columns."""
+    emails, usernames, passwords = set(), set(), set()
+    for text, name in zip(texts, names, strict=True):
+        emails |= {e.lower() for e in _EMAIL.findall(text)}
+        for key, value in _FIELD.findall(text):
+            if key.lower() == "password":
+                passwords.add(value)
+            else:
+                usernames.add(value.lower())
+        if name.endswith(".csv"):
+            for row in csv.DictReader(io.StringIO(text)):
+                for k, v in row.items():
+                    if k and v and "pass" in k.lower():
+                        passwords.add(v)
+                    elif k and v and ("user" in k.lower() or "login" in k.lower()):
+                        usernames.add(v.lower())
+    return emails, usernames, frozenset(passwords)
+
+
+@functools.cache
+def signs_in(password_hash: str, passwords: frozenset[str]) -> bool:
+    """Whether one of ``passwords`` is the one a site's bcrypt ``password_hash`` was made from."""
+    import bcrypt  # only the index build checks sign-ins
+
+    def check(password: str) -> bool:
+        try:
+            return bcrypt.checkpw(password.encode(), password_hash.encode())
+        except ValueError:  # not a bcrypt hash
+            return False
+
+    with ThreadPoolExecutor(16) as pool:  # bcrypt releases the GIL
+        return any(pool.map(check, sorted(passwords)))
+
+
+def web_account(db: Path, emails: set[str], usernames: set[str], passwords: frozenset[str]) -> dict[str, Any] | None:
+    """A site DB's user table, the persona's row in it (the vault names it and holds a password that signs in to it),
+    how to look that row up, and each table's columns naming a user (``user_id``, or a foreign key to the user table);
+    None for a site with no user table."""
+    conn = sqlite3.connect(f"file:{db}?immutable=1", uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+        user_table = next((t for t in tables if t.lower() in ("user", "users")), None)
+        if user_table is None:
+            return None
+        cols = {r[1] for r in conn.execute(f'PRAGMA table_info("{user_table}")')}
+        rows = conn.execute(f'SELECT * FROM "{user_table}"').fetchall()
+        owned = {}
+        for t in tables:
+            if t == user_table:
+                continue
+            fks = {r[3] for r in conn.execute(f'PRAGMA foreign_key_list("{t}")') if r[2] == user_table}
+            names = {r[1] for r in conn.execute(f'PRAGMA table_info("{t}")')}
+            if found := sorted(fks | ({"user_id"} & names)):
+                owned[t] = found
+    finally:
+        conn.close()
+    key = "email" if "email" in cols else None
+    secret = next((c for c in sorted(cols) if "password" in c), None)
+    named = [
+        r
+        for r in rows
+        if (key and str(r[key] or "").lower() in emails)
+        or ("username" in cols and str(r["username"] or "").lower() in usernames)
+    ]
+    hits = [r for r in named if secret and r[secret] and signs_in(str(r[secret]), passwords)]
+    account = lookup = None
+    if len(hits) == 1:
+        account = {k: hits[0][k] for k in ("id", "email", "username", "name") if k in cols}
+        by = "email" if account.get("email") else "username"
+        value = str(account[by]).replace("'", "''")
+        lookup = f"SELECT id FROM {user_table} WHERE {by} = '{value}'"
+    return {"user_table": user_table, "account": account, "lookup": lookup, "owned": owned}
+
+
+def _scalar(db: Path, sql: str) -> Any:
+    conn = sqlite3.connect(f"file:{db}?immutable=1", uri=True)
+    try:
+        row = conn.execute(sql).fetchone()
+    finally:
+        conn.close()
+    return row[0] if row else None
 
 
 def extract_world(archive: Path, dst: Path) -> Path:

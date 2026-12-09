@@ -31,7 +31,16 @@ from examples.experimental.cua_synth.record import Probe, Provenance, Script, Ta
 from examples.experimental.cua_synth.runner import SUBSTRATES, load
 from examples.experimental.cua_synth.substrate import InfraError
 
-from .harbor_fixtures import CHECK, CONTRACT, GOLDEN, wildawm_task, wildawm_world, webharbor_seeds, webharbor_task
+from .harbor_fixtures import (
+    CHECK,
+    CONTRACT,
+    GOLDEN,
+    fake_signs_in,
+    wildawm_task,
+    wildawm_world,
+    webharbor_seeds,
+    webharbor_task,
+)
 
 
 @pytest.fixture
@@ -45,6 +54,7 @@ def pool(tmp_path, monkeypatch):
     webharbor_task(tasks, 2)
     world = wildawm_world(tmp_path / "unpacked")
     monkeypatch.setattr(hwi, "extract_world", lambda archive, dst: shutil.copytree(world, dst / "world"))
+    monkeypatch.setattr(hwi, "signs_in", fake_signs_in)
     index = hwi.build_index(tasks, webharbor_seeds=webharbor_seeds(tmp_path), contract=CONTRACT)
     (tmp_path / "index.json").write_text(index.model_dump_json())
     return tmp_path, tasks, index
@@ -86,7 +96,32 @@ def test_wildawm_context_lists_each_app_and_real_records(pool):
     assert email["sample"][1]["body"] == "x" * 60 + "…"
     assert "canvas_lms" not in ctx.state_schema["mcp"]
     assert ctx.state_schema["web"]["google_map"]["db"] == "gmaps.db"
-    assert ctx.files == ["Documents/accounts.md"]
+    assert ctx.files == ["Documents/accounts.md", "Documents/credentials.md"]
+
+
+def test_wildawm_context_names_the_user_each_app_acts_as(pool):
+    _, _, index = pool
+    acting = next(w.context for w in index.worlds if w.kind == "wildawm").state_schema["acting_user"]
+    assert acting["sign_in"] == ["Documents/credentials.md"]
+    assert acting["mcp"] == {
+        "slack": {
+            "user_id": 2,
+            "columns": ["messages.user_id", "reactions.user_id", "files.user_id", "channel_members.user_id"],
+        },
+        "email": {"sender": "user@example.com", "columns": ["messages.sender"]},
+    }
+    assert acting["web"]["google_map"] == {
+        "user_table": "user",
+        "account": {"id": 2, "email": "Sam.Lee@vela.com", "name": "Sam Lee"},
+        "lookup": "SELECT id FROM user WHERE email = 'Sam.Lee@vela.com'",
+        "owned": {"saved_list": ["user_id"]},
+    }
+    assert acting["web"]["espn"] == {
+        "user_table": "users",
+        "account": None,
+        "lookup": None,
+        "owned": {"favorite": ["fan"]},
+    }
 
 
 def test_context_sheds_detail_to_fit_the_budget(pool):
@@ -97,14 +132,22 @@ def test_context_sheds_detail_to_fit_the_budget(pool):
         return next(w.context for w in index.worlds if w.kind == "wildawm")
 
     full = wildawm(10**6)
-    assert full.state_schema["web"]["google_map"] == {"db": "gmaps.db", "tables": {"place": "id, name (1 rows)"}}
+    assert full.state_schema["web"]["google_map"] == {
+        "db": "gmaps.db",
+        "tables": {
+            "place": "id, name (1 rows)",
+            "saved_list": "id, user_id, name (1 rows)",
+            "user": "id, email, name, password_hash (2 rows)",
+        },
+    }
     first = wildawm(len(full.model_dump_json()) - 1)
     assert (
         first.state_schema["web"] == full.state_schema["web"]
         and "sample" in first.state_schema["mcp"]["email"]["messages"]
     )
     last = wildawm(100)
-    assert last.state_schema["web"]["espn"] == {"db": "espn.db", "tables": ["team"]}
+    assert last.state_schema["web"]["espn"] == {"db": "espn.db", "tables": ["favorite", "team", "users"]}
+    assert last.state_schema["acting_user"] == full.state_schema["acting_user"]
     assert last.state_schema["web"]["google_map"] == full.state_schema["web"]["google_map"]
     assert "sample" not in last.state_schema["mcp"]["email"]["messages"] and last.apps == full.apps
 
@@ -274,6 +317,62 @@ def test_gate_through_the_adapter_admits_rejects_and_aborts(pool):
     assert result.status == "aborted" and len(down.seen) == 2
     with pytest.raises(ValueError, match="reset must be"):
         good.reset(good.open("wildawm.abc123-d3"), record.model_copy(update={"reset": {"x": 1}}))
+
+
+SAVE = 'r.check("saved", lambda: w.web_new_rows({site!r}, {table!r}, where={where}, params=P), "id")\n'
+
+
+@pytest.mark.parametrize(
+    ("site", "table", "where", "rejected"),
+    [
+        ("google_map", "saved_list", "'name = ?'", "no new-row query on google_map.saved_list filters on user_id"),
+        ("espn", "favorite", "'fan = ? AND team_id = ?'", "the persona has no espn account"),
+        ("google_map", "saved_list", "'name = ? AND user_id = (SELECT id FROM user WHERE email = ?)'", None),
+        ("google_map", "saved_list", "LIST + ' AND user_id = ?'", None),
+        ("google_map", "saved_list", "f'name = {N!r} AND user_id = ?'", None),
+        ("google_map", "place", "'name = ?'", None),
+    ],
+)
+def test_gate_rejects_a_verifier_that_leaves_user_owned_rows_unscoped(pool, site, table, where, rejected):
+    root, tasks, _ = pool
+    check = 'LIST = "name = ?"\nN = "Miami"\n' + SAVE.format(site=site, table=table, where=where)
+    record = _record(
+        "wildawm.abc123-d3", Script(lang="wildawm-check", source=check), Script(lang="bash", source="echo oracle")
+    )
+    substrate = _ScriptedTrials(
+        str(root / "index.json"),
+        str(tasks),
+        work_dir=str(root / "work"),
+        outcomes=lambda s: _verdict(int("oracle" in s)),
+    )
+    result = run_gate(substrate, record)
+    if rejected is None:
+        assert result.status == "admitted"
+    else:
+        assert result.reason == "verifier_error:untouched" and substrate.seen == []
+        assert rejected in result.checks[0].details["error"]
+        upstream = record.model_copy(
+            update={"provenance": Provenance(strategy="upstream", parent_task="abc123-d3-h1")}
+        )
+        assert run_gate(substrate, upstream).status == "admitted"
+
+
+def test_vault_passwords_sign_in_against_bcrypt_hashes():
+    bcrypt = pytest.importorskip("bcrypt")
+    stored = bcrypt.hashpw(b"Maps!2027", bcrypt.gensalt(4)).decode()
+    assert hwi.signs_in(stored, frozenset({"other", "Maps!2027"}))
+    assert not hwi.signs_in(stored, frozenset({"other"})) and not hwi.signs_in("pbkdf2:x", frozenset({"other"}))
+    vault = ["user,password\nsam,Pw1\n", "- **Password:** `Pw2`\nUsername: Sam\nsam@x.io"]
+    assert hwi.vault_keys(vault, ["a.csv", "b.md"]) == ({"sam@x.io"}, {"sam"}, frozenset({"Pw1", "Pw2"}))
+
+
+def test_an_index_without_acting_users_is_refused(pool):
+    root, tasks, index = pool
+    for w in index.worlds:
+        w.context.state_schema.pop("acting_user", None)
+    (root / "old.json").write_text(index.model_dump_json())
+    with pytest.raises(ValueError, match="rebuild the index"):
+        HarborWorlds(str(root / "old.json"), str(tasks))
 
 
 class _Overlapping(_ScriptedTrials):
