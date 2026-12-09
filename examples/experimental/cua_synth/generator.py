@@ -121,21 +121,18 @@ def parse_candidate(text: str) -> Candidate:
         if isinstance(obj, dict):
             objects.append(obj)
         pos = end
-    if not objects:
-        match = re.search(r"\{.*\}", text, re.DOTALL)
-        if match is None:
-            raise InvalidCandidate("no JSON object in the reply", text)
-        try:
-            return Candidate.model_validate_json(match.group(0))
-        except ValidationError as e:
-            raise InvalidCandidate(str(e), text) from e
-    error = None
     for obj in reversed(objects):
         try:
             return Candidate.model_validate(obj)
-        except ValidationError as e:
-            error = error or e
-    raise InvalidCandidate(str(error), text) from error
+        except ValidationError:
+            pass
+    match = re.search(r"\{.*\}", text, re.DOTALL)
+    if match is None:
+        raise InvalidCandidate("no JSON object in the reply", text)
+    try:
+        return Candidate.model_validate_json(match.group(0))
+    except ValidationError as e:
+        raise InvalidCandidate(str(e), text) from e
 
 
 class Generator:
