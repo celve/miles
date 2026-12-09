@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 SUBSTRATES = {
     "fake": "examples.experimental.cua_synth.fake:FakeSubstrate",
     "harbor_worlds": "examples.experimental.cua_synth.adapters.harbor_worlds:HarborWorlds",
+    "browser_page": "examples.experimental.cua_synth.adapters.browser_page:BrowserPageSubstrate",
 }
 STRATEGIES = {
     "zero_shot": "examples.experimental.cua_synth.strategy:ZeroShot",
