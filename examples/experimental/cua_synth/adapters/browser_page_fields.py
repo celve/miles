@@ -7,7 +7,7 @@ scalar type name, an object of fields (``*`` for any key), a one-row list of its
 A record is refused when its start patches or ``apps`` assertions name a field the app does not have (selector and
 append keys included), when an assertion reads a draft (state the UI writes while the user is still typing, before
 anything is submitted) or a subtree holding one, and when its oracle or a probe writes a field the app does not have,
-or changes nothing at all: the app never reads such a field, so the script tests nothing. Literal patch scripts are
+or (a JavaScript one) changes nothing at all: the app never reads such a field, so the script tests nothing. Literal patch scripts are
 checked before they run; a JavaScript script is checked by the state it leaves, which misses a write the page drops.
 """
 

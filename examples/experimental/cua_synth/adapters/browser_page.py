@@ -52,7 +52,7 @@ SCRIPT_API = """MobileGym simulates an Android phone in a browser page; app stat
 state_fields lists every field each app has, from its TypeScript store type ("string", "number", a quoted literal
 union, {"*": ...} for any key, [row] for a list, "any" where the type is open); state_schema shows sample data only.
 A record whose patches, "apps" assertions (selector fields included), oracle or probes name a field outside
-state_fields is rejected, and so is an oracle or probe that changes no state and gives no answer, and an assertion that
+state_fields is rejected, and so is a JavaScript oracle or probe that changes no state and gives no answer, and an assertion that
 reads a draft or a subtree holding one (a field named *Draft, or eBay's search.current, which follows the search box as
 the user types): check what the app records once the action is done, such as a row it adds.
 
@@ -314,7 +314,8 @@ class BrowserPageSubstrate:
         unknown = browser_page_fields.added_unknown(before["apps"], after["apps"], self.fields)
         if unknown:
             raise CandidateError(f"the script wrote fields the apps do not have: {unknown}; see state_fields")
-        if after == before and answer is None:
+        # a literal patch is checked before it runs; a script's write the page drops shows only as no change at all
+        if script.lang == "mobilegym-js" and after == before and answer is None:
             raise CandidateError("the script changed no state and gave no answer, so it tests nothing")
         return answer
 

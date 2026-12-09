@@ -111,7 +111,7 @@ class FakePage:
         if expression == browser_page.SET_STATE_JS:
             _merge(self.state, arg["patch"])
             return None
-        return {"answer": "from js"}
+        return {"answer": None if "noop" in expression else "from js"}
 
     async def task_reward(self, task):
         await asyncio.sleep(0)
@@ -520,7 +520,9 @@ def test_a_patch_script_naming_a_field_its_app_lacks_is_rejected_before_it_runs(
     assert result.reason == "probe_error:typo" and "notes.notes.[].private" in result.checks[-1].details["error"]
 
 
-def test_a_script_that_changes_nothing_and_answers_nothing_is_rejected(sub):
-    noop = Probe(name="noop", kind="wrong_value", script=patch_script(sort_to("date")))
+def test_a_js_script_that_changes_nothing_and_answers_nothing_is_rejected(sub):
+    noop = Probe(name="noop", kind="wrong_value", script=Script(lang="mobilegym-js", source="async () => 'noop'"))
     result = run_gate(sub, record(probes=[noop]))
     assert result.reason == "probe_error:noop" and "tests nothing" in result.checks[-1].details["error"]
+    repeat = Probe(name="repeat", kind="partial", script=patch_script(sort_to("date")))
+    assert run_gate(sub, record(probes=[repeat])).status == "admitted"
