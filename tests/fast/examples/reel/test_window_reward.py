@@ -32,6 +32,7 @@ from miles.backends.training_utils.loss.hub.advantages import compute_advantages
 from miles.ray.rollout.train_data_conversion import convert_samples_to_train_data  # noqa: E402
 from miles.rollout.generate_hub import agentic_tool_call  # noqa: E402
 from miles.rollout.session.samples.codec import SamplesReply  # noqa: E402
+from miles.utils.retry_utils import NonRetryableError  # noqa: E402
 from miles.utils.types import Sample  # noqa: E402
 
 WINDOWS = cases.window_cases()
@@ -206,6 +207,15 @@ def test_a_judge_that_fails_one_shot_drops_the_window(tmp_path, judge_factory): 
     )
 
     assert score(judge, write_window(tmp_path, WINDOWS["window_clean"][0])) == [None, None]
+
+
+def test_a_judge_that_zeroes_failures_stops_the_rollout_unasked(tmp_path, judge_factory):  # noqa: F811
+    judge = judge_factory(window_answer([(7, 7, 7)] * 2))
+    samples = write_window(tmp_path, WINDOWS["window_clean"][0])
+
+    with pytest.raises(NonRetryableError, match="zero_on_failure: True"):
+        asyncio.run(reel.reward(judge.args, samples, judge=judge.scorer(zero_on_failure=True)))
+    assert judge.requests == []
 
 
 def test_single_shot_episodes_score_as_before_beside_a_window(tmp_path, judge_factory, reel_results):  # noqa: F811

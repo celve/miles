@@ -66,6 +66,10 @@ H3_DEFAULTS = {
 ZIMAGE_DEFAULTS = {"width": 768, "height": 432, "num_inference_steps": 9, "guidance_scale": 0.0}
 
 
+# What _check_window_scoring checks; a later copy in --extra-args would win in Miles' parser.
+_WINDOW_SCORING_FLAGS = frozenset({"--custom-rm-path", "--scorer-config", "--custom-reward-post-process-path"})
+
+
 @dataclass
 class ScriptArgs(command_utils.ExecuteTrainConfig):
     rollout_only: bool = False
@@ -128,8 +132,15 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
         assert (
             self.judge and self.reward_path == f"{RECIPE}.reward.reward"
         ), "a window needs REEL's reward and its judge: pass --judge, and no other --reward-path"
-        names = [entry.get("name") for entry in yaml.safe_load(resolve_file_arg(self.scorer_config)) or []]
+        entries = yaml.safe_load(resolve_file_arg(self.scorer_config)) or []
+        names = [entry.get("name") for entry in entries]
         assert "judge" in names, f"a window's --scorer-config must name a scorer 'judge', not only {names}"
+        judge = entries[names.index("judge")]
+        assert (
+            judge.get("backend") == "sglang" and judge.get("zero_on_failure") is False
+        ), "a window's judge must be an sglang scorer with zero_on_failure: false; REEL drops a window it fails"
+        overridden = sorted({token.split("=")[0] for token in shlex.split(self.extra_args)} & _WINDOW_SCORING_FLAGS)
+        assert not overridden, f"a window's scoring is checked at launch, so --extra-args cannot set {overridden}"
 
     @property
     def policy_path(self) -> str:

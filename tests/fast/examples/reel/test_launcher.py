@@ -110,6 +110,31 @@ def test_a_window_needs_a_scorer_named_judge(tmp_path, monkeypatch):
         _parse(tmp_path, monkeypatch, window_size=4, scorer_config=other, **JUDGE)
 
 
+@pytest.mark.parametrize(
+    "change", [{"zero_on_failure": True}, {"backend": "worker"}], ids=["zero-on-failure", "worker-backend"]
+)
+def test_a_windows_judge_must_be_sglang_and_drop_what_it_fails(tmp_path, monkeypatch, change):
+    (entry,) = yaml.safe_load(SCORER_CONFIG.read_text())
+    config = encode_pseudo_file(yaml.safe_dump([entry | change]))
+
+    with pytest.raises(AssertionError, match="sglang scorer with zero_on_failure: false"):
+        _parse(tmp_path, monkeypatch, window_size=4, scorer_config=config, **JUDGE)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "--scorer-config " + encode_pseudo_file("[]"),
+        f"--custom-rm-path={__name__}.reel_reward",
+        "--custom-reward-post-process-path examples.reel.credit.post_process",
+    ],
+    ids=["scorer-config", "reward", "post-process"],
+)
+def test_a_window_refuses_scoring_overrides_in_extra_args(tmp_path, monkeypatch, extra):
+    with pytest.raises(AssertionError, match="--extra-args cannot set"):
+        _parse(tmp_path, monkeypatch, window_size=4, extra_args=extra, **JUDGE)
+
+
 def test_single_shots_keep_one_unit_per_episode(tmp_path, monkeypatch):
     _, config = _parse(tmp_path, monkeypatch)
 

@@ -23,7 +23,7 @@ A multi-shot window (a trajectory in `mode: "multi"`, K shots that carry memory 
 --session-rollout-id-per-sample --custom-reward-post-process-path examples.reel.credit.post_process
 ```
 
-With that flag, `--global-batch-size` counts shots, so it is episodes × K for one optimizer step per rollout, and `--lr-decay-iters` must be `--num-rollout`, since Megatron derives its step count from the episodes. The launcher's `--window-size` sets all of this. `reward.py` writes each window's review beside its trajectory, and `credit.py` writes `<trajectory name>.credit.json` beside it with each shot's position, its own score, the episode score, the judge's terms, its return and its advantage.
+With that flag, `--global-batch-size` counts shots, so it is episodes × K for one optimizer step per rollout, and `--lr-decay-iters` must be `--num-rollout`, since Megatron derives its step count from the episodes. The launcher's `--window-size` sets all of this. It also refuses a window run unless its reward is `reward.py` with a scorer named `judge` that is an sglang scorer with `zero_on_failure: false`, and unless `--extra-args` leaves the reward, scorer and post-process paths alone; `reward.py` stops the rollout on such a judge. `reward.py` writes each window's review beside its trajectory, and `credit.py` writes `<trajectory name>.credit.json` beside it with each shot's position, its own score, the episode score, the judge's terms, its return and its advantage.
 
 ## REEL's checkout
 

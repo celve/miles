@@ -26,7 +26,8 @@ from examples.reel.reel_source import ReelSpec, load_spec
 
 from miles.rollout.rm_hub.scorers import ClipMedia
 from miles.rollout.rm_hub.vlm_judge import JudgeAttemptFailed, JudgeRefused, JudgeRubric, ScoreField, VlmJudgeClient
-from miles.utils.retry_utils import retry
+from miles.utils.args.configs.scorer import RewardBackend
+from miles.utils.retry_utils import NonRetryableError, retry
 from miles.utils.types import Sample
 
 logger = logging.getLogger(__name__)
@@ -65,6 +66,10 @@ def window_rubric(position: int) -> JudgeRubric:
 
 _REGISTRY, _PLAN, _FINISH = "view_material_registry", "submit_evidence_plan", "finish_memory_session"
 assert {_REGISTRY, _PLAN, _FINISH} <= set(SPEC.tool_names)
+
+
+class WindowJudgeError(NonRetryableError, ValueError):
+    """The run's judge scorer cannot score a window, so every window fails alike and the rollout stops."""
 
 
 class TrajectoryError(ValueError):
@@ -361,8 +366,11 @@ async def _judge_window(judge, trajectory, shots, protocols, clips) -> list[dict
     ``judge.score`` returns only a weighted total, so the calls go to the scorer's judge directly, with its settings.
     """
     config = judge.config
-    if config.zero_on_failure:
-        raise ValueError(f"REEL's multi-shot reward drops a window its judge fails; scorer {config.name!r} zeroes it")
+    if config.backend != RewardBackend.SGLANG or config.zero_on_failure:
+        raise WindowJudgeError(
+            f"REEL's multi-shot reward asks an sglang judge and drops a window it fails; scorer {config.name!r} is "
+            f"{config.backend.value} with zero_on_failure: {config.zero_on_failure}"
+        )
     client = _judge_client(judge)
     payload = json.dumps(
         _window_payload(trajectory, shots, protocols), ensure_ascii=False, sort_keys=True, allow_nan=False
