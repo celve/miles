@@ -58,18 +58,16 @@ _VERIFIER_FAILURES = {
     "VerifierTimeoutError",
 }
 
-# Fail-closed reasons that name an input test.sh supplies whatever the script did; the rest blame the verifier.
-WEBHARBOR_MISSING_INPUTS = frozenset(
-    {
-        "input_missing",
-        "database_unavailable",
-        "no_initial_db",
-        "no_after_db",
-        "snapshot_unavailable",
-        "missing_run_dir",
-        "initial_snapshot_invalid",
-    }
+# Two lines added to WebHarbor-Tasks' test.sh (one script for all 3,518 tasks): which inputs its setup produced,
+# recorded before any verifier code runs, and the verifier's raw stdout, which test.sh would otherwise reparse.
+_WH_PREPARED_AFTER = 'cp "/opt/WebSyn/${WH_SITE}/instance/${WH_DB_NAME}" "$RUN_DIR/after_state.db"\n'
+_WH_RECORD_PREPARED = (
+    "mkdir -p /logs/verifier; missing=''\n"
+    'for f in trajectory.json initial.db after.db; do [ -s "$RUN_DIR/$f" ] || missing="$missing $f"; done\n'
+    'printf \'{"missing": "%s"}\\n\' "${missing# }" > /logs/verifier/prepared.json\n'
 )
+_WH_STDOUT_AFTER = "VERDICT_JSON=$(cat /tmp/verdict_stdout.txt 2>/dev/null || true)\n"
+_WH_KEEP_STDOUT = "cp /tmp/verdict_stdout.txt /logs/verifier/verifier_stdout.txt 2>/dev/null || true\n"
 
 WILDAWM_SCRIPT_API = """Scripts run as root in the world's sandbox, after it booted. State lives in three places:
   /world/data/<app>.db            SQLite of each MCP app (email, slack, calendar, ...), as served to the agent
@@ -315,7 +313,7 @@ def classify(
     if not rewards or "reward" not in rewards:
         return TrialOutcome(infra=f"the verifier ran but wrote no reward: {rewards!r}")
     if kind == "webharbor":
-        infra, broken = _webharbor_fault(verifier_dir)
+        infra, broken = _webharbor_fault(verifier_dir, float(rewards["reward"]))
         if infra:
             return TrialOutcome(infra=infra)
         if broken:
@@ -346,24 +344,50 @@ def _verifier_error_detail(kind: str, verifier_dir: Path) -> str:
     return _tail(verifier_dir / "test-stderr.txt", 600)
 
 
-def _webharbor_fault(verifier_dir: Path) -> tuple[str | None, str | None]:
-    """(infra, verifier error) from the verdict WebHarbor's test.sh kept; both None for a real verdict."""
+def _webharbor_fault(verifier_dir: Path, reward: float) -> tuple[str | None, str | None]:
+    """(infra, verifier error) from what the patched test.sh recorded; both None for a valid verdict."""
+    try:
+        missing = json.loads((verifier_dir / "prepared.json").read_text())["missing"]
+    except (OSError, json.JSONDecodeError, KeyError, TypeError):
+        return "test.sh recorded no preparation", None
+    if missing:
+        return f"test.sh could not prepare the run: {missing} missing", None
     stderr = _tail(verifier_dir / "test-stderr.txt", 600)
     if "verifier_exit=124" in stderr:
         return None, f"verifier timed out: {stderr}"
+    verdict = _last_json_object(_tail(verifier_dir / "verifier_stdout.txt", 10**6))
+    if not isinstance(verdict, dict) or not isinstance(verdict.get("pass"), bool):
+        return None, f"verifier printed no verdict with a boolean pass: {stderr}"
+    if verdict.get("infra_error"):
+        return None, f"{verdict.get('reason')}: {(verdict.get('evidence') or [''])[0]}"[:600]
+    if reward != float(verdict["pass"]):
+        return None, f"test.sh's reward {reward} disagrees with the verdict's pass {verdict['pass']}"
+    return None, None
+
+
+def _last_json_object(text: str) -> Any:
+    """The verdict as test.sh's parse_verdict reads it: the whole stdout, else the last block opened by a lone `{`."""
     try:
-        verdict = json.loads((verifier_dir / "verifier_verdict.json").read_text())
-    except (OSError, json.JSONDecodeError):
-        return None, "verifier_verdict.json is missing or not JSON"
-    # test.sh turns stdout it cannot parse into a bare {"pass": false}.
-    if not isinstance(verdict, dict) or set(verdict) <= {"pass"}:
-        return None, f"verifier printed no verdict: {stderr}"
-    if not verdict.get("infra_error"):
-        return None, None
-    detail = f"{verdict.get('reason')}: {(verdict.get('evidence') or [''])[0]}"[:600]
-    if verdict.get("reason") in WEBHARBOR_MISSING_INPUTS:
-        return detail, None
-    return None, detail
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    lines = text.splitlines()
+    for i in reversed([i for i, line in enumerate(lines) if line.strip() == "{"]):
+        try:
+            return json.loads("\n".join(lines[i:]))
+        except json.JSONDecodeError:
+            continue
+    return None
+
+
+def webharbor_test_sh(upstream: str) -> str:
+    """WebHarbor's test.sh with the preparation record and the raw stdout kept; refuses a test.sh it does not know."""
+    for anchor in (_WH_PREPARED_AFTER, _WH_STDOUT_AFTER):
+        if upstream.count(anchor) != 1:
+            raise ValueError(f"WebHarbor test.sh no longer holds {anchor.strip()!r} exactly once")
+    return upstream.replace(_WH_PREPARED_AFTER, _WH_PREPARED_AFTER + _WH_RECORD_PREPARED).replace(
+        _WH_STDOUT_AFTER, _WH_STDOUT_AFTER + _WH_KEEP_STDOUT
+    )
 
 
 def task_files(
@@ -387,6 +411,7 @@ def task_files(
         files = {
             f"tests/{module}.py": _expect(record.verifier, "webharbor-verify").source,
             "tests/wh_verify.py": WEBHARBOR_VERIFY_KIT.read_text(),
+            "tests/test.sh": webharbor_test_sh((base_dir / "tests/test.sh").read_text()),
         }
         if instruction.strip() != (base_dir / "instruction.md").read_text().strip():
             # A new task's question; an upstream task keeps its own, which some verifiers compare word for word.

@@ -3,6 +3,8 @@
 import http.server
 import importlib.util
 import json
+import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -12,9 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from examples.experimental.cua_synth.adapters.harbor_worlds import WEBHARBOR_ORACLE_KIT, classify
+from examples.experimental.cua_synth.adapters.harbor_worlds import WEBHARBOR_ORACLE_KIT, classify, webharbor_test_sh
 
-from .harbor_fixtures import WH_TEST_SH
+from .harbor_fixtures import WEBHARBOR_TEST_SH
 
 KIT = WEBHARBOR_ORACLE_KIT.parent
 
@@ -155,37 +157,72 @@ def test_verifier_kit_judges_a_run_dir_as_test_sh_runs_it(tmp_path, answer, adde
 
 
 WRAPPED = {
+    "passes": VERIFIER.format(crash=""),
     "fails_a_check": VERIFIER.format(crash=""),
     "raises_in_main": VERIFIER.format(crash="run.query('SELECT * FROM nope')"),
     "dies_before_printing": "import sys\nsys.exit('boom')\n",
     "hangs": "import time\ntime.sleep(30)\n",
+    "omits_pass": "import json\nprint(json.dumps({'task_id': 'shop--0', 'evidence': ['[FAIL] x']}))\n",
+    "upstream_load_run": (
+        "import json, sys\nfrom pathlib import Path\n"
+        "run_dir = Path(sys.argv[sys.argv.index('--run_dir') + 1])\n"
+        "def fail_closed(reason, detail):\n"
+        "    print(json.dumps({'task_id': 'shop--0', 'pass': False, 'infra_error': True, 'reason': reason,"
+        " 'evidence': [f'[FAIL] {reason}: {detail}']}, indent=2))\n"
+        "    raise SystemExit(1)\n"
+        "try:\n    steps = json.loads((run_dir / 'trajectory.json').read_text())['steps']\n"
+        "except (OSError, ValueError) as exc:\n    fail_closed('trajectory_unavailable', str(exc))\n"
+        "if len(steps) < 3:\n    fail_closed('run_package_invalid', 'trajectory has too few steps')\n"
+    ),
 }
+# The sandbox paths of WebHarbor's test.sh, moved under a temp dir so the real script runs here.
+_ROOTS = ("/tmp/webharbor_run_dir", "/var/lib/webharbor", "/var/log", "/opt/WebSyn", "/logs", "/tests", "/tmp")
 
 
 @pytest.mark.parametrize(
-    ("verifier", "drop", "expect"),
+    ("verifier", "answer", "drop", "expect"),
     [
-        ("fails_a_check", None, "score 0"),
-        ("raises_in_main", None, "error: verifier_error"),
-        ("dies_before_printing", None, "error: verifier printed no verdict"),
-        ("hangs", None, "error: verifier timed out"),
-        ("fails_a_check", "after.db", "infra: input_missing"),
+        ("passes", "It is the Blue Kettle, 2L.", None, "score 1"),
+        ("fails_a_check", "It is the Blue Kettle, 3L.", None, "score 0"),
+        ("raises_in_main", "It is the Blue Kettle, 2L.", None, "error: verifier_error"),
+        ("dies_before_printing", "", None, "error: verifier printed no verdict"),
+        ("hangs", "", None, "error: verifier timed out"),
+        ("omits_pass", "", None, "error: verifier printed no verdict"),
+        ("upstream_load_run", "", "trajectory.json", "infra: test.sh could not prepare the run: trajectory.json"),
+        ("upstream_load_run", "", None, "error: run_package_invalid"),
+        ("fails_a_check", "", "initial.db", "infra: test.sh could not prepare the run: initial.db"),
     ],
 )
-def test_wrapper_verdicts_reach_the_gate_as_score_error_or_infra(tmp_path, verifier, drop, expect):
-    run = _run_dir(tmp_path, answer="It is the Blue Kettle, 3L.", added=True)
-    if drop:
-        (run / drop).unlink()
-    tests, logs = tmp_path / "tests", tmp_path / "logs"
-    tests.mkdir(), logs.mkdir()
+def test_webharbor_test_sh_verdicts_reach_the_gate_as_score_error_or_infra(tmp_path, verifier, answer, drop, expect):
+    src = _run_dir(tmp_path, answer=answer, added=True)
+    script = webharbor_test_sh(WEBHARBOR_TEST_SH).replace("timeout 240", "timeout 2")
+    box = {root: tmp_path / "box" / root.strip("/").replace("/", "_") for root in _ROOTS}
+    for i, root in enumerate(_ROOTS):
+        script = script.replace(root, f"@{i}@")
+    for i, root in enumerate(_ROOTS):
+        script = script.replace(f"@{i}@", str(box[root]))
+    for d in box.values():
+        d.mkdir(parents=True, exist_ok=True)
+    (box["/opt/WebSyn"] / "shop/instance").mkdir(parents=True)
+    shutil.copy(src / "after.db", box["/opt/WebSyn"] / "shop/instance/shop.db")
+    if drop != "initial.db":
+        shutil.copy(src / "initial.db", box["/var/lib/webharbor"] / "initial.db")
+    copy = "" if drop == "trajectory.json" else f"shutil.copy({str(src / 'trajectory.json')!r}, Path(sys.argv[2]))"
+    tests = box["/tests"]
+    (tests / "build_trajectory.py").write_text(f"import shutil, sys\nfrom pathlib import Path\n{copy}\n")
+    (tests / "tasks.jsonl").write_text("")
     (tests / "wh_verify.py").write_text((KIT / "wh_verify.py").read_text())
     (tests / "verify_0.py").write_text(WRAPPED[verifier])
-    (tmp_path / "test.sh").write_text(WH_TEST_SH)
-    subprocess.run(
-        ["bash", str(tmp_path / "test.sh"), str(run), str(logs), "2", str(tests / "verify_0.py")],
-        check=True,
-        timeout=60,
-    )
+    (tmp_path / "test.sh").write_text(script)
+    env = {
+        **os.environ,
+        "WH_SITE": "shop",
+        "WH_DB_NAME": "shop.db",
+        "WH_VERIFY_MODULE": "verify_0",
+        "WH_TASK_ID": "shop--0",
+    }
+    subprocess.run(["bash", str(tmp_path / "test.sh")], env=env, capture_output=True, timeout=60)
+    logs = box["/logs"] / "verifier"
     rewards = json.loads((logs / "reward.json").read_text())
     out = classify(
         "webharbor", exception_type=None, exception_message="", rewards=rewards, verifier_dir=logs, agent_dir=tmp_path
@@ -197,3 +234,8 @@ def test_wrapper_verdicts_reach_the_gate_as_score_error_or_infra(tmp_path, verif
     else:
         got = f"score {out.verdict.score:g}"
     assert got.startswith(expect), got
+
+
+def test_webharbor_test_sh_patch_refuses_an_unknown_script():
+    with pytest.raises(ValueError, match="no longer holds"):
+        webharbor_test_sh("#!/bin/bash\n")

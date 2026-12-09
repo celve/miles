@@ -216,25 +216,8 @@ def test_classify_maps_trials_to_gate_terms(tmp_path):
         "wildawm", exception_type=None, exception_message="", rewards={"reward": 1, "check.py:a": 1}, **kw
     )
     assert scored.verdict == Verdict(score=1.0, success=True, details={"checks": {"check.py:a": 1}})
-    (v / "verifier_verdict.json").write_text(
-        json.dumps({"pass": False, "infra_error": True, "reason": "verifier_error", "evidence": ["[FAIL] KeyError"]})
-    )
     assert (
-        "KeyError"
-        in classify("webharbor", exception_type=None, exception_message="", rewards={"reward": 0}, **kw).verdict.error
-    )
-    (v / "verifier_verdict.json").write_text(json.dumps({"pass": False, "evidence": []}))
-    assert (
-        classify("webharbor", exception_type=None, exception_message="", rewards={"reward": 0}, **kw).verdict.score
-        == 0
-    )
-    (v / "verifier_verdict.json").write_text(
-        json.dumps(
-            {"pass": False, "infra_error": True, "reason": "database_unavailable", "evidence": ["[FAIL] no after DB"]}
-        )
-    )
-    assert (
-        "no after DB"
+        "recorded no preparation"
         in classify("webharbor", exception_type=None, exception_message="", rewards={"reward": 0}, **kw).infra
     )
 

@@ -4,7 +4,7 @@ Copied into ``tests/`` beside a ``webharbor-verify`` module. The task's ``test.s
 rebuilds the run from evidence the agent cannot write: the site's access log, the agent's final answer and
 termination record, and copies of the seed DB (``initial.db``) and the served DB (``after.db``). It then runs
 ``python3 <module>.py --run_dir <dir>`` and reads one JSON object from stdout: ``pass`` gives the reward, and
-``infra_error`` marks a missing input (``input_missing``) or the verifier itself broken.
+``infra_error`` marks the verdict unusable (the verifier broken, or an input missing), never a 0.
 
     from wh_verify import Run
     run = Run.load()

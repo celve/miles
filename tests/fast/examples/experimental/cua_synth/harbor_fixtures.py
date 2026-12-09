@@ -106,7 +106,7 @@ def webharbor_task(root: Path, n: int, *, llm: bool = False) -> Path:
     (d / "instruction.md").write_text(f"Find the kettle {n}.\n")
     (d / "tests" / f"verify_{n}.py").write_text(WH_LLM_VERIFY if llm else WH_VERIFY.format(n=n))
     (d / "tests/verify_lib.py").write_text(WH_LIB)
-    (d / "tests/test.sh").write_text("#!/bin/bash\n")
+    (d / "tests/test.sh").write_text(WEBHARBOR_TEST_SH)
     (d / "environment/README.md").write_text("prebuilt image\n")
     return d
 
@@ -131,35 +131,5 @@ def _db(path: Path, schema: str, rows: list[tuple]) -> None:
     conn.close()
 
 
-# WebHarbor-Tasks' tests/test.sh from its verifier run on, with /logs/verifier and the 240 s timeout made arguments.
-WH_TEST_SH = r"""#!/bin/bash
-set -uo pipefail
-RUN_DIR=$1; LOGS=$2; LIMIT=$3; MODULE=$4
-(cd "$(dirname "$MODULE")" && timeout "$LIMIT" python3 "$MODULE" --run_dir "$RUN_DIR" > "$LOGS/stdout.txt" 2> "$LOGS/test-stderr.txt"; \
-  echo "verifier_exit=$?" >> "$LOGS/test-stderr.txt") || true
-cat "$LOGS/stdout.txt" > "$LOGS/verifier_verdict.json"
-LOGS=$LOGS python3 - <<'PY'
-import json, os
-logs = os.environ["LOGS"]
-
-def parse_verdict(raw):
-    try:
-        v = json.loads(raw)
-        if isinstance(v, dict):
-            return v
-    except Exception:
-        pass
-    lines = raw.splitlines()
-    starts = [i for i, l in enumerate(lines) if l.strip() == "{"]
-    for i in reversed(starts):
-        try:
-            return json.loads("\n".join(lines[i:]))
-        except Exception:
-            continue
-    return {"pass": False}
-
-verdict = parse_verdict(open(f"{logs}/verifier_verdict.json").read())
-json.dump({"reward": 1 if verdict.get("pass") else 0}, open(f"{logs}/reward.json", "w"))
-json.dump(verdict, open(f"{logs}/verifier_verdict.json", "w"), indent=1)
-PY
-"""
+# WebHarbor-Tasks' tests/test.sh, one script for every task (ChilleD/WebHarbor-Tasks 3b1da40d).
+WEBHARBOR_TEST_SH = (Path(__file__).parent / "webharbor_test.sh").read_text()
