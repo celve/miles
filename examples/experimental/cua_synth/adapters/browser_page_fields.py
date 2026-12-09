@@ -170,6 +170,31 @@ def _holds_draft(node: Any) -> bool:
     return isinstance(node, list) and _holds_draft(node[0])
 
 
+def render(node: Any, path: tuple[str, ...]) -> str:
+    """*node* (the fields at *path*, an app's first) as one TypeScript-like line for the generator, drafts and input
+    mirrors left out, and keys whose objects have the same fields shown once: ``{notes:{id:string,isPrivate:boolean}[],
+    sort:'date'|'title',(beijing|wuhan):{aqi:string}}``."""
+    if isinstance(node, dict):
+        groups: dict[str, list[str]] = {}
+        for k, v in node.items():
+            if not k.endswith(_DRAFT_SUFFIX) and (*path, k) not in INPUT_MIRRORS:
+                shown = render(v, (*path, k))
+                groups.setdefault(shown if shown[-1] in "}]" else f"{k}\0{shown}", []).append(_key(k))
+        return "{" + ",".join(_keys(ks) + ":" + shown.split("\0")[-1] for shown, ks in groups.items()) + "}"
+    if isinstance(node, list):
+        row = render(node[0], (*path, "[]"))
+        return f"({row})[]" if "|" in row and not row.startswith("{") else row + "[]"
+    return "|".join("'" + json.loads(p) + "'" if p.startswith('"') else p for p in str(node).split("|"))
+
+
+def _keys(keys: list[str]) -> str:
+    return keys[0] if len(keys) == 1 else "(" + "|".join(keys) + ")"
+
+
+def _key(key: str) -> str:
+    return key if key == "*" or re.fullmatch(r"[A-Za-z_$][\w$]*", key) else json.dumps(key, ensure_ascii=False)
+
+
 def check_record(native: dict, fields: dict) -> None:
     """Raise ``ValueError`` when a native task's patches or assertions name a field its app lacks, or read a draft."""
     unknown = unknown_in_patches(native.get("patches", []), fields)

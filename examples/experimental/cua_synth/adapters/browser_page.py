@@ -14,6 +14,7 @@ import asyncio
 import functools
 import hashlib
 import json
+import logging
 import threading
 from pathlib import Path
 from typing import Any, Literal
@@ -27,6 +28,8 @@ from examples.experimental.cua_synth.substrate import InfraError, ScriptResult, 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from miles.rollout.agentic.errors import InfraAbort
+
+logger = logging.getLogger(__name__)
 
 CATALOG = Path(__file__).resolve().parent / "browser_page_catalog.json"
 BENCHMARK_TASKS = mobilegym_template.HERE / "tasks" / "test.jsonl"
@@ -42,14 +45,20 @@ SIM_READY_JS = "() => Boolean(window.__SIM__?.setState)"
 APPS_STATE_JS = "() => window.__SIM__.getState().apps"
 SCRIPT_TIMEOUT_MS = 60_000
 _CALL_TIMEOUT_S = 900
+# the world part of a generator prompt: Qwen3.8 reads the catalog's contexts at 0.37-0.41 tokens a character (about
+# 50k tokens here), and no part of one above 0.95, so even that stays under 123k, its 164k window less 40k for output
+CONTEXT_CHARS = 120_000
+# (rows per list, characters per string, characters per screen description) for the sample state, tried in order
+CONTEXT_RUNGS = ((6, 120, 400), (4, 100, 300), (3, 80, 200), (2, 60, 120), (1, 40, 80))
 
 SCRIPT_API = """MobileGym simulates an Android phone in a browser page; app state is JSON at window.__SIM__.getState()
 ({"apps": {<app>: {...}}, "os": {...}}). The state fields under each world's apps are what scripts write and verifiers read.
-state_fields lists every field each app has, from its TypeScript store type ("string", "number", a quoted literal
-union, {"*": ...} for any key, [row] for a list, "any" where the type is open); state_schema shows sample data only.
-A record whose patches, "apps" assertions (selector fields included), oracle or probes name a field outside
-state_fields is rejected, and so is an assertion that reads a draft or a subtree holding one (a field named *Draft, or eBay's search.current, which follows the search box as
-the user types): check what the app records once the action is done, such as a row it adds.
+state_fields gives each app's fields as one TypeScript-like type read from its store ({key:type,...}, string, number,
+'a'|'b' for literals, * for any key, row[] for a list, (k1|k2):type for keys of one shape, any where the type is open);
+state_schema shows sample data only, lists cut to their first rows. A record whose patches, "apps" assertions (selector
+fields included), oracle or probes name a field the app does not have is rejected, and so is an assertion that reads a
+draft or a subtree holding one (a field named *Draft, or eBay's search.current, which follows the search box as the
+user types; state_fields leaves both out): check what the app records once the action is done, such as a row it adds.
 
 reset (an object) sets the task up:
   {"task_id": "<suite>.<Template>", "params": {...}, "patches": [...]}  a MobileGym template of this world's `templates`, its
@@ -110,12 +119,23 @@ class BrowserPageWorldContext(WorldContext):
     """The core's context plus what parameter variation needs: the world's templates and screens."""
 
     templates: list[dict[str, Any]] = Field(default_factory=list)
-    state_fields: dict[str, Any] = Field(default_factory=dict)
+    state_fields: dict[str, str] = Field(default_factory=dict)
     screens: dict[str, list[dict[str, str]]] = Field(default_factory=dict)
 
 
 class CandidateError(Exception):
     """The record cannot be set up or run; the candidate's fault, never infra."""
+
+
+def _sample(value: Any, rows: int, chars: int) -> Any:
+    """*value* with each list cut to its first *rows* rows and each string to *chars* characters."""
+    if isinstance(value, str):
+        return value if len(value) <= chars else value[:chars] + "…"
+    if isinstance(value, list):
+        return [_sample(v, rows, chars) for v in value[:rows]]
+    if isinstance(value, dict):
+        return {k: _sample(v, rows, chars) for k, v in value.items()}
+    return value
 
 
 def load_catalog(path: Path = CATALOG) -> dict:
@@ -242,19 +262,36 @@ class BrowserPageSubstrate:
         return [World(id=suite, family=suite) for suite in sorted(self.catalog["worlds"])]
 
     def world_context(self, world_id: str) -> BrowserPageWorldContext:
+        """The world as the generator sees it, its sample state and screens cut down a rung at a time until it fits
+        ``CONTEXT_CHARS``; ``state_fields`` is shown compactly, and records are still checked against every field."""
         world = self.catalog["worlds"][world_id]
         apps, templates = world["apps"], generator_templates(world)
-        return BrowserPageWorldContext(
-            world=World(id=world_id, family=world_id),
-            description=world["description"],
-            state_schema={app: self.catalog["apps"][app]["state"] for app in apps if app in self.catalog["apps"]},
-            apps=apps,
-            example_tasks=[t["example"] for t in templates if t.get("example")],
-            script_api=SCRIPT_API,
-            templates=templates,
-            state_fields={app: self.fields[app] for app in apps if app in self.fields},
-            screens={app: self.catalog["apps"][app]["screens"] for app in apps if app in self.catalog["apps"]},
-        )
+        known = [app for app in apps if app in self.catalog["apps"]]
+        for rows, chars, screen_chars in CONTEXT_RUNGS:
+            ctx = BrowserPageWorldContext(
+                world=World(id=world_id, family=world_id),
+                description=world["description"],
+                state_schema={app: _sample(self.catalog["apps"][app]["state"], rows, chars) for app in known},
+                apps=apps,
+                example_tasks=[t["example"] for t in templates if t.get("example")],
+                script_api=SCRIPT_API,
+                templates=templates,
+                state_fields={
+                    app: browser_page_fields.render(self.fields[app], (app,)) for app in apps if app in self.fields
+                },
+                screens={
+                    app: [
+                        {**s, "states": _sample(s.get("states", ""), rows, screen_chars)}
+                        for s in self.catalog["apps"][app]["screens"]
+                    ]
+                    for app in known
+                },
+            )
+            if len(ctx.shown()) + len(ctx.script_api) <= CONTEXT_CHARS:
+                break
+        else:
+            logger.warning("the context of %s is over %d characters on the last rung", world_id, CONTEXT_CHARS)
+        return ctx
 
     # ---- sessions --------------------------------------------------------------------------------------------
 

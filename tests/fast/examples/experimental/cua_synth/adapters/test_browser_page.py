@@ -17,6 +17,7 @@ from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.record import Probe, Provenance, Script, TaskRecord
 from examples.experimental.cua_synth.runner import emit
 from examples.experimental.cua_synth.splits import load_or_create
+from examples.experimental.cua_synth.strategy import candidate_prompt
 from examples.experimental.cua_synth.substrate import InfraError
 from miles.rollout.agentic.errors import InfraAbort
 
@@ -453,8 +454,39 @@ def test_a_judge_verifier_with_expected_changes_is_rejected_once(sub):
 
 def test_world_context_lists_each_apps_fields_from_its_store_type_and_sample(sub):
     fields = sub.world_context("notes").state_fields["notes"]
-    assert fields["notes"][0]["isPrivate"] == "boolean" and fields["sort"] == "string"
+    assert "isPrivate:boolean" in fields and "sort:string" in fields and fields.startswith("{notes:{id:string,")
     assert "state_fields" in sub.world_context("notes").script_api
+
+
+def test_state_fields_are_one_compact_type_per_app_without_drafts_or_input_mirrors():
+    weather = {"cities": {"*": {"aqi": "string"}, "wuhan": {"aqi": "string"}, "sanya": {"aqi": "string"}}}
+    assert browser_page_fields.render(weather, ("weather",)) == "{cities:{(*|wuhan|sanya):{aqi:string}}}"
+    notes = {"titleDraft": "string", "sort": '"date"|"title"', "tags": ['"a"|"b"'], "my key": "any"}
+    assert browser_page_fields.render(notes, ("notes",)) == "{sort:'date'|'title',tags:('a'|'b')[],\"my key\":any}"
+    ebay = {"search": {"current": {"query": "string"}, "history": [{"query": "string"}]}}
+    assert browser_page_fields.render(ebay, ("ebay",)) == "{search:{history:{query:string}[]}}"
+
+
+def test_every_catalog_world_fits_the_context_cap_and_shows_every_app():
+    full = BrowserPageSubstrate(template="mobilegym-test")
+    prompts = {}
+    for world in full.list_worlds():
+        ctx = full.world_context(world.id)
+        assert len(ctx.shown()) + len(ctx.script_api) <= browser_page.CONTEXT_CHARS, world.id
+        assert set(ctx.state_schema) == {a for a in ctx.apps if a in full.catalog["apps"]} and "\\u" not in ctx.shown()
+        prompts[world.id] = "".join(m["content"] for m in candidate_prompt(ctx, "Write one new task."))
+    assert max(map(len, prompts.values())) <= browser_page.CONTEXT_CHARS + 5_000
+
+
+def test_records_are_checked_against_every_field_after_the_context_is_cut(sub, monkeypatch):
+    rows = [{"id": "n1", "title": "Old"}, {"id": "n2", "title": "Trip", "voiceSecs": 3}]
+    sub.catalog["apps"]["notes"]["state"] = {"notes": rows, "sort": "date"}
+    sub.fields = browser_page_fields.load(sub.catalog["apps"])
+    monkeypatch.setattr(browser_page, "CONTEXT_CHARS", 0)
+    ctx = sub.world_context("notes")
+    assert ctx.state_schema["notes"]["notes"] == [{"id": "n1", "title": "Old"}]
+    voiced = {"assertions": [{"path": "notes.notes[id=n2].voiceSecs", "op": "eq", "expected": 4}]}
+    sub.to_native(record(verifier=voiced))
 
 
 @pytest.mark.parametrize(
