@@ -6,7 +6,7 @@ from examples.experimental.cua_synth.record import Check, GateResult, Script, Ta
 from examples.experimental.cua_synth.substrate import ScriptResult, Substrate
 
 logger = logging.getLogger(__name__)
-_EPS = 1e-6
+_ONE_TOLERANCE = 1e-6  # only the oracle's 1, where summed partial-credit weights can land at 0.9999999
 
 
 class _Session:
@@ -48,12 +48,12 @@ def _judge(name: str, failed_script: ScriptResult | None, verdict: Verdict | Non
         check.details = {**verdict.details, "error": verdict.error}
         return check, f"verifier_error:{name}"
     if name == "untouched":
-        check.passed, cause = abs(verdict.score) < _EPS and not verdict.success, "untouched_not_zero"
+        check.passed, cause = verdict.score == 0.0 and not verdict.success, "untouched_not_zero"
     elif name == "oracle":
-        check.passed, cause = abs(verdict.score - 1) < _EPS and verdict.success, "oracle_not_one"
+        check.passed, cause = abs(verdict.score - 1) < _ONE_TOLERANCE and verdict.success, "oracle_not_one"
     else:
         check.passed, cause = (
-            abs(verdict.score) < _EPS and not verdict.success,
+            verdict.score == 0.0 and not verdict.success,
             f"probe_not_zero:{name.removeprefix('probe:')}",
         )
     return check, None if check.passed else cause

@@ -41,7 +41,7 @@ python -m examples.experimental.cua_synth.strategies.trajectory --format mobileg
 ## Gate outcomes
 
 - `admitted`: every check passed; the record gets `native = substrate.to_native(record)` and goes to `admitted.jsonl`.
-- `rejected`, with `gate.reason`: `screen_<cause>` (the strategy's screen, before any check), `no_probes`, `untouched_not_zero`, `oracle_not_one`, `probe_not_zero:<probe>` (a probe state scored above 0 or succeeded), `oracle_error`, `probe_error:<probe>`, `verifier_error:<check>`.
+- `rejected`, with `gate.reason`: `screen_<cause>` (the strategy's screen, before any check), `no_probes`, `untouched_not_zero`, `oracle_not_one`, `probe_not_zero:<probe>` (a probe state scored nonzero or succeeded), `oracle_error`, `probe_error:<probe>`, `verifier_error:<check>`.
 - `aborted`, with `gate.reason = infra:<check>:...` (the substrate raised on every attempt) or `infra:to_native:...` (native conversion failed). Infra failures are never rejects.
 
 ## Run
@@ -53,6 +53,8 @@ python -m examples.experimental.cua_synth.runner --substrate fake --strategy zer
 ```
 
 The key comes from `$CUA_SYNTH_API_KEY` (or `--api-key-env`); `--price MODEL=IN,OUT` sets USD per million tokens for a paid model, and unpriced models count $0 with tokens still recorded. The run writes `admitted.jsonl`, `rejected.jsonl`, `aborted.jsonl`, `invalid.jsonl` (replies that failed the candidate schema) and `summary.json` (yield, rejection causes, cost per admitted task).
+
+`--concurrency N` (default 1, which runs everything on the caller's thread) generates and gates up to N candidates at once on worker threads, each gate on its own substrate session. With N > 1 the adapter, the generator client and a strategy's `screen` are called from several threads at once and must tolerate it. Records land in the output files, flushed one by one, in the order their work completes; all bookkeeping stays on one thread. Every completed rejection or abort is logged; only an admission whose id was already admitted counts as `duplicate`, and a candidate is not gated at all if its id was admitted before it started. If the run fails part-way (a split refusal, a strategy error), the work already submitted is still recorded and `summary.json` is written with an `error` field (the first failure, which is the one raised) and, if recording the submitted work also failed, a `drain_error`. The runner deep-copies each request as it is yielded, so a strategy may reuse and mutate a request object after yielding it.
 
 ## Tests
 

@@ -25,13 +25,19 @@ def _t(success, steps=(), checks=(), world="w", tid=None):
 
 
 def test_first_deviation_compares_steps_only_with_successes_on_the_same_world_and_task():
-    failed = _t(False, ["open", "Click  Pear", "type 0"])
+    failed = _t(False, ["open", "click pear", "type 0"])
     ok, other_world = _t(True, ["open", "click pear", "type 5"]), _t(True, ["open", "x"], world="v")
     assert first_deviation(failed, [other_world, ok]) == {
         "kind": "step", "step": 2, "learner": "type 0", "reference": "type 5", "reference_id": ok.id,
     }  # fmt: skip
     assert first_deviation(failed, [other_world]) is None
     assert first_deviation(failed, [_t(True, ["close"])]) is None
+
+
+def test_a_typed_value_differing_only_in_case_is_the_deviation():
+    failed = _t(False, ["open", 'type "secret"', "click cancel"])
+    ok = _t(True, ["open", 'type "Secret"', "click save"])
+    assert first_deviation(failed, [ok])["step"] == 1
 
 
 def test_partial_outcome_names_met_and_missed_checks_without_bookkeeping():
