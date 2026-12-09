@@ -1,8 +1,10 @@
 """The browser-page substrate against a fake page server whose judge is the recipe's own assertion code."""
 
+import asyncio
 import contextlib
 import copy
 import json
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -92,6 +94,7 @@ class FakePage:
         self.log.append(("reset", body))
 
     async def task_reset(self, task):
+        await asyncio.sleep(0)  # lets other sessions' calls interleave on the substrate's loop
         self._fault("task_reset")
         self.log.append(("task_reset", task))
         self.state = copy.deepcopy(START)
@@ -109,6 +112,7 @@ class FakePage:
         return {"answer": "from js"}
 
     async def task_reward(self, task):
+        await asyncio.sleep(0)
         self._fault("task_reward")
         self.log.append(("task_reward", task["episode"]))
         verifier = task["verifier"]
@@ -419,3 +423,15 @@ def test_a_malformed_record_is_rejected_once_not_retried_as_infra(sub, reset, ve
     result = run_gate(sub, rec)
     assert (result.status, result.reason) == ("rejected", "verifier_error:untouched")
     assert [entry for entry in sub.log if entry[0] == "task_reset"] == []
+
+
+def test_gates_run_concurrently_on_one_substrate(sub):
+    verifiers = [GOOD, {"assertions": [{"path": "notes.missing", "op": "eq", "expected": 1}]}]
+    records = [
+        record(verifier=verifiers[i % 2]).model_copy(update={"id": f"browser_page-notes-{i}"}) for i in range(8)
+    ]
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(lambda r: run_gate(sub, r), records))
+    assert [r.status for r in results] == ["admitted", "rejected"] * 4
+    assert {r.reason for r in results[1::2]} == {"oracle_not_one"}
+    assert [e[0] for e in sub.log].count("open") == 8 == [e[0] for e in sub.log].count("close")
