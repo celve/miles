@@ -18,7 +18,7 @@ from typing import IO
 
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.generator import ChatClient, CostLedger, Generator, InvalidCandidate, prompt_hash
-from examples.experimental.cua_synth.record import Provenance, TaskRecord
+from examples.experimental.cua_synth.record import GateResult, Provenance, TaskRecord
 from examples.experimental.cua_synth.splits import SplitError, SplitFile, load_or_create
 from examples.experimental.cua_synth.strategy import Strategy
 from examples.experimental.cua_synth.substrate import Substrate
@@ -26,7 +26,12 @@ from examples.experimental.cua_synth.substrate import Substrate
 logger = logging.getLogger(__name__)
 
 SUBSTRATES = {"fake": "examples.experimental.cua_synth.fake:FakeSubstrate"}
-STRATEGIES = {"zero_shot": "examples.experimental.cua_synth.strategy:ZeroShot"}
+STRATEGIES = {
+    "zero_shot": "examples.experimental.cua_synth.strategy:ZeroShot",
+    "parameter_variation": "examples.experimental.cua_synth.strategies.parameter_variation:ParameterVariation",
+    "failure_driven": "examples.experimental.cua_synth.strategies.failure_driven:FailureDriven",
+    "two_app_handoff": "examples.experimental.cua_synth.strategies.two_app_handoff:TwoAppHandoff",
+}
 _OUTPUTS = ("admitted", "rejected", "aborted", "invalid")
 
 
@@ -75,6 +80,10 @@ def run(
 ) -> dict:
     worlds = substrate.list_worlds()
     assignment = split_file.assignments(worlds)
+    if getattr(strategy, "train_only", False):  # config-access-exempt: Strategy.train_only is optional
+        worlds = [w for w in worlds if assignment[w.id][1] == "train"]
+        assignment = {w.id: assignment[w.id] for w in worlds}
+    screen = getattr(strategy, "screen", None)  # config-access-exempt: Strategy.screen is optional
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     files = {k: (out_dir / f"{k}.jsonl").open("x") for k in _OUTPUTS}
@@ -116,7 +125,11 @@ def run(
             if record.id in admitted_ids:
                 causes["duplicate"] += 1
                 continue
-            record.gate = run_gate(substrate, record, attempts=attempts)
+            cause = screen(req, candidate) if screen is not None else None
+            if cause is not None:
+                record.gate = GateResult(status="rejected", reason=f"screen_{cause}")
+            else:
+                record.gate = run_gate(substrate, record, attempts=attempts)
             status = record.gate.status
             if status == "admitted":
                 status = _emit_or_abort(record, split_file, substrate, files["admitted"])
@@ -171,6 +184,7 @@ def main(argv: list[str] | None = None) -> dict:
     p.add_argument("--substrate", required=True, help=f"one of {sorted(SUBSTRATES)} or module:Class")
     p.add_argument("--substrate-kwargs", default="{}", help="JSON object passed to the substrate's constructor")
     p.add_argument("--strategy", default="zero_shot", help=f"one of {sorted(STRATEGIES)} or module:Class")
+    p.add_argument("--strategy-kwargs", default="{}", help="JSON object passed to the strategy's constructor")
     p.add_argument("--count", type=int, required=True, help="generation requests to make")
     p.add_argument("--out", type=Path, required=True, help="new output directory for this run")
     p.add_argument("--split-file", type=Path, required=True, help="the pool's split file; written on first use")
@@ -193,7 +207,7 @@ def main(argv: list[str] | None = None) -> dict:
     args = p.parse_args(argv)
 
     substrate = load(args.substrate, SUBSTRATES)(**json.loads(args.substrate_kwargs))
-    strategy = load(args.strategy, STRATEGIES)()
+    strategy = load(args.strategy, STRATEGIES)(**json.loads(args.strategy_kwargs))
     split_file = load_or_create(
         args.split_file, substrate.list_worlds(), held_out_fraction=args.held_out_fraction, seed=args.split_seed
     )
