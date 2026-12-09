@@ -8,6 +8,7 @@ import pytest
 
 from examples.experimental.cua_synth.fake import FakeSubstrate, checks, set_ops
 from examples.experimental.cua_synth.generator import Completion, CostLedger, Generator
+from examples.experimental.cua_synth.record import Candidate
 from examples.experimental.cua_synth.runner import main, run
 from examples.experimental.cua_synth.splits import SplitError, SplitFile, assign_splits
 from examples.experimental.cua_synth.strategy import Request, ZeroShot
@@ -203,3 +204,101 @@ def test_an_output_failure_after_conversion_is_not_reported_as_a_converter_abort
     with pytest.raises(Exception, match="serialize"):
         _run(tmp_path, Unserializable({"w1": ("f1", {})}), [_candidate(GOOD_VERIFIER)])
     assert (tmp_path / "run" / "aborted.jsonl").read_text() == ""
+
+
+class _SlowFast(FakeSubstrate):
+    """The slow world's first check waits until the fast world's gate has closed its session."""
+
+    def __init__(self):
+        super().__init__({"slow": ("slow", {}), "fast": ("fast", {})})
+        self.fast_done, self.waited = threading.Event(), False
+
+    def verify(self, session, record):
+        if session["world_id"] == "slow" and not self.waited:
+            self.waited = True
+            self.fast_done.wait(timeout=2)
+        return super().verify(session, record)
+
+    def close(self, session):
+        super().close(session)
+        if session["world_id"] == "fast":
+            self.fast_done.set()
+
+
+class _SlowThenFast:
+    name = "slow_then_fast"
+
+    def requests(self, substrate, worlds, count, rng):
+        for world_id in ("slow", "fast"):
+            yield Request(
+                world_id=world_id,
+                messages=[],
+                strategy=self.name,
+                candidate=Candidate.model_validate_json(_candidate(GOOD_VERIFIER)),
+            )
+
+
+def test_cli_concurrency_records_a_fast_candidate_before_a_slow_one(tmp_path, monkeypatch):
+    for var in ("CUA_SYNTH_BASE_URL", "CUA_SYNTH_MODEL"):
+        monkeypatch.delenv(var, raising=False)
+    out = tmp_path / "run"
+    summary = main(
+        [
+            "--substrate", f"{__name__}:_SlowFast", "--strategy", f"{__name__}:_SlowThenFast", "--count", "2",
+            "--out", str(out), "--split-file", str(tmp_path / "splits.json"), "--held-out-fraction", "0",
+            "--concurrency", "2",
+        ]
+    )  # fmt: skip
+    assert [r["world_id"] for r in _jsonl(out / "admitted.jsonl")] == ["fast", "slow"]
+    assert (summary["admitted"], summary["rejected"], summary["aborted"]) == (2, 0, 0)
+
+
+class _ByWorldClient:
+    """Replies by the world named in the prompt, so outcomes do not depend on call order."""
+
+    model = "by-world"
+
+    def __init__(self, barrier: threading.Barrier | None = None):
+        self.barrier, self.calls, self._lock = barrier, 0, threading.Lock()
+
+    def complete(self, messages):
+        with self._lock:
+            self.calls += 1
+        if self.barrier is not None:
+            self.barrier.wait()
+        world, i = messages[0]["content"].split(":")
+        verifier = GOOD_VERIFIER if int(world[1:]) % 2 == 0 else checks()
+        body = json.loads(_candidate(verifier))
+        body["instruction"] = f"Set the flag to 1 ({i})."
+        return Completion(text=json.dumps(body), prompt_tokens=100, completion_tokens=10)
+
+
+class _EveryWorld:
+    name = "every_world"
+
+    def requests(self, substrate, worlds, count, rng):
+        for i in range(count):
+            world = worlds[i % len(worlds)].id
+            yield Request(world_id=world, messages=[{"role": "user", "content": f"{world}:{i}"}], strategy=self.name)
+
+
+def test_concurrent_run_overlaps_and_matches_a_serial_run(tmp_path):
+    sub = FakeSubstrate({f"w{i}": (f"f{i}", {}) for i in range(4)})
+    split_file = assign_splits(sub.list_worlds(), held_out_fraction=0, seed="s")
+    results = {}
+    for concurrency, barrier in ((1, None), (8, threading.Barrier(8, timeout=5))):
+        client = _ByWorldClient(barrier)
+        generator = Generator(client, CostLedger({"by-world": (1.0, 10.0)}))
+        out = tmp_path / f"c{concurrency}"
+        summary = run(substrate=sub, strategy=_EveryWorld(), generator=generator, split_file=split_file, count=24,
+                      out_dir=out, concurrency=concurrency)  # fmt: skip
+        admitted = sorted(r["id"] for r in _jsonl(out / "admitted.jsonl"))
+        rejected = sorted((r["id"], r["gate"]["reason"]) for r in _jsonl(out / "rejected.jsonl"))
+        del summary["wall_s"], summary["cost"]["by-world"]["wall_s"]
+        results[concurrency] = (summary, admitted, rejected)
+    assert results[1] == results[8]
+    summary, admitted, rejected = results[8]
+    assert (summary["admitted"], summary["rejected"], len(admitted), len(rejected)) == (12, 12, 12, 12)
+    assert summary["cost"]["by-world"]["calls"] == 24
+    assert summary["cost"]["by-world"]["prompt_tokens"] == 2400
+    assert summary["total_usd"] == pytest.approx(24 * (100 * 1 + 10 * 10) / 1e6)
