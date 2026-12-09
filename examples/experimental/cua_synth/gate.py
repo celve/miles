@@ -1,4 +1,5 @@
-"""The 0/1/0 gate: 0 on the untouched start, 1 after the oracle, 0 and no success after every negative probe."""
+"""The 0/1/0 gate: 0 on the untouched start, 1 after the oracle, 0 and no success after every negative probe and every
+near miss."""
 
 import logging
 
@@ -39,6 +40,20 @@ def _run_once(substrate: Substrate, session: _Session, record: TaskRecord, scrip
     return None, substrate.verify(handle, record)
 
 
+def _judge_near_miss(name: str, requirement: str | None, failed_script, verdict) -> tuple[Check, str | None]:
+    """A near miss the adversary could not realise, or one the verifier errors on, is never the candidate's fault."""
+    check = Check(name=f"near_miss:{name}", passed=True, details={"requirement": requirement})
+    if failed_script is not None:
+        check.details |= {"skipped": "script_failed", **failed_script.details}
+        return check, None
+    check.score, check.success = verdict.score, verdict.success
+    if verdict.error is not None:
+        check.details |= {"skipped": "verifier_error", "error": verdict.error}
+        return check, None
+    check.passed = verdict.score == 0.0 and not verdict.success
+    return check, None if check.passed else f"near_miss_not_zero:{name}: {requirement}"
+
+
 def _judge(name: str, failed_script: ScriptResult | None, verdict: Verdict | None) -> tuple[Check, str | None]:
     if failed_script is not None:
         cause = "oracle_error" if name == "oracle" else f"probe_error:{name.removeprefix('probe:')}"
@@ -64,6 +79,8 @@ def run_gate(substrate: Substrate, record: TaskRecord, *, attempts: int = 3, min
     if len(record.probes) < min_probes:
         return GateResult(status="rejected", reason="no_probes")
     plan = [("untouched", None), ("oracle", record.oracle)] + [(f"probe:{p.name}", p.script) for p in record.probes]
+    plan += [(f"near_miss:{p.name}", p.script) for p in record.near_misses]
+    requirements = {f"near_miss:{p.name}": p.requirement for p in record.near_misses}
     session = _Session(substrate, record.world_id)
     checks: list[Check] = []
     try:
@@ -79,7 +96,12 @@ def run_gate(substrate: Substrate, record: TaskRecord, *, attempts: int = 3, min
                         return GateResult(
                             status="aborted", reason=f"infra:{name}:{type(e).__name__}: {e}", checks=checks
                         )
-            check, cause = _judge(name, failed_script, verdict)
+            if name in requirements:
+                check, cause = _judge_near_miss(
+                    name.removeprefix("near_miss:"), requirements[name], failed_script, verdict
+                )
+            else:
+                check, cause = _judge(name, failed_script, verdict)
             check.attempts = attempt
             checks.append(check)
             if cause is not None:

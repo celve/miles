@@ -154,6 +154,6 @@ def _ask(a: str, b: str) -> str:
         f"{b}. The instruction names both apps by their ids exactly as written here, {a} and {b} (in a non-English "
         f"instruction, put each id in parentheses after the app's name), and says where in {a} to find the value, but never states the "
         f"value, and the value must be one only that {a} record holds. The verifier checks that {b} holds exactly that "
-        f"value where the instruction asks. Include a probe of kind wrong_value that makes the same {b} write with a "
+        f"value where the instruction asks, and the oracle reads the value from {a} when it runs, never as a literal. Include a probe of kind wrong_value that makes the same {b} write with a "
         f"value other than the one {a} holds, such as a different {a} record's value."
     )

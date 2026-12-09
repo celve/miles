@@ -7,7 +7,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 SCHEMA_VERSION = 1
-PROBE_KINDS = ("wrong_entity", "wrong_value", "partial", "unrelated_write", "other")
+NEAR_MISS_KINDS = ("requirement", "edit_not_create", "other_entity", "contains_expected", "forbidden_format")
+PROBE_KINDS = ("wrong_entity", "wrong_value", "partial", "unrelated_write", "other", *NEAR_MISS_KINDS)
 
 
 class Script(BaseModel):
@@ -23,6 +24,7 @@ class Probe(BaseModel):
     name: str
     kind: Literal[PROBE_KINDS]
     script: Script
+    requirement: str | None = None  # the instruction's requirement this state breaks, for a near miss
 
 
 class Candidate(BaseModel):
@@ -33,6 +35,7 @@ class Candidate(BaseModel):
     oracle: Script
     probes: list[Probe] = Field(default_factory=list)
     reset: dict[str, Any] = Field(default_factory=dict)
+    requirements: list[str] = Field(default_factory=list)
 
 
 class Provenance(BaseModel):
@@ -81,6 +84,8 @@ class TaskRecord(BaseModel):
     verifier: Script
     oracle: Script
     probes: list[Probe] = Field(default_factory=list)
+    requirements: list[str] = Field(default_factory=list)
+    near_misses: list[Probe] = Field(default_factory=list)  # written by the adversarial call, never by the generator
     provenance: Provenance
     gate: GateResult | None = None
     native: dict[str, Any] | None = None

@@ -1,0 +1,156 @@
+"""Instruction-fidelity stages around the 0/1/0 gate: near misses written by a separate adversarial call that never
+sees the verifier, and a fidelity judge that reads the whole task. Each stage is off unless asked for."""
+
+import json
+import logging
+
+from examples.experimental.cua_synth.gate import run_gate
+from examples.experimental.cua_synth.generator import Generator
+from examples.experimental.cua_synth.record import NEAR_MISS_KINDS, Check, GateResult, Probe, TaskRecord
+from examples.experimental.cua_synth.substrate import Substrate, WorldContext
+from pydantic import BaseModel, Field, field_validator
+
+logger = logging.getLogger(__name__)
+
+
+class NearMisses(BaseModel):
+    """The adversary's reply: the instruction's requirements and one wrong end state per requirement, plus the
+    standard near misses that apply."""
+
+    requirements: list[str] = Field(min_length=1)
+    near_misses: list[Probe] = Field(min_length=1)
+
+    @field_validator("near_misses")
+    @classmethod
+    def _well_formed(cls, near_misses: list[Probe]) -> list[Probe]:
+        if len({p.name for p in near_misses}) != len(near_misses):
+            raise ValueError("near-miss names must be unique")
+        for p in near_misses:
+            if p.kind not in NEAR_MISS_KINDS or not p.requirement:
+                raise ValueError(
+                    f"near miss {p.name!r} needs a kind in {NEAR_MISS_KINDS} and the requirement it breaks"
+                )
+        return near_misses
+
+
+class FidelityVerdict(BaseModel):
+    """The audit's three questions; any false rejects the candidate."""
+
+    exact_completion_passes: bool
+    wrong_completion_fails: bool
+    oracle_fair: bool
+    reason: str = ""
+
+    @property
+    def failed(self) -> list[str]:
+        answers = self.model_dump(include={"exact_completion_passes", "wrong_completion_fails", "oracle_fair"})
+        return [k for k in ("exact_completion_passes", "wrong_completion_fails", "oracle_fair") if not answers[k]]
+
+
+ADVERSARY_SYSTEM = (
+    "You test computer-use tasks adversarially. You never see the task's verifier. You write end states that look "
+    "like a finished task but are wrong in exactly one way, to catch verifiers that check too little."
+)
+
+ADVERSARY_ASK = """1. List every requirement the instruction states for the end state, one short line each: each value, entity, name, date, time, place and format it asks for, and each thing it says must stay unchanged or must not be done. List only what the instruction states.
+2. For each requirement write one near miss of kind "requirement": a script, in a language the script API above allows for probes, whose end state meets every other requirement and breaks that one the way a careless agent would (a neighbouring value, the wrong one of two similar records, a forbidden extra change). Usually it is the reference solution with one change. Set `requirement` to that requirement's line.
+3. Also write each of these that applies to this task, with `requirement` naming what it breaks:
+ - edit_not_create: the task asks for a new item; edit an existing item to hold the requested content instead.
+ - other_entity: write the right content for another user, account, list, contact or record than the one the instruction means.
+ - contains_expected: the task asks for an answer or value; give a wrong one that contains the expected text (a longer ID, a negated phrase, extra digits).
+ - forbidden_format: the instruction fixes a format (exact text, case, spacing, units, file name); give the right content in a format it forbids.
+Every near miss must leave a state a careful reader of the instruction would call wrong; never a state that is also correct. Give each a snake_case name unique in the reply."""
+
+JUDGE_SYSTEM = "You audit computer-use tasks for agreement between the instruction and the verifier that grades it."
+
+JUDGE_ASK = """Read the verifier and the oracle exactly, as code, and answer three questions:
+1. exact_completion_passes: would an agent that does exactly what the instruction says, through the apps' normal interface, score 1? False if the verifier needs something the instruction does not ask for, reads a different setting or place than the app uses, or rejects the ordinary form of a correct answer.
+2. wrong_completion_fails: would every materially wrong completion score 0? False if you can name a concrete wrong end state that passes: a requirement the verifier never checks (a value, time, calendar, name, protected field, other items left unchanged), a query not scoped to the acting user or account, a substring, stripped or case-folded comparison where the instruction asks for exact text, or an edited existing item passing a check for a new one.
+3. oracle_fair: does the oracle reach the end state the instruction asks for, using only information the agent can find in the world? False if it skips a deliverable the instruction asks for or writes a value the agent could not see.
+In `reason`, name the concrete counterexample for each false."""
+
+
+def _task_block(ctx: WorldContext, record: TaskRecord) -> str:
+    world = ctx.model_dump(exclude={"script_api"})
+    return (
+        f"World:\n{json.dumps(world, indent=1)}\n\nHow scripts reach this world:\n{ctx.script_api}\n\n"
+        f"Instruction:\n{record.instruction}\n\nChanges the task makes to the world's start state (reset):\n"
+        f"{json.dumps(record.reset, indent=1)}\n\n"
+    )
+
+
+def _schema_line(schema: type[BaseModel]) -> str:
+    return (
+        f"Reply with one JSON object matching this schema and nothing else:\n{json.dumps(schema.model_json_schema())}"
+    )
+
+
+def near_miss_prompt(ctx: WorldContext, record: TaskRecord) -> list[dict]:
+    """The adversary sees the world, the instruction, the reset and the oracle, never the verifier or the probes."""
+    user = (
+        _task_block(ctx, record) + f"A reference solution (the oracle script):\n{record.oracle.model_dump_json()}\n\n"
+    )
+    if record.requirements:
+        user += "The task's author lists these requirements; add any the instruction states that they missed:\n"
+        user += "\n".join(f"- {r}" for r in record.requirements) + "\n\n"
+    user += f"{ADVERSARY_ASK}\n\n{_schema_line(NearMisses)}"
+    return [{"role": "system", "content": ADVERSARY_SYSTEM}, {"role": "user", "content": user}]
+
+
+def judge_prompt(ctx: WorldContext, record: TaskRecord) -> list[dict]:
+    """The judge sees the whole task as generated, but not the near misses, so its effect can be measured alone."""
+    task = {"verifier": record.verifier, "oracle": record.oracle, "probes": record.probes}
+    user = _task_block(ctx, record) + f"Task:\n{json.dumps({k: _dump(v) for k, v in task.items()}, indent=1)}\n\n"
+    user += f"{JUDGE_ASK}\n\n{_schema_line(FidelityVerdict)}"
+    return [{"role": "system", "content": JUDGE_SYSTEM}, {"role": "user", "content": user}]
+
+
+def _dump(value):
+    return [v.model_dump() for v in value] if isinstance(value, list) else value.model_dump()
+
+
+class Fidelity:
+    """Runs the stages it was built with: near misses are generated before the gate and gated with it; the judge
+    runs only on what the gate admitted. A failed adversary or judge call aborts the record, never rejects it."""
+
+    def __init__(self, generator: Generator, *, near_misses: bool = False, judge: bool = False, attempts: int = 3):
+        if not (near_misses or judge):
+            raise ValueError("Fidelity needs near_misses, judge or both")
+        self.generator, self.near_misses, self.judge, self.attempts = generator, near_misses, judge, attempts
+
+    def _ask(self, messages: list[dict], schema: type[BaseModel]):
+        for attempt in range(1, self.attempts + 1):
+            try:
+                return self.generator.ask(messages, schema)
+            except Exception:
+                logger.warning("fidelity call for %s failed (attempt %d)", schema.__name__, attempt, exc_info=True)
+                if attempt == self.attempts:
+                    raise
+
+    def write_near_misses(self, ctx: WorldContext, record: TaskRecord) -> NearMisses:
+        return self._ask(near_miss_prompt(ctx, record), NearMisses)
+
+    def verdict(self, ctx: WorldContext, record: TaskRecord) -> FidelityVerdict:
+        return self._ask(judge_prompt(ctx, record), FidelityVerdict)
+
+    def gate(self, substrate: Substrate, record: TaskRecord, *, attempts: int = 3) -> GateResult:
+        """The 0/1/0 gate with the enabled stages; sets `record.near_misses` when it writes them."""
+        ctx = substrate.world_context(record.world_id)
+        if self.near_misses:
+            try:
+                record.near_misses = self.write_near_misses(ctx, record).near_misses
+            except Exception as e:
+                return GateResult(status="aborted", reason=f"infra:near_miss_writer:{type(e).__name__}: {e}")
+        result = run_gate(substrate, record, attempts=attempts)
+        if result.status != "admitted" or not self.judge:
+            return result
+        try:
+            verdict = self.verdict(ctx, record)
+        except Exception as e:
+            return result.model_copy(
+                update={"status": "aborted", "reason": f"infra:fidelity_judge:{type(e).__name__}: {e}"}
+            )
+        result.checks.append(Check(name="fidelity", passed=not verdict.failed, details=verdict.model_dump()))
+        if verdict.failed:
+            result.status, result.reason = "rejected", f"fidelity:{','.join(verdict.failed)}: {verdict.reason}"
+        return result
