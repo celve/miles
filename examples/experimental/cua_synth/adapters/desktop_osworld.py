@@ -3,14 +3,18 @@
 It loads a SCALE-CUA checkout's `osworld_eval/desktop_env` and registers ScaleCUA's released VeriGen getters and
 metrics as ScaleCUA's RL worker does, so upstream evaluators judge here as they did in LIN-3736's parity census.
 Only upstream (trusted) evaluators run that way. A generated evaluator is held to `VOCABULARY`: desktop_env's own
-getters that read the guest through its server and metrics over their results, each argument checked, so model
-output never makes the host read its own files, fetch URLs or run code.
+getters that read the guest through its server, each argument checked, and metrics over their values, with a metric
+that opens a file taking only a judge-cache path, so model output never makes the host read its own files, fetch URLs
+or run code.
 """
 
 import importlib
+import json
+import os
 import re
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -31,33 +35,51 @@ GETTERS = {
     "default_search_engine": set(),
     "bookmarks": set(),
 }
-# Metrics take the getter's result (a value, or a path into the judge's cache) and a `rule` getter's data.
-METRICS = (
+# These return a path in the judge's cache (or None); the rest return a value read from the guest.
+FILE_GETTERS = frozenset({"vm_file", "vlc_config", "gimp_config_file"})
+# Metrics that compare the getter's value, whatever it is.
+VALUE_METRICS = (
     "check_include_exclude",
     "exact_match",
     "match_in_list",
     "is_in_list",
+    "check_direct_json_object",
+    "is_expected_bookmarks",
+)
+# Metrics that open their input as a host path, so they take only a FILE_GETTERS result.
+FILE_METRICS = (
     "check_list",
     "check_csv",
     "check_json",
-    "check_direct_json_object",
     "check_config_status",
     "check_qt_minimal_view",
     "check_image_size",
     "check_auto_saving_time",
     "check_thunderbird_prefs",
-    "is_expected_bookmarks",
 )
+METRICS = VALUE_METRICS + FILE_METRICS
 VOCABULARY = {"getters": sorted(GETTERS), "metrics": sorted(METRICS)}
 VOCABULARY_RULES = (
     'A generated evaluator: "result" names one of the getters (args: vm_command_line command/shell, vm_file path/dest, '
-    'vlc_config dest, gimp_config_file file_name/dest; dest and file_name are bare file names); "expected", if any, '
-    'is {"type": "rule", "rules": <data>}; no "options"; "postconfig" only sleep steps.'
+    "vlc_config dest, gimp_config_file file_name/dest; dest and file_name are bare file names). "
+    f"File metrics ({', '.join(FILE_METRICS)}) read a file and take only a file getter "
+    f"({', '.join(sorted(FILE_GETTERS))}); the others compare values. "
+    '"expected", if any, is {"type": "rule", "rules": <data>}; no "options"; "postconfig" only sleep steps.'
 )
 
 
 def _listed(value) -> list:
     return value if isinstance(value, list) else [value]
+
+
+def _getter_problems(spec) -> list[str]:
+    kind = spec.get("type") if isinstance(spec, dict) else None
+    if not isinstance(kind, str) or kind not in GETTERS:
+        return [f"getter:{kind if isinstance(kind, str) else type(kind if isinstance(spec, dict) else spec).__name__}"]
+    bad = [f"getter-arg:{kind}.{k}" for k in sorted(set(spec) - {"type"} - GETTERS[kind])]
+    bad += [f"not-bare:{k}" for k in ("dest", "file_name") if k in spec and not _BARE.match(str(spec[k]))]
+    bad += [f"not-text:{k}" for k in ("path", "dest", "file_name") if k in spec and not isinstance(spec[k], str)]
+    return bad
 
 
 def refused(evaluator: Any) -> list[str]:
@@ -66,27 +88,30 @@ def refused(evaluator: Any) -> list[str]:
         return ["shape: an object with func and result"]
     funcs, results = _listed(evaluator["func"]), _listed(evaluator["result"])
     expected = _listed(evaluator["expected"]) if "expected" in evaluator else [None] * len(funcs)
-    bad = [f"metric:{f}" for f in funcs if f not in METRICS]
     if not (len(funcs) == len(results) == len(expected)):
-        bad.append("shape: func, result and expected lists differ in length")
-    for spec in results:
-        kind = spec.get("type") if isinstance(spec, dict) else repr(spec)
-        if kind not in GETTERS:
-            bad.append(f"getter:{kind}")
-            continue
-        extra = set(spec) - {"type"} - GETTERS[spec["type"]]
-        bad += [f"getter-arg:{spec['type']}.{k}" for k in sorted(extra)]
-        bad += [f"not-bare:{k}" for k in ("dest", "file_name") if k in spec and not _BARE.match(str(spec[k]))]
-    for spec in expected:
-        if spec is not None and (
-            not isinstance(spec, dict) or set(spec) != {"type", "rules"} or spec["type"] != "rule"
-        ):
+        return ["shape: func, result and expected lists differ in length"]
+    bad = []
+    for func, spec, exp in zip(funcs, results, expected, strict=True):
+        if not isinstance(func, str) or func not in METRICS:
+            bad.append(f"metric:{func if isinstance(func, str) else type(func).__name__}")
+        problems = _getter_problems(spec)
+        bad += problems
+        if not problems and func in FILE_METRICS and spec["type"] not in FILE_GETTERS:
+            bad.append(f"pairing:{func} reads a file but {spec['type']} returns a value")
+        if exp is not None and (not isinstance(exp, dict) or set(exp) != {"type", "rules"} or exp["type"] != "rule"):
             bad.append("expected: only {type: rule, rules}")
     if evaluator.get("options"):
         bad.append("options")
     if evaluator.get("conj", "and") not in ("and", "or"):
         bad.append("conj")
-    bad += [f"postconfig:{s.get('type')}" for s in evaluator.get("postconfig", []) if s.get("type") != "sleep"]
+    postconfig = evaluator.get("postconfig") or []
+    if not isinstance(postconfig, list):
+        return bad + ["postconfig: a list"]
+    bad += [
+        f"postconfig:{s.get('type') if isinstance(s, dict) else type(s).__name__}"
+        for s in postconfig
+        if not isinstance(s, dict) or s.get("type") != "sleep"
+    ]
     return bad
 
 
@@ -117,23 +142,35 @@ class OSWorldJudge:
                         )  # config-access-exempt: ScaleCUA's worker registers VeriGen judges by name
 
     def verdict(self, vm_ip: str, evaluator: Any, task_id: str, cache_dir: str, *, trusted: bool) -> Verdict:
-        """Score the guest's state; a broken evaluator is `Verdict.error`, an unreachable guest `InfraError`."""
+        """Score the guest's state; a broken evaluator is `Verdict.error`, a guest the judge lost is `InfraError`."""
         import requests
 
-        bad = [] if trusted else refused(evaluator)
+        try:
+            bad = [] if trusted else refused(evaluator)
+        except Exception as e:  # an upstream shape `refused` never saw
+            return Verdict(error=f"malformed evaluator: {type(e).__name__}: {e}"[:1000])
         if bad:
             return Verdict(error=f"evaluator outside the vocabulary: {bad}")
         server = "http://{}:{}".format(*vm_ip.split(":")[:2])
         self._reachable(server)
+        env = None
         try:
-            score = float(self._evaluate(vm_ip, evaluator, task_id, cache_dir, trusted))
+            env = self._env(vm_ip, evaluator, task_id, cache_dir, trusted)
+            score = float(env.evaluate())
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, ConnectionError, TimeoutError) as e:
             raise InfraError(f"guest unreachable while judging: {type(e).__name__}: {e}") from e
         except Exception as e:
+            self._raise_lost(env)
             return Verdict(error=f"{type(e).__name__}: {e}"[:1000])
-        # Getters log and swallow a dropped connection, so a judge that ran against a dead guest is not a verdict.
+        self._raise_lost(env)
+        # vm_command_line's own request propagates; this catches a guest that died after the last one.
         self._reachable(server)
         return Verdict(score=score, success=abs(score - 1) < 1e-6)
+
+    @staticmethod
+    def _raise_lost(env) -> None:
+        if env is not None and env.controller.lost:
+            raise InfraError(f"guest requests failed while judging: {env.controller.lost[:3]}")
 
     @staticmethod
     def _reachable(server: str) -> None:
@@ -144,7 +181,7 @@ class OSWorldJudge:
         except requests.exceptions.RequestException as e:
             raise InfraError(f"guest server unreachable: {type(e).__name__}: {e}") from e
 
-    def _evaluate(self, vm_ip: str, evaluator: dict, task_id: str, cache_dir: str, trusted: bool) -> float:
+    def _env(self, vm_ip: str, evaluator: dict, task_id: str, cache_dir: str, trusted: bool):
         PythonController, SetupController = self._controllers
         ip, server, chromium, vnc, vlc = vm_ip.split(":")
         env = object.__new__(self._desktop_env.DesktopEnv)
@@ -152,7 +189,7 @@ class OSWorldJudge:
         env.server_port, env.chromium_port, env.vnc_port, env.vlc_port = int(server), int(chromium), int(vnc), int(vlc)
         env.client_password, env.screen_width, env.screen_height = "password", 1920, 1080
         env.cache_dir_base, env.action_history, env.is_environment_used = cache_dir, [], False
-        env.controller = PythonController(os_type="Ubuntu", vm_ip=ip, server_port=int(server))
+        env.controller = recording_controller(PythonController)(os_type="Ubuntu", vm_ip=ip, server_port=int(server))
         env.setup_controller = SetupController(
             os_type="Ubuntu",
             vm_ip=ip,
@@ -165,7 +202,7 @@ class OSWorldJudge:
         env._set_task_info({"id": task_id, "instruction": "", "config": [], "evaluator": evaluator})
         if not trusted:
             self._bind_standard(env, evaluator)
-        return env.evaluate()
+        return env
 
     @staticmethod
     def _bind_standard(env, evaluator: dict) -> None:
@@ -174,8 +211,64 @@ class OSWorldJudge:
         many = isinstance(evaluator["func"], list)
         funcs, results = _listed(evaluator["func"]), _listed(evaluator["result"])
         expected = _listed(evaluator["expected"]) if "expected" in evaluator else [None] * len(funcs)
-        env.metric = [metrics[f] for f in funcs] if many else metrics[funcs[0]]
+        bound = [in_cache(metrics[f], env.cache_dir) if f in FILE_METRICS else metrics[f] for f in funcs]
+        env.metric = bound if many else bound[0]
         env.result_getter = [getters[r["type"]] for r in results] if many else getters[results[0]["type"]]
         exp = [getters["rule"] if e else None for e in expected]
         env.expected_getter = exp if many else exp[0]
         env.metric_options = [{} for _ in funcs] if many else {}
+
+
+def in_cache(metric, cache_dir: str):
+    """`metric`, refusing any input but a path inside the judge's cache (or None, a file the guest lacked)."""
+    root = os.path.realpath(cache_dir)
+
+    def checked(result, *args, **kwargs):
+        if result is not None and not (isinstance(result, str) and os.path.realpath(result).startswith(root + os.sep)):
+            raise ValueError(f"{metric.__name__} got {result!r}, not a file in the judge's cache")
+        return metric(result, *args, **kwargs)
+
+    return checked
+
+
+def recording_controller(base):
+    """desktop_env's PythonController with its guest reads noting each request that never reached the guest.
+
+    Upstream logs and swallows those, and its getters turn the `None` into a score; a guest that answered with an
+    error status still gives `None` and is not noted, so a missing file scores as upstream scores it.
+    """
+    import requests
+
+    class Recording(base):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.lost: list[str] = []
+
+        def _post(self, endpoint: str, **kwargs):
+            failure = None
+            for _ in range(self.retry_times):
+                try:
+                    response = requests.post(self.http_server + endpoint, **kwargs)
+                    if response.status_code == 200:
+                        return response
+                    failure = None
+                except requests.exceptions.RequestException as e:
+                    failure = e
+                time.sleep(self.retry_interval)
+            if failure is not None:
+                self.lost.append(f"{endpoint}: {type(failure).__name__}: {failure}")
+            return None
+
+        def get_file(self, file_path: str):
+            response = self._post("/file", data={"file_path": file_path})
+            return response.content if response is not None else None
+
+        def execute_python_command(self, command: str):
+            payload = json.dumps(
+                {"command": ["python", "-c", self.pkgs_prefix.format(command=command)], "shell": False}
+            )
+            headers = {"Content-Type": "application/json"}
+            response = self._post("/execute", headers=headers, data=payload, timeout=120)
+            return response.json() if response is not None else None
+
+    return Recording

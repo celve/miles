@@ -22,7 +22,12 @@ from examples.experimental.cua_synth.adapters.desktop import (
     parse_reward,
 )
 from examples.experimental.cua_synth.adapters.desktop_harbor import _PARSE, harbor_task, write_task_dir
-from examples.experimental.cua_synth.adapters.desktop_osworld import OSWorldJudge, refused
+from examples.experimental.cua_synth.adapters.desktop_osworld import (
+    OSWorldJudge,
+    in_cache,
+    recording_controller,
+    refused,
+)
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.record import Probe, Provenance, Script, TaskRecord, Verdict
 from examples.experimental.cua_synth.runner import SUBSTRATES, load
@@ -231,16 +236,33 @@ _OK = {
         ({"expected": {"type": "cloud_file", "path": "x"}}, "expected: only {type: rule, rules}"),
         ({"options": {"file": "/etc/passwd"}}, "options"),
         ({"postconfig": [{"type": "execute", "parameters": {}}]}, "postconfig:execute"),
+        (
+            {"func": "check_csv", "result": {"type": "vm_command_line", "command": "echo /etc/passwd"}},
+            "pairing:check_csv",
+        ),
+        ({"func": "check_json", "result": {"type": "bookmarks"}}, "pairing:check_json"),
+        ({"postconfig": None, "result": {"type": ["vm_file"]}}, "getter:list"),
+        ({"postconfig": [3]}, "postconfig:int"),
+        ({"postconfig": "sleep"}, "postconfig: a list"),
+        ({"result": {"type": "vm_file", "path": ["/a"], "dest": "a"}}, "not-text:path"),
     ],
 )
 def test_generated_evaluators_are_held_to_the_vocabulary(change, why):
-    assert refused(_OK) == []
-    assert why in refused({**_OK, **change})
+    assert (
+        refused(_OK) == []
+        and refused({**_OK, "func": "check_csv", "result": {"type": "vm_file", "path": "/a", "dest": "a.csv"}}) == []
+    )
+    assert any(line.startswith(why) for line in refused({**_OK, **change}))
 
 
-def _judge(evaluate, reachable=None):
+class _Env:
+    def __init__(self, evaluate, lost=()):
+        self.evaluate, self.controller = evaluate, type("Controller", (), {"lost": list(lost)})()
+
+
+def _judge(evaluate, reachable=None, lost=()):
     judge = object.__new__(OSWorldJudge)
-    judge._evaluate = evaluate
+    judge._env = lambda *args: _Env(evaluate, lost)
     judge._reachable = reachable or (lambda server: None)
     return judge
 
@@ -273,6 +295,65 @@ def test_judge_tells_a_broken_evaluator_from_a_lost_guest():
     with pytest.raises(InfraError):
         _judge(lambda *a: 0.0, dies_during_judging).verdict("h:1:2:3:4", _OK, "t", "/c", trusted=True)
     assert calls == ["http://h:1", "http://h:1"]
+
+
+@pytest.mark.parametrize("trusted", [False, True])
+def test_a_malformed_evaluator_is_a_verdict_error_not_infra(trusted):
+    malformed = {**_OK, "postconfig": None, "result": {"type": ["vm_file"]}}
+    verdict = _judge(_raises(TypeError("unhashable type: 'list'"))).verdict(
+        "h:1:2:3:4", malformed, "t", "/c", trusted=trusted
+    )
+    assert verdict.error
+
+
+@pytest.mark.parametrize("evaluate", [lambda *a: 0.0, _raises(TypeError("'NoneType' is not subscriptable"))])
+def test_a_guest_read_that_never_arrived_is_infra_even_when_upstream_swallowed_it(evaluate):
+    judge = _judge(evaluate, lost=["/file: ConnectionError: reset"])
+    with pytest.raises(InfraError, match="guest requests failed"):
+        judge.verdict("h:1:2:3:4", _OK, "t", "/c", trusted=True)
+
+
+def test_recording_controller_notes_requests_that_never_reached_the_guest(monkeypatch):
+    import requests
+
+    class Base:
+        def __init__(self, **kwargs):
+            self.http_server, self.retry_times, self.retry_interval = "http://h:1", 2, 0
+            self.pkgs_prefix = "{command}"
+
+    answers = []
+
+    def post(url, **kwargs):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return type("Response", (), {"status_code": answer, "content": b"data", "json": lambda self: {"output": ""}})()
+
+    monkeypatch.setattr(requests, "post", post)
+    controller = recording_controller(Base)()
+    answers[:] = [requests.exceptions.ConnectionError("reset"), 200]
+    assert controller.get_file("/a") == b"data" and controller.lost == []
+    answers[:] = [404, 404]
+    assert controller.get_file("/missing") is None and controller.lost == []
+    answers[:] = [requests.exceptions.ConnectionError("reset"), requests.exceptions.ReadTimeout("slow")]
+    assert controller.execute_python_command("print(1)") is None and controller.lost[0].startswith(
+        "/execute: ReadTimeout"
+    )
+
+
+def test_file_metrics_take_only_judge_cache_paths(tmp_path):
+    seen = []
+
+    def check_csv(result, rules):
+        seen.append(result)
+        return 1.0
+
+    checked = in_cache(check_csv, str(tmp_path))
+    assert checked(str(tmp_path / "out.csv"), {}) == 1.0 and checked(None, {}) == 1.0
+    for outside in ("/etc/passwd", str(tmp_path / ".." / "x.csv"), ["/etc/passwd"]):
+        with pytest.raises(ValueError, match="not a file in the judge's cache"):
+            checked(outside, {})
+    assert seen == [str(tmp_path / "out.csv"), None]
 
 
 def test_parse_reward_takes_the_last_line_and_errors_without_one():
