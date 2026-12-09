@@ -5,7 +5,7 @@ import random
 
 import pytest
 
-from examples.experimental.cua_synth.fake import FakeSubstrate, checks
+from examples.experimental.cua_synth.fake import FakeSubstrate, checks, set_ops
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.record import Candidate, Provenance, Script, TaskRecord
 from examples.experimental.cua_synth.strategies.common import read_plan
@@ -32,11 +32,22 @@ def test_a_pool_of_single_app_worlds_raises():
         list(TwoAppHandoff().requests(sub, sub.list_worlds(), 1, random.Random(0)))
 
 
+def _screen(cand: Candidate):
+    strategy, sub = TwoAppHandoff(), OfficeSubstrate()
+    office = [w for w in sub.list_worlds() if w.id == "office-a"]
+    req = next(r for r in strategy.requests(sub, office, 2, random.Random(0)) if r.plan == PLAN)
+    return strategy.screen(req, cand)
+
+
+def _good() -> Candidate:
+    return Candidate.model_validate(answer(PLAN, WORLDS["office-a"][1]))
+
+
 def _gate(verifier: Script | None = None):
-    cand = Candidate.model_validate(answer(PLAN, WORLDS["office-a"][1]))
+    cand = _good()
     if verifier is not None:
         cand = cand.model_copy(update={"verifier": verifier})
-    assert TwoAppHandoff().screen(None, cand) is None
+    assert _screen(cand) is None
     rec = TaskRecord.from_candidate(cand, substrate="fake", world_id="office-a", world_family="office", split="train",
                                     provenance=Provenance(strategy="two_app_handoff"))  # fmt: skip
     return run_gate(OfficeSubstrate(), rec)
@@ -60,12 +71,24 @@ def test_the_required_probes_reject_read_blind_and_value_blind_verifiers(verifie
     assert (result.status, result.reason) == ("rejected", f"probe_not_zero:{failing_probe}")
 
 
-def test_screen_requires_both_named_probes_with_their_kinds():
-    cand = Candidate.model_validate(answer(PLAN, WORLDS["office-a"][1]))
-    renamed = [
-        p.model_copy(update={"name": "wrong_value"}) if p.name == "wrong_value_from_a" else p for p in cand.probes
-    ]
-    rekinded = [p.model_copy(update={"kind": "other"}) if p.name == "a_source_changed" else p for p in cand.probes]
-    assert TwoAppHandoff().screen(None, cand.model_copy(update={"probes": renamed})) == "no_wrong_value_from_a_probe"
-    assert TwoAppHandoff().screen(None, cand.model_copy(update={"probes": rekinded})) == "no_a_source_changed_probe"
-    assert json.loads(cand.oracle.source) == [{"op": "set", "path": B, "value": "111"}]
+def _with_probe(cand: Candidate, which: str, **update) -> Candidate:
+    return cand.model_copy(
+        update={"probes": [p.model_copy(update=update) if p.name == which else p for p in cand.probes]}
+    )
+
+
+def test_screen_checks_each_required_probe_by_name_kind_and_script():
+    good = _good()
+    assert json.loads(good.oracle.source) == [{"op": "set", "path": B, "value": "111"}]
+    cases = {
+        "no_wrong_value_from_a_probe": _with_probe(good, "wrong_value_from_a", name="wrong_value"),
+        "no_a_source_changed_probe": _with_probe(good, "a_source_changed", kind="other"),
+        "a_source_changed_not_oracle_plus_edit": _with_probe(good, "a_source_changed", script=set_ops((A, "x"))),
+        "wrong_value_from_a_not_a_value_swap": _with_probe(good, "wrong_value_from_a", script=set_ops((B, "made-up"))),
+    }
+    for cause, cand in cases.items():
+        assert _screen(cand) == cause
+    assert (
+        _screen(_with_probe(good, "a_source_changed", script=set_ops((B, "111"))))
+        == "a_source_changed_not_oracle_plus_edit"
+    )

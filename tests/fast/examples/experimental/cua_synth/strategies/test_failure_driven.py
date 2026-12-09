@@ -7,7 +7,7 @@ import pytest
 
 from examples.experimental.cua_synth.fake import checks, set_ops
 from examples.experimental.cua_synth.record import Candidate, Probe
-from examples.experimental.cua_synth.strategies.failure_driven import FailureDriven, first_deviation
+from examples.experimental.cua_synth.strategies.failure_driven import FailureDriven, first_deviation, partial_outcome
 from examples.experimental.cua_synth.strategies.trajectory import OutcomeCheck, Step, Trajectory, convert
 from examples.experimental.cua_synth.substrate import World
 from tests.fast.examples.experimental.cua_synth.strategies.stub import OfficeSubstrate
@@ -16,39 +16,54 @@ from tests.fast.examples.experimental.cua_synth.strategies.test_dry_run import t
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
-def _t(success, steps=(), checks=()):
+def _t(success, steps=(), checks=(), world="w", tid=None):
     return Trajectory(
-        id=f"x{success}{len(steps)}", source="t", world_id="w", task_id="k", success=success,
+        id=tid or f"{world}{success}{len(steps)}", source="t", world_id=world, task_id="k", success=success,
         steps=[Step(action=a) for a in steps], checks=[OutcomeCheck(name=n, passed=p) for n, p in checks],
     )  # fmt: skip
 
 
-def test_first_deviation_prefers_steps_then_checks():
-    failed = _t(False, ["open", "Click  Pear", "type 0"], [("opened", True), ("stock", False)])
-    ok = _t(True, ["open", "click pear", "type 5"])
-    assert first_deviation(failed, [ok]) == {
+def test_first_deviation_compares_steps_only_with_successes_on_the_same_world_and_task():
+    failed = _t(False, ["open", "Click  Pear", "type 0"])
+    ok, other_world = _t(True, ["open", "click pear", "type 5"]), _t(True, ["open", "x"], world="v")
+    assert first_deviation(failed, [other_world, ok]) == {
         "kind": "step", "step": 2, "learner": "type 0", "reference": "type 5", "reference_id": ok.id,
     }  # fmt: skip
-    assert first_deviation(failed, [_t(True, ["close"])])["kind"] == "check"
-    assert first_deviation(failed, [])["reached"] == ["opened"]
-    assert first_deviation(_t(False, checks=[("a", False), ("b", True)]), []) == {
-        "kind": "check", "reached": ["b"], "failed": {"name": "a", "passed": False, "expected": None, "actual": None},
+    assert first_deviation(failed, [other_world]) is None
+    assert first_deviation(failed, [_t(True, ["close"])]) is None
+
+
+def test_partial_outcome_names_met_and_missed_checks_without_bookkeeping():
+    assert partial_outcome(_t(False, checks=[("a", False), ("b", True)])) == {
+        "kind": "outcome", "reached": ["b"], "missed": [{"name": "a", "passed": False}],
     }  # fmt: skip
-    assert first_deviation(_t(False, checks=[("a", False)]), []) is None
+    assert partial_outcome(_t(False, checks=[("answer_sheet.total", False), ("answer_sheet.submitted", True)])) is None
+    assert partial_outcome(_t(False, checks=[("a", False)])) is None
+
+
+def _converted(tmp_path):
+    path = tmp_path / "t.jsonl"
+    rows = convert("mobilegym-eval", [FIXTURES / "mobilegym_eval_train_i29.jsonl"], {})
+    path.write_text("".join(t.model_dump_json() + "\n" for t in rows))
+    return str(path)
 
 
 def test_jobs_from_recorded_mobilegym_eval_rows(tmp_path):
-    path = tmp_path / "t.jsonl"
-    path.write_text(
-        "".join(
-            t.model_dump_json() + "\n"
-            for t in convert("mobilegym-eval", [FIXTURES / "mobilegym_eval_train_i29.jsonl"], {})
-        )
-    )
-    jobs = FailureDriven(trajectories=str(path)).jobs([World(id="calendar", family="calendar")])
-    assert [j["mode"] for j in jobs].count("intermediate") == 1
-    assert [j["mode"] for j in jobs].count("compose") == 10  # 5 solved tasks, 10 pairs
-    assert all(j["world_id"] == "calendar" for j in jobs)
+    strategy = FailureDriven(trajectories=_converted(tmp_path))
+    calendar = strategy.jobs([World(id="calendar", family="calendar")])
+    assert [j["mode"] for j in calendar] == ["compose"] * 10  # 5 solved tasks; the one partial row only submitted
+    (reddit,) = strategy.jobs([World(id="reddit", family="reddit")])
+    assert reddit["deviation"] == {
+        "kind": "outcome",
+        "reached": ["settings.showNSFW"],
+        "missed": [{"name": "settings.blurNSFW", "passed": False, "expected": False, "actual": True}],
+    }
+
+
+def test_repeated_trajectory_ids_are_refused(tmp_path):
+    path = _converted(tmp_path)
+    with pytest.raises(ValueError, match="repeat"):
+        FailureDriven(trajectories=[path, path])
 
 
 def test_requests_carry_the_deviation_and_sources_into_the_prompt(tmp_path):

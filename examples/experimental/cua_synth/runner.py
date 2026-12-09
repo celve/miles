@@ -78,11 +78,10 @@ def run(
     seed: int = 0,
     attempts: int = 3,
 ) -> dict:
-    worlds = substrate.list_worlds()
-    assignment = split_file.assignments(worlds)
-    if getattr(strategy, "train_only", False):  # config-access-exempt: Strategy.train_only is optional
-        worlds = [w for w in worlds if assignment[w.id][1] == "train"]
-        assignment = {w.id: assignment[w.id] for w in worlds}
+    all_worlds = substrate.list_worlds()
+    pool = split_file.assignments(all_worlds)
+    worlds = [w for w in all_worlds if pool[w.id][1] == "train"]
+    assignment = {w.id: pool[w.id] for w in worlds}
     screen = getattr(strategy, "screen", None)  # config-access-exempt: Strategy.screen is optional
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -93,7 +92,7 @@ def run(
         for req in strategy.requests(substrate, worlds, count, random.Random(seed)):
             if req.world_id not in assignment:
                 raise SplitError(
-                    f"strategy {strategy.name} asked for world {req.world_id!r}, which is not in the pool"
+                    f"strategy {strategy.name} asked for world {req.world_id!r}, which is not in the pool's train split"
                 )
             family, split = assignment[req.world_id]
             provenance = Provenance(

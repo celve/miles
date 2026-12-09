@@ -139,11 +139,17 @@ def convert(fmt: str, paths: Iterable[str | Path], catalog: dict[str, CatalogEnt
         path = Path(path)
         if path.suffix == ".json":
             row = json.loads(path.read_text())
-            out.append(converter(row, line=0, source=f"{fmt}:{path.parent.name}", catalog=catalog))
+            out.append(
+                converter(row, line=0, source=f"{fmt}:{path.parent.parent.name}/{path.parent.name}", catalog=catalog)
+            )
             continue
         for i, text in enumerate(path.read_text().splitlines()):
             if text.strip():
-                out.append(converter(json.loads(text), line=i, source=f"{fmt}:{path.stem}", catalog=catalog))
+                out.append(
+                    converter(
+                        json.loads(text), line=i, source=f"{fmt}:{path.parent.name}/{path.stem}", catalog=catalog
+                    )
+                )
     return out
 
 

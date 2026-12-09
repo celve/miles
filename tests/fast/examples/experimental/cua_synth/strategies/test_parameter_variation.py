@@ -19,6 +19,8 @@ def test_entity_sets_find_record_dicts_and_keyed_record_lists():
         "flags": {"a": 1, "b": 2},
     }
     assert entity_sets(state) == [(["contacts"], ["alice", "bob"]), (["rows", "*.name"], ["red", "blue"])]
+    apps = {"crm": {"contacts": state["contacts"]}, "mail": {"drafts": {"d1": {"to": ""}}}}
+    assert entity_sets(apps) == [(["crm", "contacts"], ["alice", "bob"])]
 
 
 def test_mentions_is_whole_token_and_case_blind():
@@ -48,7 +50,7 @@ def test_examples_are_parents_and_a_world_with_none_raises(tmp_path):
         ParameterVariation().requests(sub, [w for w in sub.list_worlds() if w.id == "office-a"], 1, random.Random(0))
     )
     assert reqs[0].parent_task == "office-a#example0" and reqs[0].plan["rebind"]["to"] == "bob"
-    with pytest.raises(ValueError, match="no parent task"):
+    with pytest.raises(ValueError, match="no train-world parent"):
         list(
             ParameterVariation().requests(sub, [w for w in sub.list_worlds() if w.id == "shop-a"], 1, random.Random(0))
         )
@@ -57,7 +59,7 @@ def test_examples_are_parents_and_a_world_with_none_raises(tmp_path):
 def test_held_out_records_in_a_parent_file_are_never_loaded(tmp_path):
     sub = FakeSubstrate()
     held = parent_record("crm-a", "Change Alice's phone to 555.", split="held_out", prefix=())
-    with pytest.raises(ValueError, match="no parent task"):
+    with pytest.raises(ValueError, match="no train-world parent"):
         list(_variation(tmp_path, held, use_examples=False).requests(sub, sub.list_worlds(), 1, random.Random(0)))
 
 

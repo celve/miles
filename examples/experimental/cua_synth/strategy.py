@@ -23,9 +23,8 @@ class Request(BaseModel):
 
 
 class Strategy(Protocol):
-    """Optional members the runner honours: `train_only = True` restricts `worlds` (and every request) to train-split
-    worlds, and `screen(request, candidate) -> cause | None` rejects a candidate as `screen_<cause>` before the gate.
-    """
+    """`worlds` holds only train-split worlds, and a request for any other is refused before generation. An optional
+    `screen(request, candidate) -> cause | None` rejects a candidate as `screen_<cause>` before the gate."""
 
     name: str
 

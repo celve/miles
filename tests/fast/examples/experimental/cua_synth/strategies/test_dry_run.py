@@ -15,6 +15,7 @@ from examples.experimental.cua_synth.strategies.failure_driven import FailureDri
 from examples.experimental.cua_synth.strategies.parameter_variation import ParameterVariation
 from examples.experimental.cua_synth.strategies.trajectory import OutcomeCheck, Step, Trajectory
 from examples.experimental.cua_synth.strategies.two_app_handoff import TwoAppHandoff
+from examples.experimental.cua_synth.strategy import ZeroShot
 from tests.fast.examples.experimental.cua_synth.strategies.stub import (
     HELD_OUT_SECRET,
     SPLITS,
@@ -99,12 +100,11 @@ def test_stub_dry_run_admits_well_formed_candidates_on_train_worlds_only(tmp_pat
 
 
 @pytest.mark.parametrize("name", ["parameter_variation", "failure_driven", "two_app_handoff"])
-def test_a_train_only_strategy_asking_for_a_held_out_world_is_refused_before_generating(tmp_path, name):
+def test_a_request_for_a_held_out_world_is_refused_before_generating(tmp_path, name):
     sub, client = OfficeSubstrate(), StubClient(OfficeSubstrate())
     inner = strategies(tmp_path)[name]
 
     class Leaky:
-        train_only = True
         name = inner.name
 
         def requests(self, substrate, worlds, count, rng):
@@ -115,6 +115,48 @@ def test_a_train_only_strategy_asking_for_a_held_out_world_is_refused_before_gen
         run(substrate=sub, strategy=Leaky(), generator=Generator(client, CostLedger()), split_file=SPLITS, count=1,
             out_dir=tmp_path / "run")  # fmt: skip
     assert client.prompts == []
+
+
+def test_zero_shot_sees_only_train_worlds(tmp_path):
+    sub, client = OfficeSubstrate(), StubClient(OfficeSubstrate())
+    run(substrate=sub, strategy=ZeroShot(), generator=Generator(client, CostLedger()), split_file=SPLITS, count=6,
+        out_dir=tmp_path / "run")  # fmt: skip
+    assert len(client.prompts) == 6 and not any(HELD_OUT_SECRET in p or "vault" in p for p in client.prompts)
+
+
+def _run_mutated(tmp_path, strategy, mutate):
+    sub = OfficeSubstrate()
+    return run(substrate=sub, strategy=strategy, generator=Generator(StubClient(sub, mutate), CostLedger()),
+               split_file=SPLITS, count=4, out_dir=tmp_path / "run")  # fmt: skip
+
+
+def test_a_variant_that_only_mentions_the_new_entity_elsewhere_is_not_a_variant(tmp_path):
+    d1, d2 = ["mail", "drafts", "d1", "body"], ["mail", "drafts", "d2", "body"]
+    unrelated = {
+        "instruction": "Set draft d1's body to bob.",
+        "verifier": checks({"path": d1, "equals": "bob"}, {"only_changed": [d1]}).model_dump(),
+        "oracle": set_ops((d1, "bob")).model_dump(),
+        "probes": [{"name": "d2", "kind": "wrong_entity", "script": set_ops((d2, "bob")).model_dump()}],
+    }
+    summary = _run_mutated(tmp_path, strategies(tmp_path)["parameter_variation"], lambda cand: unrelated)
+    assert (summary["admitted"], summary["rejection_causes"]) == (0, {"screen_rebind_not_anchored": 4})
+
+
+def test_a_handoff_whose_source_probe_skips_the_write_is_refused(tmp_path):
+    def write_only_with_a_source_edit_only(cand):
+        probes = [p for p in cand["probes"] if p["name"] != "a_source_changed"]
+        a = ["crm", "contacts", "alice", "phone"] if "crm" in cand["instruction"].split(" into ")[0] else None
+        a = a or ["mail", "drafts", "d1", "to"]
+        edit = {"name": "a_source_changed", "kind": "unrelated_write", "script": set_ops((a, "x")).model_dump()}
+        b = json.loads(cand["oracle"]["source"])[0]
+        verifier = checks({"path": b["path"], "equals": b["value"]}).model_dump()
+        return {**cand, "verifier": verifier, "probes": [*probes, edit]}
+
+    summary = _run_mutated(tmp_path, TwoAppHandoff(), write_only_with_a_source_edit_only)
+    assert (summary["admitted"], summary["rejection_causes"]) == (
+        0,
+        {"screen_a_source_changed_not_oracle_plus_edit": 4},
+    )
 
 
 def test_screen_rejections_are_counted_and_never_gated(tmp_path):

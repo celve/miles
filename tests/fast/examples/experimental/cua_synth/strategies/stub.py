@@ -74,15 +74,14 @@ def _set_task(path, value, probes):
     }
 
 
-def answer(plan: dict, start: dict) -> dict:
+def answer(plan: dict, start: dict, prompt: str = "") -> dict:
     """A correct candidate for the plan on the fake world whose start state is `start`."""
     if "rebind" in plan:
         rb = plan["rebind"]
-        if rb is None:
-            path = next(leaves(start))[0]
-            return _set_task(path, "v2", [_probe("orig", "wrong_value", set_ops((path, "v3")))])
         coll = rb["collection"][1:]  # the fake's state_schema wraps its state in "start_state"
-        field = next(k for k in _at(start, coll)[rb["to"]])
+        parent = prompt.partition("Here is an existing task")[2].partition("Write a parameter variation")[0].lower()
+        record = _at(start, coll)[rb["to"]]
+        field = next((k for k in record if k in parent), next(iter(record)))
         path, wrong = coll + [rb["to"], field], coll + [rb["from"], field]
         return _set_task(path, "v2", [_probe("orig", "wrong_entity", set_ops((wrong, "v2")))])
     if "mode" in plan:
@@ -129,7 +128,7 @@ class StubClient:
         user = messages[-1]["content"]
         self.prompts.append(user)
         plan = read_plan(user)
-        cand = answer(plan, self.substrate.worlds[plan["world_id"]][1])
+        cand = answer(plan, self.substrate.worlds[plan["world_id"]][1], user)
         cand["instruction"] += f" (request {len(self.prompts)})"
         if self.mutate is not None:
             cand = self.mutate(cand)

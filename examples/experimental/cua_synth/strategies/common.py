@@ -46,11 +46,13 @@ def cycle(jobs: Sequence, count: int, rng: random.Random) -> Iterator:
 def entity_sets(state: Any, path: tuple = ()) -> list[tuple[list, list[str]]]:
     """Every collection of sibling records in a JSON state, as (path, record ids).
 
-    A dict of two or more dict values is keyed by its keys; a list of two or more dicts by their first shared id field.
+    A dict of two or more dicts sharing a field is keyed by its keys; a list of two or more dicts by their first shared id
+    field.
     """
     found: list[tuple[list, list[str]]] = []
     if isinstance(state, dict):
-        if len(state) >= 2 and all(isinstance(v, dict) for v in state.values()):
+        records = list(state.values())
+        if len(records) >= 2 and all(isinstance(v, dict) for v in records) and set.intersection(*map(set, records)):
             found.append((list(path), [str(k) for k in state]))
         for k, v in state.items():
             found += entity_sets(v, path + (k,))
@@ -70,6 +72,24 @@ def entity_sets(state: Any, path: tuple = ()) -> list[tuple[list, list[str]]]:
 def mentions(text: str, ident: str) -> bool:
     """Whole-token, case-insensitive: `bob` is in "Bob's phone" but not in "bobcat"."""
     return re.search(rf"(?<![\w-]){re.escape(ident)}(?![\w-])", text, re.IGNORECASE) is not None
+
+
+def substitute(text: str, old: str, new: str) -> str:
+    return re.sub(rf"(?<![\w-]){re.escape(old)}(?![\w-])", new, text, flags=re.IGNORECASE)
+
+
+def tokens(text: str) -> set[str]:
+    return set(re.findall(r"\w+", text.lower()))
+
+
+def state_vocab(state: Any, *, values: bool = True) -> set[str]:
+    """Every word in a JSON state's keys, and in its scalar values unless `values=False`."""
+    if isinstance(state, dict):
+        inner = (state_vocab(v, values=values) for v in state.values())
+        return set().union(tokens(" ".join(map(str, state))), *inner)
+    if isinstance(state, list):
+        return set().union(*(state_vocab(v, values=values) for v in state))
+    return tokens(str(state)) if values and isinstance(state, (str, int, float)) else set()
 
 
 def probe_named(candidate: Candidate, name: str, kind: str) -> bool:

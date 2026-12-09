@@ -52,11 +52,11 @@ def test_cli_writes_trajectories_and_counts(tmp_path, capsys):
     out = tmp_path / "t.jsonl"
     summary = main(["--format", "mobilegym-eval", "--out", str(out), str(MOBILEGYM)])
     assert summary == {
-        "trajectories": 11,
-        "worlds": 3,
+        "trajectories": 12,
+        "worlds": 4,
         "success": 5,
-        "failure_with_progress": 1,
+        "failure_with_progress": 2,
         "failure": 4,
         "infra": 1,
     }
-    assert len(load_trajectories([out])) == 11
+    assert len(load_trajectories([out])) == 12

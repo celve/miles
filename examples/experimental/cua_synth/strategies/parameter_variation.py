@@ -6,10 +6,22 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from examples.experimental.cua_synth.record import Candidate, Probe, Script, TaskRecord
-from examples.experimental.cua_synth.strategies.common import PlannedRequest, cycle, entity_sets, mentions, plan_line
+from examples.experimental.cua_synth.strategies.common import (
+    PlannedRequest,
+    cycle,
+    entity_sets,
+    mentions,
+    plan_line,
+    state_vocab,
+    substitute,
+    tokens,
+)
 from examples.experimental.cua_synth.strategy import candidate_prompt
 from examples.experimental.cua_synth.substrate import Substrate, World, WorldContext
 from pydantic import BaseModel
+
+# Share of the parent's structural state words (keys and record ids), rebound, that the variant must still name.
+ANCHOR_SHARE = 0.75
 
 
 class Parent(BaseModel):
@@ -53,13 +65,13 @@ def rebinds(ctx: WorldContext, parent: Parent) -> list[dict]:
 
 class ParameterVariation:
     name = "parameter_variation"
-    train_only = True
 
     def __init__(self, parents: list[str] | str | None = None, use_examples: bool = True):
         paths = [parents] if isinstance(parents, str) else list(parents or [])
         self._loaded = load_parents(paths)
         self._use_examples = use_examples
         self._by_id: dict[str, Parent] = {}
+        self._vocab: dict[str, set[str]] = {}
 
     def requests(
         self, substrate: Substrate, worlds: list[World], count: int, rng: random.Random
@@ -72,10 +84,11 @@ class ParameterVariation:
                 for w, ctx in contexts.items()
                 for i, ex in enumerate(ctx.example_tasks)
             ]
-        if not parents:
-            raise ValueError("parameter_variation found no parent task on a train world")
         self._by_id = {p.id: p for p in parents}
-        jobs = [(p, rb) for p in parents for rb in rebinds(contexts[p.world_id], p) or [None]]
+        self._vocab = {w: _structure(ctx) for w, ctx in contexts.items()}
+        jobs = [(p, rb) for p in parents for rb in rebinds(contexts[p.world_id], p)]
+        if not jobs:
+            raise ValueError("parameter_variation found no train-world parent naming a record with a sibling")
         for parent, rebind in cycle(jobs, count, rng):
             plan = {"world_id": parent.world_id, "parent": parent.id, "rebind": rebind}
             messages = candidate_prompt(contexts[parent.world_id], _ask(parent, rebind) + "\n\n" + plan_line(plan))
@@ -84,36 +97,38 @@ class ParameterVariation:
             )
 
     def screen(self, request: PlannedRequest, candidate: Candidate) -> str | None:
-        parent = self._by_id[request.parent_task]
+        """The same operation on the new record: the parent's state words, rebound, reappear in the variant."""
+        parent, rb = self._by_id[request.parent_task], request.plan["rebind"]
         if candidate.instruction.strip() == parent.instruction.strip():
             return "unchanged_parent"
         if parent.verifier is not None and candidate.verifier == parent.verifier:
             return "verifier_not_regenerated"
-        rebind = request.plan.get("rebind")
-        if rebind is not None:
-            if not any(mentions(s.source, rebind["to"]) for s in (candidate.verifier, candidate.oracle)):
-                return "rebind_target_missing"
-            if not any(p.kind == "wrong_entity" for p in candidate.probes):
-                return "no_wrong_entity_probe"
+        scripts = candidate.verifier.source + "\n" + candidate.oracle.source
+        if not mentions(scripts, rb["to"]):
+            return "rebind_target_missing"
+        anchor = tokens(substitute(parent.text(), rb["from"], rb["to"])) & self._vocab[parent.world_id]
+        kept = anchor & tokens(candidate.instruction + "\n" + scripts)
+        if len(kept) < ANCHOR_SHARE * len(anchor):
+            return "rebind_not_anchored"
+        if not any(p.kind == "wrong_entity" and mentions(p.script.source, rb["from"]) for p in candidate.probes):
+            return "no_wrong_entity_probe"
         return None
 
 
-def _ask(parent: Parent, rebind: dict | None) -> str:
+def _structure(ctx: WorldContext) -> set[str]:
+    ids = (tokens(" ".join(ids)) for _, ids in entity_sets(ctx.state_schema))
+    return state_vocab(ctx.state_schema, values=False).union(*ids)
+
+
+def _ask(parent: Parent, rebind: dict) -> str:
     shown = parent.model_dump(exclude={"id", "world_id"}, exclude_none=True)
     head = f"Here is an existing task in this world:\n{json.dumps(shown, indent=1)}\n\n"
-    if rebind is not None:
-        what = (
-            f"Write a parameter variation of it: keep what it asks the agent to do, but rebind it from {rebind['from']!r} "
-            f"to {rebind['to']!r}, another real record of the collection at {rebind['collection']} in the world state "
-            f"above. Every value the task uses must come from {rebind['to']!r}'s real record, not {rebind['from']!r}'s. "
-            f"Include a wrong_entity probe that does the task on {rebind['from']!r} instead."
-        )
-    else:
-        what = (
-            "Write a parameter variation of it: keep what it asks the agent to do, but rebind its entity or target "
-            "value to a different real record or value that exists in the world state above. Include a wrong_entity "
-            "or wrong_value probe that does the original task unchanged."
-        )
+    what = (
+        f"Write a parameter variation of it: keep what it asks the agent to do, but rebind it from {rebind['from']!r} "
+        f"to {rebind['to']!r}, another real record of the collection at {rebind['collection']} in the world state "
+        f"above. Every value the task uses must come from {rebind['to']!r}'s real record, not {rebind['from']!r}'s. "
+        f"Include a wrong_entity probe that does the task on {rebind['from']!r} instead."
+    )
     return (
         head
         + what
