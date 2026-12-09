@@ -203,9 +203,11 @@ def test_two_requirements_under_one_id_are_retried_never_merged():
     [
         ({**NEAR_MISSES["requirements"][0], "id": "A1"}, "author requirement A1 rewritten"),
         ({**NEAR_MISSES["requirements"][1], "id": "A1", "quote": "leave all else alone"}, "quotes words not in"),
+        ({**NEAR_MISSES["requirements"][1], "id": "A1", "not_stated": True}, "both quoted and not_stated"),
+        ({**NEAR_MISSES["requirements"][1], "id": "R2", "not_stated": True}, "cannot be not_stated"),
     ],
 )
-def test_an_author_requirement_is_never_rewritten_or_dropped_on_a_quote_not_in_the_instruction(author_entry, cause):
+def test_a_stated_requirement_is_never_rewritten_dropped_or_set_aside_by_a_contradictory_reply(author_entry, cause):
     reply = {"requirements": [author_entry, NEAR_MISSES["requirements"][0]],
              "near_misses": [{**NEAR_MISSES["near_misses"][0], "requirement_id": author_entry["id"]},
                              NEAR_MISSES["near_misses"][0]]}  # fmt: skip

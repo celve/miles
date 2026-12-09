@@ -78,7 +78,7 @@ ADVERSARY_SYSTEM = (
     "like a finished task but are wrong in exactly one way, to catch verifiers that check too little."
 )
 
-ADVERSARY_ASK = """1. List every requirement the instruction states for the end state, each with an `id`, its `text` in one short line, and `quote`, the words of the instruction that state it, copied exactly: each value, entity, name, date, time, place and format it asks for, and each thing it says must stay unchanged or must not be done. Return each requirement the author listed under its id (A1, A2, ...) with its text copied unchanged: give its quote, or, if the instruction does not state it, set `not_stated` to true instead. Number the ones you add R1, R2, ..., each id used once. List only what the instruction states; a requirement you add whose quote is not in the instruction is discarded.
+ADVERSARY_ASK = """1. List every requirement the instruction states for the end state, each with an `id`, its `text` in one short line, and `quote`, the words of the instruction that state it, copied exactly: each value, entity, name, date, time, place and format it asks for, and each thing it says must stay unchanged or must not be done. Return each requirement the author listed under its id (A1, A2, ...) with its text copied unchanged: give its quote, or, only if the instruction does not state it, set `not_stated` to true and leave `quote` empty; never both. `not_stated` is only for the author's requirements. Number the ones you add R1, R2, ..., each id used once. List only what the instruction states; a requirement you add whose quote is not in the instruction is discarded.
 2. For each requirement write one near miss of kind "requirement": a script, in a language the script API above allows for probes, whose end state meets every other requirement and breaks that one the way a careless agent would (a neighbouring value, the wrong one of two similar records, a forbidden extra change). Usually it is the reference solution with one change. Set `requirement_id` to that requirement's id. Every requirement needs its own near miss that runs: the task is not admitted while one is untested. An author's requirement marked `not_stated` needs none.
 3. Also write each of these that applies to this task, with `requirement_id` naming the one requirement it breaks:
  - edit_not_create: the task asks for a new item; edit an existing item to hold the requested content instead.
@@ -167,13 +167,19 @@ class Fidelity:
         """Near misses count only through the id of a requirement the instruction states. An author-listed id
         comes back with its own text and either a quote from the instruction or an explicit `not_stated`; the
         adversary's own requirements are dropped unless quoted. Any other reply is retried: a repeated id, a missing
-        or rewritten author id, an author quote not in the instruction, or a requirement without its own near miss."""
+        or rewritten author id, an author quote not in the instruction, `not_stated` with a quote or on an added id,
+        or a requirement without its own near miss."""
         author = {f"A{i}": text for i, text in enumerate(record.requirements, 1)}
 
         def grounded(reply: NearMisses) -> NearMisses:
             ids = [r.id for r in reply.requirements]
             if repeated := sorted({i for i in ids if ids.count(i) > 1}):
                 raise ValueError(f"requirement ids repeated: {', '.join(repeated)}")
+            for r in reply.requirements:
+                if r.not_stated and r.id not in author:
+                    raise ValueError(f"requirement {r.id} is not the author's, so it cannot be not_stated")
+                if r.not_stated and r.quote.strip():
+                    raise ValueError(f"author requirement {r.id} is both quoted and not_stated")
             if dropped := [a for a in author if a not in ids]:
                 raise ValueError(f"author requirements missing: {', '.join(dropped)}")
             stated, set_aside = {}, []
@@ -187,7 +193,7 @@ class Fidelity:
                         stated[r.id] = r
                     else:
                         raise ValueError(f"author requirement {r.id} quotes words not in the instruction: {r.quote!r}")
-                elif not r.not_stated and _quoted(r.quote, record.instruction):
+                elif _quoted(r.quote, record.instruction):
                     stated[r.id] = r
             kept = [p.model_copy(update={"requirement": stated[p.requirement_id].text})
                     for p in reply.near_misses if p.requirement_id in stated]  # fmt: skip
