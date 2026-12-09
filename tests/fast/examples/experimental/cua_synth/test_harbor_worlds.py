@@ -19,6 +19,7 @@ from examples.experimental.cua_synth.adapters.harbor_worlds import (
     materialize,
     set_toml_values,
     task_files,
+    unscoped_writes,
 )
 from examples.experimental.cua_synth.adapters.harbor_worlds_tools import (
     corruptions,
@@ -35,7 +36,9 @@ from examples.experimental.cua_synth.substrate import InfraError
 from .harbor_fixtures import (
     CHECK,
     CONTRACT,
+    CREDENTIALS,
     GOLDEN,
+    _db,
     fake_signs_in,
     wildawm_task,
     wildawm_world,
@@ -322,7 +325,10 @@ SAVE = 'r.check("saved", lambda: w.web_new_rows({site!r}, {table!r}, where={wher
     ("site", "table", "where", "rejected"),
     [
         ("google_map", "saved_list", "'name = ?'", "no new-row query on google_map.saved_list filters on user_id"),
-        ("espn", "favorite", "'fan = ? AND team_id = ?'", "the persona has no espn account"),
+        ("espn", "favorite", "'fan = ? AND team_id = ?'", "the persona has no espn account to act as"),
+        ("google_map", "SAVED_LIST", "'name = ?'", "no new-row query on google_map.saved_list filters on user_id"),
+        ("google_map", "Saved_List", "'name = ? AND USER_ID = ?'", None),
+        ("google_map", "saved_list", "'name = ? AND USER_ID = ?'", None),
         ("google_map", "saved_list", "'name = ? AND user_id = (SELECT id FROM user WHERE email = ?)'", None),
         ("google_map", "saved_list", "LIST + ' AND user_id = ?'", None),
         ("google_map", "saved_list", "f'name = {N!r} AND user_id = ?'", None),
@@ -351,6 +357,10 @@ def test_gate_rejects_a_verifier_that_leaves_user_owned_rows_unscoped(pool, site
             update={"provenance": Provenance(strategy="upstream", parent_task="abc123-d3-h1")}
         )
         assert run_gate(substrate, upstream).status == "admitted"
+        assert corruptions(upstream)["always_pass"].provenance.strategy == "corrupt:always_pass:upstream"
+        generated_copy = corruptions(record)["always_pass"].model_copy(update={"verifier": record.verifier})
+        assert generated_copy.provenance.strategy == "corrupt:always_pass:test"
+        assert run_gate(substrate, generated_copy).reason == "verifier_error:untouched"
 
 
 def test_vault_passwords_sign_in_against_bcrypt_hashes():
@@ -360,6 +370,31 @@ def test_vault_passwords_sign_in_against_bcrypt_hashes():
     assert not hwi.signs_in(stored, frozenset({"other"})) and not hwi.signs_in("pbkdf2:x", frozenset({"other"}))
     vault = ["user,password\nsam,Pw1\n", "- **Password:** `Pw2`\nUsername: Sam\nsam@x.io"]
     assert hwi.vault_keys(vault, ["a.csv", "b.md"]) == ({"sam@x.io"}, {"sam"}, frozenset({"Pw1", "Pw2"}))
+
+
+def test_a_site_where_the_vault_signs_in_to_two_accounts_is_ambiguous(tmp_path, monkeypatch):
+    monkeypatch.setattr(hwi, "signs_in", fake_signs_in)
+    world = wildawm_world(tmp_path)
+    (world / "workspace/Documents/credentials.md").write_text(
+        CREDENTIALS + "### work\n- sam@corp.com\n- Password: Corp1\n"
+    )
+    _db(
+        world / "webharbor/booking.db",
+        "CREATE TABLE user (id INTEGER PRIMARY KEY, email TEXT, password_hash TEXT)",
+        [(1, "sam.lee@vela.com", "hash:Maps!2027"), (2, "sam@corp.com", "hash:Corp1")],
+    )
+    _db(world / "webharbor/booking.db", "CREATE TABLE saved (id INTEGER PRIMARY KEY, user_id INTEGER)", [(1, 1)])
+    acting, owned = hwi.acting_user(world, {"booking": "booking.db"})
+    assert acting["web"] == {} and acting["no_account"] == [] and acting["ambiguous"] == ["booking"]
+    check = {"check.py": 'w.web_new_rows("booking", "saved", where="user_id = ?")'}
+    assert unscoped_writes(check, acting, owned) == [
+        "booking.saved rows belong to a user, and the vault signs in to several booking accounts"
+    ]
+
+
+def test_trimmed_sites_keep_the_owner_column_of_user_owned_tables():
+    lines = {"saved_list": "id, user_id, name (1 rows)", "place": "id, name (1 rows)", "u": "id, user_ids (2 rows)"}
+    assert hwi._table_names(lines) == ["place", "saved_list(user_id)", "u"]
 
 
 def test_an_index_without_acting_users_is_refused(pool):

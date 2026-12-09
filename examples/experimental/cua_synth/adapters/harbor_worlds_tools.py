@@ -267,7 +267,9 @@ def corruptions(record: TaskRecord) -> dict[str, TaskRecord | None]:
                     "verifier": script,
                     "gate": None,
                     "native": None,
-                    "provenance": record.provenance.model_copy(update={"strategy": f"corrupt:{kind}"}),
+                    "provenance": record.provenance.model_copy(
+                        update={"strategy": f"corrupt:{kind}:{record.provenance.strategy}"}
+                    ),
                 }
             )
         )

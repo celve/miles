@@ -300,16 +300,19 @@ def acting_user(world: Path, web_dbs: dict[str, str]) -> tuple[dict[str, Any], d
         mcp[app] = 1 if uid is None else uid  # the servers' empty-DB fallback
     if (world / "data" / "email.db").is_file():
         mcp["email"] = EMAIL_SENDER
-    web, no_account, user_owned = {}, [], {}
+    web, no_account, ambiguous, user_owned = {}, [], [], {}
     for site, dbfile in web_dbs.items():
         if (found := web_account(world / "webharbor" / dbfile, *vault)) is None:
             continue
         user_owned[site] = found["owned"]
-        if found["account"] is None:
-            no_account.append(site)
-        else:
+        if found["account"] is not None:
             web[site] = {**found["account"], "lookup": found["lookup"]}
-    return {"sign_in": sign_in, "mcp": mcp, "web": web, "no_account": no_account}, user_owned
+        else:
+            (ambiguous if found["candidates"] > 1 else no_account).append(site)
+    acting = {"sign_in": sign_in, "mcp": mcp, "web": web, "no_account": no_account}
+    if ambiguous:
+        acting["ambiguous"] = ambiguous
+    return acting, user_owned
 
 
 def vault_keys(texts: list[str], names: list[str]) -> tuple[set[str], set[str], frozenset[str]]:
@@ -386,7 +389,7 @@ def web_account(db: Path, emails: set[str], usernames: set[str], passwords: froz
         by = "email" if account.get("email") else "username"
         value = str(account[by]).replace("'", "''")
         lookup = f"SELECT id FROM {user_table} WHERE {by} = '{value}'"
-    return {"account": account, "lookup": lookup, "owned": owned}
+    return {"account": account, "lookup": lookup, "owned": owned, "candidates": len(hits)}
 
 
 def _scalar(db: Path, sql: str) -> Any:
@@ -495,8 +498,15 @@ def _web_used_only(context: WorldContext, used: set[str]) -> WorldContext:
     web = context.state_schema.get("web")
     if not web:
         return context
-    slim = {s: v if s in used else {"db": v["db"], "tables": sorted(v["tables"])} for s, v in web.items()}
+    slim = {s: v if s in used else {"db": v["db"], "tables": _table_names(v["tables"])} for s, v in web.items()}
     return context.model_copy(update={"state_schema": {**context.state_schema, "web": slim}})
+
+
+def _table_names(tables: dict[str, str]) -> list[str]:
+    """Table names, with the owner column kept on user-owned tables (scoped queries name it)."""
+    return [
+        f"{t}(user_id)" if "user_id" in line.split(" (")[0].split(", ") else t for t, line in sorted(tables.items())
+    ]
 
 
 _SHRINK_STEPS = (_fewer_examples, _one_sample, _fewer_files, _no_samples, _web_used_only)

@@ -138,12 +138,15 @@ The user the task acts as (state_schema.acting_user):
   Each MCP app acts as one fixed user, acting_user.mcp.<app>, and stamps it on every row the agent writes there, in
   these columns: <MCP_COLUMNS>; email sends every message with messages.sender acting_user.mcp.email.
   On a web site the agent acts as whichever account it signs in with. acting_user.web.<site> is the persona's own
-  account, whose password is in the workspace files acting_user.sign_in lists; the sites in acting_user.no_account have
-  none the agent can sign in to. A web table is user-owned when it has a user_id column or a foreign key to the site's
-  user table. A task that writes user-owned rows on a site says to sign in to the persona's account there; its oracle
-  writes them under that account's id (resolve it with acting_user.web.<site>.lookup), and every w.web_new_rows query
-  of such a table filters on the owner column for that id, so another user's row does not pass. The gate rejects a
-  verifier whose new-row queries on a user-owned table never name its owner column, and any on a no_account site.""".replace(
+  account, whose password is in the workspace files acting_user.sign_in lists. On the sites in acting_user.no_account
+  no row the vault names takes one of its passwords, and on those in acting_user.ambiguous several do, so the task has
+  no one account to act as there. A web table is user-owned when it has a user_id column or a foreign key to the site's
+  user table (a trimmed site lists such a table as name(user_id)). A task that writes user-owned rows on a site says to
+  sign in to the persona's account there; its oracle writes them under that account's id (resolve it with
+  acting_user.web.<site>.lookup), and every w.web_new_rows query of such a table filters on the owner column for that
+  id, so another user's row does not pass. The gate rejects a verifier whose new-row queries on a user-owned table
+  never name its owner column, and any new-row query of such a table on a no_account or ambiguous site, even one that
+  only asserts no row was added: leave that assertion out there.""".replace(
     "<MCP_COLUMNS>", "; ".join(f"{app} {', '.join(cols)}" for app, (_, cols) in MCP_ACTING_USER.items())
 )
 
@@ -347,15 +350,19 @@ class HarborWorlds:
 
 
 def _imported(record: TaskRecord) -> bool:
-    """An upstream task or its corrupted copy, whose instruction lets the agent sign in with any account."""
-    return record.provenance.strategy == "upstream" or record.provenance.strategy.startswith("corrupt:")
+    """An upstream task or a corrupted copy of one (``corrupt:<kind>:upstream``), whose instruction lets the agent
+    sign in with any account."""
+    strategy = record.provenance.strategy
+    return strategy == "upstream" or (strategy.startswith("corrupt:") and strategy.rsplit(":", 1)[1] == "upstream")
 
 
 def unscoped_writes(
     checks: dict[str, str], acting: dict[str, Any], user_owned: dict[str, dict[str, list[str]]]
 ) -> list[str]:
     """Each user-owned web table the checks' ``web_new_rows`` queries reach without ever naming its owner column, or
-    on a site where the persona has no account; a query whose site, table or filter is not literal is skipped."""
+    on a site where the task has no account to act as; a query whose site, table or filter is not literal is skipped.
+    Tables and columns compare case-insensitively, as SQLite resolves them."""
+    owned = {site: {t.lower(): (t, cols) for t, cols in tables.items()} for site, tables in user_owned.items()}
     scoped: dict[tuple[str, str], bool] = {}
     for source in checks.values():
         try:
@@ -369,19 +376,23 @@ def unscoped_writes(
             if node.func.attr != "web_new_rows":
                 continue
             site, table = (_literal(_arg(node, i, k), names) for i, k in ((0, "site"), (1, "table")))
-            owners = user_owned.get(site, {}).get(table)
-            if owners is None:
+            if table is None or (found := owned.get(site, {}).get(table.strip('"`[] ').lower())) is None:
                 continue
+            table, owners = found
             where_node = _arg(node, 2, "where")
             where = "" if where_node is None else _literal(where_node, names)
-            ok = site in acting["web"] and (where is None or any(re.search(rf"\b{c}\b", where) for c in owners))
+            ok = site in acting["web"] and (
+                where is None or any(re.search(rf"\b{re.escape(c)}\b", where, re.I) for c in owners)
+            )
             scoped[(site, table)] = scoped.get((site, table), False) or ok
     problems = []
     for (site, table), ok in sorted(scoped.items()):
         if ok:
             continue
-        if site not in acting["web"]:
-            problems.append(f"{site}.{table} rows belong to a user, and the persona has no {site} account")
+        if site in acting.get("ambiguous", []):
+            problems.append(f"{site}.{table} rows belong to a user, and the vault signs in to several {site} accounts")
+        elif site not in acting["web"]:
+            problems.append(f"{site}.{table} rows belong to a user, and the persona has no {site} account to act as")
         else:
             cols = "/".join(user_owned[site][table])
             problems.append(
