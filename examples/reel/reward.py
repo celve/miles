@@ -1,7 +1,8 @@
-"""REEL's v1 single-shot GRPO reward (arXiv 2610.16632, Eq. 2), with a VLM this run serves as the judge.
+"""REEL's v1 GRPO reward (arXiv 2610.16632, Eq. 2), single-shot and multi-shot, with a VLM this run serves as the judge.
 
 The reward is a weighted sum of a protocol score computed here and the trajectory and video quality the judge gives
-one finished shot. Its settings (the judge prompt, the weights, the tool names, the protocol penalties, the payload
+one finished shot; a multi-shot window adds memory utility, judges each shot on its own, and gives each shot its
+return (see ``window_rewards``). Its settings (the judge prompt, the weights, the tool names, the protocol penalties, the payload
 limits) are REEL's own, read at import from a pinned checkout of REEL's release by ``reel_source``; Miles holds none of
 REEL's text. ``REEL_DIR`` must name that checkout wherever this module is imported, rollout workers included.
 
@@ -22,15 +23,21 @@ from pathlib import Path
 from typing import Any
 
 from examples.reel.reel_source import ReelSpec, load_spec
+
 from miles.rollout.rm_hub.scorers import ClipMedia
-from miles.rollout.rm_hub.vlm_judge import JudgeRubric, ScoreField
+from miles.rollout.rm_hub.vlm_judge import JudgeAttemptFailed, JudgeRefused, JudgeRubric, ScoreField, VlmJudgeClient
+from miles.utils.retry_utils import retry
 from miles.utils.types import Sample
 
 logger = logging.getLogger(__name__)
 
 TRAJECTORY_KEY = "reel_trajectory_path"
+CREDIT_KEY = "reel_credit"
 REVIEW_FILE = "reward_review.json"
 SPEC: ReelSpec = load_spec()
+# REEL's judge gets 4096 output tokens too; 3 of about 3,300 LIN-3759 episodes lost their reward to that limit.
+JUDGE_SAMPLING = {"temperature": 0.0, "max_tokens": 8192, "chat_template_kwargs": {"enable_thinking": False}}
+_TERMS = ("trajectory_quality", "video_quality", "memory_utility")
 
 # Judged fields are 0-10 and weighted by REEL's weight / 10; the position and memory utility must be 0 in one shot.
 CLIP_RUBRIC = JudgeRubric(
@@ -41,8 +48,20 @@ CLIP_RUBRIC = JudgeRubric(
         "video_quality": ScoreField(0, 10, weight=SPEC.single_weights["video_quality"] / 10),
         "memory_utility": ScoreField(0, 0, weight=0.0),
     },
-    sampling={"temperature": 0.0, "max_tokens": 4096, "chat_template_kwargs": {"enable_thinking": False}},
+    sampling=JUDGE_SAMPLING,
 )
+
+
+def window_rubric(position: int) -> JudgeRubric:
+    """The judge's rubric for the shot at ``position`` of a multi-shot window, weighted as REEL's episode reward."""
+    weights = SPEC.multi_weights
+    return JudgeRubric(
+        instructions=SPEC.judge_instructions,
+        fields={"episode_position": ScoreField(position, position, weight=0.0)}
+        | {term: ScoreField(0, 10, weight=weights[term] / 10) for term in _TERMS},
+        sampling=JUDGE_SAMPLING,
+    )
+
 
 _REGISTRY, _PLAN, _FINISH = "view_material_registry", "submit_evidence_plan", "finish_memory_session"
 assert {_REGISTRY, _PLAN, _FINISH} <= set(SPEC.tool_names)
@@ -53,16 +72,56 @@ class TrajectoryError(ValueError):
 
 
 async def reward(args, sample: Sample | list[Sample], *, judge, **kwargs) -> float | None | list[float | None]:
-    """One episode's reward, or each episode's under ``--group-rm``."""
-    if isinstance(sample, list):
-        return list(await asyncio.gather(*(episode_reward(one, judge=judge) for one in sample)))
-    return await episode_reward(sample, judge=judge)
+    """One episode's reward, or each sample's for the samples of one agent call or a ``--group-rm`` group."""
+    if not isinstance(sample, list):
+        (value,) = await _rewards([sample], judge)
+        return value
+    return await _rewards(sample, judge)
 
 
-async def episode_reward(sample: Sample, *, judge) -> float | None:
+async def _rewards(samples: list[Sample], judge) -> list[float | None]:
+    """A multi-shot window is scored once for all its samples; a single-shot sample on its own, as before."""
+    windows: dict[str, list[int]] = {}
+    for row, sample in enumerate(samples):
+        path = _trajectory_path(sample)
+        if _is_window(Path(path)):
+            windows.setdefault(path, []).append(row)
+    values: list[float | None] = [None] * len(samples)
+
+    async def single(row: int) -> None:
+        values[row] = await episode_reward(samples[row], judge=judge)
+
+    async def window(path: str, rows: list[int]) -> None:
+        for row, value in zip(
+            rows, await window_rewards(Path(path), [samples[r] for r in rows], judge=judge), strict=True
+        ):
+            values[row] = value
+
+    in_windows = {row for rows in windows.values() for row in rows}
+    await asyncio.gather(
+        *(single(row) for row in range(len(samples)) if row not in in_windows),
+        *(window(path, rows) for path, rows in windows.items()),
+    )
+    return values
+
+
+def _trajectory_path(sample: Sample) -> str:
     path = (sample.metadata or {}).get(TRAJECTORY_KEY)
     if not isinstance(path, str) or not path:
         raise ValueError(f"sample {sample.index} has no {TRAJECTORY_KEY!r} in its metadata: is the REEL harness on?")
+    return path
+
+
+def _is_window(path: Path) -> bool:
+    """A readable trajectory in multi mode; anything else takes the single-shot path, which refuses it as before."""
+    try:
+        return read_trajectory(path).get("mode") == "multi"
+    except TrajectoryError:
+        return False
+
+
+async def episode_reward(sample: Sample, *, judge) -> float | None:
+    path = _trajectory_path(sample)
     try:
         trajectory = read_trajectory(Path(path))
         shot = checked_shot(trajectory)
@@ -131,8 +190,8 @@ def checked_shot(trajectory: Mapping[str, Any]) -> Mapping[str, Any]:
     return shot
 
 
-def _check_shot(shot: Mapping[str, Any]) -> None:
-    _require(shot.get("episode_position") == 0, "the shot is not at position 0")
+def _check_shot(shot: Mapping[str, Any], position: int = 0) -> None:
+    _require(shot.get("episode_position") == position, f"the shot is not at position {position}")
     _count(shot.get("shot_index"), "shot_index")
     requirement = shot.get("shot_requirement")
     _require(isinstance(requirement, str) and requirement.strip(), "shot_requirement is empty")
@@ -186,6 +245,174 @@ def _check_call(call: Mapping[str, Any]) -> None:
     _require(result.get("error") != "infrastructure_failure", "a tool call hit an infrastructure failure")
     for key in ("phase_before", "phase_after"):
         _require(isinstance(call.get(key), str) and call[key], f"a tool call's {key} is empty")
+
+
+async def window_rewards(path: Path, samples: list[Sample], *, judge) -> list[float | None]:
+    """Each sample's return in one multi-shot window, as REEL's multi-shot GRPO gives it (``gemini_reward.py:1471-1633``,
+    ``online_agent_loop.py:2709-2722``): ``mix`` of its shot's own score plus the rest of the episode's, both 0 unless
+    every shot finished and passed its protocol check. One judge call per shot sees that shot's clip and the whole
+    window. Each sample's credit goes to ``metadata[CREDIT_KEY]`` for ``credit.post_process``."""
+    try:
+        trajectory = read_trajectory(path)
+        shots = checked_window(trajectory)
+        protocols = [protocol_score(shot) for shot in shots]
+        clips = [finished_clip(shot) for shot in shots]
+    except TrajectoryError as e:
+        logger.warning(f"REEL reward: {path} cannot be scored: {e}")
+        return [None] * len(samples)
+    positions = [_shot_position(sample, shots, path) for sample in samples]
+    if sorted(positions) != list(range(len(shots))):
+        # A shot the session dropped (all turns past --max-seq-len) or one that branched breaks REEL's K outputs.
+        logger.warning(f"REEL reward: {path} gave samples for shots {sorted(positions)}, not one per shot")
+        return [None] * len(samples)
+    valid = all(row["valid"] for row in protocols)
+    protocol = sum(row["score"] for row in protocols) / len(protocols) if valid else 0.0
+    record = {
+        "mode": "multi",
+        "weights": SPEC.multi_weights,
+        "local_mix": SPEC.local_mix,
+        "trajectory_path": str(path),
+    }
+    record |= {"protocol": {"valid": valid, "score": protocol, "shots": protocols}}
+    if not valid or any(clip is None for clip in clips):
+        terms = [{term: None for term in _TERMS} for _ in shots]
+        episode, locals_ = 0.0, [0.0] * len(shots)
+        record |= {"judge_called": False}
+    else:
+        terms = await _judge_window(judge, trajectory, shots, protocols, clips)
+        if terms is None:
+            return [None] * len(samples)
+        episode = _weighted(
+            SPEC.multi_weights, {"protocol": protocol} | {t: sum(s[t] for s in terms) / len(terms) for t in _TERMS}
+        )
+        locals_ = [
+            _weighted(SPEC.single_weights, {"protocol": row["score"]} | terms[p]) for p, row in enumerate(protocols)
+        ]
+        record |= {"judge_called": True, "clips": [str(clip) for clip in clips]}
+    returns = [_clamp((1.0 - SPEC.local_mix) * episode + SPEC.local_mix * local) for local in locals_]
+    per_shot = [
+        {
+            "episode_position": p,
+            "protocol": protocols[p]["score"],
+            **terms[p],
+            "local": locals_[p],
+            "return": returns[p],
+        }
+        for p in range(len(shots))
+    ]
+    _write_record(path, record | {"reward": episode, "local_shot_rewards": locals_, "per_shot": per_shot})
+    for sample, p in zip(samples, positions, strict=True):
+        sample.metadata[CREDIT_KEY] = {"episode": episode, "trajectory_path": str(path)} | per_shot[p]
+    return [returns[p] for p in positions]
+
+
+def checked_window(trajectory: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The window's shots, once the episode has the shape REEL's reward accepts in multi mode, memory carry included."""
+    _require(trajectory.get("schema_version") == SPEC.trajectory_schema, "schema_version is not REEL's")
+    _require(not {"combined_video_path", "concat_error"} & set(trajectory), "it has removed concat fields")
+    _require(trajectory.get("mode") == "multi", "mode is not 'multi'")
+    _require(trajectory.get("fresh_conversation_per_shot") is True, "shots do not start fresh conversations")
+    expected = _count(trajectory.get("expected_shots"), "expected_shots", least=1)
+    _require(expected >= 2, "a multi-shot window expects fewer than two shots")
+    raw = trajectory.get("shots")
+    _require(isinstance(raw, list) and raw, "shots is not a non-empty list")
+    _require(len(raw) == expected, "shots does not hold expected_shots records")
+    shots = [_object(shot, f"shot {p}") for p, shot in enumerate(raw)]
+    for position, shot in enumerate(shots):
+        _check_shot(shot, position)
+    _require(
+        _count(trajectory.get("completed_shots"), "completed_shots") == sum(shot["completed"] for shot in shots),
+        "completed_shots disagrees with the shots",
+    )
+    _require(
+        _empty_list(trajectory.get("infrastructure_failures", [])), "the episode records an infrastructure failure"
+    )
+    finished = [
+        str(shot["output_video_path"]) for shot in shots if shot["completed"] and shot.get("output_video_path")
+    ]
+    paths = trajectory.get("shot_video_paths")
+    _require(isinstance(paths, list) and all(isinstance(p, str) and p for p in paths), "shot_video_paths is not paths")
+    _require(paths == finished, "shot_video_paths disagrees with the shots")
+    for position in range(1, len(shots)):
+        _require(
+            list(shots[position]["initial_memory_ids"]) == list(shots[position - 1]["final_memory_ids"]),
+            f"memory was not carried exactly from shot {position - 1} to shot {position}",
+        )
+    return shots
+
+
+def _shot_position(sample: Sample, shots: list[Mapping[str, Any]], path: Path) -> int:
+    """The shot whose turns hold the response that ends this sample's session-v2 leaf."""
+    response_id = ((sample.metadata or {}).get("leaf") or {}).get("response_id")
+    matches = [
+        p for p, shot in enumerate(shots) if response_id in ((shot.get("miles") or {}).get("response_ids") or ())
+    ]
+    if response_id is None or len(matches) != 1:
+        raise ValueError(
+            f"sample {sample.index}'s leaf response {response_id!r} is in {len(matches)} shots' miles.response_ids "
+            f"of {path}, not one: the harness must record each shot's chat response ids"
+        )
+    return matches[0]
+
+
+async def _judge_window(judge, trajectory, shots, protocols, clips) -> list[dict[str, float]] | None:
+    """Each shot's judge terms on 0 to 1, from one call per shot; None when any shot's judge fails every attempt.
+
+    ``judge.score`` returns only a weighted total, so the calls go to the scorer's judge directly, with its settings.
+    """
+    config = judge.config
+    if config.zero_on_failure:
+        raise ValueError(f"REEL's multi-shot reward drops a window its judge fails; scorer {config.name!r} zeroes it")
+    client = _judge_client(judge)
+    payload = json.dumps(
+        _window_payload(trajectory, shots, protocols), ensure_ascii=False, sort_keys=True, allow_nan=False
+    )
+
+    async def one(position: int) -> dict[str, float] | None:
+        try:
+            verdict = await retry(
+                lambda _attempt: client.score_clip(
+                    video_path=clips[position],
+                    text=SPEC.user_text_at(position) + payload,
+                    rubric=window_rubric(position),
+                ),
+                initial_delay=config.retry_initial_delay_secs,
+                max_attempts=config.max_retries + 1,
+            )
+        except (JudgeAttemptFailed, JudgeRefused) as e:
+            logger.warning(f"REEL reward: the judge failed shot {position} of {trajectory.get('rollout_id')}: {e}")
+            return None
+        return {term: verdict.scores[term] / 10 for term in _TERMS}
+
+    terms = await asyncio.gather(*(one(position) for position in range(len(shots))))
+    return None if any(row is None for row in terms) else list(terms)
+
+
+def _judge_client(judge) -> VlmJudgeClient:
+    """The scorer's own client, built as ``Scorer._checked_attempt`` builds it, so single shots and windows share
+    one ``max_concurrency``."""
+    if judge._client is None:
+        judge._client = judge._connect()
+    return judge._client
+
+
+def _window_payload(trajectory, shots, protocols) -> dict[str, Any]:
+    return {
+        "schema_version": SPEC.reward_input_schema,
+        "mode": trajectory["mode"],
+        "expected_shots": trajectory["expected_shots"],
+        "video_layout": SPEC.video_layout,
+        "shots": [_shot_evidence(shot, row) for shot, row in zip(shots, protocols, strict=True)],
+    }
+
+
+def _weighted(weights: Mapping[str, float], scores: Mapping[str, float]) -> float:
+    """REEL's ``_weighted_sum``: the weighted total, in weight order, clipped to [0, 1]."""
+    return _clamp(sum(float(weight) * float(scores[name]) for name, weight in weights.items()))
+
+
+def _clamp(value: float) -> float:
+    return max(0.0, min(1.0, value))
 
 
 def protocol_score(shot: Mapping[str, Any]) -> dict[str, Any]:

@@ -7,6 +7,7 @@ import json
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -41,16 +42,27 @@ def reel_results(tmp_path_factory) -> dict:
 
 
 class FakeJudge:
-    """Answers /v1/chat/completions with each answer in turn, repeating the last, and keeps the requests."""
+    """Answers /v1/chat/completions with each answer in turn, repeating the last, and keeps the requests; an answer
+    may be a function of the request."""
 
-    def __init__(self, *answers: str) -> None:
+    def __init__(self, *answers: str, delay: float = 0.0) -> None:
         self.requests: list[dict] = []
+        self.in_flight = self.most_in_flight = 0
         judge = self
+        lock = threading.Lock()
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:
-                judge.requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-                answer = answers[min(len(judge.requests), len(answers)) - 1]
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                with lock:
+                    judge.requests.append(request)
+                    answer = answers[min(len(judge.requests), len(answers)) - 1]
+                    judge.in_flight += 1
+                    judge.most_in_flight = max(judge.most_in_flight, judge.in_flight)
+                time.sleep(delay)
+                with lock:
+                    judge.in_flight -= 1
+                answer = answer(request) if callable(answer) else answer
                 body = json.dumps({"choices": [{"message": {"content": answer}, "finish_reason": "stop"}]}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -64,11 +76,14 @@ class FakeJudge:
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
-    def scorer(self) -> SGLangScorer:
+    def scorer(self, **settings) -> SGLangScorer:
         (entry,) = yaml.safe_load(SCORER_CONFIG.read_text())
-        config = RewardScorerConfig(**(entry | {"retry_initial_delay_secs": 0.0}))
-        port = self._server.server_address[1]
-        return SGLangScorer(config, args=SimpleNamespace(sglang_model_routers={"judge": ("127.0.0.1", port)}))
+        config = RewardScorerConfig(**(entry | {"retry_initial_delay_secs": 0.0} | settings))
+        return SGLangScorer(config, args=self.args)
+
+    @property
+    def args(self) -> SimpleNamespace:
+        return SimpleNamespace(sglang_model_routers={"judge": ("127.0.0.1", self._server.server_address[1])})
 
     def close(self) -> None:
         self._server.shutdown()
@@ -79,8 +94,8 @@ class FakeJudge:
 def judge_factory():
     judges = []
 
-    def make(*answers: str) -> FakeJudge:
-        judges.append(FakeJudge(*answers))
+    def make(*answers: str, delay: float = 0.0) -> FakeJudge:
+        judges.append(FakeJudge(*answers, delay=delay))
         return judges[-1]
 
     yield make
@@ -215,7 +230,7 @@ def test_the_judge_gets_reels_rubric_and_settings(tmp_path, judge_factory):
     asyncio.run(reel.reward(None, write_episode(tmp_path, CASES["clean"][0]), judge=judge.scorer()))
 
     (request,) = judge.requests
-    assert request["temperature"] == 0.0 and request["max_tokens"] == 4096
+    assert request["temperature"] == 0.0 and request["max_tokens"] == 8192
     assert request["messages"][0] == {"role": "system", "content": reel.CLIP_RUBRIC.instructions}
 
 
