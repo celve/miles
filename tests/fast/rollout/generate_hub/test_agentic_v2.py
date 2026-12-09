@@ -76,6 +76,7 @@ def _generate_input(
             "max_seq_len": None,
             "partial_rollout": False,
             "use_session_server": "v2",
+            "session_rollout_id_per_sample": False,
             "sglang": make_sglang_config(speculative_algorithm=speculative_algorithm),
             **args_kwargs,
         }
@@ -181,6 +182,44 @@ async def test_success_assigns_shared_rollout_id_to_v2_leaves(monkeypatch, input
 
     assert [sample.rollout_id for sample in output.samples] == [expected_rollout_id] * 2
     validate_compact_rollout_ids([[output.samples]])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("input_rollout_id", "base"), [(None, 7), (11, 11)])
+@pytest.mark.parametrize("num_leaves", [1, 3])
+async def test_rollout_id_per_sample_gives_every_leaf_its_own_id(monkeypatch, input_rollout_id, base, num_leaves):
+    leaves = [
+        Sample(status=Sample.Status.COMPLETED, response=str(i), response_length=1, tokens=[i])
+        for i in range(num_leaves)
+    ]
+    tracer = _Tracer(SamplesReply(samples=leaves, session_metadata=_session_metadata(), empty_reason=None))
+    _patch_agent(monkeypatch, tracer)
+    generate_input = _generate_input(session_rollout_id_per_sample=True)
+    generate_input.sample.rollout_id = input_rollout_id
+
+    output = await agentic_tool_call.generate(generate_input)
+
+    assert [sample.rollout_id for sample in output.samples] == [2**62 + base * 2**20 + i for i in range(num_leaves)]
+    validate_compact_rollout_ids([[output.samples]], per_sample=True)
+
+
+@pytest.mark.asyncio
+async def test_rollout_ids_per_sample_never_collide_across_calls(monkeypatch):
+    """Call 0's later samples must not take the ids that call 1 or 2's first sample would get from its index."""
+    ids = []
+    for index in range(3):
+        leaves = [
+            Sample(status=Sample.Status.COMPLETED, response="r", response_length=1, tokens=[1]) for _ in range(3)
+        ]
+        tracer = _Tracer(SamplesReply(samples=leaves, session_metadata=_session_metadata(), empty_reason=None))
+        _patch_agent(monkeypatch, tracer)
+        generate_input = _generate_input(session_rollout_id_per_sample=True)
+        generate_input.sample.index = index
+        ids += [sample.rollout_id for sample in (await agentic_tool_call.generate(generate_input)).samples]
+
+    assert len(set(ids)) == len(ids) == 9
+    # A plain sample in the same batch falls back to its index as its rollout id; no per-sample id can equal one.
+    assert min(ids) >= 2**62
 
 
 @pytest.mark.asyncio

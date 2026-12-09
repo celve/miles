@@ -149,6 +149,19 @@ class TestValidateRolloutIdAnnotated:
         a.rollout_id = b.rollout_id = 7
         validate_compact_rollout_ids([[[a, b]]])
 
+    def test_per_sample_siblings_must_not_share_rollout_id(self):
+        a, b = make_sample(index=0), make_sample(index=1)
+        a.rollout_id = b.rollout_id = 7
+        with pytest.raises(AssertionError, match="siblings share ids"):
+            validate_compact_rollout_ids([[[a, b]]], per_sample=True)
+
+    def test_per_sample_siblings_with_their_own_ids_pass_only_per_sample(self):
+        a, b = make_sample(index=0), make_sample(index=1)
+        a.rollout_id, b.rollout_id = 7, 8
+        validate_compact_rollout_ids([[[a, b]]], per_sample=True)
+        with pytest.raises(AssertionError, match="share rollout_id"):
+            validate_compact_rollout_ids([[[a, b]]])
+
     def test_compact_singleton_leaf_needs_no_annotation(self):
         """A single-sample leaf at depth >= 2 is unambiguous — no rollout_id required."""
         validate_compact_rollout_ids([[[make_sample(index=0)]]])

@@ -2412,6 +2412,13 @@ class TestSessionServerV2Validation:
 
         assert str(exc_info.value) == (f"--use-session-server v2 does not support {flag}; v2 returns list[Sample]")
 
+    @pytest.mark.parametrize("server", [[], ["--use-session-server"], ["--use-session-server", "v1"]])
+    def test_rollout_id_per_sample_needs_v2(self, server):
+        args = self._parse([*server, "--session-rollout-id-per-sample"])
+
+        with pytest.raises(ValueError, match="--session-rollout-id-per-sample needs --use-session-server v2"):
+            miles_validate_args(args)
+
 
 class TestSessionServerScalingArguments:
     def _parse(self, extra):

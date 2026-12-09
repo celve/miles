@@ -133,3 +133,14 @@ class SessionConfig(BaseConfig):
             )
         ),
     ] = "miles.rollout.session.v2.postprocessor_hub.default_postprocess"
+    session_rollout_id_per_sample: A[
+        bool,
+        Arg(
+            help=(
+                "v2 only. Give each sample an agentic session returns its own rollout_id, so each is its own loss "
+                "unit (its own token-weighted mean) and its own unit of --global-batch-size. Off, a session's "
+                "samples share one rollout_id and pool into one token-weighted mean. REEL's multi-shot windows "
+                "use it so each shot counts as one sample, as REEL weights them."
+            )
+        ),
+    ] = False
