@@ -366,11 +366,12 @@ def _representation_sha256(record: dict) -> str:
     return record["representations"][record["default_representation_id"]]["sha256"].removeprefix("sha256:")
 
 
-async def _window(engines, tmp_path, steps, shots: int):
-    """``shots`` shots of one story through ``play_window``, all from a fresh seed, as a window row gives them."""
+async def _window(engines, tmp_path, steps, shots: int, *, seed: dict | None = None, episode: str = "episode"):
+    """``shots`` shots of one story through ``play_window``, each from ``seed`` (a fresh one if None), as a row gives
+    them."""
     policy = sp.ScriptedPolicy(steps)
     specs = [
-        ({"shot_index": n, "episode_position": n, "shot_requirement": f"{REQUEST} {n}"}, state_seed())
+        ({"shot_index": n, "episode_position": n, "shot_requirement": f"{REQUEST} {n}"}, seed or state_seed())
         for n in range(shots)
     ]
     played = await play_window(
@@ -378,34 +379,44 @@ async def _window(engines, tmp_path, steps, shots: int):
         chat=policy,
         models=engines.models,
         media_dir=str(tmp_path),
-        episode_dir=tmp_path / "reel" / "episode",
+        episode_dir=tmp_path / "reel" / episode,
         story_id="fable",
-        episode_id="episode",
+        episode_id=episode,
     )
     return played, policy
 
 
 @pytest.mark.parametrize(
-    ("effect", "timeline", "keyframe"),
-    [("exact_opening_state", "opening", True), ("identity_reference", "timeless", False)],
+    "tail",
+    [("exact_opening_state", "opening"), ("identity_reference", "timeless"), None],
+    ids=["opening", "ref", "none"],
 )
-async def test_the_previous_tail_frame_bound_as_the_opening_reaches_h3_as_its_frame_0_keyframe(
-    engines, tmp_path, effect, timeline, keyframe
-):
-    (first, second), _ = await _window(
-        engines, tmp_path, sp.happy_path() + sp.later_shot(tail_effect=effect, tail_timeline=timeline), 2
-    )
+async def test_a_later_shot_opens_on_the_previous_shots_tail_frame_whatever_its_plan_binds(engines, tmp_path, tail):
+    (first, second), _ = await _window(engines, tmp_path, sp.happy_path() + sp.later_shot(tail=tail), 2)
 
-    (tail,) = first.carry["previous_evidence"].values()
+    (carried,) = first.carry["previous_evidence"].values()
     opening, following = engines.video_engine.submissions
     assert [c["role"] for c in opening["conditions"]] == ["reference"]
-    conditions = following["conditions"]
-    frames = [(c["frame_index"], _sha256(c)) for c in conditions if c["role"] == "keyframe"]
-    assert frames == ([(0, _representation_sha256(tail))] if keyframe else [])
-    assert _sha256([c for c in conditions if c["role"] == "reference"][0]) == _representation_sha256(tail)
-    receipt = second.record["miles"]["host"]["generations"]
-    (generation,) = receipt.values()
-    assert ("first_frame_keyframe" in generation["compilation"]["compilation_receipt"]) is keyframe
+    keyframes = [(c["frame_index"], _sha256(c)) for c in following["conditions"] if c["role"] == "keyframe"]
+    assert keyframes == [(0, _representation_sha256(carried))]
+    references = [_sha256(c) for c in following["conditions"] if c["role"] == "reference"]
+    assert (references[0] == _representation_sha256(carried)) is (tail is not None) and len(references) == 1 + (
+        tail is not None
+    )
+    (generation,) = second.record["miles"]["host"]["generations"].values()
+    assert generation["compilation"]["compilation_receipt"]["first_frame_keyframe"] == following["conditions"][0][
+        "uri"
+    ].removeprefix("file://")
+
+
+async def test_a_single_shot_seeded_with_a_tail_frame_opens_on_no_keyframe(engines, tmp_path):
+    (first,), _ = await _window(engines, tmp_path, sp.happy_path(), 1)
+    seed = inherit_online_state(state_seed(), first.carry)
+
+    (single,), _ = await _window(engines, tmp_path, sp.later_shot(), 1, seed=seed, episode="seeded")
+
+    assert single.record["completed"] and single.record["initial_memory_ids"] == ["memory_000001"]
+    assert [c["role"] for c in engines.video_engine.submissions[1]["conditions"]] == ["reference", "reference"]
 
 
 async def test_each_reference_is_defined_under_the_picture_label_h3_gives_it(engines, tmp_path):
