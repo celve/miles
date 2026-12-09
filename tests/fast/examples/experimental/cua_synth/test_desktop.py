@@ -164,6 +164,31 @@ def test_gate_admits_a_sound_task_and_rejects_corrupted_copies():
         assert run_gate(sub, desktop_upstream.corrupted(record, kind)).reason == cause
 
 
+def test_gates_running_at_once_keep_their_sessions_apart():
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    records = [
+        _record(),
+        _record(verifier="print('REWARD:', 1.0 if state.get('x') else 0.0)"),
+        _record(oracle="exit 3"),
+        desktop_upstream.corrupted(_record(), "always_one"),
+    ]
+    expected = [run_gate(_substrate([]), r).reason for r in records]
+    started, first = threading.Barrier(len(records)), threading.local()
+
+    def sandbox(template):
+        if not getattr(first, "done", False):
+            first.done = True
+            started.wait(timeout=10)
+        return FakeSandbox(template, [])
+
+    sub = DesktopSubstrate(upstream={}, sandbox_factory=sandbox, after_script_s=0)
+    with ThreadPoolExecutor(len(records)) as pool:
+        assert [g.reason for g in pool.map(lambda r: run_gate(sub, r), records)] == expected
+    assert expected == [None, "probe_not_zero:two", "oracle_error", "untouched_not_zero"]
+
+
 def test_gate_causes_from_the_guest():
     sub = _substrate([])
     assert run_gate(sub, _record(oracle="exit 3")).reason == "oracle_error"
