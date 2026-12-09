@@ -21,7 +21,9 @@ Args:
     --reward-path, --scorer-config, --judge: the reward function, its scorers' YAML and the judge model under
         --model-dir (a frozen ``role: reward`` model named ``judge``).
     --window-size: 1 plays single shots; 4 plays REEL's 4-shot windows, one agent call per window and one sample per
-        shot (each shot's conversation is its own).
+        shot (each shot's conversation is its own). A window trains each shot as its own loss unit with REEL's per-shot
+        credit (``credit.py``), so --global-batch-size counts shots: episodes x window size, one optimizer step per
+        rollout. It needs REEL's reward (--judge), which drops a window without exactly one sample per shot.
     --max-seq-len: where the session server cuts a shot's conversation.
     --model-dir, --data-dir, --output-dir: models, rows and the run's outputs; trajectories go to
         <output-dir>/<run-id>/episodes.
@@ -41,7 +43,7 @@ import yaml
 
 from examples.reel.paths import RECORD_DIR_ENV_VAR, REEL_COMMIT, REEL_REPO, ROOT_ENV_VAR, WINDOW_SIZE
 from miles.utils.external_utils import command_utils
-from miles.utils.file_arg_utils import PSEUDO_FILE_PREFIX
+from miles.utils.file_arg_utils import PSEUDO_FILE_PREFIX, resolve_file_arg
 
 CHECKPOINT = "redflash6-sft"
 MEGATRON_MODEL_TYPE = "qwen3.5-9B"
@@ -106,6 +108,8 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
             # A path is made absolute, since the job's driver does not run from the Miles root.
             inline = scorer_config.startswith(PSEUDO_FILE_PREFIX)
             self.scorer_config = scorer_config if inline else str(Path(scorer_config).resolve())
+        if self.window_size > 1:
+            self._check_window_scoring()
         if self.h3_gpus is None:
             self.h3_gpus = (
                 self.num_gpus_per_node - self.train_gpus - self.policy_gpus - self.zimage_gpus - self.judge_gpus
@@ -117,6 +121,15 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
         )
         if self.reel_dir is None:
             self.reel_dir = f"{self.data_dir}/reel/REEL"
+
+    def _check_window_scoring(self) -> None:
+        """A window needs REEL's reward on the run's judge: it drops a window without exactly one sample per shot,
+        which the per-shot loss units and --global-batch-size rely on, and it asks the scorer named ``judge``."""
+        assert (
+            self.judge and self.reward_path == f"{RECIPE}.reward.reward"
+        ), "a window needs REEL's reward and its judge: pass --judge, and no other --reward-path"
+        names = [entry.get("name") for entry in yaml.safe_load(resolve_file_arg(self.scorer_config)) or []]
+        assert "judge" in names, f"a window's --scorer-config must name a scorer 'judge', not only {names}"
 
     @property
     def policy_path(self) -> str:
@@ -235,7 +248,7 @@ def _train_args(args: ScriptArgs) -> str:
         f"--prompt-data {args.data_dir}/reel/{args.prompt_file} --input-key messages --metadata-key metadata "
         "--rollout-shuffle "
         f"--num-rollout {args.num_rollout} --rollout-batch-size {args.rollout_batch_size} "
-        f"--n-samples-per-prompt {args.n_samples_per_prompt} --global-batch-size {episodes} "
+        f"--n-samples-per-prompt {args.n_samples_per_prompt} --global-batch-size {episodes * args.window_size} "
         f"--rollout-max-response-len {args.max_response_len} --max-seq-len {args.max_seq_len} "
         "--rollout-temperature 0.7 --rollout-top-p 0.8 --rollout-top-k 20 "
         f"--save-debug-rollout-data {args.run_dir}/dump/rollout_{{rollout_id}}.pt "
@@ -248,7 +261,8 @@ def _train_args(args: ScriptArgs) -> str:
         f"--custom-rm-path {args.reward_path} "
         + (f"--scorer-config {shlex.quote(args.scorer_config)} " if args.scorer_config else "")
         + "--use-session-server v2 --tito-model qwen35 --router miles "
-        f"--apply-chat-template-kwargs '{json.dumps(TEMPLATE_KWARGS)}' "
+        + _window_args(args)
+        + f"--apply-chat-template-kwargs '{json.dumps(TEMPLATE_KWARGS)}' "
         "--multimodal-token-space-processing --sglang-enable-token-space-processor "
         f"--sglang-mm-process-config '{json.dumps(MM_PROCESS_CONFIG)}' --sglang-image-processor-backend pil "
         f"--shared-media-dir {args.run_dir}/media "
@@ -291,6 +305,18 @@ def _train_args(args: ScriptArgs) -> str:
         + misc_args
         + command_utils.get_default_wandb_args(__file__, run_id=args.run_id)
         + args.extra_args
+    )
+
+
+def _window_args(args: ScriptArgs) -> str:
+    """Each shot its own loss unit, with REEL's per-shot credit; --global-batch-size counts shots, so Megatron's
+    train_iters falls K-fold short of the run's optimizer steps, and the LR schedule takes the steps explicitly."""
+    if args.window_size == 1:
+        return ""
+    return (
+        "--session-rollout-id-per-sample "
+        f"--custom-reward-post-process-path {RECIPE}.credit.post_process "
+        f"--lr-decay-iters {args.num_rollout} "
     )
 
 
