@@ -25,9 +25,10 @@ from examples.experimental.cua_synth.adapters.desktop import (
     as_user,
     guest_files,
     is_upstream,
-    reward_command,
     script_command,
+    verifier_command,
 )
+from examples.experimental.cua_synth.adapters.desktop_osworld import GUARD, GUEST_GUARD
 from examples.experimental.cua_synth.record import TaskRecord
 
 # Both templates run Xvfb at this size; computer-1 otherwise assumes 1024x900 and its clicks land off target.
@@ -83,10 +84,14 @@ retries = 1
         ).encode()
     else:
         files["tests/reward.py"] = record.verifier.source.encode()
-        run = as_user(reward_command("/tmp/cua_synth-reward.py"))
+        run, copy_guard = verifier_command(record, "/tmp/cua_synth-reward.py"), ""
+        if not is_upstream(record):
+            files["tests/guard.sh"] = GUARD.read_bytes()
+            copy_guard = f'cp "$here/guard.sh" {GUEST_GUARD} && chmod 644 {GUEST_GUARD}\n'
         files["tests/test.sh"] = (
             f'#!/bin/sh\n{_COPY_HERE}\ncp "$here/reward.py" /tmp/cua_synth-reward.py && chmod 644 /tmp/cua_synth-reward.py\n'
-            f"mkdir -p /logs/verifier\n({run}) > /tmp/cua_synth-reward.out\nrc=$?\ncat /tmp/cua_synth-reward.out\n"
+            + copy_guard
+            + f"mkdir -p /logs/verifier\n({run}) > /tmp/cua_synth-reward.out\nrc=$?\ncat /tmp/cua_synth-reward.out\n"
             # A reward script that fails is a broken verifier, so no reward.txt, as the gate's parse_reward rules.
             '[ "$rc" = 0 ] || { echo "reward.py exited $rc" >&2; exit 1; }\n'
             "python3 -c " + shlex.quote(_PARSE) + " < /tmp/cua_synth-reward.out > /logs/verifier/reward.txt\n"

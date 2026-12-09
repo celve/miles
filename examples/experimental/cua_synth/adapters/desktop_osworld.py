@@ -5,9 +5,11 @@ metrics as ScaleCUA's RL worker does, so upstream evaluators judge here as they 
 Only upstream (trusted) evaluators run that way. A generated evaluator is held to `VOCABULARY`: desktop_env's own
 getters that read the guest through its server, each argument checked, and metrics over their values, with a metric
 that opens a file taking only a judge-cache path, so model output never makes the host read its own files, fetch URLs
-or run code.
+or run code, and its vm_command_line commands run in the guest under `desktop_guest/guard.sh`, as python-reward
+verifiers do, so they read the guest without acting on it.
 """
 
+import base64
 import contextlib
 import importlib
 import os
@@ -23,6 +25,8 @@ from examples.experimental.cua_synth.substrate import InfraError
 _LOAD_LOCK = threading.Lock()
 _STANDARD: dict[str, dict[str, Any]] = {}
 _BARE = re.compile(r"^[\w][\w.-]*$")
+GUARD = Path(__file__).with_name("desktop_guest") / "guard.sh"
+GUEST_GUARD = "/tmp/cua_synth-guard.sh"
 
 # getter type -> the config keys it may take; every `dest` and `file_name` must be a bare file name.
 GETTERS = {
@@ -79,6 +83,20 @@ def _getter_problems(spec) -> list[str]:
     bad += [f"not-bare:{k}" for k in ("dest", "file_name") if k in spec and not _BARE.match(str(spec[k]))]
     bad += [f"not-text:{k}" for k in ("path", "dest", "file_name") if k in spec and not isinstance(spec[k], str)]
     return bad
+
+
+def guarded(evaluator: dict) -> dict:
+    """The evaluator with every vm_command_line command run through `GUEST_GUARD`, keeping its shell semantics."""
+
+    def wrap(spec):
+        if not (isinstance(spec, dict) and spec.get("type") == "vm_command_line"):
+            return spec
+        command = _listed(spec.get("command"))
+        argv = ["sh", "-c", *command] if spec.get("shell") else command
+        return {**spec, "command": ["sh", GUEST_GUARD, *argv], "shell": False}
+
+    results = evaluator["result"]
+    return {**evaluator, "result": [wrap(r) for r in results] if isinstance(results, list) else wrap(results)}
 
 
 def refused(evaluator: Any) -> list[str]:
@@ -152,6 +170,8 @@ class OSWorldJudge:
             return Verdict(error=f"evaluator outside the vocabulary: {bad}")
         server = "http://{}:{}".format(*vm_ip.split(":")[:2])
         self._reachable(server)
+        if not trusted and evaluator != (evaluator := guarded(evaluator)):
+            self._install_guard(server)
         with lost_requests() as lost:
             try:
                 score = float(self._env(vm_ip, evaluator, task_id, cache_dir, trusted).evaluate())
@@ -168,6 +188,22 @@ class OSWorldJudge:
         # vm_command_line's own request propagates; this catches a guest that died after the last one.
         self._reachable(server)
         return Verdict(score=score, success=abs(score - 1) < 1e-6)
+
+    @staticmethod
+    def _install_guard(server: str) -> None:
+        import requests
+
+        data = base64.b64encode(GUARD.read_bytes()).decode()
+        code = f"import base64; open({GUEST_GUARD!r}, 'wb').write(base64.b64decode({data!r}))"
+        try:
+            r = requests.post(
+                f"{server}/execute", json={"command": ["python3", "-c", code], "shell": False}, timeout=60
+            )
+            r.raise_for_status()
+            if r.json().get("returncode") != 0:
+                raise InfraError(f"installing the guard failed: {r.text[-500:]}")
+        except requests.exceptions.RequestException as e:
+            raise InfraError(f"installing the guard failed: {type(e).__name__}: {e}") from e
 
     @staticmethod
     def _reachable(server: str) -> None:

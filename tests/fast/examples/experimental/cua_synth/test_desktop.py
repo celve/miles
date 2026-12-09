@@ -20,8 +20,17 @@ from examples.experimental.cua_synth.adapters.desktop import (
     guest_files,
     parse_reward,
 )
+from examples.experimental.cua_synth.adapters.desktop_guest import settings as guest_settings
 from examples.experimental.cua_synth.adapters.desktop_harbor import _PARSE, harbor_task, write_task_dir
-from examples.experimental.cua_synth.adapters.desktop_osworld import OSWorldJudge, in_cache, lost_requests, refused
+from examples.experimental.cua_synth.adapters.desktop_osworld import (
+    GUARD,
+    GUEST_GUARD,
+    OSWorldJudge,
+    guarded,
+    in_cache,
+    lost_requests,
+    refused,
+)
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.record import Probe, Provenance, Script, TaskRecord, Verdict
 from examples.experimental.cua_synth.runner import SUBSTRATES, load
@@ -68,6 +77,11 @@ class FakeSandbox:
                 key, _, value = line.partition("=")
                 self.state[key] = value
             return _Result()
+        if f"{GUEST_DIR}/run/settings.py snapshot" in command:
+            return _Result()
+        if f"{GUEST_DIR}/run/settings.py check" in command:
+            problems = [f"vlcrc: {k} is not a setting the app defines" for k in self.state if k.startswith("vlc.")]
+            return _Result(0, json.dumps({"problems": problems, "checked": ["vlcrc"] if problems else []}))
         if f"{GUEST_DIR}/verify/reward.py" in command:
             out, code = io.StringIO(), 0
             with contextlib.redirect_stdout(out):
@@ -196,6 +210,70 @@ def test_a_reward_script_that_fails_is_a_broken_verifier_whatever_it_printed():
     assert run_gate(_substrate([]), failing).reason == "verifier_error:untouched"
 
 
+@pytest.mark.parametrize("strategy, guarded_run", [("zero_shot", True), ("upstream", False)])
+def test_a_generated_reward_script_runs_only_under_the_guard(strategy, guarded_run):
+    """The guard keeps a generated verifier from acting on the guest (pressing Ctrl+S for the agent) or reading its
+    own identity as the agent's; upstream reward scripts run as CUA-Gym ran them."""
+    log, sandboxes = [], []
+    sub = DesktopSubstrate(
+        upstream={}, sandbox_factory=lambda t: sandboxes.append(FakeSandbox(t, log)) or sandboxes[-1], after_script_s=0
+    )
+    assert run_gate(sub, _record(strategy=strategy)).status == "admitted"
+    runs = [c for kind, c in log if kind == "run" and "verify/reward.py" in c]
+    assert len(runs) == 3
+    assert all(c.startswith(f"sh {GUEST_GUARD} timeout 120 python3 ") == guarded_run for c in runs)
+    assert all((sb.written.get(GUEST_GUARD) == GUARD.read_bytes()) == guarded_run for sb in sandboxes)
+    assert subprocess.run(["sh", "-n", str(GUARD)]).returncode == 0
+
+
+def test_an_oracle_that_sets_a_key_the_app_does_not_define_is_rejected():
+    sub = _substrate([])
+    rejected = run_gate(sub, _record(oracle="x=1\nvlc.audio-volume-max=200"))
+    assert rejected.reason == "oracle_error"
+    assert "audio-volume-max" in rejected.checks[-1].details["error"]
+    assert (
+        run_gate(
+            sub, _record(probes=[Probe(name="v", kind="wrong_value", script=Script(lang="bash", source="vlc.k=1"))])
+        ).status
+        == "admitted"
+    )
+
+
+_VLC_HELP = """ Qt interface (qt)
+      --qt-max-volume <integer [60 .. 300]>
+      --qt-minimal-view, --no-qt-minimal-view
+  -I, --intf <string>
+"""
+_GIMP_DUMP = """# GIMP gimprc
+(theme "Dark")
+(icon-theme "Symbolic")
+(default-image
+    (gimp-template "Default" (width 1920) (height 1080)))
+"""
+
+
+@pytest.mark.parametrize(
+    "name, before, after, problem",
+    [
+        ("vlcrc", "#qt-max-volume=125\n", "audio-volume-max=200\n", "audio-volume-max is not a setting"),
+        ("vlcrc", "#qt-max-volume=125\n", "qt-max-volume=200\nqt-minimal-view=1\n", None),
+        ("vlcrc", "[core]\nintf=dummy\n", "[core]\nintf=dummy\n", None),
+        ("gimprc", '(icon-theme "Symbolic")\n', '(icon-theme "hicolor")\n', 'icon-theme "hicolor" is not one of'),
+        ("gimprc", '(icon-theme "Symbolic")\n', '# (x)\n(icon-theme "Legacy")\n', None),
+        ("gimprc", "", "(default-width 1440)\n", "default-width is not a setting"),
+        ("gimprc", "", '(default-image (gimp-template "a(b" (width 1440)))\n', None),
+    ],
+)
+def test_settings_are_grounded_in_the_app_itself(name, before, after, problem):
+    if name == "vlcrc":
+        parse, keys, values = guest_settings.vlcrc_settings, guest_settings.vlc_keys(_VLC_HELP), {}
+    else:
+        parse, keys = guest_settings.gimprc_settings, set(guest_settings.gimprc_settings(_GIMP_DUMP))
+        values = {"icon-theme": {"Symbolic", "Legacy", "Color"}, "theme": {"Dark"}}
+    found = guest_settings.problems(name, parse(before), parse(after), keys, values)
+    assert found == [] if problem is None else len(found) == 1 and problem in found[0]
+
+
 def test_verdicts_carry_the_reset_log():
     gate = run_gate(_substrate([]), _record())
     assert gate.checks[0].details["reset"] == [{"ok": True, "index": 0, "type": "download", "sha256": {"./a": "00"}}]
@@ -277,10 +355,11 @@ class _Env:
         self.evaluate = evaluate
 
 
-def _judge(evaluate, reachable=None):
+def _judge(evaluate, reachable=None, seen=None):
     judge = object.__new__(OSWorldJudge)
-    judge._env = lambda *args: _Env(evaluate)
+    judge._env = lambda vm_ip, evaluator, *args: (seen if seen is not None else []).append(evaluator) or _Env(evaluate)
     judge._reachable = reachable or (lambda server: None)
+    judge._install_guard = lambda server: (seen if seen is not None else []).append(("install", server))
     return judge
 
 
@@ -321,6 +400,26 @@ def test_a_malformed_evaluator_is_a_verdict_error_not_infra(trusted):
         "h:1:2:3:4", malformed, "t", "/c", trusted=trusted
     )
     assert verdict.error
+
+
+def test_a_generated_evaluator_runs_its_commands_under_the_guard():
+    shell = {"func": "exact_match", "result": {"type": "vm_command_line", "command": "whoami", "shell": True}}
+    listed = {**_OK, "result": [_OK["result"], {"type": "vm_file", "path": "/home/user/a", "dest": "a"}]}
+    assert guarded(shell)["result"] == {
+        "type": "vm_command_line",
+        "command": ["sh", GUEST_GUARD, "sh", "-c", "whoami"],
+        "shell": False,
+    }
+    assert guarded(listed)["result"] == [
+        {**_OK["result"], "command": ["sh", GUEST_GUARD, "cat", "/home/user/a"]},
+        listed["result"][1],
+    ]
+    seen = []
+    assert _judge(lambda *a: 1.0, seen=seen).verdict("h:1:2:3:4", shell, "t", "/c", trusted=False).success
+    assert seen == [("install", "http://h:1"), guarded(shell)]
+    seen.clear()
+    _judge(lambda *a: 1.0, seen=seen).verdict("h:1:2:3:4", shell, "t", "/c", trusted=True)
+    assert seen == [shell]
 
 
 @pytest.fixture
@@ -481,9 +580,13 @@ def test_harbor_task_dir_carries_reset_oracle_and_hidden_verifier(tmp_path):
         "solution/oracle",
         "solution/solve.sh",
         "task.toml",
+        "tests/guard.sh",
         "tests/reward.py",
         "tests/test.sh",
     ]
+    assert f"sh {GUEST_GUARD} timeout 120" in (root / "tests/test.sh").read_text()
+    upstream = write_task_dir(harbor_task(_record(strategy="upstream"), "hybridcua"), tmp_path / "up")
+    assert GUEST_GUARD not in (upstream / "tests/test.sh").read_text()
     toml = (root / "task.toml").read_text()
     assert 'workdir = "/tmp"' in toml and f'command = "sh {GUEST_DIR}/reset.sh"' in toml
     for script in ("environment/cua_synth/reset.sh", "solution/solve.sh", "tests/test.sh"):
@@ -503,7 +606,7 @@ def test_harbor_task_dir_carries_reset_oracle_and_hidden_verifier(tmp_path):
 def test_harbor_test_sh_scores_only_a_reward_script_that_exits_0(tmp_path, tail, reward):
     native = harbor_task(_record(verifier="print('REWARD: 1.0')" + tail), "hybridcua")
     root = write_task_dir(native, tmp_path / "tasks")
-    script = (root / "tests/test.sh").read_text()
+    script = (root / "tests/test.sh").read_text().replace(f"sh {GUEST_GUARD} ", "")  # the guard needs a Linux guest
     for old, new in (("/logs/verifier", "logs"), ("/tmp/cua_synth-", "x-"), ("/home/user", "")):
         script = script.replace(old, str(tmp_path / new))
     (root / "tests/local.sh").write_text(script.replace("python3 ", f"{sys.executable} "))
