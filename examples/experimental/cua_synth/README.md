@@ -8,7 +8,9 @@ Substrate-neutral core for synthesizing computer-use tasks on existing frozen wo
 | --- | --- |
 | `record.py` | `TaskRecord` (versioned JSONL record), `Candidate` (the generator's JSON schema), `Script`, `Probe`, `Verdict`, `GateResult` |
 | `substrate.py` | the `Substrate` protocol adapters implement, `World`, `WorldContext`, `ScriptResult`, `InfraError` |
-| `gate.py` | `run_gate`: untouched → oracle → each probe, every check from a fresh reset, stopping at the first failure |
+| `gate.py` | `run_gate`: untouched → oracle → each probe → each near miss, every check from a fresh reset, stopping at the first failure |
+| `fidelity.py` | the instruction-fidelity stages: near misses from a separate adversarial call, and the fidelity judge (below) |
+| `regate.py` | re-gates existing records with the fidelity stages, each measured on its own |
 | `splits.py` | train/held-out split by world family, written once per pool; `SplitFile.check` refuses a crossing record |
 | `generator.py` | `ChatClient` for any OpenAI-compatible endpoint, candidate parsing, `CostLedger` |
 | `strategy.py` | `Strategy` protocol and the built-in `zero_shot` strategy |
@@ -84,11 +86,20 @@ python -m examples.experimental.cua_synth.strategies.trajectory --format mobileg
 
 `mobilegym-eval` reads MobileGym `evaluate.py` result rows (ordered `goal_checks`); `harbor-trials` reads Harbor `result.json` files or a JSONL of trial rows with `rewards`. `--catalog` is required: rows whose task id it lacks are dropped and counted as `uncatalogued`, which keeps benchmark held-out tasks out.
 
+## Fidelity stages
+
+Two optional stages check that the verifier measures what the instruction asks, both on the generator's endpoint and model (`--fidelity-temperature`, default 0.6) and billed to its ledger:
+
+- `--near-misses`: before the gate, a separate call that sees the world, instruction, reset, oracle and the candidate's `requirements`, never the verifier or probes, lists the instruction's requirements and writes near misses: for each requirement an end state that meets every other one and breaks it (kind `requirement`), plus `edit_not_create`, `other_entity`, `contains_expected` and `forbidden_format` where they apply. Each carries the `requirement` it breaks and the instruction's words stating it (`quote`); one whose quote is not in the instruction is dropped. They land on `record.near_misses` and run after the probes as `near_miss:<name>` checks that must score exactly 0. A near miss whose script fails, or on which the verifier errors, is recorded as skipped and never rejects.
+- `--fidelity-judge`: after an admission, a call that reads the world, instruction, reset, verifier, oracle and probes answers `exact_completion_passes`, `wrong_completion_fails` and `oracle_fair`; any false rejects. On the D5 audit's 60 tasks it rejected too many tasks the audit agreed with on desktop and Harbor to be on by default.
+
+Every strategy's prompt carries `strategy.FIDELITY_RULES` (list and check every stated requirement, scope to the acting user, compare exactly what is said to be exact, check that a new item is new, read a handed-off value from app A).
+
 ## Gate outcomes
 
 - `admitted`: every check passed; the record gets `native = substrate.to_native(record)` and goes to `admitted.jsonl`.
-- `rejected`, with `gate.reason`: `screen_<cause>` (the strategy's screen, before any check), `no_probes`, `untouched_not_zero`, `oracle_not_one`, `probe_not_zero:<probe>` (a probe state scored nonzero or succeeded), `oracle_error`, `probe_error:<probe>`, `verifier_error:<check>`.
-- `aborted`, with `gate.reason = infra:<check>:...` (the substrate raised on every attempt) or `infra:to_native:...` (native conversion failed). Infra failures are never rejects.
+- `rejected`, with `gate.reason`: `screen_<cause>` (the strategy's screen, before any check), `no_probes`, `untouched_not_zero`, `oracle_not_one`, `probe_not_zero:<probe>` (a probe state scored nonzero or succeeded), `near_miss_not_zero:<name>: <requirement>`, `fidelity:<questions answered false>: <reason>`, `oracle_error`, `probe_error:<probe>`, `verifier_error:<check>`.
+- `aborted`, with `gate.reason = infra:<check>:...` (the substrate raised on every attempt), `infra:to_native:...` (native conversion failed), or `infra:near_miss_writer:...` / `infra:fidelity_judge:...` (a fidelity call failed `--attempts` times). Infra failures are never rejects.
 
 ## Run
 
