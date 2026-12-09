@@ -17,11 +17,11 @@ import logging
 import os
 import re
 import shutil
-import tomllib
 import uuid
 from pathlib import Path
 from typing import Any, Literal
 
+import tomllib
 from examples.experimental.cua_synth.record import Script, TaskRecord, Verdict
 from examples.experimental.cua_synth.substrate import InfraError, ScriptResult, World, WorldContext
 from pydantic import BaseModel, Field
