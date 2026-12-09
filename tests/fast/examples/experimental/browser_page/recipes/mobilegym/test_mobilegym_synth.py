@@ -214,6 +214,19 @@ def test_an_existing_row_edited_in_place_is_not_new(op):
     assert mobilegym_synth.assertion_check(assertion, judge_input(STATE, final), APPS)["passed"]
 
 
+def test_each_row_is_judged_by_its_own_identity_in_a_mixed_list():
+    init = {"apps": {"notes": {"rows": [{"id": "a", "t": 0}, {"key": "k", "t": 0}, {"t": 0}]}}, "os": {}}
+    final = copy.deepcopy(init)
+    final["apps"]["notes"]["rows"][0]["t"] = 1
+    final["apps"]["notes"]["rows"][1]["t"] = 1
+    for expected in ({"id": "a", "t": 1}, {"key": "k", "t": 1}):
+        assertion = {"path": "notes.rows", "op": "new_contains", "expected": expected}
+        assert not mobilegym_synth.assertion_check(assertion, judge_input(init, final), ["notes"])["passed"]
+    final["apps"]["notes"]["rows"].append({"id": "b", "t": 1})
+    assertion = {"path": "notes.rows", "op": "new_contains_exactly_once", "expected": {"t": 1}}
+    assert mobilegym_synth.assertion_check(assertion, judge_input(init, final), ["notes"])["passed"]
+
+
 def test_rows_without_an_identity_are_new_only_beyond_the_rows_already_there():
     init = {"apps": {"notes": {"tags": [{"name": "a"}]}}, "os": {}}
     final = {"apps": {"notes": {"tags": [{"name": "a"}, {"name": "a"}]}}, "os": {}}
@@ -236,7 +249,15 @@ def test_rows_without_an_identity_are_new_only_beyond_the_rows_already_there():
         ("contains", "100023.46", "余额 100023.46 元", True),
         ("contains", "100023.46", "100023.467", False),
         ("eq", "1", "1条", True),
-        ("eq", 1, "现在私密便签共有1条", True),
+        ("eq", 1, "共1条", True),
+        ("eq", "1", "现在私密便签共有1条", False),
+        ("contains", 1, "现在私密便签共有1条", True),
+        ("eq", "1", "不是1条", False),
+        ("contains", "1", "不是1条", False),
+        ("eq", "5", ".5", False),
+        ("eq", "12.5", "¥12.5", True),
+        ("contains", "超出预算", "超出预算不成立", False),
+        ("contains", "超出预算", "超出预算，不建议购买", True),
         ("eq", "1", "11", False),
         ("eq", "1", "从2条变成1条", False),
         ("eq", "Site Visit", "site visit.", True),

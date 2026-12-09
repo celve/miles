@@ -104,8 +104,8 @@ class FakePage:
         return {"task_id": task["task_id"], "instruction": task.get("instruction")}
 
     async def evaluate(self, expression, arg=None, *, timeout_ms=None):
-        if expression == browser_page.APPS_STATE_JS:
-            return copy.deepcopy(self.state["apps"])
+        if expression == browser_page.STATE_JS:
+            return copy.deepcopy({"apps": self.state["apps"], "os": {}})
         self._fault("evaluate")
         self.log.append(("evaluate", expression))
         if expression == browser_page.SET_STATE_JS:
@@ -476,7 +476,10 @@ def test_world_context_lists_each_apps_fields_from_its_store_type_and_sample(sub
             },
         ),
         (None, {"assertions": [{"path": "notes.notes", "op": "new_contains", "expected": {"date": "2026-02-14"}}]}),
+        (None, {"assertions": [{"path": "notes.notes[private=true]", "op": "absent"}]}),
         ({"apps": ["notes"], "patches": [{"apps": {"notes": {"files": [{"name": "a.txt"}]}}}]}, GOOD),
+        ({"apps": ["notes"], "patches": [{"apps": {"notes": {"notes[]": {"id": "n2", "private": True}}}}]}, GOOD),
+        ({"apps": ["notes"], "patches": [{"apps": {"notes": {"notes[private=true]": {"title": "x"}}}}]}, GOOD),
     ],
 )
 def test_a_record_naming_a_field_its_app_lacks_is_rejected_once(sub, reset, verifier):
@@ -486,6 +489,8 @@ def test_a_record_naming_a_field_its_app_lacks_is_rejected_once(sub, reset, veri
     assert run_gate(sub, rec).reason == "verifier_error:untouched"
     assert not any(e[0] == "task_reset" for e in sub.log)
     sub.to_native(record(verifier={"assertions": [{"path": "notes.notes[id=n1].isPrivate", "expected": True}]}))
+    appended = {"apps": {"notes": {"notes[]": [{"id": "n2", "title": "New"}], "notes[id=n1]": {"isPrivate": True}}}}
+    sub.to_native(record(reset={"apps": ["notes"], "patches": [appended]}))
 
 
 def test_an_assertion_on_a_draft_the_ui_types_into_is_rejected(sub):
@@ -493,8 +498,10 @@ def test_an_assertion_on_a_draft_the_ui_types_into_is_rejected(sub):
     sub.catalog["apps"]["ebay"] = {"state": {"search": {"current": {"query": ""}, "history": []}}, "screens": []}
     sub.fields = browser_page_fields.load(sub.catalog["apps"])
     typed = {"assertions": [{"path": "ebay.search.current.query", "op": "eq", "expected": "吸尘器"}]}
-    with pytest.raises(ValueError, match="draft"):
-        sub.to_native(record(verifier=typed, reset={"apps": ["ebay"]}, world="ebay"))
+    parent = {"assertions": [{"path": "ebay.search", "op": "contains", "expected": {"current": {"query": "吸尘器"}}}]}
+    for verifier in (typed, parent, {"assertions": [{"path": "ebay.search", "op": "changed"}]}):
+        with pytest.raises(ValueError, match="draft"):
+            sub.to_native(record(verifier=verifier, reset={"apps": ["ebay"]}, world="ebay"))
     searched = {"assertions": [{"path": "ebay.search.history", "op": "new_contains", "expected": {"query": "吸尘器"}}]}
     sub.to_native(record(verifier=searched, reset={"apps": ["ebay"]}, world="ebay"))
 
@@ -505,3 +512,15 @@ def test_an_oracle_or_probe_that_writes_a_field_its_app_lacks_is_rejected(sub):
     probe = Probe(name="stray", kind="wrong_value", script=patch_script(sort_to("size"), stray))
     result = run_gate(sub, record(probes=[probe]))
     assert result.reason == "probe_error:stray" and "notes.notes.[].date" in result.checks[-1].details["error"]
+
+
+def test_a_patch_script_naming_a_field_its_app_lacks_is_rejected_before_it_runs(sub):
+    typo = patch_script(sort_to("size"), {"apps": {"notes": {"notes[private=true]": {"title": "x"}}}})
+    result = run_gate(sub, record(probes=[Probe(name="typo", kind="wrong_value", script=typo)]))
+    assert result.reason == "probe_error:typo" and "notes.notes.[].private" in result.checks[-1].details["error"]
+
+
+def test_a_script_that_changes_nothing_and_answers_nothing_is_rejected(sub):
+    noop = Probe(name="noop", kind="wrong_value", script=patch_script(sort_to("date")))
+    result = run_gate(sub, record(probes=[noop]))
+    assert result.reason == "probe_error:noop" and "tests nothing" in result.checks[-1].details["error"]

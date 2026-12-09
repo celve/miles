@@ -4,9 +4,11 @@
 (``browser_page_fields.mjs``); the catalog's warm-up state adds what a store's state adapter derives. A field is a
 scalar type name, an object of fields (``*`` for any key), a one-row list of its row's fields, or ``any``.
 
-A record is refused when its start patches or ``apps`` assertions name a field the app does not have, when an
-assertion reads a draft (state the UI writes while the user is still typing, before anything is submitted), and when
-its oracle or a probe adds a field the app does not have: the app never reads it, so it proves nothing.
+A record is refused when its start patches or ``apps`` assertions name a field the app does not have (selector and
+append keys included), when an assertion reads a draft (state the UI writes while the user is still typing, before
+anything is submitted) or a subtree holding one, and when its oracle or a probe writes a field the app does not have,
+or changes nothing at all: the app never reads such a field, so the script tests nothing. Literal patch scripts are
+checked before they run; a JavaScript script is checked by the state it leaves, which misses a write the page drops.
 """
 
 import json
@@ -15,7 +17,8 @@ from pathlib import Path
 from typing import Any
 
 FIELDS = Path(__file__).resolve().parent / "browser_page_fields.json"
-_SELECTOR = re.compile(r"^(?P<field>[^[]+)\[[^=]+=[^]]+\]$")
+_ROW_SELECT = re.compile(r"^(?P<field>[^[]+)\[(?P<key>[^=\]]+)=(?P<value>[^]]+)\]$")
+_ROW_APPEND = re.compile(r"^(?P<field>[^[]+)\[\]$")
 # typed into before submission: eBay's search page syncs search.current on every keystroke (apps/Ebay/pages/SearchPage.tsx)
 INPUT_MIRRORS = (("ebay", "search", "current"),)
 _DRAFT_SUFFIX = "Draft"
@@ -60,13 +63,25 @@ def _merge(a: Any, b: Any) -> Any:
     return b if isinstance(a, str) else a
 
 
-def steps(path: str) -> list[str]:
-    """``notes.notes[id=xn_3].isPrivate`` as field steps, a list row as ``[]``."""
-    out = []
+def path_fields(path: str) -> list[list[str]]:
+    """The field paths an assertion path reads: ``notes.notes[id=n1].isPrivate`` reads ``notes.notes.[].isPrivate``
+    and its selector's ``notes.notes.[].id``."""
+    out, steps = [], []
     for part in path.split(".") if path else []:
-        selector = _SELECTOR.match(part)
-        out += [selector.group("field"), "[]"] if selector else [part]
-    return out
+        steps, named = _step(steps, part)
+        out += named
+    return [steps] + out
+
+
+def _step(prefix: list[str], key: str) -> tuple[list[str], list[list[str]]]:
+    """*prefix* extended by one key of an assertion path or a ``__SIM__.setState`` patch, and the selector field it names."""
+    select, append = _ROW_SELECT.match(key), _ROW_APPEND.match(key)
+    if select:
+        rows = prefix + [select.group("field"), "[]"]
+        return rows, [rows + [select.group("key")]]
+    if append:
+        return prefix + [append.group("field"), "[]"], []
+    return prefix + [key], []
 
 
 def node_at(fields: dict, path: list[str]) -> Any:
@@ -89,7 +104,7 @@ def node_at(fields: dict, path: list[str]) -> Any:
 
 
 def leaf_paths(value: Any, prefix: list[str]):
-    """Every field path *value* writes or matches below *prefix*; a list's rows as ``[]``."""
+    """Every field path *value* matches below *prefix*; a list's rows as ``[]``."""
     if isinstance(value, dict) and value:
         for key, child in value.items():
             yield from leaf_paths(child, prefix + [str(key)])
@@ -100,21 +115,57 @@ def leaf_paths(value: Any, prefix: list[str]):
         yield prefix
 
 
-def is_draft(path: list[str]) -> bool:
-    return any(s.endswith(_DRAFT_SUFFIX) for s in path) or any(tuple(path[: len(m)]) == m for m in INPUT_MIRRORS)
+def patch_paths(value: Any, prefix: list[str]):
+    """Every field path a ``__SIM__.setState`` deep patch writes, with its ``arr[k=v]`` and ``arr[]`` keys
+    (MobileGym ``os/OSContext.tsx``): a selector names its match field, and an append writes a row or a list of rows.
+    """
+    if isinstance(value, dict) and value:
+        for key, child in value.items():
+            steps, named = _step(prefix, str(key))
+            yield from named
+            if _ROW_APPEND.match(str(key)) and isinstance(child, list):
+                for item in child or [None]:
+                    yield from patch_paths(item, steps)
+            elif _ROW_SELECT.match(str(key)) and child is None:
+                yield steps[:-1]
+            else:
+                yield from patch_paths(child, steps)
+    elif isinstance(value, list) and value:
+        for item in value:
+            yield from patch_paths(item, prefix + ["[]"])
+    else:
+        yield prefix
+
+
+def unknown_in_patches(patches: list, fields: dict) -> list[str]:
+    """The fields that *patches* write and the apps do not have."""
+    paths = (p for patch in patches if isinstance(patch, dict) for p in patch_paths(patch.get("apps", {}), []))
+    return sorted({".".join(p) for p in paths if node_at(fields, p) is None})
+
+
+def reads_draft(fields: dict, path: list[str]) -> bool:
+    """*path* is a draft, lies under one, or holds one beneath it."""
+    if any(s.endswith(_DRAFT_SUFFIX) for s in path):
+        return True
+    if any(tuple(path[: len(m)]) == m or tuple(m[: len(path)]) == tuple(path) for m in INPUT_MIRRORS):
+        return True
+    return _holds_draft(node_at(fields, path))
+
+
+def _holds_draft(node: Any) -> bool:
+    if isinstance(node, dict):
+        return any(str(k).endswith(_DRAFT_SUFFIX) or _holds_draft(v) for k, v in node.items())
+    return isinstance(node, list) and _holds_draft(node[0])
 
 
 def check_record(native: dict, fields: dict) -> None:
     """Raise ``ValueError`` when a native task's patches or assertions name a field its app lacks, or read a draft."""
-    unknown = []
-    for patch in native.get("patches", []):
-        unknown += [p for p in leaf_paths(patch.get("apps", {}), []) if node_at(fields, p) is None]
+    unknown = unknown_in_patches(native.get("patches", []), fields)
     verifier = native.get("verifier") or {}
     for assertion in verifier.get("assertions", []) if verifier.get("kind") == "assert" else []:
-        unknown += _assertion_unknown(assertion, fields)
+        unknown += [".".join(p) for p in _assertion_unknown(assertion, fields)]
     if unknown:
-        names = sorted({".".join(p) for p in unknown})
-        raise ValueError(f"the record names fields the apps do not have: {names}; see the world's state_fields")
+        raise ValueError(f"the record names fields the apps do not have: {sorted(set(unknown))}; see state_fields")
 
 
 def _assertion_unknown(assertion: dict, fields: dict) -> list[list[str]]:
@@ -122,17 +173,26 @@ def _assertion_unknown(assertion: dict, fields: dict) -> list[list[str]]:
         return [p for option in assertion["expected"] for p in _assertion_unknown(option, fields)]
     if assertion.get("source", "apps") != "apps":
         return []
-    path = steps(assertion.get("path", ""))
-    if is_draft(path):
-        raise ValueError(f"assertion path {'.'.join(path)!r} is a draft the UI writes before anything is submitted")
+    path, *selectors = path_fields(assertion.get("path", ""))
     node = node_at(fields, path)
-    if node is None:
-        return [path]
     expected = assertion.get("expected")
-    if not isinstance(expected, (dict, list)) or not expected or assertion.get("op") in ("length_at_least", "approx"):
-        return []
-    base = path + ["[]"] if isinstance(node, list) and isinstance(expected, dict) else path
-    return [p for p in leaf_paths(expected, base) if node_at(fields, p) is None]
+    matched = []
+    if (
+        node is not None
+        and isinstance(expected, (dict, list))
+        and expected
+        and assertion.get("op") != "length_at_least"
+    ):
+        base = path + ["[]"] if isinstance(node, list) and isinstance(expected, dict) else path
+        matched = list(leaf_paths(expected, base))
+    read = [path] + matched
+    draft = next((p for p in read if reads_draft(fields, p)), None)
+    if draft is not None:
+        raise ValueError(
+            f"assertion on {'.'.join(draft)!r} reads a draft the UI writes before anything is submitted "
+            "(or a subtree holding one); assert the field the app records once the action is done"
+        )
+    return [p for p in [*read, *selectors] if node_at(fields, p) is None]
 
 
 def added_unknown(before: dict, after: dict, fields: dict) -> list[str]:

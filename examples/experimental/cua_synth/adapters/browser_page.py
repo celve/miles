@@ -39,7 +39,11 @@ SET_STATE_JS = """({patch, deep, reload}) => {
     }
 }"""
 SIM_READY_JS = "() => Boolean(window.__SIM__?.setState)"
-APPS_STATE_JS = "() => window.__SIM__.getState().apps"
+# app state and the device fields a script may set; os.time ticks on its own
+STATE_JS = """() => {
+    const s = window.__SIM__.getState();
+    return {apps: s.apps, os: Object.fromEntries(["locale", "location", "hardware", "settings"].map(k => [k, s.os[k]]))};
+}"""
 SCRIPT_TIMEOUT_MS = 60_000
 _CALL_TIMEOUT_S = 900
 
@@ -47,16 +51,18 @@ SCRIPT_API = """MobileGym simulates an Android phone in a browser page; app stat
 ({"apps": {<app>: {...}}, "os": {...}}). The state fields under each world's apps are what scripts write and verifiers read.
 state_fields lists every field each app has, from its TypeScript store type ("string", "number", a quoted literal
 union, {"*": ...} for any key, [row] for a list, "any" where the type is open); state_schema shows sample data only.
-A record whose patches, "apps" assertions, oracle or probes name a field outside state_fields is rejected, and so is an
-assertion that reads a draft (a field named *Draft, or eBay's search.current, which follows the search box as the user
-types): check what the app records once the action is done, such as a row it adds.
+A record whose patches, "apps" assertions (selector fields included), oracle or probes name a field outside
+state_fields is rejected, and so is an oracle or probe that changes no state and gives no answer, and an assertion that
+reads a draft or a subtree holding one (a field named *Draft, or eBay's search.current, which follows the search box as
+the user types): check what the app records once the action is done, such as a row it adds.
 
 reset (an object) sets the task up:
   {"task_id": "<suite>.<Template>", "params": {...}, "patches": [...]}  a MobileGym template of this world's `templates`, its
                                      parameters pinned (unpinned ones are sampled once, by a seed fixed for the record)
   {"apps": ["notes", ...], "difficulty": "L1".."L4", "patches": [...]}   a new task over apps of this world, with no template
   patches: start data, each a deep-merge patch {"apps": {"<app>": {...}}} written with __SIM__.setState after setup
-           (lists are replaced whole, so write a full list to add a row).
+           (a list is replaced whole; a key "rows[]" appends a row or a list of rows, "rows[id=x]" merges into the
+           matching rows, or deletes them when its value is null).
 
 verifier (lang + JSON source):
   "mobilegym-judge"   {"task_id": "<same template>", "params": {...}}   the template's own MobileGym check, with these params
@@ -67,9 +73,10 @@ verifier (lang + JSON source):
      new_contains (a row whose id, or key, was absent at the start matches; an edited row is not new),
      new_contains_exactly_once, any_of (expected = assertions);
      "initial_must_differ": true also requires the start value to differ from expected.
-     source "answer" is the agent's final ANSWER text (path ""): eq on a number passes when the answer holds exactly that
-     one number ("1条" is 1), eq on text compares whole text; contains needs a whole token that no negation earlier in its
-     clause denies ("没有超出预算" does not contain "超出预算"); so state the expected answer in its affirmative form. Every changed state path not in expected_changes is a
+     source "answer" is the agent's final ANSWER text (path ""): eq compares the whole answer, a number alone with at most
+     a count word and a unit ("1", "1条", "共1条"; not "现在共有1条"); contains needs a whole number or token that no
+     negation in its clause denies ("没有超出预算" and "超出预算不成立" do not contain "超出预算"), for answers given as a
+     sentence; state the expected answer in its affirmative form. Every changed state path not in expected_changes is a
      side effect, which fails the task. A "mobilegym-assert" verifier is required with an "apps" reset.
   Score is 1 only when every check passes with no side effect, else 0.
 
@@ -301,13 +308,14 @@ class BrowserPageSubstrate:
         return ScriptResult(ok=True, details={"answer": answer} if answer is not None else {})
 
     async def _run_checked(self, client: PageClient, script: Script) -> str | None:
-        before = await client.evaluate(APPS_STATE_JS)
+        before = await client.evaluate(STATE_JS)
         answer = await self._run_script(client, script)
-        unknown = browser_page_fields.added_unknown(before, await client.evaluate(APPS_STATE_JS), self.fields)
+        after = await client.evaluate(STATE_JS)
+        unknown = browser_page_fields.added_unknown(before["apps"], after["apps"], self.fields)
         if unknown:
-            raise CandidateError(
-                f"the script wrote fields the apps do not have: {unknown}; see the world's state_fields"
-            )
+            raise CandidateError(f"the script wrote fields the apps do not have: {unknown}; see state_fields")
+        if after == before and answer is None:
+            raise CandidateError("the script changed no state and gave no answer, so it tests nothing")
         return answer
 
     async def _run_script(self, client: PageClient, script: Script) -> str | None:
@@ -317,6 +325,9 @@ class BrowserPageSubstrate:
                 patches, answer = spec.get("patches", []), spec.get("answer")
                 if not isinstance(patches, list) or not all(isinstance(p, dict) for p in patches):
                     raise CandidateError("patches must be a list of state patch objects")
+                unknown = browser_page_fields.unknown_in_patches(patches, self.fields)
+                if unknown:
+                    raise CandidateError(f"the patches write fields the apps do not have: {unknown}; see state_fields")
                 if patches and not await client.evaluate(SIM_READY_JS):
                     raise InfraAbort("BrowserPageServerError", "the simulator's __SIM__.setState is not loaded")
                 for patch in patches:

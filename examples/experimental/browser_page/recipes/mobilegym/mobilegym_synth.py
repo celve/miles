@@ -15,8 +15,9 @@ Runs in the sandbox beside ``mobilegym_adapter.py``, which calls it only for a r
 
 Assertions follow OpenMobile-2's RL task format (MobileGym++ ``bench_env/task/workflows/verifier_v1.py``,
 Apache-2.0): ``{"source": "apps"|"os"|"route"|"answer", "path": "wechat.chats[id=c1].messages", "op": ..., "expected": ...}``.
-On the answer, ``eq`` and ``contains`` match a whole number or token that no negation in its clause denies
-(``answer_eq``, ``answer_contains``); ``new_*`` ops count a row as new only by an identity absent at the start.
+On the answer, ``eq`` matches the whole answer (a number alone, with at most a count word and a unit) and ``contains``
+a whole number or token that no negation in its clause denies (``answer_eq``, ``answer_contains``); ``new_*`` ops
+count a row as new only by an identity absent at the start.
 
 A record sets up and judges only its task's apps (``check_scope``): its patches, assertions and expected changes name
 no other app, and its assertions read a view of the state holding only those apps, the foreground route when it is
@@ -53,7 +54,12 @@ _WORD = re.compile(r"[A-Za-z0-9_]")
 _NUMBER = re.compile(r"(?<![A-Za-z0-9_.])-?\d+(?:,\d{3})*(?:\.\d+)?(?![A-Za-z0-9_]|\.\d)")
 _CLAUSE = re.compile(r"[,，。.;；!！?？:：\n]")
 _NEGATION = re.compile(r"不|没|未|非|无(?!论)|别|\bnot\b|\bno\b|n't|\bnever\b")
-_EDGE_PUNCT = "\"'“”‘’「」『』《》()（）[]【】.,，。;；:：!！?？"
+_QUOTES = "\"'“”‘’「」『』《》()（）[]【】"
+_END_PUNCT = ".,，。;；:：!！?？"
+# a number given alone: an optional count word or currency sign, the number, an optional unit (1, 1条, 共3个, ¥12.5)
+_NUMERIC_ANSWER = re.compile(
+    r"(?:共有|一共|总共|共)?\s*[¥$€£]?\s*(?P<number>-?\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:%|[\u4e00-\u9fff]{1,2}|[a-z]{1,12})?"
+)
 # device-level OS fields, which carry no app's identity or data except activeAppId, shown only for the task's own apps
 OS_FIELDS = ("activeAppId", "locale", "time", "location", "hardware", "settings")
 PATCH_KEYS = ("apps", "os")
@@ -310,17 +316,19 @@ def _contains(actual: Any, expected: Any) -> bool:
 
 
 def _new_rows(actual: Any, initial: Any) -> list | None:
-    """Rows added since the start: a list row whose identity (``ROW_IDS``) was absent, never an existing row edited."""
+    """Rows added since the start: a row whose own identity (``ROW_IDS``) was absent, never an existing row edited.
+
+    A row with no identity field is new only beyond the equal rows already there."""
     if isinstance(actual, list) and isinstance(initial, list):
-        rows = actual + initial
-        for key in ROW_IDS:
-            if rows and all(isinstance(r, dict) and key in r for r in rows):
-                before = {_identity(r[key]) for r in initial}
-                return [row for row in actual if _identity(row[key]) not in before]
-        unmatched = list(initial)
+        before = {_identity(r) for r in initial} - {None}
+        unmatched = [r for r in initial if _identity(r) is None]
         added = []
         for row in actual:
-            if row in unmatched:
+            identity = _identity(row)
+            if identity is not None:
+                if identity not in before:
+                    added.append(row)
+            elif row in unmatched:
                 unmatched.remove(row)
             else:
                 added.append(row)
@@ -330,8 +338,9 @@ def _new_rows(actual: Any, initial: Any) -> list | None:
     return None
 
 
-def _identity(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, ensure_ascii=False)
+def _identity(row: Any) -> str | None:
+    key = next((k for k in ROW_IDS if isinstance(row, dict) and k in row), None)
+    return None if key is None else json.dumps([key, row[key]], sort_keys=True, ensure_ascii=False)
 
 
 def _is_number(x: Any) -> bool:
@@ -339,11 +348,8 @@ def _is_number(x: Any) -> bool:
 
 
 def _norm(text: str) -> str:
-    return unicodedata.normalize("NFKC", str(text)).casefold().strip().strip(_EDGE_PUNCT).strip()
-
-
-def _numbers(text: str) -> list[float]:
-    return [float(m.replace(",", "")) for m in _NUMBER.findall(text)]
+    text = unicodedata.normalize("NFKC", str(text)).casefold().strip()
+    return text.lstrip(_QUOTES).rstrip(_QUOTES + _END_PUNCT).strip()
 
 
 def _numeric(expected: Any) -> float | None:
@@ -354,41 +360,42 @@ def _numeric(expected: Any) -> float | None:
     return None
 
 
+def _number(text: str) -> float:
+    return float(text.replace(",", ""))
+
+
 def answer_eq(answer: str, expected: Any) -> bool:
-    """The answer is *expected*: a number when it holds exactly that one number (``1条`` is 1), else the same text."""
-    number = _numeric(expected)
-    if number is not None:
-        found = _numbers(_norm(answer))
-        return len(found) == 1 and found[0] == number
-    return _norm(answer) == _norm(expected)
+    """The whole answer is *expected*: for a number, that number alone, with at most a count label and a unit."""
+    text, number = _norm(answer), _numeric(expected)
+    if number is None:
+        return text == _norm(expected)
+    match = _NUMERIC_ANSWER.fullmatch(text)
+    return bool(match) and not _NEGATION.search(text) and _number(match.group("number")) == number
 
 
 def answer_contains(answer: str, expected: Any) -> bool:
-    """*expected* appears in the answer as a whole token, and no negation earlier in its clause denies it."""
+    """*expected* appears in the answer as a whole token, and no negation in its clause denies it."""
     text, number = _norm(answer), _numeric(expected)
     if number is not None:
-        return any(
-            float(m.group().replace(",", "")) == number and not _negated(text[: m.start()])
-            for m in _NUMBER.finditer(text)
-        )
-    needle = _norm(expected)
-    if not needle:
-        return False
-    start = text.find(needle)
-    while start >= 0:
-        end = start + len(needle)
-        whole = not (needle[0].isascii() and needle[0].isalnum() and start and _WORD.match(text[start - 1])) and not (
-            needle[-1].isascii() and needle[-1].isalnum() and end < len(text) and _WORD.match(text[end])
-        )
-        if whole and not _negated(text[:start]):
-            return True
-        start = text.find(needle, start + 1)
-    return False
+        spans = [m.span() for m in _NUMBER.finditer(text) if _number(m.group()) == number]
+    else:
+        needle = _norm(expected)
+        spans = [(m.start(), m.start() + len(needle)) for m in re.finditer(f"(?={re.escape(needle)})", text)]
+        spans = [(a, b) for a, b in spans if needle and _whole(text, a, b)]
+    return any(not _negated(text, a, b) for a, b in spans)
 
 
-def _negated(prefix: str) -> bool:
-    clause = _CLAUSE.split(prefix)[-1]
-    return bool(_NEGATION.search(clause))
+def _whole(text: str, start: int, end: int) -> bool:
+    """No ASCII word character runs on past an ASCII word character at either end of the match."""
+    left = start == 0 or not (_WORD.match(text[start]) and _WORD.match(text[start - 1]))
+    right = end == len(text) or not (_WORD.match(text[end - 1]) and _WORD.match(text[end]))
+    return left and right
+
+
+def _negated(text: str, start: int, end: int) -> bool:
+    """A negation in the clause around ``text[start:end]``, before or after it (超出预算不成立)."""
+    before, after = _CLAUSE.split(text[:start])[-1], _CLAUSE.split(text[end:])[0]
+    return bool(_NEGATION.search(before) or _NEGATION.search(after))
 
 
 def scoped_roots(input, apps: list[str]) -> dict[str, tuple[Any, Any]]:
