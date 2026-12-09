@@ -27,8 +27,18 @@ from urllib.parse import parse_qs, urlsplit
 
 
 def _norm(text) -> str:
+    """Case-folded letters, digits and combining marks, every other run of characters one space."""
     text = unicodedata.normalize("NFKC", str(text or "")).casefold()
-    return re.sub(r"[^0-9a-z]+", " ", text).strip()
+    kept = "".join(c if unicodedata.category(c)[0] in "LNM" else " " for c in text)
+    return " ".join(kept.split())
+
+
+# Scripts written without spaces between words, where a term may sit anywhere inside the answer.
+_UNSPACED = ("CJK", "HIRAGANA", "KATAKANA", "THAI", "LAO", "KHMER", "MYANMAR", "TIBETAN")
+
+
+def _unspaced(char: str) -> bool:
+    return unicodedata.name(char, "").startswith(_UNSPACED)
 
 
 class Run:
@@ -86,15 +96,26 @@ class Run:
         return out
 
     def answer_has(self, *terms) -> bool:
-        """Every term appears in the final answer, ignoring case and punctuation; a tuple or list means any of them."""
-        answer = f" {_norm(self.final_answer)} "
+        """Every term appears in the final answer, ignoring case and punctuation; a tuple or list means any of them.
+
+        A term stands as whole words, except at an end in a script written without spaces (Chinese, Japanese, Thai)."""
+        answer = _norm(self.final_answer)
+
+        def flat(term):
+            return [x for t in term for x in flat(t)] if isinstance(term, (list, tuple)) else [term]
+
+        if empty := [t for t in flat(terms) if not any(unicodedata.category(c)[0] in "LN" for c in _norm(t))]:
+            raise ValueError(f"answer terms {empty!r} have no letters or digits")
 
         def hit(term) -> bool:
             if isinstance(term, (list, tuple)):
                 return any(hit(t) for t in term)
-            return f" {_norm(term)} " in answer
+            t = _norm(term)
+            start = "" if _unspaced(t[0]) else r"(?<!\S)"
+            end = "" if _unspaced(t[-1]) else r"(?!\S)"
+            return re.search(start + re.escape(t) + end, answer) is not None
 
-        return bool(self.final_answer) and all(hit(t) for t in terms)
+        return bool(answer) and all(hit(t) for t in terms)
 
     # ---- the site's state
     def query(self, sql: str, params=(), *, initial: bool = False) -> list[dict]:

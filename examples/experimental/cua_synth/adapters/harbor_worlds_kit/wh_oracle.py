@@ -33,6 +33,8 @@ class _Page(html.parser.HTMLParser):
         super().__init__(convert_charrefs=True)
         self.title, self.text, self.forms = "", [], []
         self._skip, self._in_title = 0, False
+        self._textarea: str | None = None
+        self._select: dict | None = None
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
@@ -41,8 +43,24 @@ class _Page(html.parser.HTMLParser):
         elif tag == "title":
             self._in_title = True
         elif tag == "form":
-            self.forms.append({"action": a.get("action") or "", "method": (a.get("method") or "get").lower(), "fields": {}})
-        elif tag in ("input", "textarea", "select") and self.forms and a.get("name"):
+            self.forms.append(
+                {"action": a.get("action") or "", "method": (a.get("method") or "get").lower(), "fields": {}}
+            )
+        elif tag == "textarea" and self.forms and a.get("name"):
+            self._textarea = a["name"]
+            self.forms[-1]["fields"].setdefault(a["name"], "")
+        elif tag == "select" and self.forms and a.get("name"):
+            # A multiple or listbox select starts with nothing chosen; a drop-down with its first option.
+            listbox = "multiple" in a or int(a.get("size") or 1) > 1
+            self._select = {"name": a["name"], "listbox": listbox, "first": None, "chosen": [], "option": None}
+        elif tag == "option" and self._select is not None:
+            self._select["option"] = {
+                "value": a.get("value"),
+                "text": "",
+                "selected": "selected" in a,
+                "disabled": "disabled" in a,
+            }
+        elif tag == "input" and self.forms and a.get("name"):
             if a.get("type") in ("checkbox", "radio") and "checked" not in a:
                 return
             self.forms[-1]["fields"].setdefault(a["name"], a.get("value") or "")
@@ -52,8 +70,35 @@ class _Page(html.parser.HTMLParser):
             self._skip -= 1
         elif tag == "title":
             self._in_title = False
+        elif tag == "textarea":
+            self._textarea = None
+        elif tag == "option" and self._select is not None:
+            self._close_option()
+        elif tag == "select" and self._select is not None:
+            self._close_option()
+            chosen, first = self._select["chosen"], self._select["first"]
+            if self._select["listbox"]:
+                value = chosen
+            else:
+                value = chosen[-1] if chosen else (first or "")
+            self.forms[-1]["fields"].setdefault(self._select["name"], value)
+            self._select = None
+
+    def _close_option(self):
+        option, self._select["option"] = self._select["option"], None
+        if option is None:
+            return
+        value = option["value"] if option["value"] is not None else option["text"].strip()
+        if self._select["first"] is None and not option["disabled"]:
+            self._select["first"] = value
+        if option["selected"]:
+            self._select["chosen"].append(value)
 
     def handle_data(self, data):
+        if self._textarea is not None:
+            self.forms[-1]["fields"][self._textarea] += data
+        if self._select is not None and self._select["option"] is not None:
+            self._select["option"]["text"] += data
         if self._in_title:
             self.title += data
         elif not self._skip and data.strip():
@@ -94,7 +139,9 @@ class Site:
         forms = self.page.forms
         chosen = forms[form] if form is not None else next((f for f in forms if set(values) <= set(f["fields"])), None)
         if chosen is None:
-            raise ValueError(f"no form on {path} has the fields {sorted(values)}; forms: {[sorted(f['fields']) for f in forms]}")
+            raise ValueError(
+                f"no form on {path} has the fields {sorted(values)}; forms: {[sorted(f['fields']) for f in forms]}"
+            )
         for name, value in values.items():
             self._step("browser_type", {"element": name, "text": str(value)})
         self._step("browser_click", {"element": "submit"})
@@ -112,7 +159,11 @@ class Site:
         (AGENT_DIR / "termination.json").write_text(
             json.dumps({"terminated": True, "termination_reason": "agent_done", "success_self_report": True})
         )
-        trajectory = {"schema_version": "ATIF-v1.2", "agent": {"name": "wh_oracle", "version": "1"}, "steps": self.steps}
+        trajectory = {
+            "schema_version": "ATIF-v1.2",
+            "agent": {"name": "wh_oracle", "version": "1"},
+            "steps": self.steps,
+        }
         (AGENT_DIR / "trajectory.json").write_text(json.dumps(trajectory))
 
     def _step(self, tool: str, arguments: dict) -> None:
