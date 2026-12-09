@@ -141,9 +141,7 @@ def test_runner_builds_a_populated_substrate_from_data_paths(tmp_path):
     (bundle / "initial_setup.py").write_text(
         "open('/home/user/notes/todo.txt', 'w'); open('/home/user/.cache/x', 'w')"
     )
-    substrate = load("examples.experimental.cua_synth.adapters.desktop:DesktopSubstrate", SUBSTRATES)(
-        hybridcua_bundles=str(tmp_path)
-    )
+    substrate = load("desktop", SUBSTRATES)(hybridcua_bundles=str(tmp_path))
     ctx = substrate.world_context("hybridcua-os")
     assert ctx.example_tasks == ["Fix it."] and ctx.files == ["/home/user/notes/todo.txt"]
 

@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 SUBSTRATES = {
     "fake": "examples.experimental.cua_synth.fake:FakeSubstrate",
     "browser_page": "examples.experimental.cua_synth.adapters.browser_page:BrowserPageSubstrate",
+    "desktop": "examples.experimental.cua_synth.adapters.desktop:DesktopSubstrate",
 }
 STRATEGIES = {
     "zero_shot": "examples.experimental.cua_synth.strategy:ZeroShot",
