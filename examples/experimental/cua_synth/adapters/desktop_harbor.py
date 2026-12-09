@@ -33,6 +33,8 @@ from examples.experimental.cua_synth.record import TaskRecord
 
 # Both templates run Xvfb at this size; computer-1 otherwise assumes 1024x900 and its clicks land off target.
 SCREEN = {"desktop_width": 1920, "desktop_height": 1080}
+# /2: generated verifiers run under the guard; a /1 dir runs them unguarded, so it is re-emitted, never loaded.
+FORMAT = "harbor-task-dir/2"
 VERIFIER_IMPORT_PATH = "examples.experimental.cua_synth.adapters.desktop_harbor:DesktopVerifier"
 # Harbor uploads environment/ into the workdir, which must already exist, so GUEST_DIR's parent is the workdir.
 _WORKDIR, _GUEST_NAME = GUEST_DIR.rsplit("/", 1)
@@ -97,7 +99,7 @@ retries = 1
             "python3 -c " + shlex.quote(_PARSE) + " < /tmp/cua_synth-reward.out > /logs/verifier/reward.txt\n"
         ).encode()
     return {
-        "format": "harbor-task-dir/1",
+        "format": FORMAT,
         "instance_id": record.id,
         "template": template,
         "env_kwargs": {"prebuilt_template_id": template},
@@ -115,6 +117,11 @@ _PARSE = (
 
 
 def write_task_dir(native: dict[str, Any], tasks_dir: Path) -> Path:
+    if native.get("format") != FORMAT:
+        raise ValueError(
+            f"{native.get('instance_id')}: task dir format {native.get('format')!r} is not {FORMAT!r}; "
+            "re-emit it from its record with DesktopSubstrate.to_native"
+        )
     root = Path(tasks_dir) / native["instance_id"]
     for rel, data in native["files"].items():
         path = root / rel

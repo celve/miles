@@ -24,12 +24,12 @@ import logging
 import os
 import re
 import sys
-import tomllib
 import warnings
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+import tomllib
 from examples.experimental.cua_synth.adapters.harbor_worlds import (
     ENV_KWARGS,
     WILDAWM_SDK_FILES,

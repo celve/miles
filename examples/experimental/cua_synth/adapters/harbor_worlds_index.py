@@ -17,12 +17,12 @@ import logging
 import sqlite3
 import tarfile
 import tempfile
-import tomllib
 import warnings
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+import tomllib
 from examples.experimental.cua_synth.adapters.harbor_worlds import WorldEntry, WorldIndex
 from examples.experimental.cua_synth.substrate import World, WorldContext
 

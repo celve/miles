@@ -360,6 +360,7 @@ def _judge(evaluate, reachable=None, seen=None):
     judge._env = lambda vm_ip, evaluator, *args: (seen if seen is not None else []).append(evaluator) or _Env(evaluate)
     judge._reachable = reachable or (lambda server: None)
     judge._install_guard = lambda server: (seen if seen is not None else []).append(("install", server))
+    judge._guest_machine = lambda server: "x86_64"
     return judge
 
 
@@ -422,6 +423,70 @@ def test_a_generated_evaluator_runs_its_commands_under_the_guard():
     assert seen == [shell]
 
 
+def _server_argv(payload: dict) -> list[str]:
+    """What SCALE-CUA's guest server (`server/main.py` /execute) hands subprocess.run, as argv."""
+    import shlex
+
+    command, shell = payload["command"], payload.get("shell", False)
+    if isinstance(command, str) and not shell:
+        command = shlex.split(command)
+    return ["sh", "-c", *([command] if isinstance(command, str) else command)] if shell else command
+
+
+@pytest.mark.parametrize(
+    "command, shell",
+    [
+        ("printf '%s|' 'a b' c", False),
+        (["printf", "%s|", "a b", "c"], False),
+        ("printf '%s|' 'a b' c", True),
+        (["printf '%s|' \"$0\" c", "a b"], True),
+    ],
+)
+def test_the_guard_keeps_each_command_form_the_server_takes(tmp_path, command, shell):
+    passthrough = tmp_path / "guard.sh"
+    passthrough.write_text('exec "$@"\n')
+    spec = {"type": "vm_command_line", "command": command, "shell": shell}
+    wrapped = guarded({"func": "exact_match", "result": spec})["result"]
+    argv = _server_argv(wrapped)
+    assert argv[:2] == ["sh", GUEST_GUARD] and wrapped["shell"] is False
+    run = lambda a: subprocess.run(a, capture_output=True, text=True).stdout  # noqa: E731
+    assert run(["sh", str(passthrough), *argv[2:]]) == run(_server_argv(spec)) == "a b|c|"
+
+
+@pytest.mark.parametrize(
+    "spec, why",
+    [
+        ({"command": 3}, "command: a nonempty string or list of strings"),
+        ({"command": []}, "command: a nonempty string or list of strings"),
+        ({"command": ["ls", 1]}, "command: a nonempty string or list of strings"),
+        ({"command": "echo 'open"}, "command: No closing quotation"),
+        ({"command": "ls", "shell": "yes"}, "shell: true or false"),
+    ],
+)
+def test_a_malformed_command_is_refused(spec, why):
+    evaluator = {"func": "exact_match", "result": {"type": "vm_command_line", **spec}}
+    assert why in refused(evaluator)
+
+
+def test_chrome_getters_see_the_guests_machine_while_judging():
+    import platform
+
+    host = platform.machine()
+    seen = []
+    judge = _judge(lambda: seen.append(platform.machine()) or 1.0)
+    judge._guest_machine = lambda server: "guest-arch"
+    assert judge.verdict("h:1:2:3:4", _OK, "t", "/c", trusted=True).success
+    assert seen == ["guest-arch"] and platform.machine() == host
+
+
+def test_the_guests_machine_is_read_from_the_guest(guest):
+    guest["/execute"] = {"status": "success", "output": "x86_64\n", "error": "", "returncode": 0}
+    assert OSWorldJudge._guest_machine(object.__new__(OSWorldJudge), "http://h:1") == "x86_64"
+    guest["/execute"] = {"status": "error", "output": "", "error": "boom", "returncode": 1}
+    with pytest.raises(InfraError, match="reading the guest's machine failed"):
+        OSWorldJudge._guest_machine(object.__new__(OSWorldJudge), "http://h:1")
+
+
 @pytest.fixture
 def guest(monkeypatch):
     """`requests` answered per path: an int is a status, an exception is raised, a list is consumed per call;
@@ -444,6 +509,8 @@ def guest(monkeypatch):
         response.url = request.url
         if answer == "truncated":
             response.status_code, response._content, response.raw = 200, False, Truncated()
+        elif isinstance(answer, dict):
+            response.status_code, response._content = 200, json.dumps(answer).encode()
         else:
             response.status_code, response._content = answer, b"{}"
         return response
@@ -614,6 +681,19 @@ def test_harbor_test_sh_scores_only_a_reward_script_that_exits_0(tmp_path, tail,
     out = tmp_path / "logs/reward.txt"
     assert (done.returncode == 0) == (reward is not None)
     assert (out.read_text().strip() if out.exists() else None) == reward
+
+
+def test_a_task_dir_emitted_before_the_guard_is_re_emitted_never_loaded(tmp_path):
+    record = _record()
+    stale = harbor_task(record, "hybridcua")
+    unguarded = base64.b64decode(stale["files"]["tests/test.sh"]).decode().replace(f"sh {GUEST_GUARD} ", "")
+    stale = {**stale, "format": "harbor-task-dir/1"}
+    stale["files"] = {**stale["files"], "tests/test.sh": base64.b64encode(unguarded.encode()).decode()}
+    with pytest.raises(ValueError, match="re-emit it from its record"):
+        write_task_dir(stale, tmp_path / "loaded")
+    record.native = stale
+    desktop_upstream.materialize([record], tmp_path / "tasks")
+    assert f"sh {GUEST_GUARD} timeout 120" in (tmp_path / "tasks/r1/tests/test.sh").read_text()
 
 
 def test_harbor_reward_parse_matches_the_gate():
