@@ -272,7 +272,7 @@ def test_run_gates_generated_candidates_on_near_misses(tmp_path):
                   split_file=assign_splits(sub.list_worlds(), held_out_fraction=0, seed="s"),
                   fidelity=Fidelity(gen, near_misses=True))  # fmt: skip
     assert summary["rejection_causes"] == {"near_miss_not_zero": 1}
-    assert summary["cost"]["routed"]["calls"] == 2
+    assert (summary["cost"]["routed"]["calls"], summary["cost"]["routed near_misses"]["calls"]) == (1, 1)
 
 
 def test_near_misses_are_on_by_default_with_a_model_and_can_be_turned_off():

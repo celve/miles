@@ -58,3 +58,9 @@ def test_ledger_prices_paid_models_and_records_tokens_for_self_hosted():
         "usd": 0.0,
     }
     assert ledger.total_usd == pytest.approx(3.0)
+
+
+def test_a_stage_key_books_calls_apart_at_the_models_price():
+    ledger = CostLedger({"paid": (2.0, 10.0)})
+    ledger.add("paid", Completion(text="", prompt_tokens=1_000_000, completion_tokens=0), wall_s=1, key="paid judge")
+    assert set(ledger.models) == {"paid judge"} and ledger.models["paid judge"].usd == pytest.approx(2.0)

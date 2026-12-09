@@ -88,10 +88,11 @@ class CostLedger:
         self.models: dict[str, ModelCost] = {}
         self._lock = threading.Lock()
 
-    def add(self, model: str, completion: Completion, wall_s: float) -> None:
+    def add(self, model: str, completion: Completion, wall_s: float, *, key: str | None = None) -> None:
+        """Priced by `model`, booked under `key` (default `model`), so a gate stage's calls can be counted apart."""
         p_in, p_out = self.prices.get(model, (0.0, 0.0))
         with self._lock:  # the runner's workers generate concurrently
-            cost = self.models.setdefault(model, ModelCost())
+            cost = self.models.setdefault(key or model, ModelCost())
             cost.calls += 1
             cost.prompt_tokens += completion.prompt_tokens
             cost.completion_tokens += completion.completion_tokens
@@ -154,8 +155,9 @@ class Generator:
     def generate(self, messages: list[dict]) -> Candidate:
         return self.ask(messages, Candidate)
 
-    def ask(self, messages: list[dict], schema: type[T]) -> T:
+    def ask(self, messages: list[dict], schema: type[T], *, stage: str | None = None) -> T:
         start = time.monotonic()
         completion = self.client.complete(messages)
-        self.ledger.add(self.client.model, completion, time.monotonic() - start)
+        key = None if stage is None else f"{self.client.model} {stage}"
+        self.ledger.add(self.client.model, completion, time.monotonic() - start, key=key)
         return parse_reply(completion.text, schema)
