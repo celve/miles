@@ -16,6 +16,7 @@ Substrate-neutral core for synthesizing computer-use tasks on existing frozen wo
 | `fake.py` | in-memory key-value substrate whose scripts and verifiers are JSON data (no code runs), so live-model output is safe on it |
 | `runner.py` | `run()` and the CLI |
 | `adapters/browser_page*.py` | the browser-page (MobileGym) substrate, its catalog builder and its live checks |
+| `adapters/desktop*.py` | the no-KVM desktop (ScaleCUA, HybridCUA) substrate, its in-guest replayer, OSWorld judge, Harbor emit, upstream loader and hand oracles |
 
 ## Adapters
 
@@ -32,6 +33,18 @@ Substrate-neutral core for synthesizing computer-use tasks on existing frozen wo
 - `to_native` is a record of the recipe's task JSONL, and `mobilegym_agent.write_data(tasks=admitted.jsonl)` turns the runner's output into prompt data.
 
 `adapters/browser_page_live.py` lifts existing MobileGym tasks into records, gates them and corrupted-verifier copies, emits the admitted ones with the runner's `emit`, and replays that file's prompt data through `mobilegym_agent.run`.
+
+### `desktop`: ScaleCUA and HybridCUA on the no-KVM desktop templates
+
+`adapters/desktop.py` runs each task in a fresh AgentENV sandbox from `scalecua-desktop-home-d6345b87a8` (ScaleCUA's OSWorld tasks, with SCALE-CUA's guest server) or `cuagym-desktop` (HybridCUA-8K bundles). A world is a source and an app domain (`scalecua-chrome`, `hybridcua-libreoffice_calc`, ...) and its family is the app, shared by both templates. Build it with `--substrate desktop --substrate-kwargs '{"scalecua_dir": <SCALE-CUA checkout>, "scalecua_data": <HF extreme1228/ScaleCUA>, "hybridcua_bundles": <extracted rlvr bundles>}'`; `world_context` then carries every app as a `<package>:<Name>` id, up to 20 real upstream tasks per world with their home files, and the script API with the evaluator vocabulary. `python -m examples.experimental.cua_synth.adapters.desktop_upstream catalog --split-file ...` writes the train-task catalog.
+
+- `reset`: OSWorld setup steps plus bundle files, replayed in the guest by `desktop_guest/replay.py` (through the guest server on ScaleCUA, directly on cuagym-desktop); a failed step is `InfraError`. Each verdict's details carry the reset log with every download's sha256.
+- Oracles and probes are `bash` or `python`, run in the guest as `user`.
+- Verifiers: `python-reward` runs in the guest after the agent and prints `REWARD: x`; a nonzero exit is a verifier error. `osworld-evaluator` (ScaleCUA worlds) is judged host-side by SCALE-CUA's desktop_env through the sandbox bridge (`adapters/desktop_osworld.py`). Upstream evaluators run with ScaleCUA's VeriGen judges; a generated one is held to `VOCABULARY` (guest-reading getters, file metrics only over judge-cache paths) and bound to desktop_env's own functions.
+- A guest unreachable while judging, or any guest request that got no complete response, is `InfraError`; a malformed evaluator or any other evaluator exception is `Verdict.error`.
+- `to_native` is a Harbor task dir for `harbor_agent_function.run`: the record's template as `prebuilt_template_id`, the replayer as the environment healthcheck, `solution/solve.sh`, `tests/`, and `agent_env` for computer-1 on the template's own desktop. An `osworld-evaluator` task needs `HARBOR_VERIFIER_IMPORT_PATH=examples.experimental.cua_synth.adapters.desktop_harbor:DesktopVerifier`.
+
+`adapters/desktop_upstream.py` lifts upstream tasks with the hand oracles in `adapters/desktop_oracles.py` into records, gates them and their corrupted-verifier copies (`gate`), and replays admitted records through `harbor_agent_function.run` (`replay`).
 
 ## Strategies
 
