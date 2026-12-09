@@ -119,3 +119,10 @@ def test_an_id_that_also_occurs_as_data_is_not_a_structural_slot(instruction, pa
     parent = _parent(instruction, path=path, value=value)
     assert "entity" not in {s.kind for s in sub.slots(parent)}
     assert structural_variants(sub, sub.world_context("w"), parent) == []
+
+
+def test_a_non_ascii_id_that_also_occurs_as_data_is_not_a_structural_slot():
+    sub = _sub({"contacts": {"mía": {"city": "x"}, "zora": {"city": "y"}}})
+    parent = _parent("Set the first contact's city to the town Mía.", path=["contacts", "mía", "city"], value="Mía")
+    assert "entity" not in {s.kind for s in sub.slots(parent)}
+    assert structural_variants(sub, sub.world_context("w"), parent) == []

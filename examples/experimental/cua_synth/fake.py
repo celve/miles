@@ -115,10 +115,10 @@ class FakeSubstrate:
             return []
         start, task, found = self.worlds[record.world_id][1], _Task.of(record), []
         for i, op in enumerate(task.ops):
+            path, app = op["path"], self._app_of(record.world_id, op["path"])
+            found.append(Slot(name=f"write{i}", kind="write", app=app, current=json.dumps(path, ensure_ascii=False)))
             if op.get("op") != "set":
                 continue
-            path, app = op["path"], self._app_of(record.world_id, op["path"])
-            found.append(Slot(name=f"write{i}", kind="write", app=app, current=json.dumps(path)))
             rid, prefix = str(path[-2]) if len(path) >= 3 else None, path[:-2]
             parent = _get(start, prefix) if rid is not None else _MISSING
             if isinstance(parent, dict) and isinstance(parent.get(rid), dict) and task.entity_only_at(rid, prefix):
@@ -259,12 +259,14 @@ class _Task:
             {k: v for k, v in c.items() if k not in ("path", "only_changed") and not (k == "equals" and c.get("path") == skip_value_at)}
             for c in self.spec["conditions"]
         ]  # fmt: skip
-        return json.dumps([ops, conds, {k: v for k, v in self.spec.items() if k != "conditions"}])
+        return json.dumps([ops, conds, {k: v for k, v in self.spec.items() if k != "conditions"}], ensure_ascii=False)
 
     def mentions(self, text: str) -> bool:
         pattern = _token(text)
         return bool(
-            pattern.search(self.instruction) or pattern.search(self.data()) or pattern.search(json.dumps(self.paths()))
+            pattern.search(self.instruction)
+            or pattern.search(self.data())
+            or pattern.search(json.dumps(self.paths(), ensure_ascii=False))
         )
 
     def entity_only_at(self, rid: str, prefix: list) -> bool:
@@ -281,7 +283,7 @@ class _Task:
     def value_only_at(self, value: str, path: list) -> bool:
         expected = any(c.get("path") == path and str(c.get("equals")) == value for c in self.spec["conditions"])
         elsewhere = _token(value).search(self.data(skip_value_at=path)) or _token(value).search(
-            json.dumps(self.paths())
+            json.dumps(self.paths(), ensure_ascii=False)
         )
         return expected and not elsewhere and len(_token(value).findall(self.instruction)) == 1
 

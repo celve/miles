@@ -8,6 +8,7 @@ app pair, and must include a `wrong_value` probe (binding "model"). Either way t
 
 import itertools
 import random
+import re
 from collections import Counter
 from collections.abc import Iterator
 from typing import Any
@@ -32,9 +33,13 @@ def sources(ctx: WorldContext, app: str, written: str, avoid: str = "") -> list[
     shape and a sibling's different value; none when the adapter does not say where the app's state is."""
     if app not in ctx.app_paths:
         return []
+    collections = [records for _, records in record_sets(at(ctx.state_schema, ctx.app_paths[app]))]
+    seen = Counter(rid for records in collections for rid in records)
     found = []
-    for _, records in record_sets(at(ctx.state_schema, ctx.app_paths[app])):
+    for records in collections:
         for rid, record in records.items():
+            if seen[rid] > 1:  # the instruction names a record by id, so the id must pick one record in the app
+                continue
             for field, value in record.items():
                 if not _fits(value, written) or str(value) == rid or mentions(avoid, str(value)):
                     continue
@@ -115,15 +120,31 @@ class TwoAppHandoff:
         """A model-written handoff names two of the world's apps and carries a `wrong_value` probe."""
         if request.binding != "model":
             return None
-        apps = self._apps[request.world_id]
-        short = Counter(a.split(":")[-1] for a in apps)
-        names = {a: {a} | ({a.split(":")[-1]} if short[a.split(":")[-1]] == 1 else set()) for a in apps}
-        named = {a for a, aliases in names.items() if any(mentions(candidate.instruction, n) for n in aliases)}
+        named = _named_apps(candidate.instruction, self._apps[request.world_id])
         if len(named) < 2:
             return "fewer_than_two_apps"
         if not any(p.kind == "wrong_value" for p in candidate.probes):
             return "no_wrong_value_probe"
         return None
+
+
+def _named_apps(text: str, apps: list[str]) -> set[str]:
+    """Apps the text names: full ids, or a short name (after ":") that only one app has, longest mention first and
+    each stretch of text counted once."""
+    short = Counter(a.split(":")[-1].lower() for a in apps)
+    names = [(a, a) for a in apps] + [(a.split(":")[-1], a) for a in apps if short[a.split(":")[-1].lower()] == 1]
+    spans = [
+        (m.start(), m.end(), app)
+        for name, app in names
+        for m in re.finditer(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text, re.IGNORECASE)
+    ]
+    taken: list[tuple[int, int]] = []
+    named = set()
+    for start, end, app in sorted(spans, key=lambda s: s[0] - s[1]):
+        if all(end <= a or start >= b for a, b in taken):
+            taken.append((start, end))
+            named.add(app)
+    return named
 
 
 def _ask(a: str, b: str) -> str:

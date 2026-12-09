@@ -131,3 +131,41 @@ def test_an_alias_shared_by_two_apps_names_neither():
         strategy.screen(req, cand.model_copy(update={"instruction": "Copy mcp:calendar's zone to web:calendar."}))
         is None
     )
+
+
+def test_a_record_id_in_two_collections_of_the_read_app_is_not_a_source():
+    class TwoLists(OfficeSubstrate):
+        def __init__(self):
+            super().__init__()
+            people = lambda a, b: {"mira": {"phone": a}, "zora": {"phone": b}}  # noqa: E731
+            self.worlds = {"office-a": ("office", {"crm": {"contacts": people("111", "222"), "leads": {**people("333", "444"), "omar": {"phone": "555"}}},
+                                                   "mail": WORLDS["office-a"][1]["mail"]})}  # fmt: skip
+
+    ctx = TwoLists().world_context("office-a")
+    assert {s["record"] for s in sources(ctx, "crm", "999")} == {"omar"}
+
+
+def test_a_delete_in_another_app_counts_as_a_write_there():
+    parent = _draft()
+    delete = {"op": "delete", "path": ["crm", "contacts", "carol"]}
+    both = parent.model_copy(
+        update={
+            "oracle": parent.oracle.model_copy(
+                update={"source": json.dumps([*json.loads(parent.oracle.source), delete])}
+            )
+        }
+    )
+    assert {s.app for s in SUB.slots(both) if s.kind == "write"} == {"mail", "crm"}
+    assert structural_handoffs(SUB, CTX, both) == []
+
+
+def test_one_mention_inside_a_longer_app_id_names_one_app():
+    class Prefixed(OfficeSubstrate):
+        def world_context(self, world_id):
+            return super().world_context(world_id).model_copy(update={"apps": ["calendar", "web:calendar"]})
+
+    sub, strategy = Prefixed(), TwoAppHandoff()
+    req = next(strategy.requests(sub, [w for w in sub.list_worlds() if w.id == "office-a"], 1, random.Random(0)))
+    cand = Candidate(instruction="Set the web:calendar timezone to UTC.", verifier=checks(), oracle=set_ops(),
+                     probes=[Probe(name="p", kind="wrong_value", script=set_ops())])  # fmt: skip
+    assert strategy.screen(req, cand) == "fewer_than_two_apps"
