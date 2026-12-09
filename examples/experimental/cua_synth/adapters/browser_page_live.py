@@ -371,6 +371,7 @@ def main() -> None:
     p.add_argument("--replay", type=int, default=None, help="admitted records to replay (default all)")
     args = p.parse_args()
 
+    host = _provenance()  # before anything runs, so a checkout that moves during the run is not credited
     substrate = BrowserPageSubstrate(template=args.template)
     split_of = load_or_create(args.split_file, substrate.list_worlds()).assignments(substrate.list_worlds())
     args.out.mkdir(parents=True, exist_ok=False)
@@ -410,7 +411,7 @@ def main() -> None:
         "synthesized": {r["task_id"]: r["reason"] or r["status"] for r in synth},
         "replayed": len(replays),
         "replay_score_1": sum(r.get("reward") == 1.0 and bool(r.get("is_correct")) for r in replays),
-        "host": _provenance(),
+        "host": host,
         "wall_s": round(time.monotonic() - start, 1),
     }
     (args.out / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
