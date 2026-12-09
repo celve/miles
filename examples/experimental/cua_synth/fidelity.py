@@ -153,10 +153,10 @@ class Fidelity:
             raise ValueError("Fidelity needs near_misses, judge or both")
         self.generator, self.near_misses, self.judge, self.attempts = generator, near_misses, judge, attempts
 
-    def _ask(self, messages: list[dict], schema: type[BaseModel], check=None):
+    def _ask(self, messages: list[dict], schema: type[BaseModel], stage: str, check=None):
         for attempt in range(1, self.attempts + 1):
             try:
-                reply = self.generator.ask(messages, schema)
+                reply = self.generator.ask(messages, schema, stage=stage)
                 return check(reply) if check is not None else reply
             except Exception:
                 logger.warning("fidelity call for %s failed (attempt %d)", schema.__name__, attempt, exc_info=True)
@@ -203,10 +203,10 @@ class Fidelity:
                 raise ValueError(f"no near miss for: {'; '.join(missing)}")
             return reply.model_copy(update={"requirements": [*stated.values(), *set_aside], "near_misses": kept})
 
-        return self._ask(near_miss_prompt(ctx, record), NearMisses, check=grounded)
+        return self._ask(near_miss_prompt(ctx, record), NearMisses, "near_misses", check=grounded)
 
     def verdict(self, ctx: WorldContext, record: TaskRecord) -> FidelityVerdict:
-        return self._ask(judge_prompt(ctx, record), FidelityVerdict)
+        return self._ask(judge_prompt(ctx, record), FidelityVerdict, "judge")
 
     def gate(self, substrate: Substrate, record: TaskRecord, *, attempts: int = 3) -> GateResult:
         """The 0/1/0 gate with the enabled stages; sets `record.near_misses` when it writes them."""
