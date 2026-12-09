@@ -5,7 +5,7 @@ import random
 
 import pytest
 
-from examples.experimental.cua_synth.fake import FakeSubstrate, checks, set_ops
+from examples.experimental.cua_synth.fake import FakeSubstrate, checks, instruction_for, set_ops
 from examples.experimental.cua_synth.record import Candidate, GateResult, Probe, Provenance, Script, TaskRecord
 from examples.experimental.cua_synth.strategies.common import entity_sets
 from examples.experimental.cua_synth.strategies.parameter_variation import ParameterVariation, structural_variants
@@ -19,11 +19,9 @@ PEOPLE = {
 DANA = ["contacts", "dana", "phone"]
 
 
-def _parent(
-    instruction="Change Dana's phone to 555.", path=DANA, value="555", split="train", gated=True, lang="kv-ops"
-):
+def _parent(instruction=None, path=DANA, value="555", split="train", gated=True, lang="kv-ops"):
     cand = Candidate(
-        instruction=instruction,
+        instruction=instruction or instruction_for(json.loads(set_ops((path, value)).source)),
         verifier=checks({"path": path, "equals": value}, {"only_changed": [path]}),
         oracle=set_ops((path, value)) if lang == "kv-ops" else Script(lang=lang, source="print('x')"),
         probes=[Probe(name="typo", kind="wrong_value", script=set_ops((path, "556")))],
@@ -57,7 +55,7 @@ def test_entity_sets_find_record_dicts_and_keyed_record_lists_but_not_apps():
 def test_the_fake_rebinds_the_record_in_every_script_and_keeps_the_operation():
     sub = _sub()
     ((rebind, cand), _) = structural_variants(sub, sub.world_context("w"), _parent())
-    assert rebind["to"] == "erin" and cand.instruction == "Change Erin's phone to 555."
+    assert rebind["to"] == "erin" and cand.instruction == 'Set contacts/erin/phone to "555".'
     erin = ["contacts", "erin", "phone"]
     assert cand.oracle == set_ops((erin, "555")) and cand.verifier == checks(
         {"path": erin, "equals": "555"}, {"only_changed": [erin]}
@@ -116,14 +114,14 @@ def test_the_screen_rejects_a_model_variant_identical_to_its_parent_in_any_part(
 )
 def test_an_id_that_also_occurs_as_data_is_not_a_structural_slot(instruction, path, value):
     sub = _sub({"towns": {"Mira": {"city": "x", "route": []}, "Zora": {"city": "y", "route": []}}})
-    parent = _parent(instruction, path=path, value=value)
+    parent = _parent(path=path, value=value)
     assert "entity" not in {s.kind for s in sub.slots(parent)}
     assert structural_variants(sub, sub.world_context("w"), parent) == []
 
 
 def test_a_non_ascii_id_that_also_occurs_as_data_is_not_a_structural_slot():
     sub = _sub({"contacts": {"mía": {"city": "x"}, "zora": {"city": "y"}}})
-    parent = _parent("Set the first contact's city to the town Mía.", path=["contacts", "mía", "city"], value="Mía")
+    parent = _parent(path=["contacts", "mía", "city"], value="Mía")
     assert "entity" not in {s.kind for s in sub.slots(parent)}
     assert structural_variants(sub, sub.world_context("w"), parent) == []
 
@@ -131,8 +129,18 @@ def test_a_non_ascii_id_that_also_occurs_as_data_is_not_a_structural_slot():
 def test_an_id_with_json_escaped_characters_that_also_occurs_as_data_is_not_a_structural_slot():
     old = "Files\\Old"
     sub = _sub({"devices": {old: {"route": "x"}, "Files\\New": {"route": "y"}}})
-    parent = _parent(
-        f"Set the first device's route to the literal path {old}.", path=["devices", old, "route"], value=old
-    )
+    parent = _parent(path=["devices", old, "route"], value=old)
     assert "entity" not in {s.kind for s in sub.slots(parent)}
     assert structural_variants(sub, sub.world_context("w"), parent) == []
+
+
+def test_a_free_text_parent_gets_no_structural_variant():
+    sub = _sub({"customers": {"west": {"region": "West", "city": "x"}, "north": {"region": "East", "city": "y"}}})
+    parent = _parent(
+        "Set the city of the only customer in the West region to Porto.",
+        path=["customers", "west", "city"],
+        value="Porto",
+    )
+    assert {s.kind for s in sub.slots(parent)} == {"write"} and structural_variants(
+        sub, sub.world_context("w"), parent
+    ) == []

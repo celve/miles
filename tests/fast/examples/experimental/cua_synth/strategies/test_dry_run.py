@@ -5,7 +5,7 @@ import json
 import threading
 
 import pytest
-from examples.experimental.cua_synth.fake import checks, set_ops
+from examples.experimental.cua_synth.fake import checks, instruction_for, set_ops
 from examples.experimental.cua_synth.generator import CostLedger, Generator
 from examples.experimental.cua_synth.record import Candidate, GateResult, Provenance, TaskRecord
 from examples.experimental.cua_synth.runner import main, run
@@ -24,10 +24,11 @@ from tests.fast.examples.experimental.cua_synth.strategies.stub import (
 )
 
 
-def parent_record(world_id, instruction, split="train", path=("crm", "contacts", "alice", "phone"), value="555"):
+def parent_record(world_id, instruction=None, split="train", path=("crm", "contacts", "alice", "phone"), value="555"):
+    """A gated parent; with no instruction it gets the fake's template, so the structural path can bind it."""
     path = list(path)
     cand = Candidate(
-        instruction=instruction,
+        instruction=instruction or instruction_for(json.loads(set_ops((path, value)).source)),
         verifier=checks({"path": path, "equals": value}, {"only_changed": [path]}),
         oracle=set_ops((path, value)),
     )
@@ -83,8 +84,8 @@ DRAFT_BODY = ("mail", "drafts", "d1", "body")
 
 def strategies(tmp_path):
     parents = [
-        parent_record("office-a", "Change Alice's phone to 555."),
-        parent_record("office-a", "Set draft d1's body to 'meet at noon'.", path=DRAFT_BODY, value="meet at noon"),
+        parent_record("office-a"),
+        parent_record("office-a", path=DRAFT_BODY, value="meet at noon"),
         parent_record("vault-a", HELD_OUT_SECRET, split="held_out", path=("crm", "contacts", "zed", "phone")),
     ]
     path = write_jsonl(tmp_path / "parents.jsonl", parents)
@@ -154,14 +155,16 @@ def test_zero_shot_sees_only_train_worlds(tmp_path):
 
 
 def test_parameter_variants_are_the_parent_with_the_record_swapped(tmp_path):
-    parent = parent_record("office-a", "Change Alice's phone to 555.")
+    parent = parent_record("office-a")
     strategy = ParameterVariation(parents=write_jsonl(tmp_path / "p.jsonl", [parent]))
     run(substrate=OfficeSubstrate(), strategy=strategy, generator=None, split_file=SPLITS, count=2,
         out_dir=tmp_path / "run")  # fmt: skip
     rows = _jsonl(tmp_path / "run" / "admitted.jsonl")
-    assert sorted(r["instruction"] for r in rows) == ["Change Bob's phone to 555.", "Change Carol's phone to 555."]
+    assert sorted(r["instruction"] for r in rows) == [
+        f'Set crm/contacts/{to}/phone to "555".' for to in ("bob", "carol")
+    ]
     for r in rows:
-        to = r["instruction"].split("'")[0].split()[-1].lower()
+        to = r["instruction"].split("/")[2]
         assert r["oracle"]["source"] == parent.oracle.source.replace('"alice"', f'"{to}"')
         assert r["provenance"]["generator_model"] is None and r["provenance"]["parent_task"] == parent.id
 
@@ -173,7 +176,7 @@ def test_handoffs_write_a_real_value_of_app_a_where_the_parent_wrote_its_literal
     rows = _jsonl(tmp_path / "run" / "admitted.jsonl")
     contacts = sub.worlds["office-a"][1]["crm"]["contacts"]
     assert sorted(r["instruction"] for r in rows) == [
-        f"Set draft d1's body to 'the city of {who} in crm'." for who in ("alice", "bob", "carol")
+        f"Set mail/drafts/d1/body to the city of {who} in crm." for who in ("alice", "bob", "carol")
     ]
     for r in rows:
         who = r["instruction"].split(" of ")[1].split()[0]
@@ -253,7 +256,7 @@ def test_cli_runs_a_registered_strategy_with_its_kwargs(tmp_path, stub_endpoint)
 def test_cli_runs_a_strategy_that_builds_its_own_candidates_without_a_model(tmp_path, monkeypatch):
     monkeypatch.delenv("CUA_SYNTH_BASE_URL", raising=False)
     monkeypatch.delenv("CUA_SYNTH_MODEL", raising=False)
-    parents = write_jsonl(tmp_path / "p.jsonl", [parent_record("office-a", "Change Alice's phone to 555.")])
+    parents = write_jsonl(tmp_path / "p.jsonl", [parent_record("office-a")])
     summary = main(
         ["--substrate", f"{OfficeSubstrate.__module__}:OfficeSubstrate", "--strategy", "parameter_variation",
          "--strategy-kwargs", json.dumps({"parents": parents}), "--count", "2", "--out", str(tmp_path / "run"),

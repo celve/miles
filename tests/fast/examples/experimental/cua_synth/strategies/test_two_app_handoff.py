@@ -5,7 +5,7 @@ import random
 
 import pytest
 
-from examples.experimental.cua_synth.fake import FakeSubstrate, checks, set_ops
+from examples.experimental.cua_synth.fake import FakeSubstrate, checks, instruction_for, set_ops
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.record import Candidate, Probe, Provenance, TaskRecord
 from examples.experimental.cua_synth.strategies.two_app_handoff import TwoAppHandoff, sources, structural_handoffs
@@ -17,8 +17,12 @@ CTX = SUB.world_context("office-a")
 CITIES = {n: r["city"] for n, r in WORLDS["office-a"][1]["crm"]["contacts"].items()}
 
 
-def _draft(instruction="Set draft d1's body to 'meet at noon'.", path=DRAFT_BODY, value="meet at noon"):
+def _draft(instruction=None, path=DRAFT_BODY, value="meet at noon"):
     return parent_record("office-a", instruction, path=path, value=value)
+
+
+def _templated(parent):
+    return parent.model_copy(update={"instruction": instruction_for(json.loads(parent.oracle.source))})
 
 
 def test_sources_are_another_apps_records_whose_value_shape_matches():
@@ -30,7 +34,7 @@ def test_the_fill_reads_a_real_value_of_app_a_and_keeps_the_b_destination():
     built = structural_handoffs(SUB, CTX, _draft())
     assert {plan["source"]["record"] for plan, _ in built} == set(CITIES)
     plan, cand = next(b for b in built if b[0]["source"]["record"] == "bob")
-    assert cand.instruction == "Set draft d1's body to 'the city of bob in crm'."
+    assert cand.instruction == "Set mail/drafts/d1/body to the city of bob in crm."
     assert cand.oracle == set_ops((list(DRAFT_BODY), CITIES["bob"]))
     probes = {p.name: json.loads(p.script.source)[0] for p in cand.probes}
     assert probes["wrong_value_from_a"] == {"op": "set", "path": list(DRAFT_BODY), "value": plan["source"]["wrong"]}
@@ -39,16 +43,15 @@ def test_the_fill_reads_a_real_value_of_app_a_and_keeps_the_b_destination():
 
 def test_a_destination_record_missing_from_the_shown_state_is_kept_not_taken_for_the_operand():
     welcome = ["mail", "drafts", "welcome", "body"]
-    built = structural_handoffs(SUB, CTX, _draft("Mark the welcome draft 'sent'.", path=welcome, value="sent"))
+    built = structural_handoffs(SUB, CTX, _draft(path=welcome, value="sent"))
     assert built and all(json.loads(c.oracle.source)[0]["path"] == welcome for _, c in built)
     assert all(json.loads(p.script.source)[0]["path"] == welcome for _, c in built for p in c.probes)
 
 
 def test_a_parent_touching_both_apps_or_with_a_reset_gives_no_structural_handoff():
-    both = _draft().model_copy(
-        update={"oracle": set_ops((list(DRAFT_BODY), "meet at noon"), (["crm", "contacts", "bob", "city"], "x"))}
-    )
-    assert structural_handoffs(SUB, CTX, both) == []
+    oracle = set_ops((list(DRAFT_BODY), "meet at noon"), (["crm", "contacts", "bob", "city"], "x"))
+    both = _templated(_draft().model_copy(update={"oracle": oracle}))
+    assert {s.kind for s in SUB.slots(both)} >= {"value"} and structural_handoffs(SUB, CTX, both) == []
     assert structural_handoffs(SUB, CTX, _draft().model_copy(update={"reset": {"x": 1}})) == []
 
 
@@ -114,7 +117,7 @@ def test_a_source_app_is_read_only_from_its_own_state():
     sub = Nested()
     ctx = sub.world_context("office-a")
     assert sources(ctx, "crm", "555") == []
-    assert structural_handoffs(sub, ctx, _draft("Set draft d1's body to 555.", value="555")) == []
+    assert structural_handoffs(sub, ctx, _draft(value="555")) == []
 
 
 def test_an_alias_shared_by_two_apps_names_neither():
@@ -147,15 +150,13 @@ def test_a_record_id_in_two_collections_of_the_read_app_is_not_a_source():
 
 def test_a_delete_in_another_app_counts_as_a_write_there():
     parent = _draft()
-    delete = {"op": "delete", "path": ["crm", "contacts", "carol"]}
-    both = parent.model_copy(
-        update={
-            "oracle": parent.oracle.model_copy(
-                update={"source": json.dumps([*json.loads(parent.oracle.source), delete])}
-            )
-        }
+    ops = [*json.loads(parent.oracle.source), {"op": "delete", "path": ["crm", "contacts", "carol"]}]
+    both = _templated(
+        parent.model_copy(update={"oracle": parent.oracle.model_copy(update={"source": json.dumps(ops)})})
     )
-    assert {s.app for s in SUB.slots(both) if s.kind == "write"} == {"mail", "crm"}
+    assert {s.app for s in SUB.slots(both) if s.kind == "write"} == {"mail", "crm"} and "value" in {
+        s.kind for s in SUB.slots(both)
+    }
     assert structural_handoffs(SUB, CTX, both) == []
 
 
@@ -182,3 +183,9 @@ def test_a_record_id_also_in_a_singleton_collection_of_the_read_app_is_not_a_sou
             self.worlds = {"office-a": ("office", {"crm": crm, "mail": WORLDS["office-a"][1]["mail"]})}
 
     assert {s["record"] for s in sources(Singleton().world_context("office-a"), "crm", "999")} == {"zora"}
+
+
+def test_a_free_text_parent_gets_no_structural_handoff():
+    label = ["mail", "drafts", "d1", "label"]
+    parent = _draft("Copy the subject of the Mail draft labeled 555 into its reply.", path=label, value="555")
+    assert {s.kind for s in SUB.slots(parent)} == {"write"} and structural_handoffs(SUB, CTX, parent) == []

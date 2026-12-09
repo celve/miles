@@ -40,6 +40,19 @@ def set_ops(*assignments: tuple[list, Any]) -> Script:
     return Script(lang="kv-ops", source=json.dumps([{"op": "set", "path": p, "value": v} for p, v in assignments]))
 
 
+def instruction_for(ops: list[dict], phrases: dict[int, str] | None = None) -> str:
+    """The templated instruction for kv ops, one sentence per op; `phrases[i]` stands in for op i's value."""
+    said = []
+    for i, op in enumerate(ops):
+        where = "/".join(map(str, op["path"]))
+        if op["op"] == "set":
+            value = (phrases or {}).get(i) or json.dumps(op["value"], ensure_ascii=False)
+            said.append(f"Set {where} to {value}.")
+        else:
+            said.append(f"Delete {where}.")
+    return " ".join(said)
+
+
 def checks(*conditions: dict, partial_credit: bool = False) -> Script:
     return Script(lang="kv-checks", source=json.dumps({"conditions": conditions, "partial_credit": partial_credit}))
 
@@ -106,18 +119,20 @@ class FakeSubstrate:
         self.closed += 1
 
     def slots(self, record: TaskRecord) -> list[Slot]:
-        """Each `set` op of the oracle: the record it writes and its value, offered only where that id or value occurs
-        nowhere in the task but at its own position (path fields for the id, that op's value and the verifier's
-        `equals` on that path for the value) and exactly once in the instruction."""
+        """Each write of the oracle, and for each `set` op the record it writes and its value, offered only where the
+        instruction is the template rendered from the ops (`instruction_for`) and that id or value occurs nowhere in
+        the scripts but at its own position (path fields for the id; that op's value and the verifier's `equals` on
+        that path for the value)."""
         if (record.oracle.lang, record.verifier.lang) != ("kv-ops", "kv-checks") or any(
             p.script.lang != "kv-ops" for p in record.probes
         ):
             return []
         start, task, found = self.worlds[record.world_id][1], _Task.of(record), []
+        templated = record.instruction == instruction_for(task.ops)
         for i, op in enumerate(task.ops):
             path, app = op["path"], self._app_of(record.world_id, op["path"])
             found.append(Slot(name=f"write{i}", kind="write", app=app, current=json.dumps(path, ensure_ascii=False)))
-            if op.get("op") != "set":
+            if op.get("op") != "set" or not templated:
                 continue
             rid, prefix = str(path[-2]) if len(path) >= 3 else None, path[:-2]
             parent = _get(start, prefix) if rid is not None else _MISSING
@@ -138,22 +153,23 @@ class FakeSubstrate:
         self, record: TaskRecord, values: dict[str, str], phrases: dict[str, str] | None = None
     ) -> Candidate | None:
         """Rebind slots structurally (entity: path fields through that record; value: that op's value and the
-        verifier's `equals` on its path), and the slot's one instruction mention. None when a new id or value already
-        occurs anywhere in the task."""
+        verifier's `equals` on its path) and render the instruction again from the rebound ops, `phrases[name]` in
+        place of a value. None when a new id or value already occurs anywhere in the task."""
         slots, task = {s.name: s for s in self.slots(record)}, _Task.of(record)
         fillable = {n for n, s in slots.items() if s.kind != "write"}
         if not values or not set(values) <= fillable or any(task.mentions(new) for new in values.values()):
             return None
+        said = {}
         for name, new in values.items():
             slot = slots[name]
-            phrase = (phrases or {}).get(name, new)
-            if task.mentions(phrase):
-                return None
-            task.instruction = _replace_once(task.instruction, slot.current, phrase)
             if slot.kind == "entity":
                 task.move_record(slot.collection[1:], slot.current, new)
             else:
-                task.set_value(task.ops[int(name.removeprefix("value"))]["path"], slot.current, new)
+                i = int(name.removeprefix("value"))
+                task.set_value(task.ops[i]["path"], slot.current, new)
+                if name in (phrases or {}):
+                    said[i] = phrases[name]
+        task.instruction = instruction_for(task.ops, said)
         return task.candidate(record)
 
     def to_native(self, record: TaskRecord) -> dict:
@@ -224,11 +240,6 @@ def _token(ident: str) -> re.Pattern:
     return re.compile(rf"(?<![\w-]){re.escape(ident)}(?![\w-])", re.IGNORECASE)
 
 
-def _replace_once(text: str, old: str, new: str) -> str:
-    """`text` with its one whole-token `old` replaced, keeping a capital; callers checked `old` is there once."""
-    return _token(old).sub(lambda m: new[:1].upper() + new[1:] if m.group(0)[:1].isupper() else new, text)
-
-
 class _Task:
     """A kv task's instruction and parsed scripts; path fields are `op.path`, `condition.path` and `only_changed`."""
 
@@ -273,13 +284,13 @@ class _Task:
         in_paths = [(p, j) for p in self.paths() for j, e in enumerate(p) if pattern.search(str(e))]
         only_there = all(j == n and p[:n] == prefix and str(p[n]) == rid for p, j in in_paths)
         in_data = any(pattern.search(t) for t in self.data())
-        return only_there and not in_data and len(pattern.findall(self.instruction)) == 1
+        return only_there and not in_data
 
     def value_only_at(self, value: str, path: list) -> bool:
         pattern = _token(value)
         expected = any(c.get("path") == path and str(c.get("equals")) == value for c in self.spec["conditions"])
         elsewhere = any(pattern.search(t) for t in [*self.data(skip_value_at=path), *self.path_elements()])
-        return expected and not elsewhere and len(pattern.findall(self.instruction)) == 1
+        return expected and not elsewhere
 
     def move_record(self, prefix: list, old: str, new: str) -> None:
         n = len(prefix)
