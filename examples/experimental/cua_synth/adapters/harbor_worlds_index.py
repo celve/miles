@@ -29,7 +29,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from examples.experimental.cua_synth.adapters.harbor_worlds import WorldEntry, WorldIndex
+from examples.experimental.cua_synth.adapters.harbor_worlds import (
+    EMAIL_SENDER,
+    MCP_ACTING_USER,
+    WorldEntry,
+    WorldIndex,
+)
 from examples.experimental.cua_synth.substrate import World, WorldContext
 
 logger = logging.getLogger(__name__)
@@ -52,26 +57,6 @@ WILDAWM_WEB_DB = {
     "coursera": "coursera.db",
     "espn": "espn.db",
 }
-# How each WildAWM MCP server picks the user it acts as (wildawm/apps/<app>), and the columns naming that user.
-MCP_ACTING_USER = {
-    "slack": (
-        "SELECT id FROM users ORDER BY is_bot != 0, id LIMIT 1",
-        ("messages.user_id", "reactions.user_id", "files.user_id", "channel_members.user_id"),
-    ),
-    "calendar": ("SELECT MIN(user_id) FROM calendars", ("calendars.user_id",)),
-    "notification_feed": ("SELECT MIN(user_id) FROM notifications", ("notifications.user_id",)),
-    "support_tickets": ("SELECT MIN(user_id) FROM tickets", ("tickets.user_id",)),
-    "direct_messages": (
-        "SELECT MIN(user_id) FROM participants WHERE user_id > 0",
-        ("participants.user_id", "messages.sender_id"),
-    ),
-    "canvas_lms": ("SELECT MIN(user_id) FROM submissions", ("submissions.user_id",)),
-    "library_system": (
-        "SELECT MIN(id) FROM patrons",
-        ("loans.patron_id", "reservations.patron_id", "searches.patron_id"),
-    ),
-}
-EMAIL_SENDER = "user@example.com"  # wildawm/apps/email's DEFAULT_SENDER, stamped on every message the agent sends
 _VAULT = re.compile(r"credential|vault|password|secret", re.I)
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _FIELD = re.compile(r"^\W*(username|user name|login|user|password)[*_\s]*[:=][*_\s`]*([^\s`|*]+)", re.I | re.M)
@@ -129,8 +114,11 @@ def build_index(
     for (kind, _), tasks in sorted(groups.items()):
         tasks.sort(key=lambda t: _task_order(t[0]))
         examples = [_instruction(tasks_dir / name, contract) for name, _ in tasks]
+        user_owned = {}
         if kind == "wildawm":
-            context = wildawm_context(tasks_dir / tasks[0][0], [c for _, c in tasks], examples, budget=budget)
+            context, user_owned = wildawm_context(
+                tasks_dir / tasks[0][0], [c for _, c in tasks], examples, budget=budget
+            )
         else:
             if webharbor_seeds is None:
                 raise ValueError("WebHarbor tasks need --webharbor-seeds")
@@ -147,6 +135,7 @@ def build_index(
                 base_task=names[0],
                 tasks=names,
                 instructions=dict(zip(names, examples, strict=True)),
+                user_owned=user_owned,
             )
         )
     ids = [w.context.world.id for w in worlds]
@@ -224,7 +213,10 @@ def _called_names(tree: ast.AST) -> set[str]:
     return names
 
 
-def wildawm_context(base_task: Path, configs: list[dict], examples: list[str], *, budget: int) -> WorldContext:
+def wildawm_context(
+    base_task: Path, configs: list[dict], examples: list[str], *, budget: int
+) -> tuple[WorldContext, dict[str, dict[str, list[str]]]]:
+    """The world's generator context, and per web site each user-owned table's owner columns."""
     meta = configs[0]["metadata"]
     persona, day = meta["persona"], int(meta["day"])
     with tempfile.TemporaryDirectory() as tmp:
@@ -239,7 +231,7 @@ def wildawm_context(base_task: Path, configs: list[dict], examples: list[str], *
         files = sorted(
             str(p.relative_to(world / "workspace")) for p in (world / "workspace").rglob("*") if p.is_file()
         )
-        acting = acting_user(world, {site: entry["db"] for site, entry in web.items()})
+        acting, user_owned = acting_user(world, {site: entry["db"] for site, entry in web.items()})
     used_sites = {s for c in configs for s in c["metadata"].get("sites", [])}
     apps = [
         *(app for app, tables in mcp.items() if any(t["rows"] for t in tables.values())),
@@ -263,7 +255,7 @@ def wildawm_context(base_task: Path, configs: list[dict], examples: list[str], *
         files=files,
         example_tasks=examples,
     )
-    return fit_budget(context, used_sites=used_sites, budget=budget)
+    return fit_budget(context, used_sites=used_sites, budget=budget), user_owned
 
 
 def webharbor_context(config: dict, seeds: Path, examples: list[str], *, budget: int) -> WorldContext:
@@ -286,9 +278,9 @@ def webharbor_context(config: dict, seeds: Path, examples: list[str], *, budget:
     return fit_budget(context, used_sites=set(), budget=budget)
 
 
-def acting_user(world: Path, web_dbs: dict[str, str]) -> dict[str, Any]:
+def acting_user(world: Path, web_dbs: dict[str, str]) -> tuple[dict[str, Any], dict[str, dict[str, list[str]]]]:
     """Who the task acts as: each MCP app's fixed user, and on each web site the persona's own account, the one a
-    password in its credential files in the workspace (``sign_in``) signs in to; elsewhere ``account`` is None."""
+    password in its credential files in the workspace (``sign_in``) signs in to; and each site's user-owned tables."""
     sign_in = sorted(
         str(p.relative_to(world / "workspace"))
         for p in (world / "workspace").rglob("*")
@@ -296,7 +288,7 @@ def acting_user(world: Path, web_dbs: dict[str, str]) -> dict[str, Any]:
     )
     vault = vault_keys([(world / "workspace" / f).read_text(errors="replace") for f in sign_in], sign_in)
     mcp: dict[str, Any] = {}
-    for app, (sql, columns) in MCP_ACTING_USER.items():
+    for app, (sql, _) in MCP_ACTING_USER.items():
         db = world / "data" / f"{app}.db"
         if not db.is_file() or not db.stat().st_size:
             continue
@@ -305,14 +297,19 @@ def acting_user(world: Path, web_dbs: dict[str, str]) -> dict[str, Any]:
         except sqlite3.DatabaseError as e:
             logger.warning("%s: no acting user for %s: %s", world, app, e)
             continue
-        mcp[app] = {"user_id": 1 if uid is None else uid, "columns": list(columns)}  # the servers' empty-DB fallback
+        mcp[app] = 1 if uid is None else uid  # the servers' empty-DB fallback
     if (world / "data" / "email.db").is_file():
-        mcp["email"] = {"sender": EMAIL_SENDER, "columns": ["messages.sender"]}
-    web = {}
+        mcp["email"] = EMAIL_SENDER
+    web, no_account, user_owned = {}, [], {}
     for site, dbfile in web_dbs.items():
-        if (account := web_account(world / "webharbor" / dbfile, *vault)) is not None:
-            web[site] = account
-    return {"sign_in": sign_in, "mcp": mcp, "web": web}
+        if (found := web_account(world / "webharbor" / dbfile, *vault)) is None:
+            continue
+        user_owned[site] = found["owned"]
+        if found["account"] is None:
+            no_account.append(site)
+        else:
+            web[site] = {**found["account"], "lookup": found["lookup"]}
+    return {"sign_in": sign_in, "mcp": mcp, "web": web, "no_account": no_account}, user_owned
 
 
 def vault_keys(texts: list[str], names: list[str]) -> tuple[set[str], set[str], frozenset[str]]:
@@ -389,7 +386,7 @@ def web_account(db: Path, emails: set[str], usernames: set[str], passwords: froz
         by = "email" if account.get("email") else "username"
         value = str(account[by]).replace("'", "''")
         lookup = f"SELECT id FROM {user_table} WHERE {by} = '{value}'"
-    return {"user_table": user_table, "account": account, "lookup": lookup, "owned": owned}
+    return {"account": account, "lookup": lookup, "owned": owned}
 
 
 def _scalar(db: Path, sql: str) -> Any:

@@ -11,6 +11,7 @@ import pytest
 
 from examples.experimental.cua_synth.adapters import harbor_worlds_index as hwi
 from examples.experimental.cua_synth.adapters.harbor_worlds import (
+    WILDAWM_SCRIPT_API,
     HarborWorlds,
     TrialOutcome,
     classify,
@@ -101,27 +102,22 @@ def test_wildawm_context_lists_each_app_and_real_records(pool):
 
 def test_wildawm_context_names_the_user_each_app_acts_as(pool):
     _, _, index = pool
-    acting = next(w.context for w in index.worlds if w.kind == "wildawm").state_schema["acting_user"]
-    assert acting["sign_in"] == ["Documents/credentials.md"]
-    assert acting["mcp"] == {
-        "slack": {
-            "user_id": 2,
-            "columns": ["messages.user_id", "reactions.user_id", "files.user_id", "channel_members.user_id"],
+    world = next(w for w in index.worlds if w.kind == "wildawm")
+    assert world.context.state_schema["acting_user"] == {
+        "sign_in": ["Documents/credentials.md"],
+        "mcp": {"slack": 2, "email": "user@example.com"},
+        "web": {
+            "google_map": {
+                "id": 2,
+                "email": "Sam.Lee@vela.com",
+                "name": "Sam Lee",
+                "lookup": "SELECT id FROM user WHERE email = 'Sam.Lee@vela.com'",
+            }
         },
-        "email": {"sender": "user@example.com", "columns": ["messages.sender"]},
+        "no_account": ["espn"],
     }
-    assert acting["web"]["google_map"] == {
-        "user_table": "user",
-        "account": {"id": 2, "email": "Sam.Lee@vela.com", "name": "Sam Lee"},
-        "lookup": "SELECT id FROM user WHERE email = 'Sam.Lee@vela.com'",
-        "owned": {"saved_list": ["user_id"]},
-    }
-    assert acting["web"]["espn"] == {
-        "user_table": "users",
-        "account": None,
-        "lookup": None,
-        "owned": {"favorite": ["fan"]},
-    }
+    assert world.user_owned == {"google_map": {"saved_list": ["user_id"]}, "espn": {"favorite": ["fan"]}}
+    assert "slack messages.user_id, reactions.user_id" in WILDAWM_SCRIPT_API
 
 
 def test_context_sheds_detail_to_fit_the_budget(pool):
