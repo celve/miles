@@ -387,3 +387,55 @@ def _poll(condition, timeout: float = 2.0) -> bool:
             return True
         time.sleep(0.001)
     return False
+
+
+def test_a_strategy_mutating_a_yielded_request_cannot_reach_a_held_out_world(tmp_path):
+    sub = FakeSubstrate({"a": ("fa", {}), "b": ("fb", {})})
+    split_file = assign_splits(sub.list_worlds(), held_out_fraction=0.5, seed="s")
+    held = next(w for w, (_, split) in split_file.assignments(sub.list_worlds()).items() if split == "held_out")
+    entered, mutated, prompts, opened = threading.Event(), threading.Event(), [], []
+
+    class Client:
+        model = "stub"
+
+        def complete(self, messages):
+            entered.set()
+            mutated.wait(timeout=2)
+            prompts.append(messages[0]["content"])
+            return Completion(text=_candidate(GOOD_VERIFIER))
+
+    class Recording(FakeSubstrate):
+        def open(self, world_id):
+            opened.append(world_id)
+            return super().open(world_id)
+
+    class Reusing:
+        name = "reusing"
+
+        def requests(self, substrate, worlds, count, rng):
+            req = Request(world_id=worlds[0].id, messages=[{"role": "user", "content": "train"}], strategy=self.name)
+            yield req
+            entered.wait(timeout=2)
+            req.world_id, req.messages[0]["content"] = held, "held"
+            mutated.set()
+            yield req
+
+    sub = Recording({"a": ("fa", {}), "b": ("fb", {})})
+    with pytest.raises(SplitError):
+        run(substrate=sub, strategy=Reusing(), generator=Generator(Client(), CostLedger()), split_file=split_file,
+            count=2, out_dir=tmp_path / "run", concurrency=2)  # fmt: skip
+    assert prompts == ["train"] and held not in opened and opened
+
+
+def test_a_failure_while_recording_submitted_work_does_not_replace_the_split_refusal(tmp_path):
+    class Raising(_Fixed):
+        def screen(self, request, candidate):
+            raise RuntimeError("screen broke")
+
+    out = tmp_path / "run"
+    sub = FakeSubstrate({"w": ("f", {})})
+    with pytest.raises(SplitError):
+        run(substrate=sub, strategy=Raising((("w", None), ("outside", None))), generator=None, out_dir=out, count=2,
+            concurrency=2, split_file=assign_splits(sub.list_worlds(), held_out_fraction=0, seed="s"))  # fmt: skip
+    summary = json.loads((out / "summary.json").read_text())
+    assert summary["error"].startswith("SplitError") and summary["drain_error"] == "RuntimeError: screen broke"

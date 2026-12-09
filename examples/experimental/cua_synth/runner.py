@@ -227,43 +227,50 @@ def run(
     out_dir.mkdir(parents=True, exist_ok=True)
     books = _Books(out_dir, split_file, substrate)
     workers = _Pool(concurrency, books.take)
-    start, failure = time.monotonic(), None
+    start, failure, drain_failure = time.monotonic(), None, None
     try:
-        try:
-            for req in strategy.requests(substrate, worlds, count, random.Random(seed)):
-                if req.world_id not in assignment:
-                    raise SplitError(
-                        f"strategy {strategy.name} asked for world {req.world_id!r}, which is not in the pool's train split"
-                    )
-                family, split = assignment[req.world_id]
-                built = req.candidate is not None
-                if not built and generator is None:
-                    raise ValueError(f"strategy {strategy.name} needs a generator: set --base-url and --model")
-                provenance = Provenance(
-                    strategy=req.strategy,
-                    parent_task=req.parent_task,
-                    binding=req.binding,
-                    generator_model=None if built else generator.model,
-                    prompt_hash=None if built else prompt_hash(req.messages),
+        for yielded in strategy.requests(substrate, worlds, count, random.Random(seed)):
+            req = yielded.model_copy(deep=True)  # the strategy may reuse and mutate what it yielded
+            if req.world_id not in assignment:
+                raise SplitError(
+                    f"strategy {strategy.name} asked for world {req.world_id!r}, which is not in the pool's train split"
                 )
-                workers.submit(
-                    _work, req=req, provenance=provenance, family=family, split=split, substrate=substrate,
-                    generator=generator, screen=screen, admitted_ids=books.admitted_ids, attempts=attempts,
-                )  # fmt: skip
-        finally:
-            workers.drain()
+            family, split = assignment[req.world_id]
+            built = req.candidate is not None
+            if not built and generator is None:
+                raise ValueError(f"strategy {strategy.name} needs a generator: set --base-url and --model")
+            provenance = Provenance(
+                strategy=req.strategy,
+                parent_task=req.parent_task,
+                binding=req.binding,
+                generator_model=None if built else generator.model,
+                prompt_hash=None if built else prompt_hash(req.messages),
+            )
+            workers.submit(
+                _work, req=req, provenance=provenance, family=family, split=split, substrate=substrate,
+                generator=generator, screen=screen, admitted_ids=books.admitted_ids, attempts=attempts,
+            )  # fmt: skip
     except BaseException as e:
         failure = e
-        raise
-    finally:
-        books.close()
-        ledger = generator.ledger if generator is not None else CostLedger()
-        summary = _summary(
-            substrate.name, strategy.name, count, books.counts, books.causes, ledger, time.monotonic() - start
-        )
-        if failure is not None:
-            summary["error"] = f"{type(failure).__name__}: {failure}"
-        (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
+    try:
+        workers.drain()
+    except Exception as e:
+        if failure is None:
+            failure = e
+        else:
+            drain_failure = e
+            logger.error("recording submitted work after %r also failed", failure, exc_info=True)
+    books.close()
+    ledger = generator.ledger if generator is not None else CostLedger()
+    summary = _summary(
+        substrate.name, strategy.name, count, books.counts, books.causes, ledger, time.monotonic() - start
+    )
+    for key, error in (("error", failure), ("drain_error", drain_failure)):
+        if error is not None:
+            summary[key] = f"{type(error).__name__}: {error}"
+    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
+    if failure is not None:
+        raise failure
     return summary
 
 
