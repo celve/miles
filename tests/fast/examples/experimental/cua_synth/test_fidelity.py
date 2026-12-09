@@ -110,15 +110,33 @@ def test_a_near_miss_that_cannot_run_or_crashes_the_verifier_does_not_reject():
     "replies",
     [
         ["not json"] * 3,
-        [{**NEAR_MISSES, "near_misses": [{**NEAR_MISSES["near_misses"][0], "kind": "wrong_value"}]}] * 3,
+        [{**NEAR_MISSES, "near_misses": [{**NEAR_MISSES["near_misses"][0], "requirement": None}]}] * 3,
     ],
-    ids=["unparseable", "not-a-near-miss-kind"],
+    ids=["unparseable", "no-usable-near-miss"],
 )
 def test_a_failed_adversary_aborts_the_record_and_never_rejects_it(replies):
     client = Routed(near=replies)
     gate = _fidelity(client, near_misses=True, attempts=3).gate(FakeSubstrate(), _record(LOOSE))
     assert gate.status == "aborted" and gate.reason.startswith("infra:near_miss_writer:")
     assert len(client.prompts[ADVERSARY_SYSTEM]) == 3
+
+
+def test_a_bad_near_miss_entry_is_dropped_and_another_kind_read_as_requirement():
+    entries = [
+        {**NEAR_MISSES["near_misses"][1], "kind": "wrong_value"},
+        {**NEAR_MISSES["near_misses"][0], "requirement": ""},
+        {"name": "no_script", "kind": "requirement", "requirement": "x"},
+        {**NEAR_MISSES["near_misses"][1], "kind": "negation"},
+    ]
+    record = _record(LOOSE)
+    gate = _fidelity(Routed(near=[{**NEAR_MISSES, "near_misses": entries}]), near_misses=True).gate(
+        FakeSubstrate(), record
+    )
+    assert [(p.name, p.kind) for p in record.near_misses] == [
+        ("city_too", "requirement"),
+        ("city_too_", "requirement"),
+    ]
+    assert gate.reason == "near_miss_not_zero:city_too: nothing else changes"
 
 
 def test_the_judge_rejects_a_disagreeing_task_with_its_reason_and_admits_an_agreeing_one():

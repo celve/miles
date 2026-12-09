@@ -8,7 +8,7 @@ from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.generator import Generator
 from examples.experimental.cua_synth.record import NEAR_MISS_KINDS, Check, GateResult, Probe, TaskRecord
 from examples.experimental.cua_synth.substrate import Substrate, WorldContext
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 logger = logging.getLogger(__name__)
 
@@ -20,17 +20,25 @@ class NearMisses(BaseModel):
     requirements: list[str] = Field(min_length=1)
     near_misses: list[Probe] = Field(min_length=1)
 
-    @field_validator("near_misses")
+    @field_validator("near_misses", mode="before")
     @classmethod
-    def _well_formed(cls, near_misses: list[Probe]) -> list[Probe]:
-        if len({p.name for p in near_misses}) != len(near_misses):
-            raise ValueError("near-miss names must be unique")
-        for p in near_misses:
-            if p.kind not in NEAR_MISS_KINDS or not p.requirement:
-                raise ValueError(
-                    f"near miss {p.name!r} needs a kind in {NEAR_MISS_KINDS} and the requirement it breaks"
-                )
-        return near_misses
+    def _usable(cls, raw: list) -> list[Probe]:
+        """Keeps each entry that names the requirement it breaks and validates as a probe, any other kind (such as
+        `wrong_value`) read as `requirement`; one bad entry does not cost the others."""
+        kept, names = [], set()
+        for entry in raw if isinstance(raw, list) else []:
+            if not isinstance(entry, dict) or not entry.get("requirement"):
+                continue
+            kind = entry.get("kind") if entry.get("kind") in NEAR_MISS_KINDS else "requirement"
+            try:
+                p = Probe.model_validate({**entry, "kind": kind})
+            except ValidationError:
+                continue
+            while p.name in names:
+                p.name += "_"
+            names.add(p.name)
+            kept.append(p)
+        return kept
 
 
 class FidelityVerdict(BaseModel):
