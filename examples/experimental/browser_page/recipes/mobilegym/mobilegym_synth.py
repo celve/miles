@@ -340,12 +340,10 @@ def answer_patch(task, expected: list, right: list[bool]) -> dict:
     return {"apps": {"answer_sheet": {"answers": answers, "submitted": True}}}
 
 
-def side_effect_patch(task, state: dict, avoid: tuple[str, ...] = ()) -> dict | None:
-    """Change the first top-level scalar of the task's first app whose key is not in *avoid*."""
+def side_effect_patch(task, state: dict) -> dict | None:
+    """Change the first top-level scalar of the task's first app (C4's side effect)."""
     app_id = task.apps[0]
     for key, value in sorted(state.get("apps", {}).get(app_id, {}).items()):
-        if key in avoid:
-            continue
         if isinstance(value, bool):
             return {"apps": {app_id: {key: not value}}}
         if isinstance(value, str) and value:
@@ -353,15 +351,76 @@ def side_effect_patch(task, state: dict, avoid: tuple[str, ...] = ()) -> dict | 
     return None
 
 
-def expected_change_keys(task) -> tuple[str, ...]:
-    """Top-level keys of the task's first app that its declared expected changes touch."""
-    app_id, keys = task.apps[0], set()
-    for path in task.expected_changes:
+def task_paths(task) -> tuple[str, ...]:
+    """Dotted paths in the task's first app that its expected changes and criteria touch, up to any row selector."""
+    app_id, paths = task.apps[0], []
+    from bench_env.task.common_tasks import _resolve_path_template
+
+    criteria = getattr(task, "criteria", None) or {}  # config-access-exempt: only CriteriaTask has criteria
+    raw = list(task.expected_changes) + [k for k in criteria if k != "route"]
+    for path in raw:
+        path = _resolve_path_template(path, task.params)
+        if ":" in path:
+            owner, path = path.split(":", 1)
+            if owner != app_id:
+                continue
         for prefix in (f"apps.{app_id}.", f"{app_id}."):
-            if path.startswith(prefix):
-                path = path[len(prefix) :]
-        keys.add(re.split(r"[.\[]", path, maxsplit=1)[0])
-    return tuple(sorted(keys))
+            path = path.removeprefix(prefix)
+        paths.append(re.split(r"\[", path, maxsplit=1)[0].rstrip("."))
+    return tuple(sorted(set(paths)))
+
+
+def unrelated_write(task, state: dict, avoid: tuple[str, ...], max_depth: int = 3) -> dict | None:
+    """Flip or edit the first scalar of the task's first app, searching nested objects, that no path in *avoid* touches."""
+    app_id = task.apps[0]
+
+    def related(path: str) -> bool:
+        return any(path == a or path.startswith(a + ".") or a.startswith(path + ".") for a in avoid)
+
+    def walk(node: dict, prefix: str):
+        for key, value in sorted(node.items()):
+            path = f"{prefix}.{key}" if prefix else str(key)
+            if str(key).startswith("_"):  # bench_env ignores apps.*._temp and similar scratch state
+                continue
+            if isinstance(value, dict) and prefix.count(".") < max_depth - 1:
+                if not any(path == a or path.startswith(a + ".") for a in avoid):
+                    found = walk(value, path)
+                    if found:
+                        return found
+            elif not related(path) and isinstance(value, bool):
+                return path, not value
+            elif not related(path) and isinstance(value, str) and value:
+                return path, value + " (edited)"
+        return None
+
+    found = walk(state.get("apps", {}).get(app_id, {}), "")
+    if found is None:
+        return None
+    from bench_env.task.common_tasks import _set_nested
+
+    patch = {}
+    _set_nested(patch, found[0], found[1])
+    return {"apps": {app_id: patch}}
+
+
+def wrong_value_patch(task) -> dict | None:
+    """The criteria oracle with its first string or number target changed; None when every target is a bool."""
+    from bench_env.task.common_tasks import _resolve_path_template, _set_nested
+
+    for key in task.criteria:
+        value = task._format_value(task.criteria[key])
+        if isinstance(value, str) and value:
+            wrong = value + " (wrong)"
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            wrong = value + 1
+        else:
+            continue
+        patch = criteria_patch(task, list(task.criteria))
+        resolved = _resolve_path_template(key, task.params)
+        app_id, path = resolved.split(":", 1) if ":" in resolved else (task.apps[0], resolved)
+        _set_nested(patch["apps"].setdefault(app_id, {}), path, wrong)
+        return patch
+    return None
 
 
 async def reference(env, task, init_obs) -> dict:
@@ -385,8 +444,11 @@ async def reference(env, task, init_obs) -> dict:
         out["oracle"] = [criteria_patch(task, keys)]
         if len(keys) > 1:
             out["probes"]["partial"] = [criteria_patch(task, keys[:1])]
+        wrong = wrong_value_patch(task)
+        if wrong is not None:
+            out["probes"]["wrong_value"] = [wrong]
     if out["oracle"] is not None:
-        side = side_effect_patch(task, state, avoid=expected_change_keys(task))
+        side = unrelated_write(task, state, avoid=task_paths(task))
         if side is not None:
             out["probes"]["side_effect"] = out["oracle"] + [side]
     return out

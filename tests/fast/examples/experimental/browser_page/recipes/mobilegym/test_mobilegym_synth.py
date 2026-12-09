@@ -221,12 +221,33 @@ def test_assert_verifier_judges_with_side_effects(flow):
 
 
 @needs_mobilegym
-def test_side_effect_probe_avoids_the_tasks_expected_changes(flow):
-    task = flow.load_task_by_id({"task_id": "alipay.EnableDarkMode", "task_seed": 1})
-    state = {"apps": {"alipay": {"aaa": "x", "settings": {"general": {}}, "zzz": True}}}
-    assert mobilegym_synth.side_effect_patch(task, state) == {"apps": {"alipay": {"aaa": "x (edited)"}}}
-    assert mobilegym_synth.side_effect_patch(task, state, avoid=("aaa",)) == {"apps": {"alipay": {"zzz": False}}}
-    assert mobilegym_synth.oracle_kind(task) == "criteria"
+def test_unrelated_write_avoids_the_tasks_own_paths(flow):
+    task = mobilegym_synth.load_task(flow, {**TEMPLATE, "params": {"entry": "live", "toggle": True}})
+    assert mobilegym_synth.task_paths(task) == ("settings.discover.live.visible",)
+    state = {
+        "apps": {
+            "wechat": {
+                "_temp": {"x": True},
+                "settings": {"discover": {"live": {"visible": False}, "games": {"visible": True}}},
+                "user": {"name": "Ann"},
+            }
+        }
+    }
+    patch = mobilegym_synth.unrelated_write(task, state, mobilegym_synth.task_paths(task))
+    assert patch == {"apps": {"wechat": {"settings": {"discover": {"games": {"visible": False}}}}}}
+    assert mobilegym_synth.unrelated_write(task, state, ("settings", "user")) is None
+    c4 = mobilegym_synth.side_effect_patch(flow.load_task_by_id({"task_id": "alipay.EnableDarkMode"}), {"apps": {}})
+    assert c4 is None
+
+
+@needs_mobilegym
+def test_wrong_value_probe_changes_one_target(flow):
+    task = mobilegym_synth.load_task(
+        flow, {"task_id": "bilibili.UpdateNicknameTask", "task_seed": 1, "params": {"new_name": "neo"}}
+    )
+    assert mobilegym_synth.wrong_value_patch(task) == {"apps": {"bilibili": {"user": {"name": "neo (wrong)"}}}}
+    toggles = mobilegym_synth.load_task(flow, {**TEMPLATE, "params": {"entry": "live", "toggle": True}})
+    assert mobilegym_synth.wrong_value_patch(toggles) is None
 
 
 @needs_mobilegym

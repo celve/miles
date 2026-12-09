@@ -1,8 +1,8 @@
 """Live checks of the browser-page substrate on AgentENV: re-admit existing MobileGym tasks (D2), replay them (D4).
 
 - ``lift``: existing MobileGym train tasks whose reference oracle is a state write (an answer sheet or criteria
-  targets) become ``TaskRecord``s with their sampled params pinned, the reference oracle, and C4's probes (wrong
-  answer, partial, the oracle plus an unrelated write), all read from the sandbox through ``/task/reset``.
+  targets) become ``TaskRecord``s with their sampled params pinned, the reference oracle, and probes (a wrong
+  answer or target value, partial, the oracle plus an unrelated write), all read from the sandbox through ``/task/reset``.
 - ``gate``: the core's gate on each lifted record, then on three corrupted-verifier copies of it: ``always_pass``,
   ``always_fail``, and ``wrong_entity`` (the template's check under params sampled with another seed).
 - ``replay``: each admitted record's ``to_native`` through the MobileGym agent function's episode loop, with a
@@ -33,7 +33,12 @@ from examples.experimental.cua_synth.record import Probe, Provenance, Script, Ta
 from examples.experimental.cua_synth.splits import load_or_create
 
 ANSWER_SHEET_SUFFIX = " 然后打开 答题卡 APP 在里面回答问题并提交"
-PROBE_KINDS = {"wrong_answer": "wrong_value", "partial": "partial", "side_effect": "unrelated_write"}
+PROBE_KINDS = {
+    "wrong_answer": "wrong_value",
+    "wrong_value": "wrong_value",
+    "partial": "partial",
+    "side_effect": "unrelated_write",
+}
 ALWAYS_PASS = {"assertions": [{"source": "os", "path": "", "op": "nonempty"}], "expected_changes": []}
 
 
