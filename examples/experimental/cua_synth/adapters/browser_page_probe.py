@@ -68,6 +68,12 @@ def _schema(spec: dict) -> dict:
     return out
 
 
+def _criteria(task) -> dict | None:
+    """A CriteriaTask's targets; a target computed by a function shows as ``<computed>``."""
+    criteria = getattr(task, "criteria", None)  # config-access-exempt: only CriteriaTask has criteria
+    return {k: "<computed>" if callable(v) else v for k, v in criteria.items()} if criteria else None
+
+
 def templates(flow) -> dict[str, list[dict]]:
     import mobilegym_synth
 
@@ -92,8 +98,7 @@ def templates(flow) -> dict[str, list[dict]]:
                     "objective": task.objective,
                     "parameters": {k: _schema(v) for k, v in task.parameters.items()},
                     "answer_fields": task.answer_fields,
-                    "criteria": getattr(task, "criteria", None)
-                    or None,  # config-access-exempt: only CriteriaTask has criteria
+                    "criteria": _criteria(task),
                     "expected_changes": list(task.expected_changes),
                     "oracle_kind": mobilegym_synth.oracle_kind(task),
                 }
