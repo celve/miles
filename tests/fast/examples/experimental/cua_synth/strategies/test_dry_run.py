@@ -65,6 +65,19 @@ def trajectories(tmp_path):
     return write_jsonl(tmp_path / "traj.jsonl", rows)
 
 
+def catalog(tmp_path, *, leave_out=()):
+    """The train-task map for `trajectories`: every task listed in its world, unless left out."""
+    rows = [
+        (json.loads(line)["task_id"], json.loads(line)["world_id"])
+        for line in (tmp_path / "traj.jsonl").read_text().splitlines()
+    ]
+    path = tmp_path / "catalog.jsonl"
+    path.write_text(
+        "".join(json.dumps({"task_id": t, "world_id": w}) + "\n" for t, w in dict(rows).items() if t not in leave_out)
+    )
+    return str(path)
+
+
 DRAFT_BODY = ("mail", "drafts", "d1", "body")
 
 
@@ -77,7 +90,7 @@ def strategies(tmp_path):
     path = write_jsonl(tmp_path / "parents.jsonl", parents)
     return {
         "parameter_variation": ParameterVariation(parents=path),
-        "failure_driven": FailureDriven(trajectories=trajectories(tmp_path)),
+        "failure_driven": FailureDriven(trajectories=trajectories(tmp_path), catalog=catalog(tmp_path)),
         "two_app_handoff": TwoAppHandoff(parents=path),
         "two_app_handoff_model": TwoAppHandoff(),
     }
@@ -188,7 +201,7 @@ def test_screen_rejections_are_counted_and_never_gated(tmp_path):
         return {**cand, "probes": [{**p, "kind": "wrong_value"} for p in cand["probes"]]}
 
     resets_before = sub.resets
-    strategy = FailureDriven(trajectories=trajectories(tmp_path), modes=["compose"])
+    strategy = FailureDriven(trajectories=trajectories(tmp_path), catalog=catalog(tmp_path), modes=["compose"])
     summary = run(substrate=sub, strategy=strategy, generator=Generator(StubClient(sub, drop_partial), CostLedger()),
                   split_file=SPLITS, count=3, out_dir=tmp_path / "run")  # fmt: skip
     assert (summary["admitted"], summary["rejected"]) == (0, 3)
@@ -226,7 +239,8 @@ def stub_endpoint():
 
 def test_cli_runs_a_registered_strategy_with_its_kwargs(tmp_path, stub_endpoint):
     base_url, stub = stub_endpoint
-    kwargs = json.dumps({"trajectories": trajectories(tmp_path), "modes": ["compose"]})
+    path = trajectories(tmp_path)
+    kwargs = json.dumps({"trajectories": path, "catalog": catalog(tmp_path), "modes": ["compose"]})
     summary = main(
         ["--substrate", f"{OfficeSubstrate.__module__}:OfficeSubstrate", "--strategy", "failure_driven",
          "--strategy-kwargs", kwargs, "--count", "2", "--out", str(tmp_path / "run"),

@@ -8,12 +8,14 @@ app pair, and must include a `wrong_value` probe (binding "model"). Either way t
 
 import itertools
 import random
+from collections import Counter
 from collections.abc import Iterator
 from typing import Any
 
 from examples.experimental.cua_synth.record import Candidate, Probe, TaskRecord
 from examples.experimental.cua_synth.strategies.common import (
     PlannedRequest,
+    at,
     cycle,
     has_slots,
     load_parents,
@@ -25,30 +27,24 @@ from examples.experimental.cua_synth.strategy import candidate_prompt
 from examples.experimental.cua_synth.substrate import Substrate, World, WorldContext
 
 
-def _subtrees(state: Any, app: str) -> list:
-    names = {app, app.split(":")[-1]}
-    if isinstance(state, dict):
-        here = [v for k, v in state.items() if k in names]
-        return here + [t for k, v in state.items() if k not in names for t in _subtrees(v, app)]
-    return []
-
-
 def sources(ctx: WorldContext, app: str, written: str, avoid: str = "") -> list[dict]:
-    """Records in `app` with a field whose value has the written value's shape and a sibling's different value."""
+    """Records in `app`'s own part of the state (its `app_paths` entry) whose field value has the written value's
+    shape and a sibling's different value; none when the adapter does not say where the app's state is."""
+    if app not in ctx.app_paths:
+        return []
     found = []
-    for state in _subtrees(ctx.state_schema, app):
-        for _, records in record_sets(state):
-            for rid, record in records.items():
-                for field, value in record.items():
-                    if not _fits(value, written) or str(value) == rid or mentions(avoid, str(value)):
-                        continue
-                    other = next(
-                        (r[field] for k, r in records.items() if k != rid and _fits(r.get(field), written)
-                         and str(r[field]) != str(value)),
-                        None,
-                    )  # fmt: skip
-                    if other is not None:
-                        found.append({"record": rid, "field": field, "value": str(value), "wrong": str(other)})
+    for _, records in record_sets(at(ctx.state_schema, ctx.app_paths[app])):
+        for rid, record in records.items():
+            for field, value in record.items():
+                if not _fits(value, written) or str(value) == rid or mentions(avoid, str(value)):
+                    continue
+                other = next(
+                    (r[field] for k, r in records.items() if k != rid and _fits(r.get(field), written)
+                     and str(r[field]) != str(value)),
+                    None,
+                )  # fmt: skip
+                if other is not None:
+                    found.append({"record": rid, "field": field, "value": str(value), "wrong": str(other)})
     return found
 
 
@@ -119,7 +115,10 @@ class TwoAppHandoff:
         """A model-written handoff names two of the world's apps and carries a `wrong_value` probe."""
         if request.binding != "model":
             return None
-        named = {a for a in self._apps[request.world_id] if mentions(candidate.instruction, a.split(":")[-1])}
+        apps = self._apps[request.world_id]
+        short = Counter(a.split(":")[-1] for a in apps)
+        names = {a: {a} | ({a.split(":")[-1]} if short[a.split(":")[-1]] == 1 else set()) for a in apps}
+        named = {a for a, aliases in names.items() if any(mentions(candidate.instruction, n) for n in aliases)}
         if len(named) < 2:
             return "fewer_than_two_apps"
         if not any(p.kind == "wrong_value" for p in candidate.probes):

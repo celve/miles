@@ -100,3 +100,34 @@ def test_the_screen_wants_two_named_apps_and_a_wrong_value_probe():
         strategy.screen(req, cand.model_copy(update={"probes": [probe.model_copy(update={"kind": "partial"})]}))
         == "no_wrong_value_probe"
     )
+
+
+def test_a_source_app_is_read_only_from_its_own_state():
+    class Nested(OfficeSubstrate):
+        def __init__(self):
+            super().__init__()
+            self.worlds = {"office-a": ("office", {"crm": {}, "mail": {
+                "drafts": {"d1": {"to": "x@a.org", "body": "hi"}, "d2": {"to": "y@b.org", "body": "yo"}},
+                "crm": {"alice": {"phone": "111"}, "bob": {"phone": "222"}},
+            }})}  # fmt: skip
+
+    sub = Nested()
+    ctx = sub.world_context("office-a")
+    assert sources(ctx, "crm", "555") == []
+    assert structural_handoffs(sub, ctx, _draft("Set draft d1's body to 555.", value="555")) == []
+
+
+def test_an_alias_shared_by_two_apps_names_neither():
+    class Twin(OfficeSubstrate):
+        def world_context(self, world_id):
+            return super().world_context(world_id).model_copy(update={"apps": ["mcp:calendar", "web:calendar"]})
+
+    sub, strategy = Twin(), TwoAppHandoff()
+    req = next(strategy.requests(sub, [w for w in sub.list_worlds() if w.id == "office-a"], 1, random.Random(0)))
+    cand = Candidate(instruction="Set the Calendar timezone to UTC.", verifier=checks(), oracle=set_ops(),
+                     probes=[Probe(name="p", kind="wrong_value", script=set_ops())])  # fmt: skip
+    assert strategy.screen(req, cand) == "fewer_than_two_apps"
+    assert (
+        strategy.screen(req, cand.model_copy(update={"instruction": "Copy mcp:calendar's zone to web:calendar."}))
+        is None
+    )

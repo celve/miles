@@ -14,7 +14,7 @@ from collections.abc import Iterator
 
 from examples.experimental.cua_synth.record import Candidate
 from examples.experimental.cua_synth.strategies.common import PlannedRequest, cycle, plan_line
-from examples.experimental.cua_synth.strategies.trajectory import Trajectory, load_trajectories
+from examples.experimental.cua_synth.strategies.trajectory import Trajectory, load_catalog, load_trajectories
 from examples.experimental.cua_synth.strategy import candidate_prompt
 from examples.experimental.cua_synth.substrate import Substrate, World
 
@@ -67,9 +67,17 @@ def _describe(t: Trajectory, upto: int | None = None, max_steps: int = 30) -> di
 class FailureDriven:
     name = "failure_driven"
 
-    def __init__(self, trajectories: list[str] | str, modes: list[str] | None = None, max_steps: int = 30):
+    def __init__(
+        self, trajectories: list[str] | str, catalog: str, modes: list[str] | None = None, max_steps: int = 30
+    ):
+        """`catalog` is the adapter's train-task map; a trajectory whose task (in its world) it lacks is never used."""
         paths = [trajectories] if isinstance(trajectories, str) else list(trajectories)
-        self._all = [t for t in load_trajectories(paths) if t.infra_error is None]
+        train = load_catalog(catalog)
+        self._all = [
+            t
+            for t in load_trajectories(paths)
+            if t.infra_error is None and t.task_id in train and train[t.task_id].world_id == t.world_id
+        ]
         repeated = [i for i, n in Counter(t.id for t in self._all).items() if n > 1]
         if repeated:
             raise ValueError(f"trajectory ids repeat across inputs: {repeated[:5]}")

@@ -100,3 +100,22 @@ def test_the_screen_rejects_a_model_variant_identical_to_its_parent_in_any_part(
     assert strategy.screen(req, changed) is None
     for field in ("instruction", "verifier", "oracle"):
         assert strategy.screen(req, changed.model_copy(update={field: getattr(parent, field)})) == "unchanged_parent"
+
+
+@pytest.mark.parametrize(
+    "instruction, path, value",
+    [
+        (
+            "Set Mira's route to the fixed migration reference.",
+            ["towns", "Mira", "route"],
+            ["crm", "contacts", "Mira"],
+        ),
+        ("Set the first contact's city to the Italian town Mira.", ["towns", "Mira", "city"], "Mira"),
+    ],
+    ids=["id_inside_written_data", "id_only_as_the_written_value"],
+)
+def test_an_id_that_also_occurs_as_data_is_not_a_structural_slot(instruction, path, value):
+    sub = _sub({"towns": {"Mira": {"city": "x", "route": []}, "Zora": {"city": "y", "route": []}}})
+    parent = _parent(instruction, path=path, value=value)
+    assert "entity" not in {s.kind for s in sub.slots(parent)}
+    assert structural_variants(sub, sub.world_context("w"), parent) == []

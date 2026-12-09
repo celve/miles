@@ -54,6 +54,7 @@ class OfficeSubstrate(FakeSubstrate):
             description=f"A {family} world with apps {sorted(start)}.",
             state_schema={"start_state": start},
             apps=sorted(start),
+            app_paths={app: ["start_state", app] for app in start},
             example_tasks=EXAMPLES.get(world_id, []),
             script_api="kv-ops / kv-checks, as the core fake documents",
         )

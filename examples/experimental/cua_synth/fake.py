@@ -67,6 +67,7 @@ class FakeSubstrate:
             description=f"A {family} app whose whole state is one JSON object.",
             state_schema={"start_state": start},
             apps=[family],
+            app_paths={family: ["start_state"]},
             script_api=SCRIPT_API,
         )
 
@@ -105,62 +106,55 @@ class FakeSubstrate:
         self.closed += 1
 
     def slots(self, record: TaskRecord) -> list[Slot]:
-        """Each `set` op of the oracle: the record it writes (when that is a record in the world) and its value."""
-        if (record.oracle.lang, record.verifier.lang) != ("kv-ops", "kv-checks"):
+        """Each `set` op of the oracle: the record it writes and its value, offered only where that id or value occurs
+        nowhere in the task but at its own position (path fields for the id, that op's value and the verifier's
+        `equals` on that path for the value) and exactly once in the instruction."""
+        if (record.oracle.lang, record.verifier.lang) != ("kv-ops", "kv-checks") or any(
+            p.script.lang != "kv-ops" for p in record.probes
+        ):
             return []
-        start, found = self.worlds[record.world_id][1], []
-        for i, op in enumerate(json.loads(record.oracle.source)):
+        start, task, found = self.worlds[record.world_id][1], _Task.of(record), []
+        for i, op in enumerate(task.ops):
             if op.get("op") != "set":
                 continue
-            path, app = op["path"], str(op["path"][0])
-            parent = _get(start, path[:-2]) if len(path) >= 3 else _MISSING
-            if isinstance(parent, dict) and isinstance(parent.get(path[-2]), dict):
-                found.append(
-                    Slot(
-                        name=f"entity{i}",
-                        kind="entity",
-                        app=app,
-                        collection=["start_state", *path[:-2]],
-                        current=str(path[-2]),
-                    )
-                )
-            if isinstance(op.get("value"), (str, int)) and not isinstance(op["value"], bool):
-                found.append(Slot(name=f"value{i}", kind="value", app=app, current=str(op["value"])))
+            path, app = op["path"], self._app_of(record.world_id, op["path"])
+            found.append(Slot(name=f"write{i}", kind="write", app=app, current=json.dumps(path)))
+            rid, prefix = str(path[-2]) if len(path) >= 3 else None, path[:-2]
+            parent = _get(start, prefix) if rid is not None else _MISSING
+            if isinstance(parent, dict) and isinstance(parent.get(rid), dict) and task.entity_only_at(rid, prefix):
+                collection = ["start_state", *prefix]
+                found.append(Slot(name=f"entity{i}", kind="entity", app=app, collection=collection, current=rid))
+            value = op.get("value")
+            if isinstance(value, (str, int)) and not isinstance(value, bool) and task.value_only_at(str(value), path):
+                found.append(Slot(name=f"value{i}", kind="value", app=app, current=str(value)))
         return found
+
+    def _app_of(self, world_id: str, path: list) -> str | None:
+        """The app whose `app_paths` entry (under "start_state") is the longest prefix of `path`."""
+        owned = [(len(p), a) for a, p in self.world_context(world_id).app_paths.items() if path[: len(p) - 1] == p[1:]]
+        return max(owned)[1] if owned else None
 
     def fill(
         self, record: TaskRecord, values: dict[str, str], phrases: dict[str, str] | None = None
     ) -> Candidate | None:
-        """Rebind slots structurally: entity slots move every path through that record, value slots change the op's
-        value and the verifier's `equals` on that path. None when a slot's text is not exactly once in the instruction.
-        """
-        slots = {s.name: s for s in self.slots(record)}
-        if not values or not set(values) <= set(slots) or any(p.script.lang != "kv-ops" for p in record.probes):
+        """Rebind slots structurally (entity: path fields through that record; value: that op's value and the
+        verifier's `equals` on its path), and the slot's one instruction mention. None when a new id or value already
+        occurs anywhere in the task."""
+        slots, task = {s.name: s for s in self.slots(record)}, _Task.of(record)
+        fillable = {n for n, s in slots.items() if s.kind != "write"}
+        if not values or not set(values) <= fillable or any(task.mentions(new) for new in values.values()):
             return None
-        ops, spec = json.loads(record.oracle.source), json.loads(record.verifier.source)
-        probes = [json.loads(p.script.source) for p in record.probes]
-        instruction = record.instruction
         for name, new in values.items():
             slot = slots[name]
-            instruction = _replace_once(instruction, slot.current, (phrases or {}).get(name, new))
-            if instruction is None:
+            phrase = (phrases or {}).get(name, new)
+            if task.mentions(phrase):
                 return None
+            task.instruction = _replace_once(task.instruction, slot.current, phrase)
             if slot.kind == "entity":
-                prefix = slot.collection[1:]
-                for script in [ops, spec, *probes]:
-                    _move_record(script, prefix, slot.current, new)
-            elif not _set_value(ops[int(name.removeprefix("value"))]["path"], slot.current, new, ops, spec, probes):
-                return None
-        return Candidate(
-            instruction=instruction,
-            verifier=Script(lang="kv-checks", source=json.dumps(spec)),
-            oracle=Script(lang="kv-ops", source=json.dumps(ops)),
-            probes=[
-                p.model_copy(update={"script": Script(lang="kv-ops", source=json.dumps(ops_))})
-                for p, ops_ in zip(record.probes, probes, strict=True)
-            ],
-            reset=record.reset,
-        )
+                task.move_record(slot.collection[1:], slot.current, new)
+            else:
+                task.set_value(task.ops[int(name.removeprefix("value"))]["path"], slot.current, new)
+        return task.candidate(record)
 
     def to_native(self, record: TaskRecord) -> dict:
         return {
@@ -226,36 +220,96 @@ def _holds(cond: dict, state: dict, initial: dict) -> bool:
     raise ValueError(f"unknown condition {cond}")
 
 
-def _replace_once(text: str, old: str, new: str) -> str | None:
-    """`text` with its one whole-token `old` replaced (a capital kept); None if `old` is not there exactly once."""
-    pattern = re.compile(rf"(?<![\w-]){re.escape(old)}(?![\w-])", re.IGNORECASE)
-    if len(pattern.findall(text)) != 1 or re.search(rf"(?<![\w-]){re.escape(new)}(?![\w-])", text, re.IGNORECASE):
-        return None
-    return pattern.sub(lambda m: new[:1].upper() + new[1:] if m.group(0)[:1].isupper() else new, text)
+def _token(ident: str) -> re.Pattern:
+    return re.compile(rf"(?<![\w-]){re.escape(ident)}(?![\w-])", re.IGNORECASE)
 
 
-def _move_record(node: Any, prefix: list, old: str, new: str) -> None:
-    """Rewrite in place every path list that runs through `prefix + [old]` to run through `prefix + [new]`."""
-    n = len(prefix)
-    if isinstance(node, list):
-        if len(node) > n and node[:n] == prefix and node[n] == old:
-            node[n] = new
-        for item in node:
-            _move_record(item, prefix, old, new)
-    elif isinstance(node, dict):
-        for item in node.values():
-            _move_record(item, prefix, old, new)
+def _replace_once(text: str, old: str, new: str) -> str:
+    """`text` with its one whole-token `old` replaced, keeping a capital; callers checked `old` is there once."""
+    return _token(old).sub(lambda m: new[:1].upper() + new[1:] if m.group(0)[:1].isupper() else new, text)
 
 
-def _set_value(path: list, old: str, new: str, ops: list, spec: dict, probes: list) -> bool:
-    """Write `new` where the oracle and probes wrote `old` at `path`, and where the verifier expects it there."""
-    for op in [*ops, *(op for p in probes for op in p)]:
-        if op.get("path") == path and str(op.get("value")) == old:
-            op["value"] = _typed(new, op["value"])
-    bound = [c for c in spec["conditions"] if c.get("path") == path and str(c.get("equals")) == old]
-    for cond in bound:
-        cond["equals"] = _typed(new, cond["equals"])
-    return bool(bound)
+class _Task:
+    """A kv task's instruction and parsed scripts; path fields are `op.path`, `condition.path` and `only_changed`."""
+
+    def __init__(self, instruction: str, ops: list, spec: dict, probes: list[list]):
+        self.instruction, self.ops, self.spec, self.probes = instruction, ops, spec, probes
+
+    @classmethod
+    def of(cls, record: TaskRecord) -> "_Task":
+        probes = [json.loads(p.script.source) for p in record.probes]
+        return cls(record.instruction, json.loads(record.oracle.source), json.loads(record.verifier.source), probes)
+
+    def _op_lists(self) -> list[list]:
+        return [self.ops, *self.probes]
+
+    def paths(self) -> list[list]:
+        conds = self.spec["conditions"]
+        return [
+            *(op["path"] for ops in self._op_lists() for op in ops if "path" in op),
+            *(c["path"] for c in conds if "path" in c),
+            *(p for c in conds for p in c.get("only_changed", [])),
+        ]
+
+    def data(self, skip_value_at: list | None = None) -> str:
+        """Everything but path fields (and the value written or expected at `skip_value_at`), as text."""
+        ops = [[{k: v for k, v in op.items() if k != "path" and not (k == "value" and op.get("path") == skip_value_at)}
+                for op in ops] for ops in self._op_lists()]  # fmt: skip
+        conds = [
+            {k: v for k, v in c.items() if k not in ("path", "only_changed") and not (k == "equals" and c.get("path") == skip_value_at)}
+            for c in self.spec["conditions"]
+        ]  # fmt: skip
+        return json.dumps([ops, conds, {k: v for k, v in self.spec.items() if k != "conditions"}])
+
+    def mentions(self, text: str) -> bool:
+        pattern = _token(text)
+        return bool(
+            pattern.search(self.instruction) or pattern.search(self.data()) or pattern.search(json.dumps(self.paths()))
+        )
+
+    def entity_only_at(self, rid: str, prefix: list) -> bool:
+        n = len(prefix)
+        in_paths_only_there = all(
+            p[:n] == prefix for p in self.paths() for j, e in enumerate(p) if str(e) == rid and j == n
+        ) and not any(str(e) == rid for p in self.paths() for j, e in enumerate(p) if j != n)
+        return (
+            in_paths_only_there
+            and len(_token(rid).findall(self.instruction)) == 1
+            and not _token(rid).search(self.data())
+        )
+
+    def value_only_at(self, value: str, path: list) -> bool:
+        expected = any(c.get("path") == path and str(c.get("equals")) == value for c in self.spec["conditions"])
+        elsewhere = _token(value).search(self.data(skip_value_at=path)) or _token(value).search(
+            json.dumps(self.paths())
+        )
+        return expected and not elsewhere and len(_token(value).findall(self.instruction)) == 1
+
+    def move_record(self, prefix: list, old: str, new: str) -> None:
+        n = len(prefix)
+        for p in self.paths():
+            if len(p) > n and p[:n] == prefix and str(p[n]) == old:
+                p[n] = new
+
+    def set_value(self, path: list, old: str, new: str) -> None:
+        for op in (op for ops in self._op_lists() for op in ops):
+            if op.get("path") == path and str(op.get("value")) == old:
+                op["value"] = _typed(new, op["value"])
+        for c in self.spec["conditions"]:
+            if c.get("path") == path and str(c.get("equals")) == old:
+                c["equals"] = _typed(new, c["equals"])
+
+    def candidate(self, record: TaskRecord) -> Candidate:
+        return Candidate(
+            instruction=self.instruction,
+            verifier=Script(lang="kv-checks", source=json.dumps(self.spec)),
+            oracle=Script(lang="kv-ops", source=json.dumps(self.ops)),
+            probes=[
+                p.model_copy(update={"script": Script(lang="kv-ops", source=json.dumps(ops))})
+                for p, ops in zip(record.probes, self.probes, strict=True)
+            ],
+            reset=record.reset,
+        )
 
 
 def _typed(new: str, like: Any) -> Any:
