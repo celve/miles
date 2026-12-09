@@ -115,3 +115,16 @@ def test_persistent_infra_failure_aborts_and_never_rejects():
     assert gate.status == "aborted"
     assert gate.reason.startswith("infra:untouched:InfraError")
     assert sub.opened == sub.closed
+
+
+def test_only_changed_list_slots_keep_their_positions():
+    sub = FakeSubstrate({"w": ("f", {"inbox": ["a", "b", "c"]})})
+    verifier = checks({"only_changed": [["inbox", 0], ["inbox", 1]]})
+    record = _record(verifier=verifier).model_copy(update={"world_id": "w"})
+    scores = []
+    for edits in ([(["inbox", 0], "x"), (["inbox", 1], "y")], [(["inbox", 0], "x"), (["inbox", 2], "z")]):
+        session = sub.open("w")
+        sub.reset(session, record)
+        assert sub.run_script(session, set_ops(*edits)).ok
+        scores.append(sub.verify(session, record).score)
+    assert scores == [1.0, 0.0]

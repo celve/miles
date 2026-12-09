@@ -29,7 +29,7 @@ The verifier: lang "kv-checks", source a JSON object {"conditions": [...], "part
   {"path": [...], "equals": v}            the value at path equals v
   {"path": [...], "unchanged": true}      the value at path (or its absence) is as in the start state
   {"changed": true}                       anything differs from the start state
-  {"only_changed": [[...], ...]}          nothing outside these paths differs from the start state
+  {"only_changed": [[...], ...]}          nothing outside these paths differs from the start state (allow a whole list to let it grow)
 Score is 1 when every condition holds, else 0; with partial_credit it is the fraction that hold. Success is score 1."""
 
 _MISSING = object()
@@ -144,10 +144,14 @@ def _apply(state: dict, op: dict) -> None:
 
 
 def _without(state: dict, paths: list[list]) -> dict:
+    """Drop allowed dict keys and blank allowed list slots in place, so other list indexes keep their positions."""
     state = copy.deepcopy(state)
-    for path in paths:
-        if _get(state, path) is not _MISSING:
-            _apply(state, {"op": "delete", "path": path})
+    for *parents, leaf in paths:
+        parent = _get(state, parents)
+        if isinstance(parent, dict):
+            parent.pop(leaf, None)
+        elif isinstance(parent, list) and _get(parent, [leaf]) is not _MISSING:
+            parent[leaf] = None
     return state
 
 

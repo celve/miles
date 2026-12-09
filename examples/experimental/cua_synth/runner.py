@@ -37,10 +37,18 @@ def load(spec: str, registry: dict[str, str]):
     return cls
 
 
+class NativeConversionError(Exception):
+    pass
+
+
 def emit(record: TaskRecord, split_file: SplitFile, substrate: Substrate, out: IO[str]) -> None:
     """Write an admitted record, refusing one whose world or family crosses splits."""
     split_file.check(record)
-    record.native = substrate.to_native(record)
+    try:
+        native = substrate.to_native(record)
+    except Exception as e:
+        raise NativeConversionError(f"{type(e).__name__}: {e}") from e
+    record.native = native
     out.write(record.to_jsonl() + "\n")
 
 
@@ -48,14 +56,9 @@ def _emit_or_abort(record: TaskRecord, split_file: SplitFile, substrate: Substra
     """Emit an admitted record; a failed native conversion is infra, so the record becomes aborted."""
     try:
         emit(record, split_file, substrate, out)
-    except SplitError:
-        raise
-    except Exception as e:
+    except NativeConversionError as e:
         logger.warning("to_native failed for %s", record.id, exc_info=True)
-        record.gate = record.gate.model_copy(
-            update={"status": "aborted", "reason": f"infra:to_native:{type(e).__name__}: {e}"}
-        )
-        record.native = None
+        record.gate = record.gate.model_copy(update={"status": "aborted", "reason": f"infra:to_native:{e}"})
     return record.gate.status
 
 
@@ -71,8 +74,7 @@ def run(
     attempts: int = 3,
 ) -> dict:
     worlds = substrate.list_worlds()
-    split_file.check_pool(worlds)
-    family = {w.id: w.family for w in worlds}
+    assignment = split_file.assignments(worlds)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     files = {k: (out_dir / f"{k}.jsonl").open("x") for k in _OUTPUTS}
@@ -80,6 +82,11 @@ def run(
     start = time.monotonic()
     try:
         for req in strategy.requests(substrate, worlds, count, random.Random(seed)):
+            if req.world_id not in assignment:
+                raise SplitError(
+                    f"strategy {strategy.name} asked for world {req.world_id!r}, which is not in the pool"
+                )
+            family, split = assignment[req.world_id]
             provenance = Provenance(
                 strategy=req.strategy,
                 parent_task=req.parent_task,
@@ -102,8 +109,8 @@ def run(
                 candidate,
                 substrate=substrate.name,
                 world_id=req.world_id,
-                world_family=family[req.world_id],
-                split=split_file.split_of(req.world_id),
+                world_family=family,
+                split=split,
                 provenance=provenance,
             )
             if record.id in admitted_ids:

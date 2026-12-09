@@ -6,7 +6,7 @@ from typing import Literal
 
 from examples.experimental.cua_synth.record import TaskRecord
 from examples.experimental.cua_synth.substrate import World
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 
 class SplitError(ValueError):
@@ -14,24 +14,29 @@ class SplitError(ValueError):
 
 
 class SplitFile(BaseModel):
+    """A loaded or built split file is consistent: every world's family has a split."""
+
     version: int = 1
     seed: str
     held_out_fraction: float
     families: dict[str, Literal["train", "held_out"]]
     worlds: dict[str, str]
 
-    def split_of(self, world_id: str) -> str:
-        if world_id not in self.worlds:
-            raise SplitError(f"world {world_id!r} is not in the split file")
-        return self.families[self.worlds[world_id]]
+    @model_validator(mode="after")
+    def _every_family_has_a_split(self) -> "SplitFile":
+        unassigned = sorted({f for f in self.worlds.values() if f not in self.families})
+        if unassigned:
+            raise ValueError(f"families with no split: {unassigned[:5]}")
+        return self
 
-    def check_pool(self, worlds: list[World]) -> None:
-        """Refuse a pool with a world the file does not hold under the same family."""
+    def assignments(self, worlds: list[World]) -> dict[str, tuple[str, str]]:
+        """Map each pool world to (family, split), refusing a pool the file does not hold under the same families."""
         changed = [w.id for w in worlds if self.worlds.get(w.id) != w.family]
         if changed:
             raise SplitError(
                 f"the split file was written for another pool; worlds missing or refamilied: {changed[:5]}"
             )
+        return {w.id: (w.family, self.families[w.family]) for w in worlds}
 
     def check(self, record: TaskRecord) -> None:
         """Refuse a record whose world, family or split disagrees with the file."""
@@ -62,7 +67,7 @@ def load_or_create(
     path = Path(path)
     if path.exists():
         split_file = SplitFile.model_validate_json(path.read_text())
-        split_file.check_pool(worlds)
+        split_file.assignments(worlds)
         return split_file
     split_file = assign_splits(worlds, held_out_fraction=held_out_fraction, seed=seed)
     path.parent.mkdir(parents=True, exist_ok=True)

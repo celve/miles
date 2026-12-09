@@ -35,7 +35,7 @@ def candidate_prompt(ctx: WorldContext, ask: str) -> list[dict]:
     world = ctx.model_dump(exclude={"script_api"})
     user = (
         f"World:\n{json.dumps(world, indent=1)}\n\nHow scripts reach this world:\n{ctx.script_api}\n\n{ask}\n\n"
-        "Rules: the verifier must score 0 on the untouched start state and 1 after the oracle. Give at least two "
+        "Rules: the verifier must score 0 on the untouched start state, 1 after the oracle, and 0 after every probe. Give at least two "
         "probes of different kinds (wrong_entity, wrong_value, partial, unrelated_write), each a realistic mistake.\n\n"
         f"Reply with one JSON object matching this schema and nothing else:\n{json.dumps(Candidate.model_json_schema())}"
     )

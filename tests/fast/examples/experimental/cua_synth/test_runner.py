@@ -10,7 +10,7 @@ from examples.experimental.cua_synth.fake import FakeSubstrate, checks, set_ops
 from examples.experimental.cua_synth.generator import Completion, CostLedger, Generator
 from examples.experimental.cua_synth.runner import main, run
 from examples.experimental.cua_synth.splits import SplitError, SplitFile, assign_splits
-from examples.experimental.cua_synth.strategy import ZeroShot
+from examples.experimental.cua_synth.strategy import Request, ZeroShot
 from examples.experimental.cua_synth.substrate import InfraError, World
 
 GOOD_ORACLE = set_ops((["flag"], 1))
@@ -98,7 +98,7 @@ def test_cli_writes_admitted_rejected_invalid_and_a_costed_summary(tmp_path, end
     assert len({r["world_id"] for r in admitted}) == 3
     for r in admitted:
         assert r["gate"]["status"] == "admitted" and r["native"]["task_id"] == r["id"]
-        assert r["split"] == splits.split_of(r["world_id"]) and r["world_family"] == splits.worlds[r["world_id"]]
+        assert r["world_family"] == splits.worlds[r["world_id"]] and r["split"] == splits.families[r["world_family"]]
         assert r["provenance"]["generator_model"] == "m" and len(r["provenance"]["prompt_hash"]) == 16
     rejected = sorted(r["gate"]["reason"] for r in _jsonl(out / "rejected.jsonl"))
     assert rejected == ["probe_not_zero:two", "untouched_not_zero"]
@@ -166,3 +166,40 @@ def test_a_failed_native_conversion_is_aborted_and_the_run_finishes(tmp_path):
     (row,) = _jsonl(tmp_path / "run" / "aborted.jsonl")
     assert row["gate"]["reason"].startswith("infra:to_native:InfraError") and row["native"] is None
     assert (tmp_path / "run" / "admitted.jsonl").read_text() == ""
+
+
+def test_cli_makes_no_generator_call_on_a_split_file_with_an_unassigned_family(tmp_path, endpoint):
+    base_url, seen = endpoint
+    split_path = tmp_path / "splits.json"
+    worlds = {w.id: w.family for w in FakeSubstrate().list_worlds()}
+    split_path.write_text(json.dumps({"seed": "s", "held_out_fraction": 0.5, "families": {}, "worlds": worlds}))
+    with pytest.raises(ValueError, match="families with no split"):
+        main(["--substrate", "fake", "--count", "1", "--out", str(tmp_path / "run"), "--split-file", str(split_path),
+              "--base-url", base_url, "--model", "m"])  # fmt: skip
+    assert seen == []
+
+
+def test_run_refuses_a_request_for_a_world_outside_the_pool_before_generating(tmp_path):
+    class Stale:
+        name = "stale"
+
+        def requests(self, substrate, worlds, count, rng):
+            yield Request(world_id="outside", messages=[{"role": "user", "content": "x"}], strategy=self.name)
+
+    client = _ScriptedClient([_candidate(GOOD_VERIFIER)])
+    sub = FakeSubstrate({"w1": ("f1", {})})
+    with pytest.raises(SplitError, match="not in the pool"):
+        run(substrate=sub, strategy=Stale(), generator=Generator(client, CostLedger()),
+            split_file=assign_splits(sub.list_worlds(), held_out_fraction=0.5, seed="s"), count=1,
+            out_dir=tmp_path / "run")  # fmt: skip
+    assert client.calls == 0
+
+
+def test_an_output_failure_after_conversion_is_not_reported_as_a_converter_abort(tmp_path):
+    class Unserializable(FakeSubstrate):
+        def to_native(self, record):
+            return {"handle": object()}
+
+    with pytest.raises(Exception, match="serialize"):
+        _run(tmp_path, Unserializable({"w1": ("f1", {})}), [_candidate(GOOD_VERIFIER)])
+    assert (tmp_path / "run" / "aborted.jsonl").read_text() == ""

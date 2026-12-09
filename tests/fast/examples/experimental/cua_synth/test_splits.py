@@ -34,8 +34,8 @@ def test_whole_families_land_in_one_split_and_both_splits_are_used():
     sf = assign_splits(worlds, held_out_fraction=0.25, seed="s")
     assert sf == assign_splits(list(reversed(worlds)), held_out_fraction=0.25, seed="s")
     assert set(sf.families.values()) == {"train", "held_out"}
-    assert sf.split_of("crm-a") == sf.split_of("crm-b")
-    assert sf.split_of("shop-a") == sf.split_of("shop-b")
+    split = {w: s for w, (_, s) in sf.assignments(worlds).items()}
+    assert split["crm-a"] == split["crm-b"] and split["shop-a"] == split["shop-b"]
 
 
 def test_split_file_is_written_once_per_pool(tmp_path):
@@ -59,7 +59,7 @@ def test_a_world_under_two_families_is_refused():
 def test_emit_refuses_a_record_that_crosses_splits(tmp_path):
     sub = FakeSubstrate()
     sf = load_or_create(tmp_path / "splits.json", sub.list_worlds(), held_out_fraction=0.25)
-    split = sf.split_of("crm-a")
+    split = sf.families["crm"]
     other = "held_out" if split == "train" else "train"
     other_family = next(f for f, s in sf.families.items() if s == other)
 
@@ -76,3 +76,10 @@ def test_emit_refuses_a_record_that_crosses_splits(tmp_path):
         with pytest.raises(SplitError):
             emit(bad, sf, sub, out)
         assert out.getvalue() == ""
+
+
+def test_a_split_file_with_an_unassigned_family_does_not_load(tmp_path):
+    path = tmp_path / "splits.json"
+    path.write_text(json.dumps({"seed": "s", "held_out_fraction": 0.5, "families": {}, "worlds": {"w": "app"}}))
+    with pytest.raises(ValueError, match="families with no split"):
+        load_or_create(path, [World(id="w", family="app")])
