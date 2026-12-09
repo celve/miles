@@ -15,14 +15,19 @@ Runs in the sandbox beside ``mobilegym_adapter.py``, which calls it only for a r
 
 Assertions follow OpenMobile-2's RL task format (MobileGym++ ``bench_env/task/workflows/verifier_v1.py``,
 Apache-2.0): ``{"source": "apps"|"os"|"route"|"answer", "path": "wechat.chats[id=c1].messages", "op": ..., "expected": ...}``.
+On the answer, ``eq`` matches the whole answer (a number alone, with at most a count word and a ``UNITS`` unit) and
+``contains`` a whole number or token that ends a clause holding no negation (``answer_eq``, ``answer_contains``);
+``new_*`` ops count a row as new only by an identity absent at the start.
 
 A record sets up and judges only its task's apps (``check_scope``): its patches, assertions and expected changes name
 no other app, and its assertions read a view of the state holding only those apps, the foreground route when it is
 one of them, and the device-level ``OS_FIELDS`` (``scoped_roots``). The side-effect diff still reads the whole state.
 """
 
+import json
 import random
 import re
+import unicodedata
 from typing import Any
 
 FIELDS = ("params", "instruction", "patches", "synth", "verifier", "reference")
@@ -41,8 +46,27 @@ OPS = (
     "new_contains_exactly_once",
     "any_of",
 )
-_SELECTOR = re.compile(r"^(?P<field>[^[]+)\[(?P<key>[^=]+)=(?P<value>[^]]+)\]$")
+# an assertion path step that picks list rows by a field, as resolve reads it: contacts[name=Alice]
+SELECTOR = re.compile(r"^(?P<field>[^[]+)\[(?P<key>[^=]+)=(?P<value>[^]]+)\]$")
 _RESAMPLE_TRIES = 16
+# the fields that name a list row, in the order a new row is told from an edited one
+ROW_IDS = ("id", "key")
+_WORD = re.compile(r"[A-Za-z0-9_]")
+_NUMBER = re.compile(r"(?<![A-Za-z0-9_.])-?\d+(?:,\d{3})*(?:\.\d+)?(?![A-Za-z0-9_]|\.\d)")
+_CLAUSE = re.compile(r"[,，。;；!！?？:：\n]|(?<!\d)\.|\.(?!\d)")
+_NEGATION = re.compile(r"不|没|未|非|无(?!论)|别|\bnot\b|\bno\b|n't|\bnever\b")
+_QUOTES = "\"'“”‘’「」『』《》()（）[]【】"
+_END_PUNCT = ".,，。;；:：!！?？"
+# what may follow a number in an answer: a count or measure unit, never a qualifier such as 以下 or 左右
+UNITS = (
+    "条 个 次 件 人 位 名 张 篇 首 本 项 封 天 日 周 月 年 岁 元 块 角 分 秒 小时 分钟 公里 千米 米 厘米 斤 公斤 千克 克 度"
+    " 层 号 台 部 辆 场 页 章 集 期 遍 笔 单 份 杯 瓶 % km m kg g yuan rmb cny usd"
+).split()
+_UNIT = "(?:" + "|".join(re.escape(u) for u in sorted(UNITS, key=len, reverse=True)) + ")"
+_NUMBER_TEXT = r"-?\d+(?:,\d{3})*(?:\.\d+)?"
+# a number given alone: an optional count word or currency sign, the number, an optional unit (1, 1条, 共3个, ¥12.5)
+_NUMERIC_ANSWER = re.compile(rf"(?:共有|一共|总共|共)?\s*[¥$€£]?\s*(?P<number>{_NUMBER_TEXT})\s*{_UNIT}?")
+_UNIT_TAIL = re.compile(rf"\s*{_UNIT}?\s*")
 # device-level OS fields, which carry no app's identity or data except activeAppId, shown only for the task's own apps
 OS_FIELDS = ("activeAppId", "locale", "time", "location", "hardware", "settings")
 PATCH_KEYS = ("apps", "os")
@@ -263,7 +287,7 @@ def judge_task(task, record: dict):
 def resolve(root: Any, path: str) -> Any:
     current = root
     for part in path.split(".") if path else []:
-        selector = _SELECTOR.match(part)
+        selector = SELECTOR.match(part)
         if selector:
             rows = current.get(selector.group("field")) if isinstance(current, dict) else None
             if not isinstance(rows, list):
@@ -299,15 +323,90 @@ def _contains(actual: Any, expected: Any) -> bool:
 
 
 def _new_rows(actual: Any, initial: Any) -> list | None:
+    """Rows added since the start: a row whose own identity (``ROW_IDS``) was absent, never an existing row edited.
+
+    A row with no identity field is new only beyond the equal rows already there."""
     if isinstance(actual, list) and isinstance(initial, list):
-        return [row for row in actual if row not in initial]
+        before = {_identity(r) for r in initial} - {None}
+        unmatched = [r for r in initial if _identity(r) is None]
+        added = []
+        for row in actual:
+            identity = _identity(row)
+            if identity is not None:
+                if identity not in before:
+                    added.append(row)
+            elif row in unmatched:
+                unmatched.remove(row)
+            else:
+                added.append(row)
+        return added
     if isinstance(actual, dict) and isinstance(initial, dict):
         return [row for key, row in actual.items() if key not in initial]
     return None
 
 
+def _identity(row: Any) -> str | None:
+    key = next((k for k in ROW_IDS if isinstance(row, dict) and k in row), None)
+    return None if key is None else json.dumps([key, row[key]], sort_keys=True, ensure_ascii=False)
+
+
 def _is_number(x: Any) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def _norm(text: str) -> str:
+    text = unicodedata.normalize("NFKC", str(text)).casefold().strip()
+    return text.lstrip(_QUOTES).rstrip(_QUOTES + _END_PUNCT).strip()
+
+
+def _numeric(expected: Any) -> float | None:
+    if _is_number(expected):
+        return float(expected)
+    if isinstance(expected, str) and re.fullmatch(r"\s*-?\d+(\.\d+)?\s*", expected):
+        return float(expected)
+    return None
+
+
+def _number(text: str) -> float:
+    return float(text.replace(",", ""))
+
+
+def answer_eq(answer: str, expected: Any) -> bool:
+    """The whole answer is *expected*: for a number, that number alone, with at most a count word and a unit."""
+    text, number = _norm(answer), _numeric(expected)
+    if number is None:
+        return text == _norm(expected)
+    match = _NUMERIC_ANSWER.fullmatch(text)
+    return bool(match) and _number(match.group("number")) == number
+
+
+def answer_contains(answer: str, expected: Any) -> bool:
+    """A clause of the answer ends in *expected* (a whole token; a number may take a unit) and holds no negation."""
+    text, number = _norm(answer), _numeric(expected)
+    if number is not None:
+        spans = [m.span() for m in _NUMBER.finditer(text) if _number(m.group()) == number]
+    else:
+        needle = _norm(expected)
+        spans = [(m.start(), m.start() + len(needle)) for m in re.finditer(f"(?={re.escape(needle)})", text)]
+        spans = [(a, b) for a, b in spans if needle and _whole(text, a, b)]
+    return any(_asserted(text, a, b, number is not None) for a, b in spans)
+
+
+def _whole(text: str, start: int, end: int) -> bool:
+    """No ASCII word character runs on past an ASCII word character at either end of the match."""
+    left = start == 0 or not (_WORD.match(text[start]) and _WORD.match(text[start - 1]))
+    right = end == len(text) or not (_WORD.match(text[end - 1]) and _WORD.match(text[end]))
+    return left and right
+
+
+def _asserted(text: str, start: int, end: int, number: bool) -> bool:
+    """``text[start:end]`` ends its clause, past a unit for a number (超出预算是错误判断 and 1以下 do not), and nothing
+    earlier in the clause negates it (没有超出预算)."""
+    rest = text[end:]
+    tail = _UNIT_TAIL.match(rest).end() if number else len(rest) - len(rest.lstrip())
+    if tail < len(rest) and not _CLAUSE.match(rest, tail):
+        return False
+    return not _NEGATION.search(_CLAUSE.split(text[:start])[-1])
 
 
 def scoped_roots(input, apps: list[str]) -> dict[str, tuple[Any, Any]]:
@@ -352,7 +451,10 @@ def assertion_check(assertion: dict, input, apps: list[str]) -> dict:
     actual = resolve(final_root, path)
     expected = assertion.get("expected")
     new_rows = _new_rows(actual, initial) if op.startswith("new_") else None
-    if op == "eq":
+    if source == "answer" and op in ("eq", "contains", "not_contains"):
+        matched = answer_eq(actual, expected) if op == "eq" else answer_contains(actual, expected)
+        passed = not matched if op == "not_contains" else matched
+    elif op == "eq":
         passed = actual == expected
     elif op == "contains":
         passed = _contains(actual, expected)

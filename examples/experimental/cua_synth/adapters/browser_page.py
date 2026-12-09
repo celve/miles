@@ -21,6 +21,7 @@ from typing import Any, Literal
 from examples.experimental.browser_page.page_client import PageClient, PageError
 from examples.experimental.browser_page.recipes.mobilegym import mobilegym_adapter, mobilegym_synth, mobilegym_template
 from examples.experimental.browser_page.sandbox import SandboxSpec, open_sandbox
+from examples.experimental.cua_synth.adapters import browser_page_fields
 from examples.experimental.cua_synth.record import Script, TaskRecord, Verdict
 from examples.experimental.cua_synth.substrate import InfraError, ScriptResult, World, WorldContext
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -38,18 +39,25 @@ SET_STATE_JS = """({patch, deep, reload}) => {
     }
 }"""
 SIM_READY_JS = "() => Boolean(window.__SIM__?.setState)"
+APPS_STATE_JS = "() => window.__SIM__.getState().apps"
 SCRIPT_TIMEOUT_MS = 60_000
 _CALL_TIMEOUT_S = 900
 
 SCRIPT_API = """MobileGym simulates an Android phone in a browser page; app state is JSON at window.__SIM__.getState()
 ({"apps": {<app>: {...}}, "os": {...}}). The state fields under each world's apps are what scripts write and verifiers read.
+state_fields lists every field each app has, from its TypeScript store type ("string", "number", a quoted literal
+union, {"*": ...} for any key, [row] for a list, "any" where the type is open); state_schema shows sample data only.
+A record whose patches, "apps" assertions (selector fields included), oracle or probes name a field outside
+state_fields is rejected, and so is an assertion that reads a draft or a subtree holding one (a field named *Draft, or eBay's search.current, which follows the search box as
+the user types): check what the app records once the action is done, such as a row it adds.
 
 reset (an object) sets the task up:
   {"task_id": "<suite>.<Template>", "params": {...}, "patches": [...]}  a MobileGym template of this world's `templates`, its
                                      parameters pinned (unpinned ones are sampled once, by a seed fixed for the record)
   {"apps": ["notes", ...], "difficulty": "L1".."L4", "patches": [...]}   a new task over apps of this world, with no template
   patches: start data, each a deep-merge patch {"apps": {"<app>": {...}}} written with __SIM__.setState after setup
-           (lists are replaced whole, so write a full list to add a row).
+           (a list is replaced whole; a key "rows[]" appends a row or a list of rows, "rows[id=x]" merges into the
+           matching rows, or deletes them when its value is null).
 
 verifier (lang + JSON source):
   "mobilegym-judge"   {"task_id": "<same template>", "params": {...}}   the template's own MobileGym check, with these params
@@ -57,9 +65,14 @@ verifier (lang + JSON source):
      each assertion {"source": "apps"|"os"|"answer", "path": "<app>.<key>.<key>", "op": ..., "expected": ...};
      a path step may select a list row: "wechat.contacts[name=Alice].city"; ops: eq, contains (substring, or a list row
      matching the expected sub-object), not_contains, absent, changed, approx (+ "tolerance"), nonempty, length_at_least,
-     new_contains (a row added during the episode matches), new_contains_exactly_once, any_of (expected = assertions);
+     new_contains (a row whose id, or key, was absent at the start matches; an edited row is not new),
+     new_contains_exactly_once, any_of (expected = assertions);
      "initial_must_differ": true also requires the start value to differ from expected.
-     source "answer" is the agent's final ANSWER text (path ""). Every changed state path not in expected_changes is a
+     source "answer" is the agent's final ANSWER text (path ""): eq compares the whole answer, a number alone with at most
+     a count word and a unit such as 条/个/元/% ("1", "1条", "共1条"; not "1以下" or "现在共有1条"); contains needs a whole
+     number or token that ends a clause holding no negation ("Boss的微信号是wxid_boss_007" and "现在共有1条" contain
+     theirs; "没有超出预算", "超出预算不成立" and "超出预算是错误判断" do not contain "超出预算"); state the expected answer
+     in its affirmative form. A path step is a key, a list index or a row selector field[key=value]. Every changed state path not in expected_changes is a
      side effect, which fails the task. A "mobilegym-assert" verifier is required with an "apps" reset.
   Score is 1 only when every check passes with no side effect, else 0.
 
@@ -97,6 +110,7 @@ class BrowserPageWorldContext(WorldContext):
     """The core's context plus what parameter variation needs: the world's templates and screens."""
 
     templates: list[dict[str, Any]] = Field(default_factory=list)
+    state_fields: dict[str, Any] = Field(default_factory=dict)
     screens: dict[str, list[dict[str, str]]] = Field(default_factory=dict)
 
 
@@ -213,6 +227,7 @@ class BrowserPageSubstrate:
         metadata: dict[str, str] | None = None,
     ):
         self.catalog = load_catalog(Path(catalog) if catalog else CATALOG)
+        self.fields = browser_page_fields.load(self.catalog["apps"])
         self.spec = SandboxSpec(
             provider=provider,
             template=template or mobilegym_template.alias(),
@@ -237,6 +252,7 @@ class BrowserPageSubstrate:
             example_tasks=[t["example"] for t in templates if t.get("example")],
             script_api=SCRIPT_API,
             templates=templates,
+            state_fields={app: self.fields[app] for app in apps if app in self.fields},
             screens={app: self.catalog["apps"][app]["screens"] for app in apps if app in self.catalog["apps"]},
         )
 
@@ -280,12 +296,20 @@ class BrowserPageSubstrate:
         if session.reset_error is not None:
             return ScriptResult(ok=False, details={"error": f"reset: {session.reset_error}"})
         try:
-            answer = self._call(self._run_script(session.client, script))
+            answer = self._call(self._run_checked(session.client, script))
         except CandidateError as e:
             return ScriptResult(ok=False, details={"error": str(e)})
         if answer is not None:
             session.answer = answer
         return ScriptResult(ok=True, details={"answer": answer} if answer is not None else {})
+
+    async def _run_checked(self, client: PageClient, script: Script) -> str | None:
+        before = await client.evaluate(APPS_STATE_JS)
+        answer = await self._run_script(client, script)
+        unknown = browser_page_fields.added_unknown(before, await client.evaluate(APPS_STATE_JS), self.fields)
+        if unknown:
+            raise CandidateError(f"the script wrote fields the apps do not have: {unknown}; see state_fields")
+        return answer
 
     async def _run_script(self, client: PageClient, script: Script) -> str | None:
         try:
@@ -294,6 +318,9 @@ class BrowserPageSubstrate:
                 patches, answer = spec.get("patches", []), spec.get("answer")
                 if not isinstance(patches, list) or not all(isinstance(p, dict) for p in patches):
                     raise CandidateError("patches must be a list of state patch objects")
+                unknown = browser_page_fields.unknown_in_patches(patches, self.fields)
+                if unknown:
+                    raise CandidateError(f"the patches write fields the apps do not have: {unknown}; see state_fields")
                 if patches and not await client.evaluate(SIM_READY_JS):
                     raise InfraAbort("BrowserPageServerError", "the simulator's __SIM__.setState is not loaded")
                 for patch in patches:
@@ -337,7 +364,9 @@ class BrowserPageSubstrate:
         world = self.catalog["worlds"].get(record.world_id)
         if world is None:
             raise ValueError(f"no browser-page world {record.world_id!r}")
-        return native_task(record, world)
+        native = native_task(record, world)
+        browser_page_fields.check_record(native, self.fields)
+        return native
 
     # ---- helpers ---------------------------------------------------------------------------------------------
 
