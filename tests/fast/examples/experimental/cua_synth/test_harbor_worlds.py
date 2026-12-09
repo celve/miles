@@ -3,6 +3,8 @@
 import ast
 import json
 import shutil
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import tomllib
 
 import pytest
@@ -284,6 +286,60 @@ def test_gate_through_the_adapter_admits_rejects_and_aborts(pool):
     assert result.status == "aborted" and len(down.seen) == 2
     with pytest.raises(ValueError, match="reset must be"):
         good.reset(good.open("wildawm.abc123-d3"), record.model_copy(update={"reset": {"x": 1}}))
+
+
+class _Overlapping(_ScriptedTrials):
+    """Holds every gate's untouched trial until all have started, so the gates run their trials side by side."""
+
+    def __init__(self, *a, gates, **kw):
+        super().__init__(*a, **kw)
+        self.started = threading.Barrier(gates, timeout=30)
+
+    def _trial(self, kind, task_dir):
+        solve = (task_dir / "solution/solve.sh").read_text()
+        if solve.endswith("true\n"):
+            self.started.wait()
+        self.seen.append((threading.get_ident(), solve))
+        return self.outcomes(solve)
+
+
+def test_concurrent_gates_through_one_adapter_keep_their_sessions_apart(pool):
+    root, tasks, _ = pool
+    records = [
+        _record(
+            world,
+            Script(lang="wildawm-check", source="C"),
+            Script(lang="bash", source=f"echo oracle {name}"),
+            probes=[Probe(name="wrong", kind="wrong_value", script=Script(lang="bash", source=f"echo wrong {name}"))],
+        ).model_copy(update={"id": name})
+        for world, name in (
+            ("wildawm.abc123-d3", "good"),
+            ("wildawm.abc123-d3", "bad"),
+            ("wildawm.def456-d5", "other"),
+        )
+    ]
+    substrate = _Overlapping(
+        str(root / "index.json"),
+        str(tasks),
+        work_dir=str(root / "work"),
+        gates=len(records),
+        outcomes=lambda s: _verdict(1 if "oracle good" in s or "oracle other" in s else 0),
+    )
+    with ThreadPoolExecutor(len(records)) as threads:
+        results = list(threads.map(lambda r: run_gate(substrate, r, attempts=1), records))
+    assert [(g.status, g.reason) for g in results] == [
+        ("admitted", None),
+        ("rejected", "oracle_not_one"),
+        ("admitted", None),
+    ]
+    by_thread = {}
+    for thread, solve in substrate.seen:
+        by_thread.setdefault(thread, []).append(solve)
+    assert len(by_thread) == 3
+    for solves in by_thread.values():
+        names = {w for s in solves for w in ("good", "bad", "other") if w in s}
+        assert len(names) == 1
+    assert not list((root / "work/tasks").iterdir())
 
 
 def test_runner_loads_the_substrate_and_context_carries_the_script_api(pool):
