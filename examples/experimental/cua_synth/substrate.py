@@ -51,6 +51,7 @@ class ScriptResult(BaseModel):
 
 class Substrate(Protocol):
     """Every method may raise `InfraError`; anything else a method raises is also treated as infra by the gate.
+    With `--concurrency N` the runner calls these from up to N threads at once, each gate on its own session.
 
     Optional, for structural variants: `slots(record) -> list[Slot]` and `fill(record, values, phrases) -> Candidate |
     None`, which rebinds the named slots in the instruction (writing `phrases[name]` there when given) and every script,

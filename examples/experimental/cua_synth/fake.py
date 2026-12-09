@@ -3,6 +3,7 @@
 import copy
 import json
 import re
+import threading
 from typing import Any
 
 from examples.experimental.cua_synth.record import Candidate, Script, TaskRecord, Verdict
@@ -65,10 +66,13 @@ class FakeSubstrate:
         self.worlds = worlds or _WORLDS
         self.infra_faults = infra_faults
         self.opened = self.closed = self.resets = 0
+        self._lock = threading.Lock()
 
     def _maybe_fail(self) -> None:
-        if self.infra_faults > 0:
-            self.infra_faults -= 1
+        with self._lock:
+            fail = self.infra_faults > 0
+            self.infra_faults -= fail
+        if fail:
             raise InfraError("injected infra fault")
 
     def list_worlds(self) -> list[World]:
@@ -87,12 +91,14 @@ class FakeSubstrate:
 
     def open(self, world_id: str) -> dict:
         self._maybe_fail()
-        self.opened += 1
+        with self._lock:
+            self.opened += 1
         return {"world_id": world_id, "state": None, "initial": None}
 
     def reset(self, session: dict, record: TaskRecord) -> None:
         self._maybe_fail()
-        self.resets += 1
+        with self._lock:
+            self.resets += 1
         state = {**copy.deepcopy(self.worlds[session["world_id"]][1]), **copy.deepcopy(record.reset)}
         session["state"], session["initial"] = state, copy.deepcopy(state)
 
@@ -117,7 +123,8 @@ class FakeSubstrate:
             return Verdict(error=repr(e))
 
     def close(self, session: dict) -> None:
-        self.closed += 1
+        with self._lock:
+            self.closed += 1
 
     def slots(self, record: TaskRecord) -> list[Slot]:
         """Each write of the oracle, and for each `set` op the record it writes and its value, offered only where the
