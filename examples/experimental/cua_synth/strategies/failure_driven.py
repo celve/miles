@@ -158,10 +158,10 @@ class FailureDriven:
             "verifier must check every part, and one probe, of kind partial, must complete only one part."
         )
 
-    def screen(self, request: PlannedRequest, candidate: Candidate) -> str | None:
+    def screen(self, request: PlannedRequest, candidate: Candidate) -> Candidate | str:
         if request.plan["mode"] == "compose":
-            return None if any(p.kind == "partial" for p in candidate.probes) else "no_partial_probe"
+            return candidate if any(p.kind == "partial" for p in candidate.probes) else "no_partial_probe"
         source = self._by_id[request.plan["source"]]
         if source.instruction and candidate.instruction.strip() == source.instruction.strip():
             return "unchanged_parent"
-        return None
+        return candidate

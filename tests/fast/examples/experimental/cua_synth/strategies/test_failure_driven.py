@@ -100,14 +100,9 @@ def test_screen(tmp_path):
     cand = Candidate(instruction="Call.", verifier=checks(), oracle=set_ops(),
                      probes=[Probe(name="p", kind="wrong_value", script=set_ops())])  # fmt: skip
     assert strategy.screen(reqs["compose"], cand) == "no_partial_probe"
-    assert (
-        strategy.screen(
-            reqs["compose"],
-            cand.model_copy(update={"probes": [cand.probes[0].model_copy(update={"kind": "partial"})]}),
-        )
-        is None
-    )
-    assert strategy.screen(reqs["intermediate"], cand) is None
+    partial = cand.model_copy(update={"probes": [cand.probes[0].model_copy(update={"kind": "partial"})]})
+    assert strategy.screen(reqs["compose"], partial) == partial
+    assert strategy.screen(reqs["intermediate"], cand) == cand
     assert (
         strategy.screen(reqs["intermediate"], cand.model_copy(update={"instruction": "Call then mail."}))
         == "unchanged_parent"

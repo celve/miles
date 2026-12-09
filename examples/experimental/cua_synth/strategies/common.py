@@ -6,7 +6,6 @@ import re
 from collections.abc import Iterator, Sequence
 from typing import Any
 
-from examples.experimental.cua_synth.record import Candidate
 from examples.experimental.cua_synth.strategy import Request
 from pydantic import Field
 
@@ -43,30 +42,35 @@ def cycle(jobs: Sequence, count: int, rng: random.Random) -> Iterator:
         yield order.pop()
 
 
-def entity_sets(state: Any, path: tuple = ()) -> list[tuple[list, list[str]]]:
-    """Every collection of sibling records in a JSON state, as (path, record ids).
+def record_sets(state: Any, path: tuple = ()) -> list[tuple[list, dict[str, dict]]]:
+    """Every collection of sibling records in a JSON state, as (path, {record id: record}).
 
-    A dict of two or more dicts sharing a field is keyed by its keys; a list of two or more dicts by their first shared id
-    field.
+    A dict of two or more dicts sharing a field is keyed by its keys; a list of two or more dicts by their first shared
+    id field (the path then ends in `*.<field>`).
     """
-    found: list[tuple[list, list[str]]] = []
+    found: list[tuple[list, dict[str, dict]]] = []
     if isinstance(state, dict):
         records = list(state.values())
         if len(records) >= 2 and all(isinstance(v, dict) for v in records) and set.intersection(*map(set, records)):
-            found.append((list(path), [str(k) for k in state]))
+            found.append((list(path), {str(k): v for k, v in state.items()}))
         for k, v in state.items():
-            found += entity_sets(v, path + (k,))
+            found += record_sets(v, path + (k,))
     elif isinstance(state, list):
         dicts = [x for x in state if isinstance(x, dict)]
         if len(dicts) >= 2 and len(dicts) == len(state):
             for field in ID_FIELDS:
                 ids = [d.get(field) for d in dicts]
                 if all(isinstance(i, (str, int)) for i in ids) and len(set(ids)) == len(ids):
-                    found.append((list(path) + [f"*.{field}"], [str(i) for i in ids]))
+                    found.append((list(path) + [f"*.{field}"], {str(d[field]): d for d in dicts}))
                     break
         for i, v in enumerate(state):
-            found += entity_sets(v, path + (i,))
+            found += record_sets(v, path + (i,))
     return found
+
+
+def entity_sets(state: Any) -> list[tuple[list, list[str]]]:
+    """Every collection of sibling records in a JSON state, as (path, record ids)."""
+    return [(path, list(records)) for path, records in record_sets(state)]
 
 
 def mentions(text: str, ident: str) -> bool:
@@ -75,22 +79,14 @@ def mentions(text: str, ident: str) -> bool:
 
 
 def substitute(text: str, old: str, new: str) -> str:
-    return re.sub(rf"(?<![\w-]){re.escape(old)}(?![\w-])", new, text, flags=re.IGNORECASE)
+    """Replace whole-token `old` with the literal `new`, keeping a capitalized or upper-case match's case."""
 
+    def keep_case(m: re.Match) -> str:
+        found = m.group(0)
+        if found.isupper() and not old.isupper():
+            return new.upper()
+        if found[:1].isupper() and not old[:1].isupper():
+            return new[:1].upper() + new[1:]
+        return new
 
-def tokens(text: str) -> set[str]:
-    return set(re.findall(r"\w+", text.lower()))
-
-
-def state_vocab(state: Any, *, values: bool = True) -> set[str]:
-    """Every word in a JSON state's keys, and in its scalar values unless `values=False`."""
-    if isinstance(state, dict):
-        inner = (state_vocab(v, values=values) for v in state.values())
-        return set().union(tokens(" ".join(map(str, state))), *inner)
-    if isinstance(state, list):
-        return set().union(*(state_vocab(v, values=values) for v in state))
-    return tokens(str(state)) if values and isinstance(state, (str, int, float)) else set()
-
-
-def probe_named(candidate: Candidate, name: str, kind: str) -> bool:
-    return any(p.name == name and p.kind == kind for p in candidate.probes)
+    return re.sub(rf"(?<![\w-]){re.escape(old)}(?![\w-])", keep_case, text, flags=re.IGNORECASE)

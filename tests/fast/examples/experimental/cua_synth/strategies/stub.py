@@ -12,7 +12,13 @@ WORLDS = {
     "office-a": (
         "office",
         {
-            "crm": {"contacts": {"alice": {"phone": "111", "city": "Paris"}, "bob": {"phone": "222", "city": "Oslo"}}},
+            "crm": {
+                "contacts": {
+                    "alice": {"phone": "111", "city": "Paris"},
+                    "bob": {"phone": "222", "city": "Oslo"},
+                    "carol": {"phone": "333", "city": "Rome"},
+                }
+            },
             "mail": {"drafts": {"d1": {"to": "x@a.org", "body": "hi"}, "d2": {"to": "y@b.org", "body": "yo"}}},
         },
     ),
@@ -74,16 +80,8 @@ def _set_task(path, value, probes):
     }
 
 
-def answer(plan: dict, start: dict, prompt: str = "") -> dict:
+def answer(plan: dict, start: dict) -> dict:
     """A correct candidate for the plan on the fake world whose start state is `start`."""
-    if "rebind" in plan:
-        rb = plan["rebind"]
-        coll = rb["collection"][1:]  # the fake's state_schema wraps its state in "start_state"
-        parent = prompt.partition("Here is an existing task")[2].partition("Write a parameter variation")[0].lower()
-        record = _at(start, coll)[rb["to"]]
-        field = next((k for k in record if k in parent), next(iter(record)))
-        path, wrong = coll + [rb["to"], field], coll + [rb["from"], field]
-        return _set_task(path, "v2", [_probe("orig", "wrong_entity", set_ops((wrong, "v2")))])
     if "mode" in plan:
         (p1, _), (p2, _) = list(leaves(start))[:2]
         if plan["mode"] == "intermediate":
@@ -92,21 +90,13 @@ def answer(plan: dict, start: dict, prompt: str = "") -> dict:
         task["verifier"] = checks({"path": p1, "equals": "done"}, {"path": p2, "equals": "done"}).model_dump()
         task["oracle"] = set_ops((p1, "done"), (p2, "done")).model_dump()
         return task
-    read = list(leaves(start[plan["read_app"]], (plan["read_app"],)))
-    (a1, v1) = read[0]
-    v2 = next(v for p, v in read[1:] if p[-1] == a1[-1])
+    src = plan["source"]
     b = next(leaves(start[plan["write_app"]], (plan["write_app"],)))[0]
     return {
-        "instruction": f"Copy the value at {'/'.join(a1)} into {'/'.join(b)}.",
-        "verifier": checks(
-            {"path": b, "equals": v1}, {"path": a1, "unchanged": True}, {"only_changed": [b]}
-        ).model_dump(),
-        "oracle": set_ops((b, v1)).model_dump(),
-        "probes": [
-            _probe("wrong_value_from_a", "wrong_value", set_ops((b, v2))),
-            _probe("a_source_changed", "unrelated_write", set_ops((b, v1), (a1, "x"))),
-            _probe("no_write", "partial", set_ops()),
-        ],
+        "instruction": f"Copy the {src['field']} of {src['record']} in {plan['read_app']} into {'/'.join(b)}.",
+        "verifier": checks({"path": b, "equals": "{{VALUE}}"}, {"only_changed": [b]}).model_dump(),
+        "oracle": set_ops((b, "{{VALUE}}")).model_dump(),
+        "probes": [_probe("no_write", "partial", set_ops())],
     }
 
 
@@ -128,7 +118,7 @@ class StubClient:
         user = messages[-1]["content"]
         self.prompts.append(user)
         plan = read_plan(user)
-        cand = answer(plan, self.substrate.worlds[plan["world_id"]][1], user)
+        cand = answer(plan, self.substrate.worlds[plan["world_id"]][1])
         cand["instruction"] += f" (request {len(self.prompts)})"
         if self.mutate is not None:
             cand = self.mutate(cand)

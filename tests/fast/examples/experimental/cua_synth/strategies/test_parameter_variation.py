@@ -1,18 +1,35 @@
-"""Parameter variation: entity discovery, rebinding plans, parents, and the screen."""
+"""Parameter variation: record discovery, the literal rebind, and which parents qualify."""
 
 import random
 
 import pytest
 
 from examples.experimental.cua_synth.fake import FakeSubstrate, checks, set_ops
-from examples.experimental.cua_synth.record import Candidate, Probe
-from examples.experimental.cua_synth.strategies.common import entity_sets, mentions, read_plan
-from examples.experimental.cua_synth.strategies.parameter_variation import ParameterVariation
-from tests.fast.examples.experimental.cua_synth.strategies.stub import OfficeSubstrate
-from tests.fast.examples.experimental.cua_synth.strategies.test_dry_run import parent_record, write_jsonl
+from examples.experimental.cua_synth.record import Candidate, Probe, Provenance, TaskRecord
+from examples.experimental.cua_synth.strategies.common import entity_sets, substitute
+from examples.experimental.cua_synth.strategies.parameter_variation import ParameterVariation, rebind, rebinds
+
+ALICE = ["contacts", "alice", "phone"]
 
 
-def test_entity_sets_find_record_dicts_and_keyed_record_lists():
+def _parent(split="train", instruction="Change Alice's phone to 555.", oracle=None, world="crm-a"):
+    cand = Candidate(
+        instruction=instruction,
+        verifier=checks({"path": ALICE, "equals": "555"}, {"only_changed": [ALICE]}),
+        oracle=oracle or set_ops((ALICE, "555")),
+        probes=[Probe(name="typo", kind="wrong_value", script=set_ops((ALICE, "556")))],
+    )
+    return TaskRecord.from_candidate(cand, substrate="fake", world_id=world, world_family="crm", split=split,
+                                     provenance=Provenance(strategy="zero_shot"))  # fmt: skip
+
+
+def _write(tmp_path, *records):
+    path = tmp_path / "parents.jsonl"
+    path.write_text("".join(r.model_dump_json() + "\n" for r in records))
+    return str(path)
+
+
+def test_entity_sets_find_record_dicts_and_keyed_record_lists_but_not_apps():
     state = {
         "contacts": {"alice": {"phone": "1"}, "bob": {"phone": "2"}},
         "rows": [{"id": 1, "name": "red"}, {"id": 2, "name": "blue"}],
@@ -23,64 +40,37 @@ def test_entity_sets_find_record_dicts_and_keyed_record_lists():
     assert entity_sets(apps) == [(["crm", "contacts"], ["alice", "bob"])]
 
 
-def test_mentions_is_whole_token_and_case_blind():
-    assert mentions("Change Bob's phone", "bob") and not mentions("a bobcat", "bob")
+def test_substitute_is_literal_whole_token_and_keeps_case():
+    assert substitute("Alice met alice-b and ALICE; malice", "alice", "bob") == "Bob met alice-b and BOB; malice"
+    assert substitute("move Files\\Old", "Files\\Old", "Files\\New") == "move Files\\New"
 
 
-def _variation(tmp_path, *records, **kwargs):
-    return ParameterVariation(parents=write_jsonl(tmp_path / "p.jsonl", records), **kwargs)
+def test_a_variant_is_the_parent_with_only_the_record_swapped():
+    parent = _parent()
+    variant = rebind(parent, "alice", "bob")
+    assert variant.instruction == "Change Bob's phone to 555."
+    for got, want in [(variant.verifier, parent.verifier), (variant.oracle, parent.oracle)]:
+        assert got.lang == want.lang and got.source == want.source.replace('"alice"', '"bob"')
+    assert [(p.name, p.kind) for p in variant.probes] == [("typo", "wrong_value"), ("original_alice", "wrong_entity")]
+    assert variant.probes[-1].script == parent.oracle
 
 
-def test_rebinds_the_named_entity_to_its_unnamed_sibling(tmp_path):
+def test_rebinds_need_the_old_record_in_both_scripts_and_the_new_one_nowhere():
+    ctx = FakeSubstrate().world_context("crm-a")
+    assert [rb["to"] for rb in rebinds(ctx, _parent())] == ["bob"]
+    assert rebinds(ctx, _parent(instruction="Give Alice bob's phone.")) == []
+    assert rebinds(ctx, _parent(oracle=set_ops((["contacts", "x"], "555")))) == []
+
+
+def test_requests_carry_built_candidates_from_train_parents_only(tmp_path):
     sub = FakeSubstrate()
-    rec = parent_record("crm-a", "Change Alice's phone to 555.", prefix=())
-    strategy = _variation(tmp_path, rec)
+    strategy = ParameterVariation(parents=_write(tmp_path, _parent(), _parent(split="held_out", instruction="Held.")))
     reqs = list(strategy.requests(sub, sub.list_worlds(), 2, random.Random(0)))
-    assert [r.plan["rebind"] for r in reqs] == [
-        {"collection": ["start_state", "contacts"], "from": "alice", "to": "bob"}
-    ] * 2
-    prompt = reqs[0].messages[-1]["content"]
-    assert "Change Alice's phone to 555." in prompt and read_plan(prompt) == reqs[0].plan
-    assert {r.parent_task for r in reqs} == {rec.id} and {r.strategy for r in reqs} == {"parameter_variation"}
-
-
-def test_examples_are_parents_and_a_world_with_none_raises(tmp_path):
-    sub = OfficeSubstrate()
-    reqs = list(
-        ParameterVariation().requests(sub, [w for w in sub.list_worlds() if w.id == "office-a"], 1, random.Random(0))
-    )
-    assert reqs[0].parent_task == "office-a#example0" and reqs[0].plan["rebind"]["to"] == "bob"
+    assert [r.candidate.instruction for r in reqs] == ["Change Bob's phone to 555."] * 2 and reqs[0].messages == []
+    assert {r.parent_task for r in reqs} == {_parent().id}
     with pytest.raises(ValueError, match="no train-world parent"):
         list(
-            ParameterVariation().requests(sub, [w for w in sub.list_worlds() if w.id == "shop-a"], 1, random.Random(0))
+            ParameterVariation(parents=_write(tmp_path, _parent(split="held_out"))).requests(
+                sub, sub.list_worlds(), 1, random.Random(0)
+            )
         )
-
-
-def test_held_out_records_in_a_parent_file_are_never_loaded(tmp_path):
-    sub = FakeSubstrate()
-    held = parent_record("crm-a", "Change Alice's phone to 555.", split="held_out", prefix=())
-    with pytest.raises(ValueError, match="no train-world parent"):
-        list(_variation(tmp_path, held, use_examples=False).requests(sub, sub.list_worlds(), 1, random.Random(0)))
-
-
-def test_screen(tmp_path):
-    sub = FakeSubstrate()
-    rec = parent_record("crm-a", "Change Alice's phone to 555.", prefix=())
-    strategy = _variation(tmp_path, rec)
-    (req,) = strategy.requests(sub, [w for w in sub.list_worlds() if w.id == "crm-a"], 1, random.Random(0))
-    bob = ["contacts", "bob", "phone"]
-    good = Candidate(
-        instruction="Change Bob's phone to 555.",
-        verifier=checks({"path": bob, "equals": "555"}),
-        oracle=set_ops((bob, "555")),
-        probes=[Probe(name="alice", kind="wrong_entity", script=set_ops((["contacts", "alice", "phone"], "555")))],
-    )
-    assert strategy.screen(req, good) is None
-    cases = {
-        "unchanged_parent": {"instruction": rec.instruction},
-        "verifier_not_regenerated": {"verifier": rec.verifier},
-        "rebind_target_missing": {"verifier": rec.verifier.model_copy(update={"source": "{}"}), "oracle": rec.oracle},
-        "no_wrong_entity_probe": {"probes": [p.model_copy(update={"kind": "wrong_value"}) for p in good.probes]},
-    }
-    for cause, update in cases.items():
-        assert strategy.screen(req, good.model_copy(update=update)) == cause

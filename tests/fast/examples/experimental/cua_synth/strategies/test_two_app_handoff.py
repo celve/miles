@@ -1,94 +1,81 @@
-"""Two-app handoff: app pairs, required probes, and the gate rejecting read-blind and value-blind verifiers."""
+"""Two-app handoff: sources picked from A's state, filled templates, and the built wrong-value probe at the gate."""
 
-import json
 import random
 
 import pytest
 
 from examples.experimental.cua_synth.fake import FakeSubstrate, checks, set_ops
 from examples.experimental.cua_synth.gate import run_gate
-from examples.experimental.cua_synth.record import Candidate, Provenance, Script, TaskRecord
+from examples.experimental.cua_synth.record import Candidate, Provenance, TaskRecord
 from examples.experimental.cua_synth.strategies.common import read_plan
-from examples.experimental.cua_synth.strategies.two_app_handoff import TwoAppHandoff
+from examples.experimental.cua_synth.strategies.two_app_handoff import TwoAppHandoff, sources
 from tests.fast.examples.experimental.cua_synth.strategies.stub import WORLDS, OfficeSubstrate, answer
 
-PLAN = {"world_id": "office-a", "read_app": "crm", "write_app": "mail"}
-B, A = ["mail", "drafts", "d1", "to"], ["crm", "contacts", "alice", "phone"]
+B = ["mail", "drafts", "d1", "to"]
 
 
-def test_requests_cover_both_directions_of_every_multi_app_world():
+def _request(strategy, record="alice", field="phone"):
     sub = OfficeSubstrate()
-    reqs = list(
-        TwoAppHandoff().requests(sub, [w for w in sub.list_worlds() if w.id != "vault-a"], 2, random.Random(0))
-    )
-    assert sorted((r.plan["read_app"], r.plan["write_app"]) for r in reqs) == [("crm", "mail"), ("mail", "crm")]
-    prompt = reqs[0].messages[-1]["content"]
-    assert read_plan(prompt) == reqs[0].plan and '"wrong_value_from_a"' in prompt and '"a_source_changed"' in prompt
+    office = [w for w in sub.list_worlds() if w.id == "office-a"]
+    reqs = strategy.requests(sub, office, 40, random.Random(0))
+    return next(
+        r for r in reqs
+        if r.plan["read_app"] == "crm" and (r.plan["source"]["record"], r.plan["source"]["field"]) == (record, field)
+    )  # fmt: skip
 
 
-def test_a_pool_of_single_app_worlds_raises():
+def test_sources_are_records_in_the_read_app_with_a_sibling_value():
+    got = sources(OfficeSubstrate().world_context("office-a"), "crm")
+    assert {(s["record"], s["field"]) for s in got} == {
+        (r, f) for r in ("alice", "bob", "carol") for f in ("phone", "city")
+    }
+    assert next(s for s in got if s["record"] == "alice" and s["field"] == "phone")["wrong"] == "222"
+
+
+def test_the_prompt_names_the_source_but_the_plan_line_hides_its_values():
+    req = _request(TwoAppHandoff())
+    shown = read_plan(req.messages[-1]["content"])
+    assert shown["source"] == {"collection": ["start_state", "crm", "contacts"], "record": "alice", "field": "phone"}
+    assert (req.plan["source"]["value"], req.plan["source"]["wrong"]) == ("111", "222")
+
+
+def test_a_pool_without_a_two_app_world_raises():
     sub = FakeSubstrate()
-    with pytest.raises(ValueError, match="two or more apps"):
+    with pytest.raises(ValueError, match="two apps"):
         list(TwoAppHandoff().requests(sub, sub.list_worlds(), 1, random.Random(0)))
 
 
-def _screen(cand: Candidate):
-    strategy, sub = TwoAppHandoff(), OfficeSubstrate()
-    office = [w for w in sub.list_worlds() if w.id == "office-a"]
-    req = next(r for r in strategy.requests(sub, office, 2, random.Random(0)) if r.plan == PLAN)
+def _screened(update=None):
+    strategy = TwoAppHandoff()
+    req = _request(strategy)
+    cand = Candidate.model_validate({**answer(req.plan, WORLDS["office-a"][1]), **(update or {})})
     return strategy.screen(req, cand)
 
 
-def _good() -> Candidate:
-    return Candidate.model_validate(answer(PLAN, WORLDS["office-a"][1]))
+def test_screen_fills_the_value_and_builds_the_wrong_value_probe_from_the_oracle():
+    cand = _screened()
+    assert cand.oracle == set_ops((B, "111")) and '"equals": "111"' in cand.verifier.source
+    wrong = cand.probes[-1]
+    assert (wrong.name, wrong.kind, wrong.script) == ("wrong_value_from_a", "wrong_value", set_ops((B, "222")))
 
 
-def _gate(verifier: Script | None = None):
-    cand = _good()
-    if verifier is not None:
-        cand = cand.model_copy(update={"verifier": verifier})
-    assert _screen(cand) is None
+def test_screen_rejects_a_literal_value_a_stated_value_or_an_unnamed_source():
+    assert _screened({"oracle": set_ops((B, "111")).model_dump()}) == "no_value_placeholder"
+    assert _screened({"instruction": "Copy alice's phone, 111, into the draft."}) == "instruction_states_value"
+    assert _screened({"instruction": "Copy the phone into the draft."}) == "source_record_unnamed"
+
+
+def _gate(verifier=None):
+    cand = _screened({"verifier": verifier.model_dump()} if verifier else None)
     rec = TaskRecord.from_candidate(cand, substrate="fake", world_id="office-a", world_family="office", split="train",
                                     provenance=Provenance(strategy="two_app_handoff"))  # fmt: skip
     return run_gate(OfficeSubstrate(), rec)
 
 
-def test_the_gate_admits_a_verifier_that_checks_read_and_write():
+def test_the_gate_admits_a_verifier_bound_to_the_source_value():
     assert _gate().status == "admitted"
 
 
-@pytest.mark.parametrize(
-    "verifier, failing_probe",
-    [
-        (checks({"path": B, "equals": "111"}), "a_source_changed"),
-        (checks({"path": B, "equals": "111"}, {"only_changed": [B, A]}), "a_source_changed"),
-        (checks({"changed": True}, {"path": A, "unchanged": True}, {"only_changed": [B]}), "wrong_value_from_a"),
-    ],
-    ids=["write_only", "allows_a_edit", "value_blind"],
-)
-def test_the_required_probes_reject_read_blind_and_value_blind_verifiers(verifier, failing_probe):
-    result = _gate(verifier)
-    assert (result.status, result.reason) == ("rejected", f"probe_not_zero:{failing_probe}")
-
-
-def _with_probe(cand: Candidate, which: str, **update) -> Candidate:
-    return cand.model_copy(
-        update={"probes": [p.model_copy(update=update) if p.name == which else p for p in cand.probes]}
-    )
-
-
-def test_screen_checks_each_required_probe_by_name_kind_and_script():
-    good = _good()
-    assert json.loads(good.oracle.source) == [{"op": "set", "path": B, "value": "111"}]
-    cases = {
-        "no_wrong_value_from_a_probe": _with_probe(good, "wrong_value_from_a", name="wrong_value"),
-        "no_a_source_changed_probe": _with_probe(good, "a_source_changed", kind="other"),
-        "a_source_changed_not_oracle_plus_edit": _with_probe(good, "a_source_changed", script=set_ops((A, "x"))),
-        "wrong_value_from_a_not_a_value_swap": _with_probe(good, "wrong_value_from_a", script=set_ops((B, "made-up"))),
-    }
-    for cause, cand in cases.items():
-        assert _screen(cand) == cause
-    assert (
-        _screen(_with_probe(good, "a_source_changed", script=set_ops((B, "111"))))
-        == "a_source_changed_not_oracle_plus_edit"
-    )
+def test_the_built_probe_rejects_a_value_blind_verifier():
+    result = _gate(checks({"path": ["crm", "contacts", "alice", "phone"], "equals": "{{VALUE}}"}, {"changed": True}))
+    assert (result.status, result.reason) == ("rejected", "probe_not_zero:wrong_value_from_a")

@@ -18,7 +18,7 @@ from typing import IO
 
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.generator import ChatClient, CostLedger, Generator, InvalidCandidate, prompt_hash
-from examples.experimental.cua_synth.record import GateResult, Provenance, TaskRecord
+from examples.experimental.cua_synth.record import Candidate, GateResult, Provenance, TaskRecord
 from examples.experimental.cua_synth.splits import SplitError, SplitFile, load_or_create
 from examples.experimental.cua_synth.strategy import Strategy
 from examples.experimental.cua_synth.substrate import Substrate
@@ -95,14 +95,15 @@ def run(
                     f"strategy {strategy.name} asked for world {req.world_id!r}, which is not in the pool's train split"
                 )
             family, split = assignment[req.world_id]
+            built = req.candidate is not None
             provenance = Provenance(
                 strategy=req.strategy,
                 parent_task=req.parent_task,
-                generator_model=generator.model,
-                prompt_hash=prompt_hash(req.messages),
+                generator_model=None if built else generator.model,
+                prompt_hash=None if built else prompt_hash(req.messages),
             )
             try:
-                candidate = generator.generate(req.messages)
+                candidate = req.candidate if built else generator.generate(req.messages)
             except InvalidCandidate as e:
                 counts["invalid"] += 1
                 causes["invalid_candidate"] += 1
@@ -113,6 +114,9 @@ def run(
                 logger.warning("generator call failed for %s", req.world_id, exc_info=True)
                 causes["generator_error"] += 1
                 continue
+            screened = screen(req, candidate) if screen is not None else candidate
+            if isinstance(screened, Candidate):
+                candidate = screened
             record = TaskRecord.from_candidate(
                 candidate,
                 substrate=substrate.name,
@@ -124,9 +128,8 @@ def run(
             if record.id in admitted_ids:
                 causes["duplicate"] += 1
                 continue
-            cause = screen(req, candidate) if screen is not None else None
-            if cause is not None:
-                record.gate = GateResult(status="rejected", reason=f"screen_{cause}")
+            if isinstance(screened, str):
+                record.gate = GateResult(status="rejected", reason=f"screen_{screened}")
             else:
                 record.gate = run_gate(substrate, record, attempts=attempts)
             status = record.gate.status

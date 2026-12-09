@@ -81,16 +81,17 @@ def _jsonl(path):
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
-@pytest.mark.parametrize("name", ["parameter_variation", "failure_driven", "two_app_handoff"])
-def test_stub_dry_run_admits_well_formed_candidates_on_train_worlds_only(tmp_path, name):
+@pytest.mark.parametrize("name, count", [("parameter_variation", 2), ("failure_driven", 8), ("two_app_handoff", 8)])
+def test_stub_dry_run_admits_well_formed_candidates_on_train_worlds_only(tmp_path, name, count):
     sub = OfficeSubstrate()
     client = StubClient(sub)
     strategy = strategies(tmp_path)[name]
     out = tmp_path / "run"
     summary = run(substrate=sub, strategy=strategy, generator=Generator(client, CostLedger()), split_file=SPLITS,
-                  count=8, out_dir=out)  # fmt: skip
+                  count=count, out_dir=out)  # fmt: skip
 
-    assert (summary["admitted"], summary["rejected"], summary["invalid"], summary["aborted"]) == (8, 0, 0, 0)
+    assert (summary["admitted"], summary["rejected"], summary["invalid"], summary["aborted"]) == (count, 0, 0, 0)
+    assert (name == "parameter_variation") == (client.prompts == [])
     for row in _jsonl(out / "admitted.jsonl"):
         rec = TaskRecord.model_validate(row)
         assert rec.split == "train" and rec.world_id != "vault-a"
@@ -130,46 +131,48 @@ def _run_mutated(tmp_path, strategy, mutate):
                split_file=SPLITS, count=4, out_dir=tmp_path / "run")  # fmt: skip
 
 
-def test_a_variant_that_only_mentions_the_new_entity_elsewhere_is_not_a_variant(tmp_path):
-    d1, d2 = ["mail", "drafts", "d1", "body"], ["mail", "drafts", "d2", "body"]
-    unrelated = {
-        "instruction": "Set draft d1's body to bob.",
-        "verifier": checks({"path": d1, "equals": "bob"}, {"only_changed": [d1]}).model_dump(),
-        "oracle": set_ops((d1, "bob")).model_dump(),
-        "probes": [{"name": "d2", "kind": "wrong_entity", "script": set_ops((d2, "bob")).model_dump()}],
-    }
-    summary = _run_mutated(tmp_path, strategies(tmp_path)["parameter_variation"], lambda cand: unrelated)
-    assert (summary["admitted"], summary["rejection_causes"]) == (0, {"screen_rebind_not_anchored": 4})
+def test_parameter_variants_are_the_parent_with_the_record_swapped(tmp_path):
+    sub = OfficeSubstrate()
+    run(substrate=sub, strategy=strategies(tmp_path)["parameter_variation"], generator=Generator(StubClient(sub), CostLedger()),
+        split_file=SPLITS, count=2, out_dir=tmp_path / "run")  # fmt: skip
+    parent = parent_record("office-a", "Change Alice's phone to 555.")
+    rows = _jsonl(tmp_path / "run" / "admitted.jsonl")
+    assert sorted(r["instruction"] for r in rows) == ["Change Bob's phone to 555.", "Change Carol's phone to 555."]
+    for r in rows:
+        to = r["instruction"].split("'")[0].split()[-1].lower()
+        assert r["oracle"]["source"] == parent.oracle.source.replace('"alice"', f'"{to}"')
+        assert r["provenance"]["generator_model"] is None and r["provenance"]["parent_task"] == parent.id
 
 
-def test_a_handoff_whose_source_probe_skips_the_write_is_refused(tmp_path):
-    def write_only_with_a_source_edit_only(cand):
-        probes = [p for p in cand["probes"] if p["name"] != "a_source_changed"]
-        a = ["crm", "contacts", "alice", "phone"] if "crm" in cand["instruction"].split(" into ")[0] else None
-        a = a or ["mail", "drafts", "d1", "to"]
-        edit = {"name": "a_source_changed", "kind": "unrelated_write", "script": set_ops((a, "x")).model_dump()}
-        b = json.loads(cand["oracle"]["source"])[0]
-        verifier = checks({"path": b["path"], "equals": b["value"]}).model_dump()
-        return {**cand, "verifier": verifier, "probes": [*probes, edit]}
+def test_a_handoff_with_the_value_written_out_is_refused(tmp_path):
+    def literal(cand):
+        return {**cand, "oracle": {**cand["oracle"], "source": cand["oracle"]["source"].replace("{{VALUE}}", "111")}}
 
-    summary = _run_mutated(tmp_path, TwoAppHandoff(), write_only_with_a_source_edit_only)
-    assert (summary["admitted"], summary["rejection_causes"]) == (
-        0,
-        {"screen_a_source_changed_not_oracle_plus_edit": 4},
-    )
+    summary = _run_mutated(tmp_path, TwoAppHandoff(), literal)
+    assert (summary["admitted"], summary["rejection_causes"]) == (0, {"screen_no_value_placeholder": 4})
+
+
+def test_a_handoff_verifier_blind_to_the_written_value_fails_the_built_probe(tmp_path):
+    def blind(cand):
+        b = json.loads(cand["oracle"]["source"])[0]["path"]
+        return {**cand, "verifier": checks({"changed": True}, {"only_changed": [b]}, {"path": ["x"], "unchanged": True,
+                                                                                      "note": "{{VALUE}}"}).model_dump()}  # fmt: skip
+
+    summary = _run_mutated(tmp_path, TwoAppHandoff(), blind)
+    assert (summary["admitted"], summary["rejection_causes"]) == (0, {"probe_not_zero": 4})
 
 
 def test_screen_rejections_are_counted_and_never_gated(tmp_path):
     sub = OfficeSubstrate()
 
     def drop_required_probes(cand):
-        return {**cand, "probes": [p for p in cand["probes"] if p["name"] == "no_write"]}
+        return {**cand, "instruction": "Copy it into the draft."}
 
     resets_before = sub.resets
     summary = run(substrate=sub, strategy=TwoAppHandoff(), generator=Generator(StubClient(sub, drop_required_probes), CostLedger()),
                   split_file=SPLITS, count=3, out_dir=tmp_path / "run")  # fmt: skip
     assert (summary["admitted"], summary["rejected"]) == (0, 3)
-    assert summary["rejection_causes"] == {"screen_no_wrong_value_from_a_probe": 3}
+    assert summary["rejection_causes"] == {"screen_source_record_unnamed": 3}
     assert sub.resets == resets_before
 
 
