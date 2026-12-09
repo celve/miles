@@ -36,8 +36,11 @@ class Candidate(BaseModel):
 
 
 class Provenance(BaseModel):
+    """`binding` says how a variant of `parent_task` was made: "structural" (the substrate's `fill`) or "model"."""
+
     strategy: str
     parent_task: str | None = None
+    binding: str | None = None
     generator_model: str | None = None
     prompt_hash: str | None = None
 

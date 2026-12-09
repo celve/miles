@@ -1,0 +1,12 @@
+{"task_id": "calendar.CreateEvent", "world_id": "calendar", "instruction": "帮我在12月10号创建一个名为牙医复诊的日程", "app": "calendar", "mobilegym_split": "train"}
+{"task_id": "calendar.QueryHolidayLength", "world_id": "calendar", "instruction": "今年春节一共放几天假", "app": "calendar", "mobilegym_split": "train"}
+{"task_id": "calendar.CalculateDateInterval", "world_id": "calendar", "instruction": "12月10号到1月23号隔了多少天", "app": "calendar", "mobilegym_split": "train"}
+{"task_id": "calendar.CreateEventWithReminder", "world_id": "calendar", "instruction": "12月10号有个安排，帮我创建一个名为出差提醒的日程，提前30分钟前提醒", "app": "calendar", "mobilegym_split": "train"}
+{"task_id": "calendar.ToggleShowWeekNumber", "world_id": "calendar", "instruction": "打开日历的显示周数", "app": "calendar", "mobilegym_split": "train"}
+{"task_id": "calendar.CompareScheduleDensity", "world_id": "calendar", "instruction": "12月10号和12月21号哪天安排更多", "app": "calendar", "mobilegym_split": "train"}
+{"task_id": "calendar.DeleteEvent", "world_id": "calendar", "instruction": "帮我把团队周会那个日程删了", "app": "calendar", "mobilegym_split": "train"}
+{"task_id": "calendar.CreateBirthdayEvent", "world_id": "calendar", "instruction": "帮我在日历里记一下爸爸生日，设置个生日日程，日期是12月10号", "app": "calendar", "mobilegym_split": "train"}
+{"task_id": "calendar.QueryFirstEventOnDate", "world_id": "calendar", "instruction": "12月10号最早的安排是什么，几点开始", "app": "calendar", "mobilegym_split": "train"}
+{"task_id": "bilibili.FavVideoAndCountTask", "world_id": "bilibili", "instruction": "把B站'全站'排行榜的第1名收藏到默认收藏夹，然后告诉我默认收藏夹现在有多少个内容。", "app": "bilibili", "mobilegym_split": "train"}
+{"task_id": "redbook.LikeFirstFeedNote", "world_id": "redbook", "instruction": "在小红书首页切到\"美食\"这个分类，给这个分类里排最前面的笔记点个赞", "app": "redbook", "mobilegym_split": "train"}
+{"task_id": "reddit.Reddit_TurnOffMatureContentButKeepUnblurred", "world_id": "reddit", "instruction": "帮我在 Reddit 设置里关闭显示成人内容，并且保持不模糊成人媒体", "app": "reddit", "mobilegym_split": "train"}

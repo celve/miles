@@ -16,13 +16,20 @@ SYSTEM_PROMPT = (
 
 
 class Request(BaseModel):
+    """`candidate` set means the strategy built the task itself: the runner gates it without calling the generator."""
+
     world_id: str
     messages: list[dict]
     strategy: str
     parent_task: str | None = None
+    binding: str | None = None
+    candidate: Candidate | None = None
 
 
 class Strategy(Protocol):
+    """`worlds` holds only train-split worlds, and a request for any other is refused before generation. An optional
+    `screen(request, candidate) -> cause | None` rejects a candidate as `screen_<cause>` before the gate."""
+
     name: str
 
     def requests(
