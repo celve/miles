@@ -25,6 +25,8 @@ _ROW_APPEND = re.compile(r"^(?P<field>\w+)\[\]$", re.ASCII)
 # typed into before submission: eBay's search page syncs search.current on every keystroke (apps/Ebay/pages/SearchPage.tsx)
 INPUT_MIRRORS = (("ebay", "search", "current"),)
 _DRAFT_SUFFIX = "Draft"
+# a member of a field's type union: a JSON string literal, which may hold "|", or anything up to the next "|"
+_UNION_MEMBER = re.compile(r'"(?:[^"\\]|\\.)*"|[^|]+')
 
 
 def load(catalog_apps: dict, path: Path = FIELDS) -> dict:
@@ -168,6 +170,39 @@ def _holds_draft(node: Any) -> bool:
     if isinstance(node, dict):
         return any(str(k).endswith(_DRAFT_SUFFIX) or _holds_draft(v) for k, v in node.items())
     return isinstance(node, list) and _holds_draft(node[0])
+
+
+def render(node: Any, path: tuple[str, ...]) -> str:
+    """*node* (the fields at *path*, an app's first) as one TypeScript-like line for the generator, drafts and input
+    mirrors left out, and keys whose objects have the same fields shown once: ``{notes:{id:string,isPrivate:boolean}[],
+    sort:'date'|'title',(beijing|wuhan):{aqi:string}}``."""
+    if isinstance(node, dict):
+        groups: dict[str, list[str]] = {}
+        for k, v in node.items():
+            if not k.endswith(_DRAFT_SUFFIX) and (*path, k) not in INPUT_MIRRORS:
+                shown = render(v, (*path, k))
+                groups.setdefault(shown if shown[-1] in "}]" else f"{k}\0{shown}", []).append(_key(k))
+        return "{" + ",".join(_keys(ks) + ":" + shown.split("\0")[-1] for shown, ks in groups.items()) + "}"
+    if isinstance(node, list):
+        row = render(node[0], (*path, "[]"))
+        return f"({row})[]" if "|" in row and not row.startswith("{") else row + "[]"
+    return "|".join(_member(m.group()) for m in _UNION_MEMBER.finditer(str(node)))
+
+
+def _member(member: str) -> str:
+    """A union member as shown: a string literal in single quotes when that needs no escape, else in JSON's quotes."""
+    if not member.startswith('"'):
+        return member
+    text = json.loads(member)
+    return f"'{text}'" if text.isprintable() and not set(text) & {"'", "\\"} else member
+
+
+def _keys(keys: list[str]) -> str:
+    return keys[0] if len(keys) == 1 else "(" + "|".join(keys) + ")"
+
+
+def _key(key: str) -> str:
+    return key if key == "*" or re.fullmatch(r"[A-Za-z_$][\w$]*", key) else json.dumps(key, ensure_ascii=False)
 
 
 def check_record(native: dict, fields: dict) -> None:
