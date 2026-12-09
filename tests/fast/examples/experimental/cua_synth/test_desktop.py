@@ -321,6 +321,7 @@ def test_harbor_task_dir_carries_reset_oracle_and_hidden_verifier(tmp_path):
         native["env_kwargs"] == {"prebuilt_template_id": "cuagym-desktop"} and native["verifier_import_path"] is None
     )
     assert native["row"] == {"prompt": "Set x to 1.", "metadata": {"instance_id": "r1", "agent_name": "computer-1"}}
+    assert json.loads(native["agent_env"]["HARBOR_AGENT_KWARGS"]) == {"desktop_width": 1920, "desktop_height": 1080}
     root = write_task_dir(native, tmp_path)
     assert sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()) == [
         "environment/cua_synth/bundle/seed.txt",

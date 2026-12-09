@@ -138,7 +138,7 @@ oracle and probes: lang "bash" or "python", run in the guest as `user` with DISP
   They may edit files directly (close the app first: `pkill -f soffice.bin`), drive the GUI with xdotool, or call gsettings.
 verifier, lang "python-reward": a Python 3 script run in the guest as `user` after the agent; it prints `REWARD: <0..1>`; 1 means solved.
   It must print REWARD: 0.0 (not crash) on a wrong state. It may press Ctrl+S with pyautogui first to save open documents.
-verifier, lang "osworld-evaluator" (ScaleCUA worlds only): an OSWorld evaluator JSON {"func": metric, "result": {"type": getter, ...}, "expected": {"type": getter, ...}, "options": {...}},
+verifier, lang "osworld-evaluator" (ScaleCUA worlds only): an OSWorld evaluator JSON {"func": metric, "result": {"type": getter, ...}, "expected": {"type": "rule", "rules": ...}},
   or lists of each with "conj"; getters read the guest through its server (vm_command_line, vm_file, ...). Only the vocabulary below is accepted."""
 )
 

@@ -288,6 +288,11 @@ def replay_main(args) -> list[dict]:
         else:
             os.environ.pop("HARBOR_VERIFIER_IMPORT_PATH", None)
             os.environ.pop("HARBOR_VERIFIER_KWARGS", None)
+        for key, value in native["agent_env"].items():
+            if args.agent == native["row"]["metadata"]["agent_name"]:
+                os.environ[key] = value
+            else:
+                os.environ.pop(key, None)
         metadata = {**native["row"]["metadata"], "agent_name": args.agent}
         started = time.monotonic()
         try:
@@ -342,7 +347,11 @@ def main(argv: list[str] | None = None):
     replay.add_argument(
         "--agent", default="oracle", help="Harbor agent to run: oracle, nop for the untouched control, or computer-1"
     )
-    replay.add_argument("--base-url", default="http://127.0.0.1:1/v1", help="model endpoint for a model-driven agent")
+    replay.add_argument(
+        "--base-url",
+        default="http://127.0.0.1:1",
+        help="model server root (Miles appends /v1) for a model-driven agent",
+    )
     args = p.parse_args(argv)
     if args.cmd == "catalog":
         rows = catalog(scalecua_data=args.scalecua_data, hybridcua_bundles=args.hybridcua_bundles)

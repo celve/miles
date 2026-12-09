@@ -7,6 +7,7 @@ the agent; `tests/` reaches the sandbox only after the agent. A `python-reward` 
 `tests/test.sh`; an `osworld-evaluator` task needs the host-side `DesktopVerifier`
 (`HARBOR_VERIFIER_IMPORT_PATH=examples.experimental.cua_synth.adapters.desktop_harbor:DesktopVerifier`,
 `HARBOR_VERIFIER_KWARGS='{"scalecua_dir": ..., "judges_dir": ...}'`), which also runs python-reward tasks.
+`agent_env` holds what the row's agent, computer-1, needs on top: the desktop the template already runs, at its size.
 """
 
 import asyncio
@@ -29,6 +30,8 @@ from examples.experimental.cua_synth.adapters.desktop import (
 )
 from examples.experimental.cua_synth.record import TaskRecord
 
+# Both templates run Xvfb at this size; computer-1 otherwise assumes 1024x900 and its clicks land off target.
+SCREEN = {"desktop_width": 1920, "desktop_height": 1080}
 VERIFIER_IMPORT_PATH = "examples.experimental.cua_synth.adapters.desktop_harbor:DesktopVerifier"
 # Harbor uploads environment/ into the workdir, which must already exist, so GUEST_DIR's parent is the workdir.
 _WORKDIR, _GUEST_NAME = GUEST_DIR.rsplit("/", 1)
@@ -94,6 +97,7 @@ retries = 1
         "template": template,
         "env_kwargs": {"prebuilt_template_id": template},
         "verifier_import_path": VERIFIER_IMPORT_PATH if osworld else None,
+        "agent_env": {"HARBOR_CUA_DESKTOP": "existing", "HARBOR_AGENT_KWARGS": json.dumps(SCREEN)},
         "row": {"prompt": record.instruction, "metadata": {"instance_id": record.id, "agent_name": agent_name}},
         "files": {rel: base64.b64encode(data).decode() for rel, data in sorted(files.items())},
     }
