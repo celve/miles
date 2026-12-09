@@ -63,15 +63,45 @@ def wildawm_world(root: Path) -> Path:
         [(1, "elena@vela.com", "hello"), (2, "dana@corp.com", "x" * 200)],
     )
     _db(w / "data/slack.db", "CREATE TABLE channels (id INTEGER PRIMARY KEY, name TEXT)", [(1, "general")])
+    _db(w / "data/slack.db", "CREATE TABLE users (id INTEGER PRIMARY KEY, is_bot INTEGER)", [(1, 1), (2, 0), (3, 0)])
     (w / "data/canvas_lms.db").write_bytes(b"")
     _db(
         w / "webharbor/gmaps.db",
         "CREATE TABLE place (id INTEGER PRIMARY KEY, name TEXT)",
         [(7, "The Standard Spa Miami Beach")],
     )
+    _db(
+        w / "webharbor/gmaps.db",
+        "CREATE TABLE user (id INTEGER PRIMARY KEY, email TEXT, name TEXT, password_hash TEXT)",
+        [(1, "alice.j@test.com", "Alice", "hash:x"), (2, "Sam.Lee@vela.com", "Sam Lee", "hash:Maps!2027")],
+    )
+    _db(
+        w / "webharbor/gmaps.db",
+        "CREATE TABLE saved_list (id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT)",
+        [(1, 1, "Miami")],
+    )
     _db(w / "webharbor/espn.db", "CREATE TABLE team (id INTEGER PRIMARY KEY, name TEXT)", [(1, "Heat")])
+    _db(
+        w / "webharbor/espn.db",
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, password_hash TEXT)",
+        [(1, "alice.j@test.com", "hash:x"), (2, "sam.lee@vela.com", "hash:another password")],
+    )
+    _db(
+        w / "webharbor/espn.db",
+        "CREATE TABLE favorite (id INTEGER PRIMARY KEY, fan INTEGER REFERENCES users(id), team_id INTEGER)",
+        [(1, 1, 1)],
+    )
     (w / "workspace/Documents/accounts.md").write_text("Vela: red")
+    (w / "workspace/Documents/credentials.md").write_text(CREDENTIALS)
     return w
+
+
+CREDENTIALS = "### google_map\n- **Email:** sam.lee@vela.com\n- **Password:** `Maps!2027`\n"
+
+
+def fake_signs_in(password_hash: str, passwords: frozenset[str]) -> bool:
+    """The index's bcrypt check, for fixture hashes written as ``hash:<password>``."""
+    return password_hash in {f"hash:{p}" for p in passwords}
 
 
 WH_VERIFY = """from verify_lib import check
