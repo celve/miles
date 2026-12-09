@@ -111,19 +111,20 @@ def parse_candidate(text: str) -> Candidate:
     """Validate the last top-level JSON object in the reply, fenced or not, that is a candidate; a reply may first
     echo the schema it was shown, which is itself an object."""
     decoder = json.JSONDecoder()
-    objects, pos = [], 0
+    spans, pos = [], 0
     while (start := text.find("{", pos)) != -1:
         try:
             obj, end = decoder.raw_decode(text, start)
-        except json.JSONDecodeError:
+        except ValueError:  # JSONDecodeError, or Python's int digit limit
             pos = start + 1
             continue
         if isinstance(obj, dict):
-            objects.append(obj)
+            spans.append(text[start:end])
         pos = end
-    for obj in reversed(objects):
+    # Validated from the JSON text, as before, so a lone surrogate escape fails here rather than at emit.
+    for span in reversed(spans):
         try:
-            return Candidate.model_validate(obj)
+            return Candidate.model_validate_json(span)
         except ValidationError:
             pass
     match = re.search(r"\{.*\}", text, re.DOTALL)

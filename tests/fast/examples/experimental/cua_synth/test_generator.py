@@ -34,7 +34,10 @@ def test_a_reply_that_echoes_the_schema_first_parses_its_candidate():
         json.dumps({**CANDIDATE, "instruction": ""}),
         json.dumps({**CANDIDATE, "probes": [{**CANDIDATE["probes"][0], "kind": "nonsense"}]}),
         "{not json}",
+        json.dumps({**CANDIDATE, "reset": {"label": "\ud800"}}),
+        json.dumps(CANDIDATE)[:-1] + ', "n": ' + "9" * 5000 + "}",
     ],
+    ids=["no-json", "empty-instruction", "bad-probe-kind", "not-json", "lone-surrogate", "huge-int"],
 )
 def test_bad_replies_are_invalid_and_keep_the_raw_text(reply):
     with pytest.raises(InvalidCandidate) as err:

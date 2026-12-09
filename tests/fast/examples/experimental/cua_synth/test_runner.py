@@ -160,6 +160,13 @@ def test_a_rejected_candidate_does_not_block_its_corrected_retry(tmp_path):
     assert "duplicate" not in summary["rejection_causes"]
 
 
+def test_a_reply_with_a_lone_surrogate_is_logged_invalid_and_the_run_goes_on(tmp_path):
+    bad = _candidate(GOOD_VERIFIER)[:-1] + ', "reset": {"label": "\\ud800"}}'
+    summary, _ = _run(tmp_path, FakeSubstrate({"w1": ("f1", {})}), [bad, _candidate(GOOD_VERIFIER)])
+    assert (summary["invalid"], summary["admitted"]) == (1, 1)
+    assert _jsonl(tmp_path / "run" / "invalid.jsonl")[0]["raw"] == bad
+
+
 def test_a_failed_native_conversion_is_aborted_and_the_run_finishes(tmp_path):
     class BrokenNative(FakeSubstrate):
         def to_native(self, record):
