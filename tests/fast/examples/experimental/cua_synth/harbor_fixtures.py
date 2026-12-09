@@ -103,7 +103,7 @@ def webharbor_task(root: Path, n: int, *, llm: bool = False) -> Path:
 
 def webharbor_seeds(root: Path) -> Path:
     seeds = root / "seeds"
-    _db(seeds / "shop/shop/instance_seed/shop.db", "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, price REAL)",
+    _db(seeds / "shop.db", "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, price REAL)",
         [(1, "Blue Kettle 2L", 30.0), (2, "Red Kettle 1L", 20.0)])
     return seeds
 

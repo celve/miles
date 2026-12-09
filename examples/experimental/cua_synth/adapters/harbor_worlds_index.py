@@ -5,8 +5,8 @@
 
 ``--tasks-dir`` holds task dirs prepared by ``examples/experimental/harbor/prepare_web_tasks.py``. A WildAWM
 world is one ``world.tar.zst`` (tasks sharing ``world_blob_sha256``); its SQLite schemas come from that archive.
-A WebHarbor world is one site; its schema comes from the site's seed DB under ``--webharbor-seeds``
-(``<site>/**/instance_seed/<db>``, unpacked from ChilleD/WebHarbor). WebHarbor tasks whose verifier calls an
+A WebHarbor world is one site; its schema comes from ``--webharbor-seeds``/``<site>.db``, a copy of the site
+image's ``/var/lib/webharbor/initial.db``, the start state its verifier compares against. WebHarbor tasks whose verifier calls an
 LLM are left out and listed in the index's ``excluded``.
 """
 
@@ -53,7 +53,7 @@ DEFAULT_BUDGET = 16000
 def main(argv: list[str] | None = None) -> WorldIndex:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--tasks-dir", type=Path, required=True)
-    p.add_argument("--webharbor-seeds", type=Path, help="unpacked ChilleD/WebHarbor site dirs (needed for WebHarbor)")
+    p.add_argument("--webharbor-seeds", type=Path, help="dir of <site>.db, each image's initial.db (needed for WebHarbor)")
     p.add_argument("--contract", type=Path, help="WildAWM's completion contract, appended to emitted instructions")
     p.add_argument("--budget", type=int, default=DEFAULT_BUDGET, help="most characters of JSON per world context")
     p.add_argument("--out", type=Path, required=True)
@@ -229,9 +229,9 @@ def wildawm_context(base_task: Path, configs: list[dict], examples: list[str], *
 
 def webharbor_context(config: dict, seeds: Path, examples: list[str], *, budget: int) -> WorldContext:
     site, env = config["metadata"]["website"], config["environment"]["env"]
-    matches = sorted((seeds / site).rglob(f"instance_seed/{env['WH_DB_NAME']}"))
-    if not matches:
-        raise FileNotFoundError(f"no seed DB {env['WH_DB_NAME']} for {site} under {seeds / site}")
+    seed = seeds / f"{site}.db"
+    if not seed.is_file():
+        raise FileNotFoundError(f"no {seed}")
     description = (
         f"WebHarbor mirror of {config['metadata'].get('upstream_url', site)}, served at {env['WH_START_URL']} "
         f"in the sandbox with the same pages and behaviour, backed by one SQLite DB "
@@ -240,7 +240,7 @@ def webharbor_context(config: dict, seeds: Path, examples: list[str], *, budget:
     context = WorldContext(
         world=World(id=f"webharbor.{site}", family=f"webharbor.{site}"),
         description=description,
-        state_schema={"db": env["WH_DB_NAME"], "url": env["WH_START_URL"], "tables": sqlite_summary(matches[0])},
+        state_schema={"db": env["WH_DB_NAME"], "url": env["WH_START_URL"], "tables": sqlite_summary(seed)},
         apps=[f"web:{site}"],
         example_tasks=examples,
     )
