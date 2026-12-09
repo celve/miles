@@ -8,6 +8,7 @@ from examples.experimental.cua_synth.record import Candidate, Probe, Provenance,
 
 ALICE_PHONE = ["contacts", "alice", "phone"]
 GOOD_VERIFIER = checks({"path": ALICE_PHONE, "equals": "999"}, {"only_changed": [ALICE_PHONE]})
+GOOD_ORACLE = set_ops((ALICE_PHONE, "999"))
 ALWAYS_ONE = checks()
 ALWAYS_ZERO = checks({"path": ["no_such_key"], "equals": 1})
 SOMETHING_CHANGED = checks({"changed": True})
@@ -23,7 +24,7 @@ PROBES = [
 ]
 
 
-def _record(verifier: Script = GOOD_VERIFIER, oracle: Script = set_ops((ALICE_PHONE, "999")), probes=PROBES):
+def _record(verifier: Script = GOOD_VERIFIER, oracle: Script = GOOD_ORACLE, probes=PROBES):
     cand = Candidate(
         instruction="Change Alice's phone number to 999.", verifier=verifier, oracle=oracle, probes=probes
     )

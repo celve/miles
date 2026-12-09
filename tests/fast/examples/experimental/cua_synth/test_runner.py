@@ -13,10 +13,11 @@ from examples.experimental.cua_synth.splits import SplitError, SplitFile, assign
 from examples.experimental.cua_synth.strategy import ZeroShot
 from examples.experimental.cua_synth.substrate import InfraError, World
 
+GOOD_ORACLE = set_ops((["flag"], 1))
 GOOD_VERIFIER = checks({"path": ["flag"], "equals": 1}, {"only_changed": [["flag"]]})
 
 
-def _candidate(verifier, oracle=set_ops((["flag"], 1))) -> str:
+def _candidate(verifier, oracle=GOOD_ORACLE) -> str:
     return json.dumps(
         {
             "instruction": "Set the flag to 1.",
