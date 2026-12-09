@@ -4,7 +4,7 @@ import pytest
 
 from examples.experimental.cua_synth.fake import FakeSubstrate, checks, set_ops
 from examples.experimental.cua_synth.gate import run_gate
-from examples.experimental.cua_synth.record import Candidate, Probe, Provenance, Script, TaskRecord
+from examples.experimental.cua_synth.record import Candidate, Probe, Provenance, Script, TaskRecord, Verdict
 
 ALICE_PHONE = ["contacts", "alice", "phone"]
 GOOD_VERIFIER = checks({"path": ALICE_PHONE, "equals": "999"}, {"only_changed": [ALICE_PHONE]})
@@ -78,6 +78,25 @@ def test_partial_credit_on_a_wrong_state_rejects_without_success():
     )
     assert (gate.status, gate.reason) == ("rejected", "probe_not_zero:phone_only")
     assert (gate.checks[-1].score, gate.checks[-1].success) == (0.5, False)
+
+
+@pytest.mark.parametrize(
+    "on, reason",
+    [("untouched", "untouched_not_zero"), ("probe", "probe_not_zero:bob_phone")],
+    ids=["untouched", "probe"],
+)
+def test_a_near_zero_score_is_not_zero(on, reason):
+    class NearZero(FakeSubstrate):
+        def verify(self, session, record):
+            verdict = super().verify(session, record)
+            untouched = session["state"] == session["initial"]
+            if verdict.score == 0.0 and untouched == (on == "untouched"):
+                return Verdict(score=1e-7, success=False)
+            return verdict
+
+    gate = run_gate(NearZero(), _record())
+    assert (gate.status, gate.reason) == ("rejected", reason)
+    assert gate.checks[-1].score == 1e-7
 
 
 @pytest.mark.parametrize(
