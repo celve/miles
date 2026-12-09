@@ -260,17 +260,24 @@ def gate_main(args) -> dict:
     return summary
 
 
+def materialize(records: list[TaskRecord], tasks_dir: Path) -> None:
+    """Write each record's Harbor task dir, emitted afresh: a stored native may predate the verifier guard."""
+    from examples.experimental.cua_synth.adapters.desktop import split_world
+    from examples.experimental.cua_synth.adapters.desktop_harbor import harbor_task, write_task_dir
+
+    for record in records:
+        record.native = harbor_task(record, split_world(record.world_id)[0])
+        write_task_dir(record.native, tasks_dir)
+
+
 def replay_main(args) -> list[dict]:
     """Run each admitted record's Harbor task through harbor_agent_function.run with Harbor's oracle (or nop) agent."""
-    from examples.experimental.cua_synth.adapters.desktop_harbor import write_task_dir
-
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "harbor"))
     import harbor_agent_function
 
     records = [TaskRecord.model_validate_json(line) for line in Path(args.admitted).read_text().splitlines() if line]
     tasks_dir = Path(args.tasks_dir)
-    for record in records:
-        write_task_dir(record.native, tasks_dir)
+    materialize(records, tasks_dir)
     os.environ["HARBOR_TASKS_DIR"] = str(tasks_dir)
     os.environ["HARBOR_ENV_TYPE"] = "e2b"
     os.environ.setdefault("HARBOR_TRIALS_DIR", str(Path(args.out).with_suffix("")) + "-trials")

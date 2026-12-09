@@ -5,13 +5,17 @@ metrics as ScaleCUA's RL worker does, so upstream evaluators judge here as they 
 Only upstream (trusted) evaluators run that way. A generated evaluator is held to `VOCABULARY`: desktop_env's own
 getters that read the guest through its server, each argument checked, and metrics over their values, with a metric
 that opens a file taking only a judge-cache path, so model output never makes the host read its own files, fetch URLs
-or run code.
+or run code, and its vm_command_line commands run in the guest under `desktop_guest/guard.sh`, as python-reward
+verifiers do, so they read the guest without acting on it.
 """
 
+import base64
 import contextlib
 import importlib
 import os
+import platform
 import re
+import shlex
 import sys
 import threading
 from pathlib import Path
@@ -23,6 +27,8 @@ from examples.experimental.cua_synth.substrate import InfraError
 _LOAD_LOCK = threading.Lock()
 _STANDARD: dict[str, dict[str, Any]] = {}
 _BARE = re.compile(r"^[\w][\w.-]*$")
+GUARD = Path(__file__).with_name("desktop_guest") / "guard.sh"
+GUEST_GUARD = "/tmp/cua_synth-guard.sh"
 
 # getter type -> the config keys it may take; every `dest` and `file_name` must be a bare file name.
 GETTERS = {
@@ -78,7 +84,38 @@ def _getter_problems(spec) -> list[str]:
     bad = [f"getter-arg:{kind}.{k}" for k in sorted(set(spec) - {"type"} - GETTERS[kind])]
     bad += [f"not-bare:{k}" for k in ("dest", "file_name") if k in spec and not _BARE.match(str(spec[k]))]
     bad += [f"not-text:{k}" for k in ("path", "dest", "file_name") if k in spec and not isinstance(spec[k], str)]
+    if kind == "vm_command_line":
+        command = spec.get("command")
+        if not (
+            (isinstance(command, str) and command.strip())
+            or (isinstance(command, list) and command and all(isinstance(a, str) for a in command))
+        ):
+            bad.append("command: a nonempty string or list of strings")
+        elif not spec.get("shell") and isinstance(command, str):
+            try:
+                shlex.split(command)
+            except ValueError as e:
+                bad.append(f"command: {e}")
+        if not isinstance(spec.get("shell", False), bool):
+            bad.append("shell: true or false")
     return bad
+
+
+def guarded(evaluator: dict) -> dict:
+    """The evaluator with every vm_command_line command run through `GUEST_GUARD`, keeping its shell semantics."""
+
+    def wrap(spec):
+        if not (isinstance(spec, dict) and spec.get("type") == "vm_command_line"):
+            return spec
+        command, shell = spec.get("command"), spec.get("shell", False)
+        if shell:
+            argv = ["sh", "-c", *_listed(command)]
+        else:  # the guest server splits a string command itself when shell is false
+            argv = shlex.split(command) if isinstance(command, str) else command
+        return {**spec, "command": ["sh", GUEST_GUARD, *argv], "shell": False}
+
+    results = evaluator["result"]
+    return {**evaluator, "result": [wrap(r) for r in results] if isinstance(results, list) else wrap(results)}
 
 
 def refused(evaluator: Any) -> list[str]:
@@ -152,7 +189,10 @@ class OSWorldJudge:
             return Verdict(error=f"evaluator outside the vocabulary: {bad}")
         server = "http://{}:{}".format(*vm_ip.split(":")[:2])
         self._reachable(server)
-        with lost_requests() as lost:
+        machine = self._guest_machine(server)
+        if not trusted and evaluator != (evaluator := guarded(evaluator)):
+            self._install_guard(server)
+        with lost_requests() as lost, guest_machine(machine):
             try:
                 score = float(self._env(vm_ip, evaluator, task_id, cache_dir, trusted).evaluate())
             except (requests.exceptions.RequestException, ConnectionError, TimeoutError) as e:
@@ -168,6 +208,28 @@ class OSWorldJudge:
         # vm_command_line's own request propagates; this catches a guest that died after the last one.
         self._reachable(server)
         return Verdict(score=score, success=abs(score - 1) < 1e-6)
+
+    @staticmethod
+    def _guest_run(server: str, argv: list[str], what: str) -> str:
+        import requests
+
+        try:
+            r = requests.post(f"{server}/execute", json={"command": argv, "shell": False}, timeout=60)
+            r.raise_for_status()
+            answer = r.json()
+        except (requests.exceptions.RequestException, ValueError) as e:
+            raise InfraError(f"{what} failed: {type(e).__name__}: {e}") from e
+        if answer.get("returncode") != 0:
+            raise InfraError(f"{what} failed: {str(answer)[-500:]}")
+        return answer.get("output") or ""
+
+    def _guest_machine(self, server: str) -> str:
+        return self._guest_run(server, ["uname", "-m"], "reading the guest's machine").strip()
+
+    def _install_guard(self, server: str) -> None:
+        data = base64.b64encode(GUARD.read_bytes()).decode()
+        code = f"import base64; open({GUEST_GUARD!r}, 'wb').write(base64.b64decode({data!r}))"
+        self._guest_run(server, ["python3", "-c", code], "installing the guard")
 
     @staticmethod
     def _reachable(server: str) -> None:
@@ -230,6 +292,24 @@ def in_cache(metric, cache_dir: str):
 
 _THREAD = threading.local()
 _SEND_WRAPPED = False
+_HOST_MACHINE = platform.machine
+
+
+@contextlib.contextmanager
+def guest_machine(machine: str):
+    """While judging on this thread, `platform.machine()` answers the guest's machine.
+
+    desktop_env's and VeriGen's Chrome getters pick the guest's Chrome profile by `platform.machine()`, the judge
+    host's, so on an arm host they read a path the x86_64 guest lacks.
+    """
+    with _LOAD_LOCK:
+        if platform.machine is _HOST_MACHINE:
+            platform.machine = lambda: vars(_THREAD).get("machine") or _HOST_MACHINE()
+    _THREAD.machine = machine
+    try:
+        yield
+    finally:
+        del _THREAD.machine
 
 
 def _raise_lost(lost: dict) -> None:
