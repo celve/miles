@@ -108,7 +108,25 @@ def prompt_hash(messages: list[dict]) -> str:
 
 
 def parse_candidate(text: str) -> Candidate:
-    """Take the outermost JSON object from the reply, fenced or not, and validate it."""
+    """Validate the last top-level JSON object in the reply, fenced or not, that is a candidate; a reply may first
+    echo the schema it was shown, which is itself an object."""
+    decoder = json.JSONDecoder()
+    spans, pos = [], 0
+    while (start := text.find("{", pos)) != -1:
+        try:
+            obj, end = decoder.raw_decode(text, start)
+        except ValueError:  # JSONDecodeError, or Python's int digit limit
+            pos = start + 1
+            continue
+        if isinstance(obj, dict):
+            spans.append(text[start:end])
+        pos = end
+    # Validated from the JSON text, as before, so a lone surrogate escape fails here rather than at emit.
+    for span in reversed(spans):
+        try:
+            return Candidate.model_validate_json(span)
+        except ValidationError:
+            pass
     match = re.search(r"\{.*\}", text, re.DOTALL)
     if match is None:
         raise InvalidCandidate("no JSON object in the reply", text)

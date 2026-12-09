@@ -6,6 +6,7 @@ import threading
 import time
 from pathlib import Path
 
+import httpx
 import pytest
 
 from examples.experimental.cua_synth.fake import FakeSubstrate, checks, set_ops
@@ -157,6 +158,13 @@ def test_a_rejected_candidate_does_not_block_its_corrected_retry(tmp_path):
     summary, _ = _run(tmp_path, FakeSubstrate({"w1": ("f1", {}), "w2": ("f2", {})}), replies)
     assert (summary["rejected"], summary["admitted"]) == (2, 2)
     assert "duplicate" not in summary["rejection_causes"]
+
+
+def test_a_reply_with_a_lone_surrogate_is_logged_invalid_and_the_run_goes_on(tmp_path):
+    bad = _candidate(GOOD_VERIFIER)[:-1] + ', "reset": {"label": "\\ud800"}}'
+    summary, _ = _run(tmp_path, FakeSubstrate({"w1": ("f1", {})}), [bad, _candidate(GOOD_VERIFIER)])
+    assert (summary["invalid"], summary["admitted"]) == (1, 1)
+    assert _jsonl(tmp_path / "run" / "invalid.jsonl")[0]["raw"] == bad
 
 
 def test_a_failed_native_conversion_is_aborted_and_the_run_finishes(tmp_path):
@@ -439,3 +447,18 @@ def test_a_failure_while_recording_submitted_work_does_not_replace_the_split_ref
             concurrency=2, split_file=assign_splits(sub.list_worlds(), held_out_fraction=0, seed="s"))  # fmt: skip
     summary = json.loads((out / "summary.json").read_text())
     assert summary["error"].startswith("SplitError") and summary["drain_error"] == "RuntimeError: screen broke"
+
+
+def test_cli_timeout_reaches_the_generator_call(tmp_path, monkeypatch):
+    from examples.experimental.cua_synth import generator
+
+    timeouts = []
+
+    def post(url, json, headers, timeout):
+        timeouts.append(timeout)
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(generator.httpx, "post", post)
+    main(["--substrate", "fake", "--count", "1", "--out", str(tmp_path / "run"), "--split-file", str(tmp_path / "s.json"),
+          "--held-out-fraction", "0", "--base-url", "http://x/v1", "--model", "m", "--timeout-s", "1800"])  # fmt: skip
+    assert timeouts == [1800]

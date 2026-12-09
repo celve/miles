@@ -151,7 +151,8 @@ def _named_apps(text: str, apps: list[str]) -> set[str]:
 def _ask(a: str, b: str) -> str:
     return (
         f"Write a two-app handoff task: the agent must look up a value in {a} and use it to make the correct write in "
-        f"{b}. The instruction names both {a} and {b} and says where in {a} to find the value, but never states the "
+        f"{b}. The instruction names both apps by their ids exactly as written here, {a} and {b} (in a non-English "
+        f"instruction, put each id in parentheses after the app's name), and says where in {a} to find the value, but never states the "
         f"value, and the value must be one only that {a} record holds. The verifier checks that {b} holds exactly that "
         f"value where the instruction asks. Include a probe of kind wrong_value that makes the same {b} write with a "
         f"value other than the one {a} holds, such as a different {a} record's value."

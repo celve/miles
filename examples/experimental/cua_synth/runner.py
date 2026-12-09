@@ -332,6 +332,7 @@ def main(argv: list[str] | None = None) -> dict:
     )
     p.add_argument("--temperature", type=float, default=0.8)
     p.add_argument("--max-tokens", type=int, default=4096)
+    p.add_argument("--timeout-s", type=float, default=600, help="seconds one generator call may take")
     p.add_argument("--attempts", type=int, default=3, help="tries per gate check before an infra abort")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--concurrency", type=int, default=1, help="candidates generated and gated at once")
@@ -350,6 +351,7 @@ def main(argv: list[str] | None = None) -> dict:
             key_env=args.api_key_env,
             temperature=args.temperature,
             max_tokens=args.max_tokens,
+            timeout_s=args.timeout_s,
         )
         generator = Generator(client, CostLedger(_parse_prices(args.price)))
     summary = run(
