@@ -28,7 +28,8 @@ class Request(BaseModel):
 
 class Strategy(Protocol):
     """`worlds` holds only train-split worlds, and a request for any other is refused before generation. An optional
-    `screen(request, candidate) -> cause | None` rejects a candidate as `screen_<cause>` before the gate."""
+    `screen(request, candidate) -> cause | None` rejects a candidate as `screen_<cause>` before the gate. With
+    `--concurrency N > 1`, `screen` runs on worker threads, concurrently with `requests()` and with other screens."""
 
     name: str
 
