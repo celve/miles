@@ -273,6 +273,7 @@ def test_oracle_kit_form_defaults_match_what_a_browser_submits(monkeypatch, tmp_
         '<form action="/post"><textarea name="body">Keep this content</textarea>'
         '<select name="size"><option value="s">Small</option><option value="m" selected>Medium</option></select>'
         "<select name=color><option>Red</option><option>Blue</option></select>"
+        '<select name="variant"><option value="1" disabled>Sold out</option><option value="2">In stock</option></select>'
         '<select name="services" multiple size="3"><option>Priority Mail</option><option>Ground</option></select>'
         '<select name="extras" multiple><option selected>A</option><option>B</option><option selected>C</option></select>'
         '<select name="slot" size="2"><option>9am</option><option>1pm</option></select></form>'
@@ -281,6 +282,7 @@ def test_oracle_kit_form_defaults_match_what_a_browser_submits(monkeypatch, tmp_
         "body": "Keep this content",
         "size": "m",
         "color": "Red",
+        "variant": "2",
         "services": [],
         "extras": ["A", "C"],
         "slot": [],
@@ -308,7 +310,7 @@ def test_verifier_kit_answer_matching_keeps_every_script(monkeypatch, tmp_path, 
     assert run.answer_has(*terms) is hit
 
 
-@pytest.mark.parametrize("terms", [("—",), (("valid alias", "—"),)])
+@pytest.mark.parametrize("terms", [("—",), (("valid alias", "—"),), ("\u0301",)])
 def test_verifier_kit_refuses_a_term_with_no_letters(monkeypatch, tmp_path, terms):
     run = _kit("wh_verify", monkeypatch, tmp_path).Run(_run_dir(tmp_path, answer="valid alias", added=False))
     with pytest.raises(ValueError, match="no letters or digits"):

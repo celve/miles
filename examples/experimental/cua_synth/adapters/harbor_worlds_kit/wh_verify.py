@@ -104,7 +104,7 @@ class Run:
         def flat(term):
             return [x for t in term for x in flat(t)] if isinstance(term, (list, tuple)) else [term]
 
-        if empty := [t for t in flat(terms) if not _norm(t)]:
+        if empty := [t for t in flat(terms) if not any(unicodedata.category(c)[0] in "LN" for c in _norm(t))]:
             raise ValueError(f"answer terms {empty!r} have no letters or digits")
 
         def hit(term) -> bool:

@@ -54,7 +54,12 @@ class _Page(html.parser.HTMLParser):
             listbox = "multiple" in a or int(a.get("size") or 1) > 1
             self._select = {"name": a["name"], "listbox": listbox, "first": None, "chosen": [], "option": None}
         elif tag == "option" and self._select is not None:
-            self._select["option"] = {"value": a.get("value"), "text": "", "selected": "selected" in a}
+            self._select["option"] = {
+                "value": a.get("value"),
+                "text": "",
+                "selected": "selected" in a,
+                "disabled": "disabled" in a,
+            }
         elif tag == "input" and self.forms and a.get("name"):
             if a.get("type") in ("checkbox", "radio") and "checked" not in a:
                 return
@@ -84,7 +89,7 @@ class _Page(html.parser.HTMLParser):
         if option is None:
             return
         value = option["value"] if option["value"] is not None else option["text"].strip()
-        if self._select["first"] is None:
+        if self._select["first"] is None and not option["disabled"]:
             self._select["first"] = value
         if option["selected"]:
             self._select["chosen"].append(value)
