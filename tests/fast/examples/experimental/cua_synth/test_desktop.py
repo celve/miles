@@ -327,8 +327,14 @@ def test_a_malformed_evaluator_is_a_verdict_error_not_infra(trusted):
 
 @pytest.fixture
 def guest(monkeypatch):
-    """`requests` answered per path: an int is a status, an exception is raised, a list is consumed per call."""
+    """`requests` answered per path: an int is a status, an exception is raised, a list is consumed per call;
+    "truncated" sends 200 headers and breaks off the body."""
     import requests
+    from urllib3.exceptions import ProtocolError
+
+    class Truncated:
+        def stream(self, *args, **kwargs):
+            raise ProtocolError("Connection broken: IncompleteRead(10 bytes read, 990 more expected)")
 
     answers = {}
 
@@ -338,7 +344,11 @@ def guest(monkeypatch):
         if isinstance(answer, Exception):
             raise answer
         response = requests.Response()
-        response.status_code, response._content, response.url = answer, b"{}", request.url
+        response.url = request.url
+        if answer == "truncated":
+            response.status_code, response._content, response.raw = 200, False, Truncated()
+        else:
+            response.status_code, response._content = answer, b"{}"
         return response
 
     monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
@@ -371,6 +381,20 @@ def test_a_guest_read_that_never_arrived_is_infra_even_when_upstream_swallowed_i
     assert _judge(_swallowing_getter("/file")).verdict("h:1:2:3:4", _OK, "t", "/c", trusted=True).score == 1.0
     guest["/missing"] = 404
     assert _judge(_swallowing_getter("/missing")).verdict("h:1:2:3:4", _OK, "t", "/c", trusted=True).score == 0.0
+    guest["/image"] = "truncated"
+    with pytest.raises(InfraError, match="GET /image: ChunkedEncodingError"):
+        _judge(_swallowing_getter("/image")).verdict("h:1:2:3:4", _OK, "t", "/c", trusted=True)
+
+
+def test_an_error_status_the_getter_raises_on_is_the_evaluator_failing(guest):
+    import requests
+
+    def raising_getter():
+        requests.get("http://h:1/missing", timeout=1).raise_for_status()
+
+    guest["/missing"] = 404
+    verdict = _judge(raising_getter).verdict("h:1:2:3:4", _OK, "t", "/c", trusted=True)
+    assert verdict.error.startswith("HTTPError")
 
 
 def test_lost_requests_are_noted_only_on_the_judging_thread(guest):

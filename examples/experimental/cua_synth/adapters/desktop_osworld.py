@@ -155,13 +155,12 @@ class OSWorldJudge:
         with lost_requests() as lost:
             try:
                 score = float(self._env(vm_ip, evaluator, task_id, cache_dir, trusted).evaluate())
-            except (
-                requests.exceptions.ConnectionError,
-                requests.exceptions.Timeout,
-                ConnectionError,
-                TimeoutError,
-            ) as e:
-                raise InfraError(f"guest unreachable while judging: {type(e).__name__}: {e}") from e
+            except (requests.exceptions.RequestException, ConnectionError, TimeoutError) as e:
+                # An HTTPError carries the guest's own answer; everything else lost the exchange, body reads included.
+                if not isinstance(e, requests.exceptions.HTTPError):
+                    raise InfraError(f"guest unreachable while judging: {type(e).__name__}: {e}") from e
+                _raise_lost(lost)
+                return Verdict(error=f"{type(e).__name__}: {e}"[:1000])
             except Exception as e:
                 _raise_lost(lost)
                 return Verdict(error=f"{type(e).__name__}: {e}"[:1000])
@@ -240,10 +239,11 @@ def _raise_lost(lost: dict) -> None:
 
 @contextlib.contextmanager
 def lost_requests():
-    """Collect, for this thread, every `requests` call that got no response and was not retried to one.
+    """Collect, for this thread, every `requests` call that got no complete response and was not retried to one.
 
-    desktop_env's controller and getters log and swallow those, then score the `None` as missing state; an HTTP
-    error status is a response, so a file the guest reports missing still scores as upstream scores it.
+    desktop_env's controller and getters log and swallow those, then score the `None` as missing state. A body cut
+    off mid-read counts, since `send` reads the body; an HTTP error status is a whole response, so a file the guest
+    reports missing still scores as upstream scores it.
     """
     global _SEND_WRAPPED
     import requests
@@ -258,7 +258,7 @@ def lost_requests():
                 key = (request.method, request.url, body)
                 try:
                     response = send(session, request, **kwargs)
-                except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+                except requests.exceptions.RequestException as e:
                     if lost is not None:
                         lost[key] = f"{request.method} {request.path_url}: {type(e).__name__}: {e}"[:300]
                     raise
