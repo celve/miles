@@ -19,6 +19,14 @@ def test_a_fenced_reply_parses():
     assert cand.probes[0].kind == "partial" and cand.reset == {}
 
 
+def test_a_reply_that_echoes_the_schema_first_parses_its_candidate():
+    from examples.experimental.cua_synth.record import Candidate
+
+    schema = json.dumps(Candidate.model_json_schema())
+    cand = parse_candidate(f"\n\n{schema}\n{json.dumps(CANDIDATE, indent=1)}")
+    assert cand.instruction == CANDIDATE["instruction"]
+
+
 @pytest.mark.parametrize(
     "reply",
     [

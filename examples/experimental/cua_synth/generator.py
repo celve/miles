@@ -108,14 +108,34 @@ def prompt_hash(messages: list[dict]) -> str:
 
 
 def parse_candidate(text: str) -> Candidate:
-    """Take the outermost JSON object from the reply, fenced or not, and validate it."""
-    match = re.search(r"\{.*\}", text, re.DOTALL)
-    if match is None:
-        raise InvalidCandidate("no JSON object in the reply", text)
-    try:
-        return Candidate.model_validate_json(match.group(0))
-    except ValidationError as e:
-        raise InvalidCandidate(str(e), text) from e
+    """Validate the last top-level JSON object in the reply, fenced or not, that is a candidate; a reply may first
+    echo the schema it was shown, which is itself an object."""
+    decoder = json.JSONDecoder()
+    objects, pos = [], 0
+    while (start := text.find("{", pos)) != -1:
+        try:
+            obj, end = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            pos = start + 1
+            continue
+        if isinstance(obj, dict):
+            objects.append(obj)
+        pos = end
+    if not objects:
+        match = re.search(r"\{.*\}", text, re.DOTALL)
+        if match is None:
+            raise InvalidCandidate("no JSON object in the reply", text)
+        try:
+            return Candidate.model_validate_json(match.group(0))
+        except ValidationError as e:
+            raise InvalidCandidate(str(e), text) from e
+    error = None
+    for obj in reversed(objects):
+        try:
+            return Candidate.model_validate(obj)
+        except ValidationError as e:
+            error = error or e
+    raise InvalidCandidate(str(error), text) from error
 
 
 class Generator:
