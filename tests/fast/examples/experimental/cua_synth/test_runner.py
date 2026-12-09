@@ -83,7 +83,7 @@ def test_cli_writes_admitted_rejected_invalid_and_a_costed_summary(tmp_path, end
     summary = main(
         [
             "--substrate", "fake", "--count", "6", "--out", str(out), "--split-file", str(tmp_path / "splits.json"),
-            "--held-out-fraction", "0", "--base-url", base_url, "--model", "m", "--api-key-env", "TEST_SYNTH_KEY", "--price", "m=1,10",
+            "--held-out-fraction", "0", "--base-url", base_url, "--model", "m", "--api-key-env", "TEST_SYNTH_KEY", "--price", "m=1,10", "--no-near-misses",
         ]
     )  # fmt: skip
 

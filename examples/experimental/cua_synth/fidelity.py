@@ -1,5 +1,5 @@
 """Instruction-fidelity stages around the 0/1/0 gate: near misses written by a separate adversarial call that never
-sees the verifier, and a fidelity judge that reads the whole task. Each stage is off unless asked for."""
+sees the verifier, and a fidelity judge that reads the whole task."""
 
 import json
 import logging
@@ -13,12 +13,28 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 logger = logging.getLogger(__name__)
 
 
+class Requirement(BaseModel):
+    text: str = Field(min_length=1)
+    quote: str = Field(min_length=1)  # the instruction's own words stating it
+
+
 class NearMisses(BaseModel):
     """The adversary's reply: the instruction's requirements and one wrong end state per requirement, plus the
     standard near misses that apply."""
 
-    requirements: list[str] = Field(min_length=1)
+    requirements: list[Requirement] = Field(min_length=1)
     near_misses: list[Probe] = Field(min_length=1)
+
+    @field_validator("requirements", mode="before")
+    @classmethod
+    def _well_formed(cls, raw: list) -> list[Requirement]:
+        kept = []
+        for entry in raw if isinstance(raw, list) else []:
+            try:
+                kept.append(Requirement.model_validate(entry))
+            except ValidationError:
+                continue
+        return kept
 
     @field_validator("near_misses", mode="before")
     @classmethod
@@ -60,8 +76,8 @@ ADVERSARY_SYSTEM = (
     "like a finished task but are wrong in exactly one way, to catch verifiers that check too little."
 )
 
-ADVERSARY_ASK = """1. List every requirement the instruction states for the end state, one short line each: each value, entity, name, date, time, place and format it asks for, and each thing it says must stay unchanged or must not be done. List only what the instruction states.
-2. For each requirement write one near miss of kind "requirement": a script, in a language the script API above allows for probes, whose end state meets every other requirement and breaks that one the way a careless agent would (a neighbouring value, the wrong one of two similar records, a forbidden extra change). Usually it is the reference solution with one change. Set `requirement` to that requirement's line.
+ADVERSARY_ASK = """1. List every requirement the instruction states for the end state, each as `text`, one short line, and `quote`, the words of the instruction that state it, copied exactly: each value, entity, name, date, time, place and format it asks for, and each thing it says must stay unchanged or must not be done. List only what the instruction states; a requirement whose quote is not in the instruction is discarded.
+2. For each requirement write one near miss of kind "requirement": a script, in a language the script API above allows for probes, whose end state meets every other requirement and breaks that one the way a careless agent would (a neighbouring value, the wrong one of two similar records, a forbidden extra change). Usually it is the reference solution with one change. Set `requirement` to that requirement's `text` and `quote` to its `quote`. Every requirement needs a near miss that runs: the task is not admitted while one is untested.
 3. Also write each of these that applies to this task, with `requirement` naming what it breaks:
  - edit_not_create: the task asks for a new item; edit an existing item to hold the requested content instead.
  - other_entity: write the right content for another user, account, list, contact or record than the one the instruction means.
@@ -113,9 +129,19 @@ def judge_prompt(ctx: WorldContext, record: TaskRecord) -> list[dict]:
     return [{"role": "system", "content": JUDGE_SYSTEM}, {"role": "user", "content": user}]
 
 
+def _norm(text: str | None) -> str:
+    return " ".join((text or "").strip(" \"'“”‘’「」『』").split()).casefold()
+
+
 def _quoted(quote: str | None, instruction: str) -> bool:
-    words = " ".join((quote or "").strip(" \"'“”‘’「」『』").split()).casefold()
-    return len(words) >= 2 and words in " ".join(instruction.split()).casefold()
+    words = _norm(quote)
+    return len(words) >= 2 and words in _norm(instruction)
+
+
+def _covers(near_miss: Probe, requirement: Requirement) -> bool:
+    return _norm(near_miss.requirement) == _norm(requirement.text) or _norm(near_miss.quote) == _norm(
+        requirement.quote
+    )
 
 
 def _dump(value):
@@ -142,13 +168,17 @@ class Fidelity:
                     raise
 
     def write_near_misses(self, ctx: WorldContext, record: TaskRecord) -> NearMisses:
-        """Only near misses whose quote is in the instruction count, so none rests on a requirement it never states."""
+        """Only requirements and near misses whose quote is in the instruction count, so none rests on a requirement
+        it never states; a reply leaving a stated requirement without a near miss is retried."""
 
         def grounded(reply: NearMisses) -> NearMisses:
+            requirements = [r for r in reply.requirements if _quoted(r.quote, record.instruction)]
             kept = [p for p in reply.near_misses if _quoted(p.quote, record.instruction)]
-            if not kept:
-                raise ValueError("no near miss quotes the instruction")
-            return reply.model_copy(update={"near_misses": kept})
+            if not requirements or not kept:
+                raise ValueError("no requirement or near miss quotes the instruction")
+            if missing := [r.text for r in requirements if not any(_covers(p, r) for p in kept)]:
+                raise ValueError(f"no near miss for: {'; '.join(missing)}")
+            return reply.model_copy(update={"requirements": requirements, "near_misses": kept})
 
         return self._ask(near_miss_prompt(ctx, record), NearMisses, check=grounded)
 
@@ -160,10 +190,13 @@ class Fidelity:
         ctx = substrate.world_context(record.world_id)
         if self.near_misses:
             try:
-                record.near_misses = self.write_near_misses(ctx, record).near_misses
+                written = self.write_near_misses(ctx, record)
             except Exception as e:
                 return GateResult(status="aborted", reason=f"infra:near_miss_writer:{type(e).__name__}: {e}")
+            record.near_misses = written.near_misses
         result = run_gate(substrate, record, attempts=attempts)
+        if result.status == "admitted" and self.near_misses:
+            result = _coverage(result, record, written.requirements)
         if result.status != "admitted" or not self.judge:
             return result
         try:
@@ -176,3 +209,19 @@ class Fidelity:
         if verdict.failed:
             result.status, result.reason = "rejected", f"fidelity:{','.join(verdict.failed)}: {verdict.reason}"
         return result
+
+
+def _coverage(result: GateResult, record: TaskRecord, requirements: list[Requirement]) -> GateResult:
+    """Admission needs every stated requirement to have a near miss that ran and scored 0; a skipped one (its script
+    failed, or the verifier errored) is no evidence, so missing coverage is inconclusive, never a pass."""
+    ran = {c.name.removeprefix("near_miss:") for c in result.checks if c.name.startswith("near_miss:") and c.passed
+           and "skipped" not in c.details}  # fmt: skip
+    untested = [r.text for r in requirements if not any(_covers(p, r) for p in record.near_misses if p.name in ran)]
+    details = {"requirements": [r.model_dump() for r in requirements], "untested": untested}
+    result.checks.append(Check(name="near_miss_coverage", passed=not untested, details=details))
+    if untested:
+        reason = (
+            f"inconclusive:near_miss_coverage: {len(untested)} of {len(requirements)} untested: {'; '.join(untested)}"
+        )
+        return result.model_copy(update={"status": "aborted", "reason": reason})
+    return result

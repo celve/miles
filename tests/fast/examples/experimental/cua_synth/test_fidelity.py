@@ -20,7 +20,8 @@ LOOSE = checks({"path": PHONE, "equals": "999"})  # misses "leave everything els
 PROBES = [Probe(name="bob_phone", kind="wrong_entity", script=set_ops((["contacts", "bob", "phone"], "999")))]
 
 NEAR_MISSES = {
-    "requirements": ["Alice's phone is 999", "nothing else changes"],
+    "requirements": [{"text": "Alice's phone is 999", "quote": "phone number to 999"},
+                     {"text": "nothing else changes", "quote": "leave everything else as it is"}],
     "near_misses": [
         {"name": "phone_998", "kind": "requirement", "requirement": "Alice's phone is 999", "quote": "phone number to 999",
          "script": {"lang": "kv-ops", "source": json.dumps([{"op": "set", "path": PHONE, "value": "998"}])}},
@@ -90,21 +91,35 @@ def test_the_adversary_never_sees_the_verifier_or_the_probes_but_sees_the_author
     assert INSTRUCTION in prompt and "- phone is 999" in prompt
 
 
-def test_a_near_miss_that_cannot_run_or_crashes_the_verifier_does_not_reject():
+def test_a_near_miss_that_cannot_run_or_crashes_the_verifier_is_no_evidence_so_the_record_is_inconclusive():
     class CrashesWithoutContacts(FakeSubstrate):
         def verify(self, session, record):
-            return Verdict(error="KeyError: contacts") if "contacts" not in session["state"] else super().verify(
-                session, record)  # fmt: skip
+            if "contacts" not in session["state"]:
+                return Verdict(error="KeyError: contacts")
+            return super().verify(session, record)
 
+    phone, rest = NEAR_MISSES["near_misses"]
     broken = {**NEAR_MISSES, "near_misses": [
-        {"name": "bad_lang", "kind": "requirement", "requirement": "x", "quote": "Alice's",
-         "script": {"lang": "bash", "source": "true"}},
-        {"name": "drop_contacts", "kind": "requirement", "requirement": "y", "quote": "Alice's",
-         "script": {"lang": "kv-ops", "source": json.dumps([{"op": "delete", "path": ["contacts"]}])}},
+        {**phone, "script": {"lang": "bash", "source": "true"}},
+        {**rest, "script": {"lang": "kv-ops", "source": json.dumps([{"op": "delete", "path": ["contacts"]}])}},
     ]}  # fmt: skip
     gate = _fidelity(Routed(near=[broken]), near_misses=True).gate(CrashesWithoutContacts(), _record(LOOSE))
-    assert gate.status == "admitted"
-    assert [c.details["skipped"] for c in gate.checks[-2:]] == ["script_failed", "verifier_error"]
+    assert [c.details.get("skipped") for c in gate.checks[-3:-1]] == ["script_failed", "verifier_error"]
+    assert gate.status == "aborted"
+    assert (
+        gate.reason == "inconclusive:near_miss_coverage: 2 of 2 untested: Alice's phone is 999; nothing else changes"
+    )
+
+
+def test_a_stated_requirement_without_a_near_miss_that_ran_is_never_admitted():
+    phone, rest = NEAR_MISSES["near_misses"]
+    partly = {**NEAR_MISSES, "near_misses": [phone, {**rest, "script": {"lang": "bash", "source": "true"}}]}
+    gate = _fidelity(Routed(near=[partly]), near_misses=True).gate(FakeSubstrate(), _record(LOOSE))
+    assert (gate.status, gate.checks[-1].name) == ("aborted", "near_miss_coverage")
+    assert gate.checks[-1].details["untested"] == ["nothing else changes"]
+    client = Routed(near=[{**NEAR_MISSES, "near_misses": [phone]}] * 3)
+    gate = _fidelity(client, near_misses=True, attempts=3).gate(FakeSubstrate(), _record(LOOSE))
+    assert gate.status == "aborted" and gate.reason.endswith("no near miss for: nothing else changes")
 
 
 @pytest.mark.parametrize(
@@ -131,9 +146,8 @@ def test_a_bad_near_miss_entry_is_dropped_and_another_kind_read_as_requirement()
         {**NEAR_MISSES["near_misses"][1], "kind": "negation"},
     ]
     record = _record(LOOSE)
-    gate = _fidelity(Routed(near=[{**NEAR_MISSES, "near_misses": entries}]), near_misses=True).gate(
-        FakeSubstrate(), record
-    )
+    reply = {"requirements": NEAR_MISSES["requirements"][1:], "near_misses": entries}
+    gate = _fidelity(Routed(near=[reply]), near_misses=True).gate(FakeSubstrate(), record)
     assert [(p.name, p.kind) for p in record.near_misses] == [
         ("city_too", "requirement"),
         ("city_too_", "requirement"),
@@ -142,14 +156,20 @@ def test_a_bad_near_miss_entry_is_dropped_and_another_kind_read_as_requirement()
 
 
 def test_a_near_miss_on_a_requirement_the_instruction_never_states_is_dropped():
-    invented = {**NEAR_MISSES["near_misses"][1], "name": "invented", "quote": "keep Bob's city"}
+    invented = {
+        **NEAR_MISSES["near_misses"][1],
+        "name": "invented",
+        "requirement": "Bob's city stays",
+        "quote": "keep Bob's city",
+    }
+    requirements = [NEAR_MISSES["requirements"][0], {"text": "Bob's city stays", "quote": "keep Bob's city"}]
     record = _record(LOOSE)
-    client = Routed(near=[{**NEAR_MISSES, "near_misses": [NEAR_MISSES["near_misses"][0], invented]}])
+    client = Routed(near=[{"requirements": requirements, "near_misses": [NEAR_MISSES["near_misses"][0], invented]}])
     gate = _fidelity(client, near_misses=True).gate(FakeSubstrate(), record)
     assert gate.status == "admitted" and [p.name for p in record.near_misses] == ["phone_998"]
-    only_invented = Routed(near=[{**NEAR_MISSES, "near_misses": [invented]}] * 3)
+    only_invented = Routed(near=[{"requirements": requirements[1:], "near_misses": [invented]}] * 3)
     gate = _fidelity(only_invented, near_misses=True, attempts=3).gate(FakeSubstrate(), _record(LOOSE))
-    assert gate.status == "aborted" and "no near miss quotes the instruction" in gate.reason
+    assert gate.status == "aborted" and "no requirement or near miss quotes the instruction" in gate.reason
 
 
 def test_the_judge_rejects_a_disagreeing_task_with_its_reason_and_admits_an_agreeing_one():
@@ -183,6 +203,22 @@ def test_run_gates_generated_candidates_on_near_misses(tmp_path):
                   fidelity=Fidelity(gen, near_misses=True))  # fmt: skip
     assert summary["rejection_causes"] == {"near_miss_not_zero": 1}
     assert summary["cost"]["routed"]["calls"] == 2
+
+
+def test_near_misses_are_on_by_default_with_a_model_and_can_be_turned_off():
+    import argparse
+
+    from examples.experimental.cua_synth.generator import ChatClient
+    from examples.experimental.cua_synth.runner import add_fidelity_args, fidelity_from_args
+
+    p = argparse.ArgumentParser()
+    p.add_argument("--attempts", type=int, default=3)
+    add_fidelity_args(p)
+    gen = Generator(ChatClient(base_url="http://x/v1", model="m"), CostLedger())
+    assert fidelity_from_args(p.parse_args([]), gen).near_misses
+    assert fidelity_from_args(p.parse_args(["--no-near-misses"]), gen) is None
+    assert fidelity_from_args(p.parse_args([]), None) is None
+    assert fidelity_from_args(p.parse_args(["--no-near-misses", "--fidelity-judge"]), gen).near_misses is False
 
 
 def test_cli_fidelity_flags_need_a_model(tmp_path):

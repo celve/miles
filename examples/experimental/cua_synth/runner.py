@@ -316,14 +316,17 @@ def _parse_prices(items: list[str]) -> dict[str, tuple[float, float]]:
 
 
 def add_fidelity_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--near-misses", action="store_true", help="gate on near misses from a separate adversarial call")
+    p.add_argument("--near-misses", action=argparse.BooleanOptionalAction, default=None,
+                   help="gate on near misses from a separate adversarial call (default: on whenever a model is set)")  # fmt: skip
     p.add_argument("--fidelity-judge", action="store_true", help="reject what a fidelity judge says disagrees")
     p.add_argument("--fidelity-temperature", type=float, default=0.6, help="sampling temperature of both calls")
 
 
 def fidelity_from_args(args: argparse.Namespace, generator: Generator | None) -> Fidelity | None:
-    """Both fidelity calls go to the generator's endpoint and model, billed to its ledger."""
-    if not (args.near_misses or args.fidelity_judge):
+    """Both fidelity calls go to the generator's endpoint and model, billed to its ledger; near misses default to on
+    with a model and off without one, and `--no-near-misses` turns them off for an ablation."""
+    near_misses = generator is not None if args.near_misses is None else args.near_misses
+    if not (near_misses or args.fidelity_judge):
         return None
     if generator is None:
         raise ValueError("--near-misses and --fidelity-judge need a model: set --base-url and --model")
@@ -332,7 +335,7 @@ def fidelity_from_args(args: argparse.Namespace, generator: Generator | None) ->
         temperature=args.fidelity_temperature, max_tokens=generator.client.max_tokens,
         timeout_s=generator.client.timeout_s,
     )  # fmt: skip
-    return Fidelity(Generator(client, generator.ledger), near_misses=args.near_misses, judge=args.fidelity_judge,
+    return Fidelity(Generator(client, generator.ledger), near_misses=near_misses, judge=args.fidelity_judge,
                     attempts=args.attempts)  # fmt: skip
 
 
