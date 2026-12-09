@@ -91,6 +91,7 @@ Verifier: lang "wildawm-check", a Python 3 check script on WildAWM's verificatio
     w.baseline.q / w.baseline.web on the start state. web sites are named by state_schema.web's keys.
   mentions(text, terms): case- and punctuation-insensitive; a nested list in terms means any one of those.
   Reward is 1 only when every check passes. A check that raises or reads a missing table breaks the verifier.
+  (Upstream WildAWM tasks with several check scripts use lang "wildawm-checks": a JSON object of file name to source.)
 
 reset must be {}: every task starts from the world's frozen boot state."""
 
