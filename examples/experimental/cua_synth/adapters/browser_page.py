@@ -12,6 +12,7 @@ with no template, plus ``patches`` of start data. Script and verifier languages 
 
 import asyncio
 import functools
+import hashlib
 import json
 import threading
 from pathlib import Path
@@ -36,6 +37,7 @@ SET_STATE_JS = """({patch, deep, reload}) => {
         window.__SIM__.setState(patch, {deep, reload});
     }
 }"""
+SIM_READY_JS = "() => Boolean(window.__SIM__?.setState)"
 SCRIPT_TIMEOUT_MS = 60_000
 _CALL_TIMEOUT_S = 900
 
@@ -43,9 +45,9 @@ SCRIPT_API = """MobileGym simulates an Android phone in a browser page; app stat
 ({"apps": {<app>: {...}}, "os": {...}}). The state fields under each world's apps are what scripts write and verifiers read.
 
 reset (an object) sets the task up:
-  {"task_id": "<suite>.<Template>", "params": {...}, "patches": [...]}  a MobileGym template from `templates`, its parameters pinned
-                                                                         (unpinned ones are sampled from the start state)
-  {"apps": ["notes", ...], "difficulty": "L1".."L4", "patches": [...]}   a new task over these apps of the world, with no template
+  {"task_id": "<suite>.<Template>", "params": {...}, "patches": [...]}  a MobileGym template of this world's `templates`, its
+                                     parameters pinned (unpinned ones are sampled once, by a seed fixed for the record)
+  {"apps": ["notes", ...], "difficulty": "L1".."L4", "patches": [...]}   a new task over apps of this world, with no template
   patches: start data, each a deep-merge patch {"apps": {"<app>": {...}}} written with __SIM__.setState after setup
            (lists are replaced whole, so write a full list to add a row).
 
@@ -116,15 +118,27 @@ def generator_templates(world: dict) -> list[dict]:
     return [t for t in world["templates"] if t["task_id"] not in benchmark_templates()]
 
 
-def native_task(record: TaskRecord) -> dict:
-    """The MobileGym task JSONL record for *record*, as the recipe's agent function loads it."""
+def native_task(record: TaskRecord, world: dict) -> dict:
+    """The MobileGym task JSONL record for *record*, as the recipe's agent function loads it.
+
+    *world* is the catalog entry of ``record.world_id``: a reset may name only a template the generator sees there,
+    or apps of that world, so a record never runs a task of another world or a held-out benchmark template.
+    """
+    if record.world_family != record.world_id:
+        raise ValueError(f"a browser-page world is its own family: {record.world_id!r} is not {record.world_family!r}")
     reset = BrowserPageReset.model_validate(record.reset)
-    if reset.task_id in benchmark_templates():
-        raise ValueError(f"{reset.task_id} is a MobileGym benchmark test template, held out of synthesis")
+    if reset.task_id is not None and reset.task_id not in {t["task_id"] for t in generator_templates(world)}:
+        raise ValueError(f"{reset.task_id!r} is not a template of world {record.world_id!r} open to synthesis")
+    if reset.apps is not None and not set(reset.apps) <= set(world["apps"]):
+        raise ValueError(f"apps {sorted(set(reset.apps) - set(world['apps']))} are not in world {record.world_id!r}")
     verifier = _verifier(record.verifier)
+    seed = reset.task_seed
+    if reset.task_id is not None and seed is None:
+        # every reset of one record must sample the same start, so an omitted seed is derived from the record
+        seed = int.from_bytes(hashlib.sha256(record.id.encode()).digest()[:4], "big")
     native: dict[str, Any] = {
         "task_id": reset.task_id or f"synth.{record.id}",
-        "task_seed": reset.task_seed,
+        "task_seed": seed,
         "suite": record.world_id,
         "task_name": record.id,
         "data_source": "cua_synth",
@@ -153,6 +167,11 @@ def _verifier(script: Script) -> dict:
     if not isinstance(spec, dict):
         raise ValueError("a verifier source is a JSON object")
     return {**spec, "kind": kind}
+
+
+def _invalid_record(e: InfraAbort) -> bool:
+    """The recipe refused the record as written (``mobilegym_synth.InvalidRecord``); any other adapter failure is infra."""
+    return " adapter_error: " in str(e) and " raised InvalidRecord: " in str(e)
 
 
 class _Loop:
@@ -232,7 +251,7 @@ class BrowserPageSubstrate:
     def reset(self, session: _Session, record: TaskRecord) -> None:
         session.answer, session.native, session.reset_error = None, None, None
         try:
-            session.native = native_task(record)
+            session.native = self.to_native(record)
         except (ValueError, ValidationError) as e:
             session.reset_error = f"{type(e).__name__}: {e}"
             return
@@ -246,8 +265,7 @@ class BrowserPageSubstrate:
         try:
             return await client.task_reset(native)
         except InfraAbort as e:
-            # the adapter raised on this record: a template, param or patch the candidate got wrong
-            if " adapter_error: " in str(e):
+            if _invalid_record(e):
                 raise CandidateError(f"task reset: {e}") from e
             raise
 
@@ -269,6 +287,8 @@ class BrowserPageSubstrate:
                 patches, answer = spec.get("patches", []), spec.get("answer")
                 if not isinstance(patches, list) or not all(isinstance(p, dict) for p in patches):
                     raise CandidateError("patches must be a list of state patch objects")
+                if patches and not await client.evaluate(SIM_READY_JS):
+                    raise InfraAbort("BrowserPageServerError", "the simulator's __SIM__.setState is not loaded")
                 for patch in patches:
                     await client.evaluate(SET_STATE_JS, {"patch": patch, "deep": True, "reload": False})
             elif script.lang == "mobilegym-js":
@@ -302,12 +322,15 @@ class BrowserPageSubstrate:
         try:
             return await client.task_reward(task)
         except InfraAbort as e:
-            if " adapter_error: " in str(e):
+            if _invalid_record(e):
                 return f"task reward: {e}"
             raise
 
     def to_native(self, record: TaskRecord) -> dict:
-        return native_task(record)
+        world = self.catalog["worlds"].get(record.world_id)
+        if world is None:
+            raise ValueError(f"no browser-page world {record.world_id!r}")
+        return native_task(record, world)
 
     # ---- helpers ---------------------------------------------------------------------------------------------
 

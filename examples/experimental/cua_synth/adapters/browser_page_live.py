@@ -5,31 +5,37 @@
   answer or target value, partial, the oracle plus an unrelated write), all read from the sandbox through ``/task/reset``.
 - ``gate``: the core's gate on each lifted record, then on three corrupted-verifier copies of it: ``always_pass``,
   ``always_fail``, and ``wrong_entity`` (the template's check under params sampled with another seed).
-- ``replay``: each admitted record's ``to_native`` through the MobileGym agent function's episode loop, with a
-  scripted policy (WAIT, the oracle's ANSWER if any, COMPLETE) and the oracle applied before the first action.
+- ``synthesized``: hand-written records of the shapes a generator emits (a new task over a world's apps with start
+  data, patch and JavaScript oracles, an answer from a script), gated the same way.
+- ``replay``: the admitted records' ``to_native`` lines written as a task file, turned into Miles prompt data by
+  ``mobilegym_agent.write_data``, and each row run through ``mobilegym_agent.run`` with a scripted policy (WAIT, the
+  oracle's ANSWER if any, COMPLETE); the oracle is written to the page before the first action.
 
     python -m examples.experimental.cua_synth.adapters.browser_page_live --count 24 --out /tmp/cua_synth/bp-live \\
         --split-file /tmp/cua_synth/bp-splits.json [--workers 6]
 
 Takes the endpoint and key variables ``browser_page/template/build_template.py`` documents; writes ``gate.jsonl`` (each
-lifted record, its gate result and its copies'), ``admitted.jsonl``, ``replay.jsonl`` and ``summary.json`` to ``--out``.
+record, its gate result and its copies'), ``admitted.jsonl``, ``tasks.jsonl`` and ``prompt_data/``, ``replay.jsonl`` and
+``summary.json`` to ``--out``.
 """
 
 import argparse
 import asyncio
-import dataclasses
 import json
+import os
+import subprocess
+import sys
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from importlib.metadata import version
 from pathlib import Path
 
 from aiohttp import web
-from examples.experimental.browser_page.episode import run_browser_episode
 from examples.experimental.browser_page.recipes.mobilegym import mobilegym_adapter, mobilegym_agent
-from examples.experimental.cua_synth.adapters.browser_page import SET_STATE_JS, BrowserPageSubstrate, native_task
+from examples.experimental.cua_synth.adapters.browser_page import SET_STATE_JS, BrowserPageSubstrate
 from examples.experimental.cua_synth.gate import run_gate
-from examples.experimental.cua_synth.record import Probe, Provenance, Script, TaskRecord
+from examples.experimental.cua_synth.record import Candidate, Probe, Provenance, Script, TaskRecord
 from examples.experimental.cua_synth.splits import load_or_create
 
 ANSWER_SHEET_SUFFIX = " 然后打开 答题卡 APP 在里面回答问题并提交"
@@ -141,40 +147,176 @@ def gate_one(substrate: BrowserPageSubstrate, upstream: dict, split_of: dict) ->
     }
 
 
-class OracleReplayRecipe(mobilegym_agent.MobileGymRecipe):
-    """The agent function's recipe, with the record's oracle applied to the page before the first action runs."""
+SYNTH_NOTE = {
+    "apps": {"notes": {"notes": [{"id": "synth_n1", "title": "周末计划", "content": "", "folderId": "unfiled"}]}}
+}
+NEW_NOTE_JS = """async ({title}) => {
+    const notes = window.__SIM__.getState().apps.notes.notes;
+    const note = {...notes[0], id: "synth_n1", title, content: ""};
+    window.__SIM__.setState({apps: {notes: {notes: [...notes, note]}}}, {deep: true, reload: false});
+    return {};
+}"""
 
-    def __init__(self, oracle: Script):
-        super().__init__()
-        self.oracle, self.applied = oracle, False
 
-    async def execute(self, page, action: dict) -> dict:
-        if not self.applied:
-            self.applied = True
-            if self.oracle.lang == "mobilegym-patch":
-                for patch in json.loads(self.oracle.source).get("patches", []):
-                    await page.evaluate(SET_STATE_JS, {"patch": patch, "deep": True, "reload": False})
-            else:
-                await page.evaluate(self.oracle.source)
-        return await super().execute(page, action)
+def _js(body: str, arg: dict | None = None) -> Script:
+    """A mobilegym-js script: an async function, its argument bound in."""
+    return Script(lang="mobilegym-js", source=f"() => ({body})({json.dumps(arg or {}, ensure_ascii=False)})")
+
+
+def _patch(*patches, answer=None) -> Script:
+    return Script(
+        lang="mobilegym-patch", source=json.dumps({"patches": list(patches), "answer": answer}, ensure_ascii=False)
+    )
+
+
+def _assert(assertions: list, expected_changes: list) -> Script:
+    spec = {"assertions": assertions, "expected_changes": expected_changes}
+    return Script(lang="mobilegym-assert", source=json.dumps(spec, ensure_ascii=False))
+
+
+def synthesized(split_of: dict) -> list[TaskRecord]:
+    """Hand-written candidates of the shapes a generator emits: new tasks over apps, start data, both oracle languages."""
+    view = {"apps": {"notes": {"settings": {"notesViewMode": "list"}}}}
+    candidates = [
+        (
+            "notes",
+            Candidate(
+                instruction="把便签的显示方式改为宫格视图",
+                reset={"apps": ["notes"], "patches": [view]},
+                verifier=_assert(
+                    [{"path": "notes.settings.notesViewMode", "expected": "grid", "initial_must_differ": True}],
+                    ["notes.settings.notesViewMode"],
+                ),
+                oracle=_patch({"apps": {"notes": {"settings": {"notesViewMode": "grid"}}}}),
+                probes=[
+                    Probe(
+                        name="column",
+                        kind="wrong_value",
+                        script=_patch({"apps": {"notes": {"settings": {"notesViewMode": "column"}}}}),
+                    ),
+                    Probe(
+                        name="and_word_count",
+                        kind="unrelated_write",
+                        script=_patch(
+                            {"apps": {"notes": {"settings": {"notesViewMode": "grid", "showWordCount": False}}}}
+                        ),
+                    ),
+                ],
+            ),
+        ),
+        (
+            "notes",
+            Candidate(
+                instruction="新建一条标题为「周末计划」的便签",
+                reset={"apps": ["notes"]},
+                verifier=_assert(
+                    [{"path": "notes.notes", "op": "new_contains", "expected": {"title": "周末计划"}}], ["notes.notes"]
+                ),
+                oracle=_js(NEW_NOTE_JS, {"title": "周末计划"}),
+                probes=[
+                    Probe(name="other_title", kind="wrong_value", script=_js(NEW_NOTE_JS, {"title": "周末安排"})),
+                    Probe(
+                        name="untouched_list",
+                        kind="partial",
+                        script=_patch({"apps": {"notes": {"selectedFolderId": "call"}}}),
+                    ),
+                ],
+            ),
+        ),
+        (
+            "wechat",
+            Candidate(
+                instruction="我的微信号是什么？查到后直接回答。",
+                reset={"apps": ["wechat"]},
+                verifier=_assert([{"source": "answer", "op": "contains", "expected": "xiaoming001"}], []),
+                oracle=_js("async () => ({answer: window.__SIM__.getState().apps.wechat.user.wxid})"),
+                probes=[
+                    Probe(
+                        name="a_contacts_id",
+                        kind="wrong_entity",
+                        script=_js("async () => ({answer: window.__SIM__.getState().apps.wechat.contacts[0].wxid})"),
+                    )
+                ],
+            ),
+        ),
+    ]
+    records = []
+    for world, candidate in candidates:
+        family, split = split_of[world]
+        provenance = Provenance(strategy="hand_written")
+        records.append(
+            TaskRecord.from_candidate(
+                candidate,
+                substrate="browser_page",
+                world_id=world,
+                world_family=family,
+                split=split,
+                provenance=provenance,
+            )
+        )
+    return records
+
+
+def gate_synthesized(substrate: BrowserPageSubstrate, record: TaskRecord) -> dict:
+    start = time.monotonic()
+    record.gate = run_gate(substrate, record)
+    return {
+        "task_id": record.id,
+        "kind": "synthesized",
+        "record": json.loads(record.to_jsonl()),
+        "status": record.gate.status,
+        "reason": record.gate.reason,
+        "corrupted": [],
+        "wall_s": round(time.monotonic() - start, 1),
+    }
+
+
+class _Replay:
+    """The oracle of the episode being replayed, and the answer it produced, shared with the scripted policy."""
+
+    oracle: Script | None = None
+    answer: str | None = None
+    turns = 0
+
+
+def _replay_recipe(replay: _Replay) -> type:
+    class OracleReplayRecipe(mobilegym_agent.MobileGymRecipe):
+        """The agent function's recipe, writing the oracle to the page before its first action runs."""
+
+        async def execute(self, page, action: dict) -> dict:
+            if replay.oracle is not None:
+                oracle, replay.oracle = replay.oracle, None
+                if oracle.lang == "mobilegym-patch":
+                    spec = json.loads(oracle.source)
+                    for patch in spec.get("patches", []):
+                        await page.evaluate(SET_STATE_JS, {"patch": patch, "deep": True, "reload": False})
+                    replay.answer = spec.get("answer")
+                else:
+                    result = await page.evaluate(oracle.source)
+                    replay.answer = result.get("answer") if isinstance(result, dict) else None
+            return await super().execute(page, action)
+
+    return OracleReplayRecipe
 
 
 def _reply(action: dict) -> str:
     return f"<THINK>\nreplaying the oracle\n</THINK>\n<ANSWER>\n{json.dumps(action, ensure_ascii=False)}\n</ANSWER>"
 
 
-async def replay_one(record: TaskRecord, template: str) -> dict:
-    answer = json.loads(record.oracle.source).get("answer") if record.oracle.lang == "mobilegym-patch" else None
-    replies = [_reply({"action": "WAIT", "value": 0})]
-    if answer is not None:
-        replies.append(_reply({"action": "ANSWER", "value": answer}))
-    replies.append(_reply({"action": "COMPLETE", "return": "done"}))
-    pending = list(replies)
+async def replay_file(rows_path: Path, oracles: dict[str, Script], template: str) -> list[dict]:
+    """Each prompt row of *rows_path* through ``mobilegym_agent.run``, the agent function Miles calls, oracle injected."""
+    replay = _Replay()
 
     async def chat(request: web.Request) -> web.Response:
         await request.json()
-        content = pending.pop(0) if pending else _reply({"action": "COMPLETE", "return": "done"})
-        return web.json_response({"choices": [{"message": {"role": "assistant", "content": content}}]})
+        replay.turns += 1
+        if replay.turns == 1:
+            action = {"action": "WAIT", "value": 0}
+        elif replay.turns == 2 and replay.answer is not None:
+            action = {"action": "ANSWER", "value": replay.answer}
+        else:
+            action = {"action": "COMPLETE", "return": "done"}
+        return web.json_response({"choices": [{"message": {"role": "assistant", "content": _reply(action)}}]})
 
     app = web.Application(client_max_size=64 * 1024 * 1024)
     app.router.add_post("/v1/chat/completions", chat)
@@ -182,29 +324,41 @@ async def replay_one(record: TaskRecord, template: str) -> dict:
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", 0)
     await site.start()
-    port = site._server.sockets[0].getsockname()[1]
+    base_url = f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
+    real_recipe, previous = mobilegym_agent.MobileGymRecipe, os.environ.get(mobilegym_agent.TEMPLATE_ENV)
+    # the test boundary: the agent function builds its recipe by this module-level name
+    mobilegym_agent.MobileGymRecipe = _replay_recipe(replay)
+    os.environ[mobilegym_agent.TEMPLATE_ENV] = template
+    out = []
     try:
-        row = mobilegym_agent.dataset_row(native_task(record))
-        spec = dataclasses.replace(mobilegym_agent.sandbox_spec(), template=template)
-        result = await run_browser_episode(
-            OracleReplayRecipe(record.oracle),
-            spec,
-            f"http://127.0.0.1:{port}",
-            row["prompt"],
-            {},
-            row["metadata"],
-        )
+        for line in rows_path.read_text().splitlines():
+            row = json.loads(line)
+            task_name = row["metadata"]["task"]["task_name"]
+            replay.oracle, replay.answer, replay.turns = oracles[task_name], None, 0
+            try:
+                result = await mobilegym_agent.run(base_url, row["prompt"], {}, row["metadata"])
+            except Exception as e:
+                out.append({"id": task_name, "error": f"{type(e).__name__}: {e}"})
+                continue
+            report = result["browser_page"]["reward_report"]
+            out.append(
+                {
+                    "id": task_name,
+                    "reward": result["reward"],
+                    "is_correct": report.get("is_correct"),
+                    "exit_status": result["exit_status"],
+                    "episode": report.get("episode"),
+                    "error": report.get("error"),
+                }
+            )
     finally:
+        mobilegym_agent.MobileGymRecipe = real_recipe
+        if previous is None:
+            os.environ.pop(mobilegym_agent.TEMPLATE_ENV, None)
+        else:
+            os.environ[mobilegym_agent.TEMPLATE_ENV] = previous
         await runner.cleanup()
-    report = result["browser_page"]["reward_report"]
-    return {
-        "id": record.id,
-        "reward": result["reward"],
-        "is_correct": report.get("is_correct"),
-        "exit_status": result["exit_status"],
-        "episode": report.get("episode"),
-        "error": report.get("error"),
-    }
+    return out
 
 
 def main() -> None:
@@ -222,25 +376,22 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=False)
     start = time.monotonic()
     with ThreadPoolExecutor(args.workers) as pool:
-        rows = list(pool.map(lambda u: gate_one(substrate, u, split_of), pick(substrate, args.count)))
+        upstream = list(pool.map(lambda u: gate_one(substrate, u, split_of), pick(substrate, args.count)))
+        synth = list(pool.map(lambda r: gate_synthesized(substrate, r), synthesized(split_of)))
+    rows = upstream + synth
     (args.out / "gate.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
     admitted = [TaskRecord.model_validate(r["record"]) for r in rows if r.get("status") == "admitted"]
     for record in admitted:
-        record.native = native_task(record)
+        record.native = substrate.to_native(record)
     (args.out / "admitted.jsonl").write_text("".join(r.to_jsonl() + "\n" for r in admitted))
-
-    async def replay_all() -> list[dict]:
-        out = []
-        for record in admitted[: args.replay]:
-            try:
-                out.append(await replay_one(record, substrate.spec.template))
-            except Exception as e:
-                out.append({"id": record.id, "error": f"{type(e).__name__}: {e}"})
-        return out
-
-    replays = asyncio.run(replay_all())
+    # the emitted task file, written to Miles prompt data by the recipe's own writer, is what the replay runs
+    replayed = admitted[: args.replay]
+    (args.out / "tasks.jsonl").write_text("".join(json.dumps(r.native, ensure_ascii=False) + "\n" for r in replayed))
+    mobilegym_agent.write_data(str(args.out / "prompt_data"), tasks=args.out / "tasks.jsonl")
+    oracles = {r.id: r.oracle for r in replayed}
+    replays = asyncio.run(replay_file(args.out / "prompt_data" / "tasks.jsonl", oracles, substrate.spec.template))
     (args.out / "replay.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in replays))
-    gated = [r for r in rows if "status" in r]
+    gated = [r for r in upstream if "status" in r]
     copies = [c for r in gated for c in r["corrupted"]]
     summary = {
         "template": substrate.spec.template,
@@ -256,12 +407,22 @@ def main() -> None:
             for kind in ("always_pass", "always_fail", "wrong_entity")
         },
         "corrupted_causes": dict(Counter((c["reason"] or "").split(":")[0] for c in copies)),
+        "synthesized": {r["task_id"]: r["reason"] or r["status"] for r in synth},
         "replayed": len(replays),
         "replay_score_1": sum(r.get("reward") == 1.0 and bool(r.get("is_correct")) for r in replays),
+        "host": _provenance(),
         "wall_s": round(time.monotonic() - start, 1),
     }
     (args.out / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
     print(json.dumps(summary, indent=2, ensure_ascii=False))
+
+
+def _provenance() -> dict:
+    """The driver's inputs: its checkout's commit and whether it was clean, and the Python and e2b versions."""
+    repo = Path(__file__).resolve().parent
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    dirty = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True).stdout
+    return {"commit": head, "dirty": bool(dirty.strip()), "python": sys.version.split()[0], "e2b": version("e2b")}
 
 
 if __name__ == "__main__":

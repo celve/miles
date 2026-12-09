@@ -10,7 +10,7 @@ import pytest
 from examples.experimental.browser_page.page_client import PageError
 from examples.experimental.browser_page.recipes.mobilegym import mobilegym_synth
 from examples.experimental.cua_synth.adapters import browser_page, browser_page_catalog
-from examples.experimental.cua_synth.adapters.browser_page import BrowserPageSubstrate, native_task
+from examples.experimental.cua_synth.adapters.browser_page import BrowserPageSubstrate
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.record import Probe, Provenance, Script, TaskRecord
 from examples.experimental.cua_synth.substrate import InfraError
@@ -42,12 +42,12 @@ def sort_to(value) -> dict:
     return {"apps": {"notes": {"sort": value}}}
 
 
-def record(verifier=GOOD, reset=None, oracle=None, probes=None, lang="mobilegym-assert") -> TaskRecord:
+def record(verifier=GOOD, reset=None, oracle=None, probes=None, lang="mobilegym-assert", world="notes") -> TaskRecord:
     return TaskRecord(
-        id="browser_page-notes-x",
+        id=f"browser_page-{world}-x",
         substrate="browser_page",
-        world_id="notes",
-        world_family="notes",
+        world_id=world,
+        world_family=world,
         split="train",
         instruction="Sort notes by title",
         reset=reset if reset is not None else {"apps": ["notes"]},
@@ -153,7 +153,7 @@ def test_gate_admits_a_good_task_and_sends_what_to_native_emits(sub):
     result = run_gate(sub, rec)
     assert result.status == "admitted", result
     resets = [entry[1] for entry in sub.log if entry[0] == "task_reset"]
-    assert len(resets) == 3 and all(r == native_task(rec) for r in resets)
+    assert len(resets) == 3 and all(r == sub.to_native(rec) for r in resets)
     assert resets[0]["synth"] == {"apps": ["notes"], "difficulty": "L2"}
     assert resets[0]["task_id"] == "synth.browser_page-notes-x" and resets[0]["instruction"] == rec.instruction
     assert [e[0] for e in sub.log].count("open") == 1 and sub.log[-1][0] == "close"
@@ -199,6 +199,9 @@ def test_answer_from_a_script_reaches_the_judge(sub):
         {"apps": ["notes"], "params": {"x": 1}},
         {"apps": ["notes"], "unknown": 1},
         {"apps": []},
+        {"apps": ["x"]},
+        {"task_id": "bilibili.UpdateNicknameTask"},
+        {"task_id": "notes.SetSort_i0"},
     ],
 )
 def test_a_malformed_reset_is_rejected_once_not_retried(sub, reset):
@@ -208,12 +211,21 @@ def test_a_malformed_reset_is_rejected_once_not_retried(sub, reset):
     assert not any(e[0] == "task_reset" for e in sub.log)
 
 
-def test_an_adapter_error_on_task_reset_is_the_candidates(sub):
-    sub.faults["task_reset"] = [
-        InfraAbort("BrowserPageServerError", "POST /task/reset: 500 adapter_error: no such app")
-    ]
+REFUSED = "POST /task/reset: 500 adapter_error: mobilegym_adapter.reset_task raised InvalidRecord: start patch 0 threw"
+HOOK_FAILED = "POST /task/reset: 500 adapter_error: mobilegym_adapter.reset_task raised RuntimeError: incomplete state"
+
+
+def test_a_record_the_recipe_refuses_is_the_candidates(sub):
+    sub.faults["task_reset"] = [InfraAbort("BrowserPageServerError", REFUSED)]
     result = run_gate(sub, record())
     assert (result.status, result.reason, result.checks[0].attempts) == ("rejected", "verifier_error:untouched", 1)
+
+
+def test_any_other_adapter_failure_is_infra(sub):
+    sub.faults["task_reset"] = [InfraAbort("BrowserPageServerError", HOOK_FAILED) for _ in range(3)]
+    assert run_gate(sub, record()).status == "aborted"
+    sub.faults["task_reset"] = [InfraAbort("BrowserPageServerError", HOOK_FAILED)]
+    assert run_gate(sub, record()).status == "admitted"
 
 
 def test_infra_failures_abort_after_retries(sub):
@@ -224,7 +236,8 @@ def test_infra_failures_abort_after_retries(sub):
 
 
 def test_a_verifier_the_judge_cannot_run_is_a_verifier_error(sub):
-    sub.faults["task_reward"] = [InfraAbort("BrowserPageServerError", "POST /task/reward: 500 adapter_error: boom")]
+    refused = REFUSED.replace("/task/reset", "/task/reward").replace("reset_task", "reward")
+    sub.faults["task_reward"] = [InfraAbort("BrowserPageServerError", refused)]
     assert run_gate(sub, record()).reason == "verifier_error:untouched"
     rec = record(verifier={"task_id": "notes.SetSort"}, reset={"task_id": "notes.SetSort"}, lang="mobilegym-judge")
     assert run_gate(sub, rec).reason == "verifier_error:untouched"
@@ -254,7 +267,9 @@ def test_infra_during_a_script_is_infra(sub):
 
 
 def test_to_native_emits_recipe_records():
+    sub = BrowserPageSubstrate(template="mobilegym-test")
     rec = record(
+        world="bilibili",
         verifier={"task_id": "bilibili.UpdateNicknameTask", "params": {"new_name": "neo"}},
         reset={
             "task_id": "bilibili.UpdateNicknameTask",
@@ -264,11 +279,11 @@ def test_to_native_emits_recipe_records():
         },
         lang="mobilegym-judge",
     )
-    native = native_task(rec)
+    native = sub.to_native(rec)
     assert native == {
         "task_id": "bilibili.UpdateNicknameTask",
         "task_seed": 3,
-        "suite": "notes",
+        "suite": "bilibili",
         "task_name": rec.id,
         "data_source": "cua_synth",
         "instruction": rec.instruction,
@@ -278,12 +293,23 @@ def test_to_native_emits_recipe_records():
     }
     other = rec.model_copy(update={"verifier": Script(lang="mobilegym-judge", source=json.dumps({"task_id": "x.Y"}))})
     with pytest.raises(ValueError, match="own template"):
-        native_task(other)
+        sub.to_native(other)
     with pytest.raises(ValueError, match="verifier lang"):
-        native_task(rec.model_copy(update={"verifier": Script(lang="js", source="{}")}))
-    bad_assert = record(verifier={"assertions": [{"op": "regex"}]})
+        sub.to_native(rec.model_copy(update={"verifier": Script(lang="js", source="{}")}))
     with pytest.raises(ValueError, match="op"):
-        native_task(bad_assert)
+        sub.to_native(record(verifier={"assertions": [{"op": "regex"}]}))
+    with pytest.raises(ValueError, match="own family"):
+        sub.to_native(rec.model_copy(update={"world_family": "notes"}))
+
+
+def test_every_reset_of_a_record_samples_the_same_start():
+    sub = BrowserPageSubstrate(template="mobilegym-test")
+    reset = {"task_id": "bilibili.UpdateNicknameTask"}
+    rec = record(world="bilibili", reset=reset, verifier={"params": {}}, lang="mobilegym-judge")
+    seeds = {sub.to_native(rec)["task_seed"] for _ in range(3)}
+    assert len(seeds) == 1 and isinstance(seeds.pop(), int)
+    other = record(world="bilibili", reset=reset, verifier={"params": {"new_name": "x"}}, lang="mobilegym-judge")
+    assert sub.to_native(other.model_copy(update={"id": "another"}))["task_seed"] != sub.to_native(rec)["task_seed"]
 
 
 def test_committed_catalog_shows_real_records_for_parameter_variation():
@@ -317,8 +343,11 @@ def test_benchmark_test_templates_never_reach_the_generator(tmp_path):
     assert rows == browser_page_catalog.task_map(sub.catalog) and not {r["task_id"] for r in rows} & set(held)
 
 
-def test_a_record_on_a_benchmark_test_template_is_refused():
-    held = sorted(browser_page.benchmark_templates())[0]
-    rec = record(verifier={"task_id": held}, reset={"task_id": held}, lang="mobilegym-judge")
-    with pytest.raises(ValueError, match="benchmark test template"):
-        native_task(rec)
+@pytest.mark.parametrize("suffix", ["", "_i0"])
+def test_a_record_on_a_benchmark_test_template_is_refused(suffix):
+    sub = BrowserPageSubstrate(template="mobilegym-test")
+    held = sorted(browser_page.benchmark_templates())[0] + suffix
+    suite = held.split(".")[0]
+    rec = record(verifier={"task_id": held}, reset={"task_id": held}, lang="mobilegym-judge", world=suite)
+    with pytest.raises(ValueError, match="not a template of world"):
+        sub.to_native(rec)
