@@ -6,6 +6,7 @@
 |---|---|
 | `mobilegym_template.py` | derives the `mobilegym-<digest>` template from the browser-page template |
 | `mobilegym_adapter.py` | the adapter: `reset_task` and `reward`, and `DEVICE`, the `/reset` fields of MobileGym's phone |
+| `mobilegym_synth.py` | synthesized records (below): pinned params, start patches, assertion verifiers, reference states |
 | `nginx.conf` | the app's site: `dist/` on port 80, the data archive under `/cdn/` |
 | `tasks/{train,test}.jsonl` | the 160 train and 256 test task records |
 | `c4/` | the C4 comparison against MobileGym's own runner, and its table, `c4/results.md` |
@@ -66,6 +67,10 @@ for split in ("train", "test"):
     with open(f"examples/experimental/browser_page/recipes/mobilegym/tasks/{split}.jsonl", "w") as f:
         f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in flow.load_mobilegym_tasks(task_split=split))'
 ```
+
+### Synthesized records
+
+A record may also carry the fields `mobilegym_synth.py` reads, which is how the CUA synthesis core's tasks (`examples/experimental/cua_synth/adapters/browser_page.py`) load here: `params` pins template parameters, `instruction` replaces the rendered one, `patches` are `__SIM__.setState` writes applied after setup as start data, `synth: {"apps", "difficulty"}` sets up a task with no MobileGym class, and `verifier` judges either with the template's own checks under its `params` (`{"kind": "judge"}`) or with OpenMobile-2-style state assertions (`{"kind": "assert", "assertions", "expected_changes"}`). The reward is computed as for any other record. `reference: true` makes `/task/reset` also return the task's reference oracle and probe states. A record without these fields takes the path above unchanged.
 
 ## C4: the backend's reward is MobileGym's
 

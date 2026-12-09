@@ -1,0 +1,236 @@
+"""Synthesized MobileGym records: validation, assertions, and (with a MobileGym checkout on MOBILEGYM_ROOT) bench_env."""
+
+import copy
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import mobilegym_adapter
+import mobilegym_synth
+import pytest
+
+ROOT = os.environ.get("MOBILEGYM_ROOT", "")
+needs_mobilegym = pytest.mark.skipif(
+    not (Path(ROOT) / "bench_env").is_dir(), reason="needs a MobileGym checkout on MOBILEGYM_ROOT"
+)
+TEMPLATE = {"task_id": "wechat.ToggleDiscoverEntry", "task_seed": 7, "suite": "wechat", "apps": ["wechat"]}
+FREE = {
+    "task_id": "synth.notes-1",
+    "suite": "notes",
+    "instruction": "Add a note titled Groceries",
+    "synth": {"apps": ["notes"], "difficulty": "L2"},
+    "verifier": {
+        "kind": "assert",
+        "assertions": [{"path": "notes.notes", "op": "new_contains", "expected": {"title": "Groceries"}}],
+        "expected_changes": ["notes.notes"],
+    },
+}
+
+
+def judge_input(init: dict, final: dict, answer: str | None = None, route=None):
+    return SimpleNamespace(
+        apps_init=init.get("apps", {}),
+        apps=final.get("apps", {}),
+        os_init=init.get("os", {}),
+        os=final.get("os", {}),
+        init_obs=SimpleNamespace(route={}),
+        route=route or {},
+        answer=answer,
+    )
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {**TEMPLATE, "params": {"entry": "live"}, "patches": [{"apps": {}}], "instruction": "Hide Live"},
+        {**TEMPLATE, "verifier": {"kind": "judge", "params": {"toggle": True}}},
+        FREE,
+    ],
+)
+def test_task_record_accepts_synthesized_records(record):
+    assert mobilegym_adapter.task_record(record) is record
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"params": ["entry"]},
+        {"instruction": "  "},
+        {"patches": {"apps": {}}},
+        {"reference": "yes"},
+        {"verifier": {"kind": "js"}},
+        {"verifier": {"kind": "assert", "assertions": []}},
+        {"verifier": {"kind": "assert", "assertions": [{"op": "regex"}]}},
+        {"verifier": {"kind": "assert", "assertions": [{"source": "dom"}]}},
+        {"verifier": {"kind": "assert", "assertions": [{"op": "any_of", "expected": [{"op": "nope"}]}]}},
+        {"synth": {"apps": []}},
+        {"synth": {"apps": ["notes"], "difficulty": "L9"}},
+        {"verifier": {"kind": "judge"}},
+        {"params": {"x": 1}},
+    ],
+)
+def test_task_record_refuses_a_malformed_synthesized_record(change):
+    with pytest.raises(ValueError):
+        mobilegym_adapter.task_record({**FREE, **change})
+
+
+def test_plain_records_take_the_unchanged_path():
+    assert not mobilegym_synth.has_fields({"task_id": "alipay.CheckBalance", "task_seed": 1})
+
+
+STATE = {
+    "apps": {
+        "notes": {"notes": [{"id": "n1", "title": "Old"}], "settings": {"sort": "date"}},
+        "wechat": {"contacts": [{"wxid": "u1", "name": "Alice", "city": "Paris"}]},
+    },
+    "os": {"wifi": True},
+}
+
+
+@pytest.mark.parametrize(
+    "assertion,final_change,answer,passed",
+    [
+        (
+            {"path": "notes.settings.sort", "op": "eq", "expected": "title"},
+            ("notes", "settings", "sort", "title"),
+            None,
+            True,
+        ),
+        ({"path": "notes.settings.sort", "op": "eq", "expected": "title"}, None, None, False),
+        (
+            {"path": "wechat.contacts[name=Alice].city", "expected": "Oslo"},
+            ("wechat", "contacts", 0, "city", "Oslo"),
+            None,
+            True,
+        ),
+        ({"path": "wechat.contacts[name=Bob].city", "op": "absent"}, None, None, True),
+        ({"path": "notes.settings.sort", "op": "changed"}, None, None, False),
+        ({"path": "notes.settings.sort", "op": "changed"}, ("notes", "settings", "sort", "x"), None, True),
+        ({"source": "os", "path": "wifi", "op": "eq", "expected": True}, None, None, True),
+        ({"source": "answer", "op": "contains", "expected": "paris"}, None, "It is PARIS", True),
+        ({"source": "answer", "op": "contains", "expected": "paris"}, None, None, False),
+        ({"path": "notes.notes", "op": "contains", "expected": {"title": "Old"}}, None, None, True),
+        ({"path": "notes.notes", "op": "new_contains", "expected": {"title": "Old"}}, None, None, False),
+        ({"path": "notes.notes", "op": "nonempty"}, None, None, True),
+        ({"path": "notes.notes", "op": "length_at_least", "expected": 2}, None, None, False),
+        (
+            {
+                "op": "any_of",
+                "expected": [
+                    {"path": "notes.settings.sort", "expected": "x"},
+                    {"source": "os", "path": "wifi", "expected": True},
+                ],
+            },
+            None,
+            None,
+            True,
+        ),
+        ({"path": "notes.settings.sort", "expected": "date", "initial_must_differ": True}, None, None, False),
+    ],
+)
+def test_assertions_follow_openmobile2_semantics(assertion, final_change, answer, passed):
+    final = copy.deepcopy(STATE)
+    if final_change:
+        *path, value = final_change
+        node = final["apps"]
+        for key in path[:-1]:
+            node = node[key]
+        node[path[-1]] = value
+    check = mobilegym_synth.assertion_check(assertion, judge_input(STATE, final, answer))
+    assert check["passed"] is passed
+
+
+def test_new_contains_finds_only_rows_the_episode_added():
+    final = copy.deepcopy(STATE)
+    final["apps"]["notes"]["notes"].append({"id": "n2", "title": "Groceries", "body": "milk"})
+    assertion = {"path": "notes.notes", "op": "new_contains", "expected": {"title": "groceries"}}
+    assert not mobilegym_synth.assertion_check(assertion, judge_input(STATE, final))["passed"]  # exact field match
+    assertion["expected"] = {"title": "Groceries"}
+    assert mobilegym_synth.assertion_check(assertion, judge_input(STATE, final))["passed"]
+    twice = {**assertion, "op": "new_contains_exactly_once"}
+    final["apps"]["notes"]["notes"].append({"id": "n3", "title": "Groceries"})
+    assert not mobilegym_synth.assertion_check(twice, judge_input(STATE, final))["passed"]
+
+
+# ---- with MobileGym's bench_env --------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def flow():
+    for path in (ROOT, os.path.join(ROOT, "mobilegym-rl")):
+        if path not in sys.path:
+            sys.path.insert(0, path)
+    flow, _ = mobilegym_adapter._mobilegym()
+    return flow
+
+
+def observation(state: dict):
+    from bench_env.env.base import Observation
+
+    return Observation(state=state, route={})
+
+
+def discover_state(**visible) -> dict:
+    return {"apps": {"wechat": {"settings": {"discover": {k: {"visible": v} for k, v in visible.items()}}}}, "os": {}}
+
+
+@needs_mobilegym
+def test_pinned_params_and_instruction_reach_the_template(flow):
+    record = {**TEMPLATE, "params": {"entry": "live", "toggle": True}, "instruction": "Show Live on Discover"}
+    task = mobilegym_synth.load_task(flow, record)
+    assert task.params["entry"] == "live" and task.params["toggle"] is True
+    assert {"entry", "toggle"} <= task._user_params
+    assert task.description == "Show Live on Discover"
+    with pytest.raises(ValueError, match="no parameters"):
+        mobilegym_synth.load_task(flow, {**TEMPLATE, "params": {"contact": "x"}})
+
+
+@needs_mobilegym
+def test_judge_verifier_uses_its_own_params_on_the_templates_check(flow):
+    from bench_env.task.judge import JudgeInput
+
+    record = {**TEMPLATE, "params": {"entry": "live", "toggle": True}}
+    task = mobilegym_synth.load_task(flow, record)
+    oracle = mobilegym_synth.criteria_patch(task, list(task.criteria))
+    assert oracle == {"apps": {"wechat": {"settings": {"discover": {"live": {"visible": True}}}}}}
+    init, final = discover_state(live=False, games=False), discover_state(live=True, games=False)
+    judge_input_ = JudgeInput(observation(init), observation(final))
+    assert mobilegym_synth.judge_task(task, record).evaluate(judge_input_).success
+    wrong = {**record, "verifier": {"kind": "judge", "params": {"entry": "games"}}}
+    assert (
+        not mobilegym_synth.judge_task(mobilegym_synth.load_task(flow, record), wrong).evaluate(judge_input_).success
+    )
+
+
+@needs_mobilegym
+def test_assert_verifier_judges_with_side_effects(flow):
+    from bench_env.task.judge import JudgeInput
+
+    task = mobilegym_synth.load_task(flow, FREE)
+    assert type(task).__name__ == "SynthTask" and task.apps == ["notes"] and task.description == FREE["instruction"]
+    judged = mobilegym_synth.judge_task(task, FREE)
+    final = copy.deepcopy(STATE)
+    final["apps"]["notes"]["notes"].append({"id": "n2", "title": "Groceries"})
+    result = judged.evaluate(JudgeInput(observation(STATE), observation(final)))
+    assert result.success and result.clean
+    final["apps"]["notes"]["settings"]["sort"] = "title"
+    result = judged.evaluate(JudgeInput(observation(STATE), observation(final)))
+    assert result.success and not result.clean and not result.passed
+    assert not judged.evaluate(JudgeInput(observation(STATE), observation(STATE))).success
+
+
+@needs_mobilegym
+def test_side_effect_probe_avoids_the_tasks_expected_changes(flow):
+    task = flow.load_task_by_id({"task_id": "alipay.EnableDarkMode", "task_seed": 1})
+    state = {"apps": {"alipay": {"aaa": "x", "settings": {"general": {}}, "zzz": True}}}
+    assert mobilegym_synth.side_effect_patch(task, state) == {"apps": {"alipay": {"aaa": "x (edited)"}}}
+    assert mobilegym_synth.side_effect_patch(task, state, avoid=("aaa",)) == {"apps": {"alipay": {"zzz": False}}}
+    assert mobilegym_synth.oracle_kind(task) == "criteria"
+
+
+@needs_mobilegym
+def test_resample_draws_other_params_for_wrong_entity_copies(flow):
+    task = mobilegym_synth.load_task(flow, {**TEMPLATE, "params": {"entry": "live", "toggle": True}})
+    alt = mobilegym_synth.resample(task, {"apps": {}, "os": {}})
+    assert alt is not None and alt != task.params and set(alt) == set(task.params)

@@ -1,0 +1,408 @@
+"""Synthesized MobileGym task records, and the reference states of an existing task.
+
+Runs in the sandbox beside ``mobilegym_adapter.py``, which calls it only for a record carrying one of
+``FIELDS``; a record of ``tasks/*.jsonl`` never reaches it. The fields:
+
+- ``params``: template parameters pinned for this task; MobileGym samples only the others.
+- ``instruction``: replaces the template's rendered description; grounded mode still appends the answer-sheet sentence.
+- ``patches``: ``__SIM__.setState`` deep patches applied after setup, before the judge's initial state is read.
+- ``synth``: ``{"apps": [...], "difficulty": "L1".."L4"}`` for a task with no MobileGym class (``task_id`` is then
+  only a name); it needs ``instruction`` and an ``assert`` verifier.
+- ``verifier``: ``{"kind": "judge", "params": {...}}`` judges with the template's own ``check_goals`` under these
+  params; ``{"kind": "assert", "assertions": [...], "expected_changes": [...]}`` judges with the assertions below.
+  Either way bench_env's side-effect diff and the cookbook's reward formula apply.
+- ``reference``: true asks ``/task/reset`` for the task's reference oracle and probe states (C4's scenarios).
+
+Assertions follow OpenMobile-2's RL task format (MobileGym++ ``bench_env/task/workflows/verifier_v1.py``,
+Apache-2.0): ``{"source": "apps"|"os"|"route"|"answer", "path": "wechat.chats[id=c1].messages", "op": ..., "expected": ...}``.
+"""
+
+import random
+import re
+from typing import Any
+
+FIELDS = ("params", "instruction", "patches", "synth", "verifier", "reference")
+DIFFICULTIES = ("L1", "L2", "L3", "L4")
+SOURCES = ("apps", "os", "route", "answer")
+OPS = (
+    "eq",
+    "contains",
+    "not_contains",
+    "absent",
+    "changed",
+    "approx",
+    "nonempty",
+    "length_at_least",
+    "new_contains",
+    "new_contains_exactly_once",
+    "any_of",
+)
+_SELECTOR = re.compile(r"^(?P<field>[^[]+)\[(?P<key>[^=]+)=(?P<value>[^]]+)\]$")
+_RESAMPLE_TRIES = 16
+
+
+def has_fields(record: dict) -> bool:
+    return any(key in record for key in FIELDS)
+
+
+def check_record(record: dict) -> None:
+    """Raise ``ValueError`` for a malformed synthesized record."""
+    params = record.get("params", {})
+    if not isinstance(params, dict):
+        raise ValueError(f"params must be an object, not {params!r}")
+    instruction = record.get("instruction")
+    if "instruction" in record and (not isinstance(instruction, str) or not instruction.strip()):
+        raise ValueError("instruction must be a non-empty string")
+    patches = record.get("patches", [])
+    if not isinstance(patches, list) or not all(isinstance(p, dict) for p in patches):
+        raise ValueError("patches must be a list of state patch objects")
+    if not isinstance(record.get("reference", False), bool):
+        raise ValueError("reference must be a boolean")
+    verifier = record.get("verifier")
+    if verifier is not None:
+        _check_verifier(verifier)
+    synth = record.get("synth")
+    if synth is None:
+        return
+    apps = synth.get("apps") if isinstance(synth, dict) else None
+    if not isinstance(apps, list) or not apps or not all(isinstance(a, str) and a for a in apps):
+        raise ValueError("synth.apps must be a non-empty list of app ids")
+    if synth.get("difficulty", "L2") not in DIFFICULTIES:
+        raise ValueError(f"synth.difficulty must be one of {DIFFICULTIES}")
+    if instruction is None or verifier is None or verifier["kind"] != "assert" or params:
+        raise ValueError("a synth task needs an instruction and an assert verifier, and takes no params")
+
+
+def _check_verifier(verifier: Any) -> None:
+    if not isinstance(verifier, dict) or verifier.get("kind") not in ("judge", "assert"):
+        raise ValueError('verifier must be {"kind": "judge", ...} or {"kind": "assert", ...}')
+    if verifier["kind"] == "judge":
+        if not isinstance(verifier.get("params", {}), dict):
+            raise ValueError("verifier.params must be an object")
+        return
+    assertions = verifier.get("assertions")
+    if not isinstance(assertions, list) or not assertions:
+        raise ValueError("an assert verifier needs a non-empty assertions list")
+    for assertion in assertions:
+        _check_assertion(assertion)
+    changes = verifier.get("expected_changes", [])
+    if not isinstance(changes, list) or not all(isinstance(c, str) for c in changes):
+        raise ValueError("verifier.expected_changes must be a list of state paths")
+
+
+def _check_assertion(assertion: Any) -> None:
+    if not isinstance(assertion, dict):
+        raise ValueError(f"an assertion is an object, not {assertion!r}")
+    op = assertion.get("op", "eq")
+    if op not in OPS:
+        raise ValueError(f"assertion op {op!r} is not one of {OPS}")
+    if op == "any_of":
+        options = assertion.get("expected")
+        if not isinstance(options, list) or not options:
+            raise ValueError("any_of needs a non-empty list of assertions in expected")
+        for option in options:
+            _check_assertion(option)
+        return
+    if assertion.get("source", "apps") not in SOURCES:
+        raise ValueError(f"assertion source must be one of {SOURCES}")
+    if not isinstance(assertion.get("path", ""), str):
+        raise ValueError("assertion path must be a string")
+
+
+def load_task(flow, record: dict):
+    """The bench_env task a synthesized record sets up: its template with pinned params, or a class-less task."""
+    check_record(record)
+    if "synth" in record:
+        task = _bare_task(record["synth"]["apps"], record["synth"].get("difficulty", "L2"), record)
+    else:
+        task = flow.load_task_by_id(record)
+        params = record.get("params", {})
+        _check_params(task, params)
+        # what BaseTask.__init__ does with **params: MobileGym's sampler leaves user params alone
+        task.params.update(params)
+        task._user_params.update(params)
+    if "instruction" in record:
+        task.task_name = record["instruction"]
+    return task
+
+
+def _check_params(task, params: dict) -> None:
+    unknown = sorted(set(params) - set(task.parameters) - set(task.params))
+    if unknown:
+        raise ValueError(f"{task.id} has no parameters {unknown}")
+
+
+def _bare_task(apps: list[str], difficulty: str, record: dict, checks=None, expected_changes=()):
+    from bench_env.task.base import BaseTask
+
+    namespace = {
+        "apps": list(apps),
+        "difficulty": difficulty,
+        "expected_changes": list(expected_changes),
+        "_suite": str(record.get("suite") or "synth"),
+    }
+    if checks is not None:
+        namespace["check_goals"] = lambda self, input: checks(input)
+    return type("SynthTask", (BaseTask,), namespace)(task_name=record.get("instruction", ""))
+
+
+async def after_setup(env, task, record: dict, init_obs):
+    """Apply the record's start patches and re-read the initial observation; return it and any reference."""
+    for patch in record.get("patches", []):
+        await env.set_state(patch, deep=True, reload=False)
+    if record.get("patches"):
+        init_obs = await env.get_observation()
+    extra = {}
+    if record.get("reference"):
+        extra["reference"] = await reference(env, task, init_obs)
+    return init_obs, extra
+
+
+def judge_task(task, record: dict):
+    """The task whose judge scores the episode: the template under the verifier's params, or the assertions."""
+    verifier = record.get("verifier")
+    if verifier is None:
+        return task
+    if verifier["kind"] == "judge":
+        params = verifier.get("params", {})
+        _check_params(task, params)
+        task.params.update(params)
+        return task
+    assertions = verifier["assertions"]
+    return _bare_task(
+        task.apps,
+        task.difficulty,
+        record,
+        checks=lambda input: [assertion_check(a, input) for a in assertions],
+        expected_changes=verifier.get("expected_changes", []),
+    )
+
+
+# ---- assertions -----------------------------------------------------------------------------------------------
+
+
+def resolve(root: Any, path: str) -> Any:
+    current = root
+    for part in path.split(".") if path else []:
+        selector = _SELECTOR.match(part)
+        if selector:
+            rows = current.get(selector.group("field")) if isinstance(current, dict) else None
+            if not isinstance(rows, list):
+                return None
+            key, value = selector.group("key"), selector.group("value")
+            current = next((r for r in rows if isinstance(r, dict) and str(r.get(key)) == value), None)
+        elif isinstance(current, dict):
+            current = current.get(part)
+        elif isinstance(current, list) and part.isdigit():
+            index = int(part)
+            current = current[index] if index < len(current) else None
+        else:
+            return None
+    return current
+
+
+def _matches(actual: Any, expected: Any) -> bool:
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and all(k in actual and _matches(actual[k], v) for k, v in expected.items())
+    if isinstance(expected, list):
+        return isinstance(actual, list) and all(any(_matches(a, e) for a in actual) for e in expected)
+    return actual == expected
+
+
+def _contains(actual: Any, expected: Any) -> bool:
+    if isinstance(actual, str):
+        return str(expected).casefold() in actual.casefold()
+    if isinstance(actual, list):
+        return any(_matches(row, expected) for row in actual)
+    if isinstance(actual, dict) and isinstance(expected, dict):
+        return _matches(actual, expected)
+    return False
+
+
+def _new_rows(actual: Any, initial: Any) -> list | None:
+    if isinstance(actual, list) and isinstance(initial, list):
+        return [row for row in actual if row not in initial]
+    if isinstance(actual, dict) and isinstance(initial, dict):
+        return [row for key, row in actual.items() if key not in initial]
+    return None
+
+
+def _is_number(x: Any) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def assertion_check(assertion: dict, input) -> dict:
+    """One bench_env check dict for *assertion* over a ``JudgeInput``."""
+    op = assertion.get("op", "eq")
+    if op == "any_of":
+        checks = [assertion_check(option, input) for option in assertion["expected"]]
+        return {
+            "field": assertion.get("field") or "any_of",
+            "expected": [c["expected"] for c in checks],
+            "actual": [c["actual"] for c in checks],
+            "passed": any(c["passed"] for c in checks),
+        }
+    source = assertion.get("source", "apps")
+    initial_root, final_root = {
+        "apps": (input.apps_init, input.apps),
+        "os": (input.os_init, input.os),
+        "route": (input.init_obs.route, input.route),
+        "answer": (None, input.answer or ""),
+    }[source]
+    path = assertion.get("path", "")
+    initial = resolve(initial_root, path) if initial_root is not None else None
+    actual = resolve(final_root, path)
+    expected = assertion.get("expected")
+    new_rows = _new_rows(actual, initial) if op.startswith("new_") else None
+    if op == "eq":
+        passed = actual == expected
+    elif op == "contains":
+        passed = _contains(actual, expected)
+    elif op == "not_contains":
+        passed = not _contains(actual, expected)
+    elif op == "absent":
+        passed = actual is None
+    elif op == "changed":
+        passed = actual != initial
+    elif op == "approx":
+        tolerance = assertion.get("tolerance", 0)
+        passed = _is_number(actual) and _is_number(expected) and abs(actual - expected) <= tolerance
+    elif op == "nonempty":
+        passed = isinstance(actual, (str, list, dict)) and len(actual) > 0
+    elif op == "length_at_least":
+        passed = isinstance(actual, (str, list, dict)) and len(actual) >= int(expected)
+    elif op == "new_contains":
+        passed = new_rows is not None and any(_contains(row, expected) for row in new_rows)
+    else:  # new_contains_exactly_once
+        passed = new_rows is not None and sum(_contains(row, expected) for row in new_rows) == 1
+    if assertion.get("initial_must_differ", False):
+        passed = passed and initial != expected
+    return {
+        "field": assertion.get("field") or f"{source}.{path}",
+        "expected": expected,
+        "actual": actual,
+        "passed": bool(passed),
+    }
+
+
+# ---- reference states of an existing task (C4's scenarios) ----------------------------------------------------
+
+
+def oracle_kind(task) -> str | None:
+    """``answer`` when the oracle can fill the answer sheet, ``criteria`` when it can write every criterion."""
+    from bench_env.task.base import BaseTask
+    from bench_env.task.common_tasks import AnswerTask, CriteriaTask
+
+    # the class that defines check_goals decides the judge's path, as in bench_env's Evaluator
+    definer = next((c for c in type(task).__mro__ if "check_goals" in c.__dict__), BaseTask)
+    if isinstance(task, AnswerTask) and task.answer_fields and definer in (BaseTask, AnswerTask):
+        return "answer"
+    if (
+        isinstance(task, CriteriaTask)
+        and definer is CriteriaTask
+        and task.criteria
+        and task.answer is None
+        and type(task).get_answer is CriteriaTask.get_answer
+        and not task.answer_fields
+    ):
+        for key, value in task.criteria.items():
+            if key == "route" or callable(value) or "[" in key or (":" not in key and len(task.apps) != 1):
+                return None
+        return "criteria"
+    return None
+
+
+def criteria_patch(task, keys) -> dict:
+    from bench_env.task.common_tasks import _resolve_path_template, _set_nested
+
+    patch: dict = {}
+    for raw_key in keys:
+        resolved = _resolve_path_template(raw_key, task.params)
+        app_id, path = resolved.split(":", 1) if ":" in resolved else (task.apps[0], resolved)
+        _set_nested(patch.setdefault(app_id, {}), path, task._format_value(task.criteria[raw_key]))
+    return {"apps": patch}
+
+
+def answer_patch(task, expected: list, right: list[bool]) -> dict:
+    fields = task._resolve_answer_fields()
+    answers = {}
+    for i, (field, value, ok) in enumerate(zip(fields, expected, right, strict=True)):
+        if field.get("repeatable"):
+            value = value if isinstance(value, list) else [value]
+            answers[str(i)] = value if ok else ["zzz-wrong"]
+        elif ok:
+            answers[str(i)] = value
+        else:
+            options = [o for o in field.get("options") or [] if str(o) != str(value)]
+            answers[str(i)] = (
+                options[0] if options else (value + 7 if isinstance(value, (int, float)) else "zzz-wrong")
+            )
+    return {"apps": {"answer_sheet": {"answers": answers, "submitted": True}}}
+
+
+def side_effect_patch(task, state: dict, avoid: tuple[str, ...] = ()) -> dict | None:
+    """Change the first top-level scalar of the task's first app whose key is not in *avoid*."""
+    app_id = task.apps[0]
+    for key, value in sorted(state.get("apps", {}).get(app_id, {}).items()):
+        if key in avoid:
+            continue
+        if isinstance(value, bool):
+            return {"apps": {app_id: {key: not value}}}
+        if isinstance(value, str) and value:
+            return {"apps": {app_id: {key: value + " (edited)"}}}
+    return None
+
+
+def expected_change_keys(task) -> tuple[str, ...]:
+    """Top-level keys of the task's first app that its declared expected changes touch."""
+    app_id, keys = task.apps[0], set()
+    for path in task.expected_changes:
+        for prefix in (f"apps.{app_id}.", f"{app_id}."):
+            if path.startswith(prefix):
+                path = path[len(prefix) :]
+        keys.add(re.split(r"[.\[]", path, maxsplit=1)[0])
+    return tuple(sorted(keys))
+
+
+async def reference(env, task, init_obs) -> dict:
+    """The oracle and probe patches C4 writes for *task*, and params resampled under other seeds."""
+    from bench_env.env.base import Observation
+    from bench_env.task.judge import JudgeInput
+
+    kind = oracle_kind(task)
+    state = await env.get_state(required_apps=list(task.apps) or None)
+    out: dict = {"kind": kind, "oracle": None, "probes": {}, "alt_params": resample(task, state)}
+    if kind == "answer":
+        expected = task.get_expected_response(JudgeInput(init_obs, Observation(state=state)))
+        expected = list(expected) if isinstance(expected, (list, tuple)) else [expected]
+        n = len(expected)
+        out["oracle"] = [answer_patch(task, expected, [True] * n)]
+        out["probes"]["wrong_answer"] = [answer_patch(task, expected, [False] * n)]
+        if n > 1:
+            out["probes"]["partial"] = [answer_patch(task, expected, [i == 0 for i in range(n)])]
+    elif kind == "criteria":
+        keys = list(task.criteria)
+        out["oracle"] = [criteria_patch(task, keys)]
+        if len(keys) > 1:
+            out["probes"]["partial"] = [criteria_patch(task, keys[:1])]
+    if out["oracle"] is not None:
+        side = side_effect_patch(task, state, avoid=expected_change_keys(task))
+        if side is not None:
+            out["probes"]["side_effect"] = out["oracle"] + [side]
+    return out
+
+
+def resample(task, state: dict) -> dict | None:
+    """The task's params sampled under another seed, the first draw that changes one; None if none does."""
+    if not task.sampler:
+        return None
+    from bench_env.task.sampler import TaskSampler
+
+    base = task._seed if isinstance(task._seed, int) else 0
+    rng = random.Random(base)
+    for _ in range(_RESAMPLE_TRIES):
+        drawn = TaskSampler(schema=task.parameters, seed=rng.getrandbits(32)).sample(state, task=task).params
+        alt = {**task.params, **{k: v for k, v in drawn.items() if k in task.params}}
+        if alt != task.params:
+            return alt
+    return None
