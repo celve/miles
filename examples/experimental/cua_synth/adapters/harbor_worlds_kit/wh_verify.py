@@ -28,7 +28,7 @@ from urllib.parse import parse_qs, urlsplit
 
 def _norm(text) -> str:
     text = unicodedata.normalize("NFKC", str(text or "")).casefold()
-    return re.sub(r"[^0-9a-z]+", " ", text).strip()
+    return re.sub(r"[\W_]+", " ", text).strip()
 
 
 class Run:
@@ -86,15 +86,23 @@ class Run:
         return out
 
     def answer_has(self, *terms) -> bool:
-        """Every term appears in the final answer, ignoring case and punctuation; a tuple or list means any of them."""
-        answer = f" {_norm(self.final_answer)} "
+        """Every term appears in the final answer, ignoring case and punctuation; a tuple or list means any of them.
+
+        A term ending in a Latin letter or digit must stand as a whole word there; a term in a script written without
+        spaces (Chinese, Japanese) may sit anywhere in the answer."""
+        answer = _norm(self.final_answer)
 
         def hit(term) -> bool:
             if isinstance(term, (list, tuple)):
                 return any(hit(t) for t in term)
-            return f" {_norm(term)} " in answer
+            t = _norm(term)
+            if not t:
+                raise ValueError(f"answer term {term!r} has no letters or digits")
+            start = r"(?<![0-9a-z])" if t[0].isascii() else ""
+            end = r"(?![0-9a-z])" if t[-1].isascii() else ""
+            return re.search(start + re.escape(t) + end, answer) is not None
 
-        return bool(self.final_answer) and all(hit(t) for t in terms)
+        return bool(answer) and all(hit(t) for t in terms)
 
     # ---- the site's state
     def query(self, sql: str, params=(), *, initial: bool = False) -> list[dict]:

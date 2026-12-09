@@ -265,3 +265,36 @@ def test_webharbor_test_sh_verdicts_reach_the_gate_as_score_error_or_infra(tmp_p
 def test_webharbor_test_sh_patch_refuses_an_unknown_script():
     with pytest.raises(ValueError, match="no longer holds"):
         webharbor_test_sh("#!/bin/bash\n")
+
+
+def test_oracle_kit_form_defaults_match_what_a_browser_submits(monkeypatch, tmp_path):
+    page = _kit("wh_oracle", monkeypatch, tmp_path)._Page()
+    page.feed(
+        '<form action="/post"><textarea name="body">Keep this content</textarea>'
+        '<select name="size"><option value="s">Small</option><option value="m" selected>Medium</option></select>'
+        "<select name=color><option>Red</option><option>Blue</option></select></form>"
+    )
+    assert page.forms[0]["fields"] == {"body": "Keep this content", "size": "m", "color": "Red"}
+
+
+@pytest.mark.parametrize(
+    ("answer", "terms", "hit"),
+    [
+        ("我住在北京。", ("北京",), True),
+        ("我住在上海。", ("北京",), False),
+        ("It is the Blue Kettle, 2L.", ("Blue Kettle", "2L"), True),
+        ("It is the Blue Kettle, 12L.", ("2L",), False),
+        ("Café Noir", ("cafe noir",), False),
+        ("Café Noir", ("café",), True),
+    ],
+)
+def test_verifier_kit_answer_matching_keeps_every_script(monkeypatch, tmp_path, answer, terms, hit):
+    run_dir = _run_dir(tmp_path, answer=answer, added=False)
+    run = _kit("wh_verify", monkeypatch, tmp_path).Run(run_dir)
+    assert run.answer_has(*terms) is hit
+
+
+def test_verifier_kit_refuses_a_term_with_no_letters(monkeypatch, tmp_path):
+    run = _kit("wh_verify", monkeypatch, tmp_path).Run(_run_dir(tmp_path, answer="anything", added=False))
+    with pytest.raises(ValueError, match="no letters or digits"):
+        run.answer_has("—")
