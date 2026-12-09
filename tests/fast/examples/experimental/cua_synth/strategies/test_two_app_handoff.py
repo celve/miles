@@ -169,3 +169,16 @@ def test_one_mention_inside_a_longer_app_id_names_one_app():
     cand = Candidate(instruction="Set the web:calendar timezone to UTC.", verifier=checks(), oracle=set_ops(),
                      probes=[Probe(name="p", kind="wrong_value", script=set_ops())])  # fmt: skip
     assert strategy.screen(req, cand) == "fewer_than_two_apps"
+
+
+def test_a_record_id_also_in_a_singleton_collection_of_the_read_app_is_not_a_source():
+    class Singleton(OfficeSubstrate):
+        def __init__(self):
+            super().__init__()
+            crm = {
+                "contacts": {"mira": {"phone": "111"}, "zora": {"phone": "222"}},
+                "leads": {"mira": {"phone": "333"}},
+            }
+            self.worlds = {"office-a": ("office", {"crm": crm, "mail": WORLDS["office-a"][1]["mail"]})}
+
+    assert {s["record"] for s in sources(Singleton().world_context("office-a"), "crm", "999")} == {"zora"}

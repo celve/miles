@@ -251,41 +251,35 @@ class _Task:
             *(p for c in conds for p in c.get("only_changed", [])),
         ]
 
-    def data(self, skip_value_at: list | None = None) -> str:
-        """Everything but path fields (and the value written or expected at `skip_value_at`), as text."""
+    def data(self, skip_value_at: list | None = None) -> list[str]:
+        """Every key and scalar outside path fields (and the value written or expected at `skip_value_at`), parsed."""
         ops = [[{k: v for k, v in op.items() if k != "path" and not (k == "value" and op.get("path") == skip_value_at)}
                 for op in ops] for ops in self._op_lists()]  # fmt: skip
         conds = [
             {k: v for k, v in c.items() if k not in ("path", "only_changed") and not (k == "equals" and c.get("path") == skip_value_at)}
             for c in self.spec["conditions"]
         ]  # fmt: skip
-        return json.dumps([ops, conds, {k: v for k, v in self.spec.items() if k != "conditions"}], ensure_ascii=False)
+        return _strings([ops, conds, {k: v for k, v in self.spec.items() if k != "conditions"}])
+
+    def path_elements(self) -> list[str]:
+        return [str(e) for p in self.paths() for e in p]
 
     def mentions(self, text: str) -> bool:
         pattern = _token(text)
-        return bool(
-            pattern.search(self.instruction)
-            or pattern.search(self.data())
-            or pattern.search(json.dumps(self.paths(), ensure_ascii=False))
-        )
+        return any(pattern.search(t) for t in [self.instruction, *self.data(), *self.path_elements()])
 
     def entity_only_at(self, rid: str, prefix: list) -> bool:
-        n = len(prefix)
-        in_paths_only_there = all(
-            p[:n] == prefix for p in self.paths() for j, e in enumerate(p) if str(e) == rid and j == n
-        ) and not any(str(e) == rid for p in self.paths() for j, e in enumerate(p) if j != n)
-        return (
-            in_paths_only_there
-            and len(_token(rid).findall(self.instruction)) == 1
-            and not _token(rid).search(self.data())
-        )
+        n, pattern = len(prefix), _token(rid)
+        in_paths = [(p, j) for p in self.paths() for j, e in enumerate(p) if pattern.search(str(e))]
+        only_there = all(j == n and p[:n] == prefix and str(p[n]) == rid for p, j in in_paths)
+        in_data = any(pattern.search(t) for t in self.data())
+        return only_there and not in_data and len(pattern.findall(self.instruction)) == 1
 
     def value_only_at(self, value: str, path: list) -> bool:
+        pattern = _token(value)
         expected = any(c.get("path") == path and str(c.get("equals")) == value for c in self.spec["conditions"])
-        elsewhere = _token(value).search(self.data(skip_value_at=path)) or _token(value).search(
-            json.dumps(self.paths(), ensure_ascii=False)
-        )
-        return expected and not elsewhere and len(_token(value).findall(self.instruction)) == 1
+        elsewhere = any(pattern.search(t) for t in [*self.data(skip_value_at=path), *self.path_elements()])
+        return expected and not elsewhere and len(pattern.findall(self.instruction)) == 1
 
     def move_record(self, prefix: list, old: str, new: str) -> None:
         n = len(prefix)
@@ -312,6 +306,15 @@ class _Task:
             ],
             reset=record.reset,
         )
+
+
+def _strings(node: Any) -> list[str]:
+    """Every dict key and scalar in a parsed JSON value, as text."""
+    if isinstance(node, dict):
+        return [str(k) for k in node] + [t for v in node.values() for t in _strings(v)]
+    if isinstance(node, list):
+        return [t for v in node for t in _strings(v)]
+    return [] if node is None else [str(node)]
 
 
 def _typed(new: str, like: Any) -> Any:

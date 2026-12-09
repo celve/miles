@@ -23,6 +23,7 @@ from examples.experimental.cua_synth.strategies.common import (
     mentions,
     plan_line,
     record_sets,
+    strings,
 )
 from examples.experimental.cua_synth.strategy import candidate_prompt
 from examples.experimental.cua_synth.substrate import Substrate, World, WorldContext
@@ -33,12 +34,12 @@ def sources(ctx: WorldContext, app: str, written: str, avoid: str = "") -> list[
     shape and a sibling's different value; none when the adapter does not say where the app's state is."""
     if app not in ctx.app_paths:
         return []
-    collections = [records for _, records in record_sets(at(ctx.state_schema, ctx.app_paths[app]))]
-    seen = Counter(rid for records in collections for rid in records)
+    state = at(ctx.state_schema, ctx.app_paths[app])
+    texts = strings(state)
     found = []
-    for records in collections:
+    for _, records in record_sets(state):
         for rid, record in records.items():
-            if seen[rid] > 1:  # the instruction names a record by id, so the id must pick one record in the app
+            if sum(mentions(t, rid) for t in texts) != 1:  # the instruction names the record by id: it must be unique
                 continue
             for field, value in record.items():
                 if not _fits(value, written) or str(value) == rid or mentions(avoid, str(value)):

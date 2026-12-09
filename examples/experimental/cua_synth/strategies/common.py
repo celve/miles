@@ -105,3 +105,12 @@ def at(state: Any, path: list) -> Any:
             return None
         state = state[key]
     return state
+
+
+def strings(node: Any) -> list[str]:
+    """Every dict key and scalar in a parsed JSON value, as text."""
+    if isinstance(node, dict):
+        return [str(k) for k in node] + [t for v in node.values() for t in strings(v)]
+    if isinstance(node, list):
+        return [t for v in node for t in strings(v)]
+    return [] if node is None else [str(node)]

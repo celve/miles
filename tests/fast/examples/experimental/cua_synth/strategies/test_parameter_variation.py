@@ -126,3 +126,13 @@ def test_a_non_ascii_id_that_also_occurs_as_data_is_not_a_structural_slot():
     parent = _parent("Set the first contact's city to the town Mía.", path=["contacts", "mía", "city"], value="Mía")
     assert "entity" not in {s.kind for s in sub.slots(parent)}
     assert structural_variants(sub, sub.world_context("w"), parent) == []
+
+
+def test_an_id_with_json_escaped_characters_that_also_occurs_as_data_is_not_a_structural_slot():
+    old = "Files\\Old"
+    sub = _sub({"devices": {old: {"route": "x"}, "Files\\New": {"route": "y"}}})
+    parent = _parent(
+        f"Set the first device's route to the literal path {old}.", path=["devices", old, "route"], value=old
+    )
+    assert "entity" not in {s.kind for s in sub.slots(parent)}
+    assert structural_variants(sub, sub.world_context("w"), parent) == []
