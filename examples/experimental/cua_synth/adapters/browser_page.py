@@ -39,11 +39,7 @@ SET_STATE_JS = """({patch, deep, reload}) => {
     }
 }"""
 SIM_READY_JS = "() => Boolean(window.__SIM__?.setState)"
-# app state and the device fields a script may set; os.time ticks on its own
-STATE_JS = """() => {
-    const s = window.__SIM__.getState();
-    return {apps: s.apps, os: Object.fromEntries(["locale", "location", "hardware", "settings"].map(k => [k, s.os[k]]))};
-}"""
+APPS_STATE_JS = "() => window.__SIM__.getState().apps"
 SCRIPT_TIMEOUT_MS = 60_000
 _CALL_TIMEOUT_S = 900
 
@@ -52,8 +48,7 @@ SCRIPT_API = """MobileGym simulates an Android phone in a browser page; app stat
 state_fields lists every field each app has, from its TypeScript store type ("string", "number", a quoted literal
 union, {"*": ...} for any key, [row] for a list, "any" where the type is open); state_schema shows sample data only.
 A record whose patches, "apps" assertions (selector fields included), oracle or probes name a field outside
-state_fields is rejected, and so is a JavaScript oracle or probe that changes no state and gives no answer, and an assertion that
-reads a draft or a subtree holding one (a field named *Draft, or eBay's search.current, which follows the search box as
+state_fields is rejected, and so is an assertion that reads a draft or a subtree holding one (a field named *Draft, or eBay's search.current, which follows the search box as
 the user types): check what the app records once the action is done, such as a row it adds.
 
 reset (an object) sets the task up:
@@ -74,9 +69,10 @@ verifier (lang + JSON source):
      new_contains_exactly_once, any_of (expected = assertions);
      "initial_must_differ": true also requires the start value to differ from expected.
      source "answer" is the agent's final ANSWER text (path ""): eq compares the whole answer, a number alone with at most
-     a count word and a unit ("1", "1条", "共1条"; not "现在共有1条"); contains needs a whole number or token that no
-     negation in its clause denies ("没有超出预算" and "超出预算不成立" do not contain "超出预算"), for answers given as a
-     sentence; state the expected answer in its affirmative form. Every changed state path not in expected_changes is a
+     a count word and a unit such as 条/个/元/% ("1", "1条", "共1条"; not "1以下" or "现在共有1条"); contains needs a whole
+     number or token that ends a clause holding no negation ("Boss的微信号是wxid_boss_007" and "现在共有1条" contain
+     theirs; "没有超出预算", "超出预算不成立" and "超出预算是错误判断" do not contain "超出预算"); state the expected answer
+     in its affirmative form. A path step is a key, a list index or a row selector field[key=value]. Every changed state path not in expected_changes is a
      side effect, which fails the task. A "mobilegym-assert" verifier is required with an "apps" reset.
   Score is 1 only when every check passes with no side effect, else 0.
 
@@ -308,15 +304,11 @@ class BrowserPageSubstrate:
         return ScriptResult(ok=True, details={"answer": answer} if answer is not None else {})
 
     async def _run_checked(self, client: PageClient, script: Script) -> str | None:
-        before = await client.evaluate(STATE_JS)
+        before = await client.evaluate(APPS_STATE_JS)
         answer = await self._run_script(client, script)
-        after = await client.evaluate(STATE_JS)
-        unknown = browser_page_fields.added_unknown(before["apps"], after["apps"], self.fields)
+        unknown = browser_page_fields.added_unknown(before, await client.evaluate(APPS_STATE_JS), self.fields)
         if unknown:
             raise CandidateError(f"the script wrote fields the apps do not have: {unknown}; see state_fields")
-        # a literal patch is checked before it runs; a script's write the page drops shows only as no change at all
-        if script.lang == "mobilegym-js" and after == before and answer is None:
-            raise CandidateError("the script changed no state and gave no answer, so it tests nothing")
         return answer
 
     async def _run_script(self, client: PageClient, script: Script) -> str | None:

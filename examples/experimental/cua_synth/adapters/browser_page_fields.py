@@ -5,10 +5,10 @@
 scalar type name, an object of fields (``*`` for any key), a one-row list of its row's fields, or ``any``.
 
 A record is refused when its start patches or ``apps`` assertions name a field the app does not have (selector and
-append keys included), when an assertion reads a draft (state the UI writes while the user is still typing, before
-anything is submitted) or a subtree holding one, and when its oracle or a probe writes a field the app does not have,
-or (a JavaScript one) changes nothing at all: the app never reads such a field, so the script tests nothing. Literal patch scripts are
-checked before they run; a JavaScript script is checked by the state it leaves, which misses a write the page drops.
+append keys included) or an assertion path step the judge cannot read, when an assertion reads a draft (state the UI
+writes while the user is still typing, before anything is submitted) or a subtree holding one, and when its oracle or a
+probe writes a field the app does not have: the app never reads it, so the script tests nothing. Literal patch scripts
+are checked before they run; a JavaScript script is checked by the fields it leaves, which misses a write the page drops.
 """
 
 import json
@@ -16,9 +16,12 @@ import re
 from pathlib import Path
 from typing import Any
 
+from examples.experimental.browser_page.recipes.mobilegym import mobilegym_synth
+
 FIELDS = Path(__file__).resolve().parent / "browser_page_fields.json"
-_ROW_SELECT = re.compile(r"^(?P<field>[^[]+)\[(?P<key>[^=\]]+)=(?P<value>[^]]+)\]$")
-_ROW_APPEND = re.compile(r"^(?P<field>[^[]+)\[\]$")
+# __SIM__.setState's own patch keys (MobileGym os/OSContext.tsx): arr[field=value] updates or deletes rows, arr[] appends
+_ROW_SELECT = re.compile(r"^(?P<field>\w+)\[(?P<key>\w+)=(?P<value>.+)\]$", re.ASCII)
+_ROW_APPEND = re.compile(r"^(?P<field>\w+)\[\]$", re.ASCII)
 # typed into before submission: eBay's search page syncs search.current on every keystroke (apps/Ebay/pages/SearchPage.tsx)
 INPUT_MIRRORS = (("ebay", "search", "current"),)
 _DRAFT_SUFFIX = "Draft"
@@ -64,17 +67,26 @@ def _merge(a: Any, b: Any) -> Any:
 
 
 def path_fields(path: str) -> list[list[str]]:
-    """The field paths an assertion path reads: ``notes.notes[id=n1].isPrivate`` reads ``notes.notes.[].isPrivate``
-    and its selector's ``notes.notes.[].id``."""
+    """The field paths an assertion path reads, in ``mobilegym_synth.resolve``'s grammar: ``notes.notes[id=n1].isPrivate``
+    reads ``notes.notes.[].isPrivate`` and its selector's ``notes.notes.[].id``. A step it cannot read is a ValueError.
+    """
     out, steps = [], []
     for part in path.split(".") if path else []:
-        steps, named = _step(steps, part)
-        out += named
+        select = mobilegym_synth.SELECTOR.match(part)
+        if select:
+            steps = steps + [select.group("field"), "[]"]
+            out.append(steps + [select.group("key")])
+        elif "[" in part or "]" in part:
+            raise ValueError(
+                f"assertion path step {part!r} is not a key, a list index or a row selector field[key=value]"
+            )
+        else:
+            steps = steps + [part]
     return [steps] + out
 
 
 def _step(prefix: list[str], key: str) -> tuple[list[str], list[list[str]]]:
-    """*prefix* extended by one key of an assertion path or a ``__SIM__.setState`` patch, and the selector field it names."""
+    """*prefix* extended by one key of a ``__SIM__.setState`` patch, and the selector field it names."""
     select, append = _ROW_SELECT.match(key), _ROW_APPEND.match(key)
     if select:
         rows = prefix + [select.group("field"), "[]"]

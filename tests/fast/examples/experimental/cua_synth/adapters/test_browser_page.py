@@ -104,8 +104,8 @@ class FakePage:
         return {"task_id": task["task_id"], "instruction": task.get("instruction")}
 
     async def evaluate(self, expression, arg=None, *, timeout_ms=None):
-        if expression == browser_page.STATE_JS:
-            return copy.deepcopy({"apps": self.state["apps"], "os": {}})
+        if expression == browser_page.APPS_STATE_JS:
+            return copy.deepcopy(self.state["apps"])
         self._fault("evaluate")
         self.log.append(("evaluate", expression))
         if expression == browser_page.SET_STATE_JS:
@@ -520,9 +520,14 @@ def test_a_patch_script_naming_a_field_its_app_lacks_is_rejected_before_it_runs(
     assert result.reason == "probe_error:typo" and "notes.notes.[].private" in result.checks[-1].details["error"]
 
 
-def test_a_js_script_that_changes_nothing_and_answers_nothing_is_rejected(sub):
-    noop = Probe(name="noop", kind="wrong_value", script=Script(lang="mobilegym-js", source="async () => 'noop'"))
-    result = run_gate(sub, record(probes=[noop]))
-    assert result.reason == "probe_error:noop" and "tests nothing" in result.checks[-1].details["error"]
+def test_a_script_that_changes_no_app_state_still_runs(sub):
+    navigate = Probe(name="navigate", kind="partial", script=Script(lang="mobilegym-js", source="async () => 'noop'"))
     repeat = Probe(name="repeat", kind="partial", script=patch_script(sort_to("date")))
-    assert run_gate(sub, record(probes=[repeat])).status == "admitted"
+    assert run_gate(sub, record(probes=[navigate, repeat])).status == "admitted"
+
+
+@pytest.mark.parametrize("path", ["notes.notes[].isPrivate", "notes.notes[0]", "notes.notes]"])
+def test_an_assertion_path_step_the_judge_cannot_read_is_rejected(sub, path):
+    with pytest.raises(ValueError, match="path step"):
+        sub.to_native(record(verifier={"assertions": [{"path": path, "op": "absent"}]}))
+    assert run_gate(sub, record(verifier={"assertions": [{"path": path, "op": "absent"}]})).status == "rejected"
