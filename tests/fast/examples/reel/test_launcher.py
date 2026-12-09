@@ -57,6 +57,13 @@ def test_the_grpo_settings_are_reels_with_kl_off(tmp_path, monkeypatch):
     assert (config.max_seq_len, config.rollout_max_response_len) == (65536, 4096)
 
 
+@pytest.mark.parametrize(("window_size", "rows"), [(1, "train.jsonl"), (4, "train_window4.jsonl")])
+def test_a_window_size_picks_its_rows(tmp_path, monkeypatch, window_size, rows):
+    _, config = _parse(tmp_path, monkeypatch, window_size=window_size)
+
+    assert config.prompt_data == f"{tmp_path}/reel/{rows}"
+
+
 def test_the_agent_and_its_reward_are_the_recipes(tmp_path, monkeypatch):
     _, config = _parse(tmp_path, monkeypatch)
 

@@ -3,7 +3,8 @@
 REEL's runtime, prompts and media helpers are imported unchanged from the checkout ``checkout.reel_root()`` names. Its
 veRL recipe's modules import veRL (or its ``tools`` package, which Miles' own ``tools`` shadows) at module level, so the
 definitions this example calls from them are loaded from REEL's source on their own: the strict Qwen3.5 tool-call
-parser and repair contract, the infrastructure-rejection rule, the state seed and runtime setup, the shot-to-shot carry.
+parser and repair contract, the infrastructure-rejection rule, the state seed and runtime setup, the shot-to-shot carry,
+and the windows its preprocessor cuts a story's shots into.
 """
 
 import __future__
@@ -82,6 +83,8 @@ _LOADED = {
         "require_nonnegative_int",
         "_memory_counter_floor",
         "_state_input_seed",
+        "episode_windows",
+        "_episode_id",
     ),
     "tools.py": (
         "canonical_json",
@@ -229,6 +232,8 @@ inherit_online_state = _REEL["_inherit_online_state"]
 is_infrastructure_rejection = _REEL["_is_infrastructure_rejection"]
 safe_name = _REEL["_safe_name"]
 decode_state_seed = _REEL["_decode_state_seed"]
+episode_windows = _REEL["episode_windows"]
+episode_id = _REEL["_episode_id"]
 MemoryPolicyToolSession = _REEL["MemoryPolicyToolSession"]
 CanonicalMemoryPolicyTool = _REEL["CanonicalMemoryPolicyTool"]
 record_infrastructure_failure = _REEL["_record_infrastructure_failure"]
@@ -358,6 +363,8 @@ __all__ = [
     "MemoryPolicyToolSession",
     "create_runtime",
     "decode_state_seed",
+    "episode_id",
+    "episode_windows",
     "record_infrastructure_failure",
     "reject_malformed_tool_call",
     "state_seed",
