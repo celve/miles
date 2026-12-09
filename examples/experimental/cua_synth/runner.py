@@ -19,7 +19,7 @@ from typing import IO
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.generator import ChatClient, CostLedger, Generator, InvalidCandidate, prompt_hash
 from examples.experimental.cua_synth.record import Provenance, TaskRecord
-from examples.experimental.cua_synth.splits import SplitFile, load_or_create
+from examples.experimental.cua_synth.splits import SplitError, SplitFile, load_or_create
 from examples.experimental.cua_synth.strategy import Strategy
 from examples.experimental.cua_synth.substrate import Substrate
 
@@ -44,6 +44,21 @@ def emit(record: TaskRecord, split_file: SplitFile, substrate: Substrate, out: I
     out.write(record.to_jsonl() + "\n")
 
 
+def _emit_or_abort(record: TaskRecord, split_file: SplitFile, substrate: Substrate, out: IO[str]) -> str:
+    """Emit an admitted record; a failed native conversion is infra, so the record becomes aborted."""
+    try:
+        emit(record, split_file, substrate, out)
+    except SplitError:
+        raise
+    except Exception as e:
+        logger.warning("to_native failed for %s", record.id, exc_info=True)
+        record.gate = record.gate.model_copy(
+            update={"status": "aborted", "reason": f"infra:to_native:{type(e).__name__}: {e}"}
+        )
+        record.native = None
+    return record.gate.status
+
+
 def run(
     *,
     substrate: Substrate,
@@ -55,12 +70,13 @@ def run(
     seed: int = 0,
     attempts: int = 3,
 ) -> dict:
+    worlds = substrate.list_worlds()
+    split_file.check_pool(worlds)
+    family = {w.id: w.family for w in worlds}
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     files = {k: (out_dir / f"{k}.jsonl").open("x") for k in _OUTPUTS}
-    worlds = substrate.list_worlds()
-    family = {w.id: w.family for w in worlds}
-    counts, causes, seen = Counter(), Counter(), set()
+    counts, causes, admitted_ids = Counter(), Counter(), set()
     start = time.monotonic()
     try:
         for req in strategy.requests(substrate, worlds, count, random.Random(seed)):
@@ -75,17 +91,8 @@ def run(
             except InvalidCandidate as e:
                 counts["invalid"] += 1
                 causes["invalid_candidate"] += 1
-                files["invalid"].write(
-                    json.dumps(
-                        {
-                            "world_id": req.world_id,
-                            "provenance": provenance.model_dump(),
-                            "error": str(e),
-                            "raw": e.raw,
-                        }
-                    )
-                    + "\n"
-                )
+                row = {"world_id": req.world_id, "provenance": provenance.model_dump(), "error": str(e), "raw": e.raw}
+                files["invalid"].write(json.dumps(row) + "\n")
                 continue
             except Exception:
                 logger.warning("generator call failed for %s", req.world_id, exc_info=True)
@@ -99,16 +106,17 @@ def run(
                 split=split_file.split_of(req.world_id),
                 provenance=provenance,
             )
-            if record.id in seen:
+            if record.id in admitted_ids:
                 causes["duplicate"] += 1
                 continue
-            seen.add(record.id)
             record.gate = run_gate(substrate, record, attempts=attempts)
             status = record.gate.status
-            counts[status] += 1
             if status == "admitted":
-                emit(record, split_file, substrate, files["admitted"])
-            else:
+                status = _emit_or_abort(record, split_file, substrate, files["admitted"])
+            if status == "admitted":
+                admitted_ids.add(record.id)
+            counts[status] += 1
+            if status != "admitted":
                 causes[record.gate.reason.split(":")[0]] += 1
                 files[status].write(record.to_jsonl() + "\n")
     finally:

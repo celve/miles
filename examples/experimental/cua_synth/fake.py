@@ -1,6 +1,7 @@
-"""An in-memory key-value "app" substrate for CPU tests; it `exec`s scripts in-process, so feed it only trusted code."""
+"""An in-memory key-value "app" substrate; its scripts and verifiers are JSON data, so no generated code ever runs."""
 
 import copy
+import json
 from typing import Any
 
 from examples.experimental.cua_synth.record import Script, TaskRecord, Verdict
@@ -21,11 +22,25 @@ _WORLDS: dict[str, tuple[str, dict]] = {
     "mail-a": ("mail", {"inbox": [{"from": "eve", "subject": "hi", "read": False}], "drafts": []}),
 }
 
-SCRIPT_API = (
-    "Scripts are Python (lang 'python'). Oracle and probe scripts mutate the dict `state` in place. "
-    "The verifier defines `verify(state, initial)` returning a score in [0, 1], or (score, success); "
-    "success defaults to score == 1. `initial` is the task's start state."
-)
+SCRIPT_API = """Scripts are JSON data; no code runs.
+Oracle and probe scripts: lang "kv-ops", source a JSON list of operations applied in order:
+  {"op": "set", "path": ["contacts", "alice", "phone"], "value": "999"}   or   {"op": "delete", "path": [...]}
+The verifier: lang "kv-checks", source a JSON object {"conditions": [...], "partial_credit": false}, each condition one of:
+  {"path": [...], "equals": v}            the value at path equals v
+  {"path": [...], "unchanged": true}      the value at path (or its absence) is as in the start state
+  {"changed": true}                       anything differs from the start state
+  {"only_changed": [[...], ...]}          nothing outside these paths differs from the start state
+Score is 1 when every condition holds, else 0; with partial_credit it is the fraction that hold. Success is score 1."""
+
+_MISSING = object()
+
+
+def set_ops(*assignments: tuple[list, Any]) -> Script:
+    return Script(lang="kv-ops", source=json.dumps([{"op": "set", "path": p, "value": v} for p, v in assignments]))
+
+
+def checks(*conditions: dict, partial_credit: bool = False) -> Script:
+    return Script(lang="kv-checks", source=json.dumps({"conditions": conditions, "partial_credit": partial_credit}))
 
 
 class FakeSubstrate:
@@ -68,21 +83,22 @@ class FakeSubstrate:
     def run_script(self, session: dict, script: Script) -> ScriptResult:
         self._maybe_fail()
         try:
-            exec(_python(script), {"state": session["state"]})
+            for op in _load(script, "kv-ops"):
+                _apply(session["state"], op)
         except Exception as e:
             return ScriptResult(ok=False, details={"error": repr(e)})
         return ScriptResult(ok=True)
 
     def verify(self, session: dict, record: TaskRecord) -> Verdict:
         self._maybe_fail()
-        scope: dict[str, Any] = {}
         try:
-            exec(_python(record.verifier), scope)
-            out = scope["verify"](copy.deepcopy(session["state"]), copy.deepcopy(session["initial"]))
-            score, success = out if isinstance(out, tuple) else (float(out), float(out) == 1.0)
+            spec = _load(record.verifier, "kv-checks")
+            held = [_holds(c, session["state"], session["initial"]) for c in spec["conditions"]]
+            fraction = sum(held) / len(held) if held else 1.0
+            score = fraction if spec.get("partial_credit") else float(all(held))
+            return Verdict(score=score, success=score == 1.0, details={"held": held})
         except Exception as e:
             return Verdict(error=repr(e))
-        return Verdict(score=score, success=success)
 
     def close(self, session: dict) -> None:
         self.closed += 1
@@ -93,11 +109,55 @@ class FakeSubstrate:
             "world": record.world_id,
             "prompt": record.instruction,
             "reset": record.reset,
-            "verifier": record.verifier.source,
+            "verifier": json.loads(record.verifier.source),
         }
 
 
-def _python(script: Script) -> str:
-    if script.lang != "python":
-        raise ValueError(f"the fake substrate runs only python scripts, got {script.lang!r}")
-    return script.source
+def _load(script: Script, lang: str):
+    if script.lang != lang:
+        raise ValueError(f"expected lang {lang!r}, got {script.lang!r}")
+    return json.loads(script.source)
+
+
+def _get(node, path: list):
+    for key in path:
+        if isinstance(node, dict) and key in node:
+            node = node[key]
+        elif isinstance(node, list) and isinstance(key, int) and -len(node) <= key < len(node):
+            node = node[key]
+        else:
+            return _MISSING
+    return node
+
+
+def _apply(state: dict, op: dict) -> None:
+    *parents, leaf = op["path"]
+    target = _get(state, parents)
+    if not isinstance(target, (dict, list)):
+        raise KeyError(f"no container at {parents}")
+    if op["op"] == "set":
+        target[leaf] = op["value"]
+    elif op["op"] == "delete":
+        del target[leaf]
+    else:
+        raise ValueError(f"unknown op {op['op']!r}")
+
+
+def _without(state: dict, paths: list[list]) -> dict:
+    state = copy.deepcopy(state)
+    for path in paths:
+        if _get(state, path) is not _MISSING:
+            _apply(state, {"op": "delete", "path": path})
+    return state
+
+
+def _holds(cond: dict, state: dict, initial: dict) -> bool:
+    if "equals" in cond:
+        return _get(state, cond["path"]) == cond["equals"]
+    if cond.get("unchanged"):
+        return _get(state, cond["path"]) == _get(initial, cond["path"])
+    if cond.get("changed"):
+        return state != initial
+    if "only_changed" in cond:
+        return _without(state, cond["only_changed"]) == _without(initial, cond["only_changed"])
+    raise ValueError(f"unknown condition {cond}")

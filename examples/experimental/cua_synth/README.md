@@ -1,6 +1,6 @@
 # CUA task-and-verifier synthesis core
 
-Substrate-neutral core for synthesizing computer-use tasks on existing frozen worlds: a generator proposes a task with an executable verifier, an oracle and negative probes; a 0/1/0 gate admits it only if the verifier scores 0 on the untouched start, 1 after the oracle, and does not succeed after any probe. Substrate adapters (Harbor worlds, desktop, browser-page) live under `adapters/`, generation strategies under `strategies/`.
+Substrate-neutral core for synthesizing computer-use tasks on existing frozen worlds: a generator proposes a task with an executable verifier, an oracle and negative probes; a 0/1/0 gate admits it only if the verifier scores 0 on the untouched start, 1 after the oracle, and 0 without success after every probe. Substrate adapters (Harbor worlds, desktop, browser-page) live under `adapters/`, generation strategies under `strategies/`.
 
 ## Pieces
 
@@ -12,14 +12,14 @@ Substrate-neutral core for synthesizing computer-use tasks on existing frozen wo
 | `splits.py` | train/held-out split by world family, written once per pool; `SplitFile.check` refuses a crossing record |
 | `generator.py` | `ChatClient` for any OpenAI-compatible endpoint, candidate parsing, `CostLedger` |
 | `strategy.py` | `Strategy` protocol and the built-in `zero_shot` strategy |
-| `fake.py` | in-memory key-value substrate for tests; it `exec`s scripts in-process |
+| `fake.py` | in-memory key-value substrate whose scripts and verifiers are JSON data (no code runs), so live-model output is safe on it |
 | `runner.py` | `run()` and the CLI |
 
 ## Gate outcomes
 
 - `admitted`: every check passed; the record gets `native = substrate.to_native(record)` and goes to `admitted.jsonl`.
-- `rejected`, with `gate.reason`: `no_probes`, `untouched_not_zero`, `oracle_not_one`, `probe_accepted:<probe>`, `oracle_error`, `probe_error:<probe>`, `verifier_error:<check>`.
-- `aborted`, with `gate.reason = infra:<check>:...`: the substrate raised on every attempt. Infra failures are never rejects.
+- `rejected`, with `gate.reason`: `no_probes`, `untouched_not_zero`, `oracle_not_one`, `probe_not_zero:<probe>` (a probe state scored above 0 or succeeded), `oracle_error`, `probe_error:<probe>`, `verifier_error:<check>`.
+- `aborted`, with `gate.reason = infra:<check>:...` (the substrate raised on every attempt) or `infra:to_native:...` (native conversion failed). Infra failures are never rejects.
 
 ## Run
 

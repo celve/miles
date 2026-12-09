@@ -1,4 +1,4 @@
-"""The 0/1/0 gate: 0 on the untouched start, 1 after the oracle, no success after any negative probe."""
+"""The 0/1/0 gate: 0 on the untouched start, 1 after the oracle, 0 and no success after every negative probe."""
 
 import logging
 
@@ -52,7 +52,10 @@ def _judge(name: str, failed_script: ScriptResult | None, verdict: Verdict | Non
     elif name == "oracle":
         check.passed, cause = abs(verdict.score - 1) < _EPS and verdict.success, "oracle_not_one"
     else:
-        check.passed, cause = not verdict.success, f"probe_accepted:{name.removeprefix('probe:')}"
+        check.passed, cause = (
+            abs(verdict.score) < _EPS and not verdict.success,
+            f"probe_not_zero:{name.removeprefix('probe:')}",
+        )
     return check, None if check.passed else cause
 
 

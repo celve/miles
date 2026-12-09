@@ -2,46 +2,30 @@
 
 import pytest
 
-from examples.experimental.cua_synth.fake import FakeSubstrate
+from examples.experimental.cua_synth.fake import FakeSubstrate, checks, set_ops
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.record import Candidate, Probe, Provenance, Script, TaskRecord
 
-GOOD_VERIFIER = """
-def verify(state, initial):
-    expected = {**initial["contacts"], "alice": {**initial["contacts"]["alice"], "phone": "999"}}
-    return 1.0 if state["contacts"] == expected else 0.0
-"""
-ALWAYS_ONE = "def verify(state, initial):\n    return 1.0\n"
-ALWAYS_ZERO = "def verify(state, initial):\n    return 0.0\n"
-SOMETHING_CHANGED = "def verify(state, initial):\n    return 1.0 if state != initial else 0.0\n"
+ALICE_PHONE = ["contacts", "alice", "phone"]
+GOOD_VERIFIER = checks({"path": ALICE_PHONE, "equals": "999"}, {"only_changed": [ALICE_PHONE]})
+ALWAYS_ONE = checks()
+ALWAYS_ZERO = checks({"path": ["no_such_key"], "equals": 1})
+SOMETHING_CHANGED = checks({"changed": True})
 
 PROBES = [
-    Probe(
-        name="bob_phone",
-        kind="wrong_entity",
-        script=Script(lang="python", source="state['contacts']['bob']['phone'] = '999'"),
-    ),
-    Probe(
-        name="typo",
-        kind="wrong_value",
-        script=Script(lang="python", source="state['contacts']['alice']['phone'] = '998'"),
-    ),
+    Probe(name="bob_phone", kind="wrong_entity", script=set_ops((["contacts", "bob", "phone"], "999"))),
+    Probe(name="typo", kind="wrong_value", script=set_ops((ALICE_PHONE, "998"))),
     Probe(
         name="also_city",
         kind="unrelated_write",
-        script=Script(lang="python", source="state['contacts']['alice'].update(phone='999', city='Nice')"),
+        script=set_ops((ALICE_PHONE, "999"), (["contacts", "alice", "city"], "Nice")),
     ),
 ]
 
 
-def _record(
-    verifier: str = GOOD_VERIFIER, oracle: str = "state['contacts']['alice']['phone'] = '999'", probes=PROBES
-) -> TaskRecord:
+def _record(verifier: Script = GOOD_VERIFIER, oracle: Script = set_ops((ALICE_PHONE, "999")), probes=PROBES):
     cand = Candidate(
-        instruction="Change Alice's phone number to 999.",
-        verifier=Script(lang="python", source=verifier),
-        oracle=Script(lang="python", source=oracle),
-        probes=probes,
+        instruction="Change Alice's phone number to 999.", verifier=verifier, oracle=oracle, probes=probes
     )
     return TaskRecord.from_candidate(
         cand,
@@ -73,7 +57,7 @@ def test_good_task_is_admitted_with_every_check_from_a_fresh_reset():
     [
         (ALWAYS_ONE, "untouched_not_zero"),
         (ALWAYS_ZERO, "oracle_not_one"),
-        (SOMETHING_CHANGED, "probe_accepted:bob_phone"),
+        (SOMETHING_CHANGED, "probe_not_zero:bob_phone"),
     ],
     ids=["always_1", "always_0", "wrong_entity_blind"],
 )
@@ -83,17 +67,28 @@ def test_planted_verifiers_are_rejected(verifier, reason):
     assert gate.reason == reason
 
 
-def test_success_on_the_untouched_state_rejects_even_at_score_zero():
-    gate = run_gate(FakeSubstrate(), _record(verifier="def verify(state, initial):\n    return (0.0, True)\n"))
-    assert gate.reason == "untouched_not_zero"
+def test_partial_credit_on_a_wrong_state_rejects_without_success():
+    city = ["contacts", "alice", "city"]
+    verifier = checks({"path": ALICE_PHONE, "equals": "999"}, {"path": city, "equals": "Nice"}, partial_credit=True)
+    probe = Probe(name="phone_only", kind="partial", script=set_ops((ALICE_PHONE, "999")))
+    gate = run_gate(
+        FakeSubstrate(),
+        _record(verifier=verifier, oracle=set_ops((ALICE_PHONE, "999"), (city, "Nice")), probes=[probe]),
+    )
+    assert (gate.status, gate.reason) == ("rejected", "probe_not_zero:phone_only")
+    assert (gate.checks[-1].score, gate.checks[-1].success) == (0.5, False)
 
 
 @pytest.mark.parametrize(
     "kwargs, reason",
     [
         ({"probes": []}, "no_probes"),
-        ({"oracle": "raise RuntimeError('broken oracle')"}, "oracle_error"),
-        ({"verifier": "def verify(state, initial):\n    return state['missing']\n"}, "verifier_error:untouched"),
+        (
+            {"oracle": Script(lang="kv-ops", source='[{"op": "set", "path": ["nope", "x"], "value": 1}]')},
+            "oracle_error",
+        ),
+        ({"verifier": Script(lang="kv-checks", source='{"conditions": [{"bogus": 1}]}')}, "verifier_error:untouched"),
+        ({"verifier": Script(lang="kv-checks", source="not json")}, "verifier_error:untouched"),
         (
             {"probes": [Probe(name="bad", kind="partial", script=Script(lang="bash", source="true"))]},
             "probe_error:bad",

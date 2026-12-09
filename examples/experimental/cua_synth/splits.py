@@ -25,6 +25,14 @@ class SplitFile(BaseModel):
             raise SplitError(f"world {world_id!r} is not in the split file")
         return self.families[self.worlds[world_id]]
 
+    def check_pool(self, worlds: list[World]) -> None:
+        """Refuse a pool with a world the file does not hold under the same family."""
+        changed = [w.id for w in worlds if self.worlds.get(w.id) != w.family]
+        if changed:
+            raise SplitError(
+                f"the split file was written for another pool; worlds missing or refamilied: {changed[:5]}"
+            )
+
     def check(self, record: TaskRecord) -> None:
         """Refuse a record whose world, family or split disagrees with the file."""
         family = self.worlds.get(record.world_id)
@@ -54,9 +62,7 @@ def load_or_create(
     path = Path(path)
     if path.exists():
         split_file = SplitFile.model_validate_json(path.read_text())
-        changed = [w.id for w in worlds if split_file.worlds.get(w.id) != w.family]
-        if changed:
-            raise SplitError(f"{path} was written for another pool; worlds missing or refamilied: {changed[:5]}")
+        split_file.check_pool(worlds)
         return split_file
     split_file = assign_splits(worlds, held_out_fraction=held_out_fraction, seed=seed)
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -5,8 +5,8 @@ import json
 
 import pytest
 
-from examples.experimental.cua_synth.fake import FakeSubstrate
-from examples.experimental.cua_synth.record import Candidate, Probe, Provenance, Script, TaskRecord
+from examples.experimental.cua_synth.fake import FakeSubstrate, checks, set_ops
+from examples.experimental.cua_synth.record import Candidate, Probe, Provenance, TaskRecord
 from examples.experimental.cua_synth.runner import emit
 from examples.experimental.cua_synth.splits import SplitError, assign_splits, load_or_create
 from examples.experimental.cua_synth.substrate import World
@@ -15,9 +15,9 @@ from examples.experimental.cua_synth.substrate import World
 def _record(world_id: str, family: str, split: str) -> TaskRecord:
     cand = Candidate(
         instruction="x",
-        verifier=Script(lang="python", source=""),
-        oracle=Script(lang="python", source=""),
-        probes=[Probe(name="p", kind="other", script=Script(lang="python", source=""))],
+        verifier=checks(),
+        oracle=set_ops(),
+        probes=[Probe(name="p", kind="other", script=set_ops())],
     )
     return TaskRecord.from_candidate(
         cand,

@@ -1,4 +1,4 @@
-"""The CLI end to end on the fake substrate, against a local OpenAI-compatible stub."""
+"""The runner: the CLI end to end against a local OpenAI-compatible stub, and run()'s edge paths."""
 
 import http.server
 import json
@@ -6,40 +6,37 @@ import threading
 
 import pytest
 
-from examples.experimental.cua_synth.runner import main
-from examples.experimental.cua_synth.splits import SplitFile
+from examples.experimental.cua_synth.fake import FakeSubstrate, checks, set_ops
+from examples.experimental.cua_synth.generator import Completion, CostLedger, Generator
+from examples.experimental.cua_synth.runner import main, run
+from examples.experimental.cua_synth.splits import SplitError, SplitFile, assign_splits
+from examples.experimental.cua_synth.strategy import ZeroShot
+from examples.experimental.cua_synth.substrate import InfraError, World
 
-_GOOD_VERIFIER = """
-def verify(state, initial):
-    return 1.0 if state == {**initial, "flag": 1} else 0.0
-"""
+GOOD_VERIFIER = checks({"path": ["flag"], "equals": 1}, {"only_changed": [["flag"]]})
 
 
-def _candidate(verifier: str) -> str:
+def _candidate(verifier, oracle=set_ops((["flag"], 1))) -> str:
     return json.dumps(
         {
             "instruction": "Set the flag to 1.",
-            "verifier": {"lang": "python", "source": verifier},
-            "oracle": {"lang": "python", "source": "state['flag'] = 1"},
+            "verifier": verifier.model_dump(),
+            "oracle": oracle.model_dump(),
             "probes": [
-                {"name": "two", "kind": "wrong_value", "script": {"lang": "python", "source": "state['flag'] = 2"}},
-                {
-                    "name": "other",
-                    "kind": "wrong_entity",
-                    "script": {"lang": "python", "source": "state['other'] = 1"},
-                },
+                {"name": "two", "kind": "wrong_value", "script": set_ops((["flag"], 2)).model_dump()},
+                {"name": "other", "kind": "wrong_entity", "script": set_ops((["other"], 1)).model_dump()},
             ],
         }
     )
 
 
 REPLIES = [
-    _candidate(_GOOD_VERIFIER),
+    _candidate(GOOD_VERIFIER),
     "I cannot do that.",
-    _candidate("def verify(state, initial):\n    return 1.0\n"),
-    _candidate(_GOOD_VERIFIER),
-    _candidate("def verify(state, initial):\n    return 1.0 if state != initial else 0.0\n"),
-    f"```json\n{_candidate(_GOOD_VERIFIER)}\n```",
+    _candidate(checks()),
+    _candidate(GOOD_VERIFIER),
+    _candidate(checks({"changed": True})),
+    f"```json\n{_candidate(GOOD_VERIFIER)}\n```",
 ]
 
 
@@ -80,30 +77,16 @@ def test_cli_writes_admitted_rejected_invalid_and_a_costed_summary(tmp_path, end
     out = tmp_path / "run"
     summary = main(
         [
-            "--substrate",
-            "fake",
-            "--count",
-            "6",
-            "--out",
-            str(out),
-            "--split-file",
-            str(tmp_path / "splits.json"),
-            "--base-url",
-            base_url,
-            "--model",
-            "m",
-            "--api-key-env",
-            "TEST_SYNTH_KEY",
-            "--price",
-            "m=1,10",
+            "--substrate", "fake", "--count", "6", "--out", str(out), "--split-file", str(tmp_path / "splits.json"),
+            "--base-url", base_url, "--model", "m", "--api-key-env", "TEST_SYNTH_KEY", "--price", "m=1,10",
         ]
-    )
+    )  # fmt: skip
 
     assert {(path, auth, body["model"]) for path, auth, body in seen} == {
         ("/v1/chat/completions", "Bearer sk-secret", "m")
     }
     assert (summary["admitted"], summary["rejected"], summary["invalid"], summary["aborted"]) == (3, 2, 1, 0)
-    assert summary["rejection_causes"] == {"invalid_candidate": 1, "untouched_not_zero": 1, "probe_accepted": 1}
+    assert summary["rejection_causes"] == {"invalid_candidate": 1, "untouched_not_zero": 1, "probe_not_zero": 1}
     assert summary["yield"] == pytest.approx(0.5)
     assert summary["total_usd"] == pytest.approx(6 * (1000 * 1 + 100 * 10) / 1e6)
     assert summary["usd_per_admitted"] == pytest.approx(summary["total_usd"] / 3)
@@ -116,27 +99,69 @@ def test_cli_writes_admitted_rejected_invalid_and_a_costed_summary(tmp_path, end
         assert r["gate"]["status"] == "admitted" and r["native"]["task_id"] == r["id"]
         assert r["split"] == splits.split_of(r["world_id"]) and r["world_family"] == splits.worlds[r["world_id"]]
         assert r["provenance"]["generator_model"] == "m" and len(r["provenance"]["prompt_hash"]) == 16
-    assert sorted(r["gate"]["reason"] for r in _jsonl(out / "rejected.jsonl")) == [
-        "probe_accepted:two",
-        "untouched_not_zero",
-    ]
+    rejected = sorted(r["gate"]["reason"] for r in _jsonl(out / "rejected.jsonl"))
+    assert rejected == ["probe_not_zero:two", "untouched_not_zero"]
     assert _jsonl(out / "invalid.jsonl")[0]["raw"] == "I cannot do that."
     assert not any("sk-secret" in p.read_text() for p in out.iterdir())
 
     with pytest.raises(FileExistsError):
-        main(
-            [
-                "--substrate",
-                "fake",
-                "--count",
-                "1",
-                "--out",
-                str(out),
-                "--split-file",
-                str(tmp_path / "splits.json"),
-                "--base-url",
-                base_url,
-                "--model",
-                "m",
-            ]
-        )
+        main(["--substrate", "fake", "--count", "1", "--out", str(out), "--split-file", str(tmp_path / "splits.json"),
+              "--base-url", base_url, "--model", "m"])  # fmt: skip
+
+
+class _ScriptedClient:
+    model = "scripted"
+
+    def __init__(self, replies):
+        self.replies, self.calls = list(replies), 0
+
+    def complete(self, messages):
+        self.calls += 1
+        return Completion(text=self.replies.pop(0))
+
+
+def _run(tmp_path, substrate, replies):
+    client = _ScriptedClient(replies)
+    summary = run(
+        substrate=substrate,
+        strategy=ZeroShot(),
+        generator=Generator(client, CostLedger()),
+        split_file=assign_splits(substrate.list_worlds(), held_out_fraction=0.5, seed="s"),
+        count=len(replies),
+        out_dir=tmp_path / "run",
+    )
+    return summary, client
+
+
+@pytest.mark.parametrize(
+    "pool",
+    [[World(id="w1", family="f1")], [World(id="w1", family="f2"), World(id="w2", family="f2")]],
+    ids=["uncovered", "refamilied"],
+)
+def test_run_refuses_a_pool_its_split_file_does_not_cover_before_generating(tmp_path, pool):
+    split_file = assign_splits(pool, held_out_fraction=0.5, seed="s")
+    client = _ScriptedClient([_candidate(GOOD_VERIFIER)])
+    with pytest.raises(SplitError):
+        run(substrate=FakeSubstrate({"w1": ("f1", {}), "w2": ("f2", {})}), strategy=ZeroShot(),
+            generator=Generator(client, CostLedger()), split_file=split_file, count=1, out_dir=tmp_path / "run")  # fmt: skip
+    assert client.calls == 0
+
+
+def test_a_rejected_candidate_does_not_block_its_corrected_retry(tmp_path):
+    wrong_oracle = _candidate(GOOD_VERIFIER, oracle=set_ops((["flag"], 3)))
+    replies = [wrong_oracle, wrong_oracle, _candidate(GOOD_VERIFIER), _candidate(GOOD_VERIFIER)]
+    summary, _ = _run(tmp_path, FakeSubstrate({"w1": ("f1", {}), "w2": ("f2", {})}), replies)
+    assert (summary["rejected"], summary["admitted"]) == (2, 2)
+    assert "duplicate" not in summary["rejection_causes"]
+
+
+def test_a_failed_native_conversion_is_aborted_and_the_run_finishes(tmp_path):
+    class BrokenNative(FakeSubstrate):
+        def to_native(self, record):
+            raise InfraError("converter down")
+
+    summary, _ = _run(tmp_path, BrokenNative({"w1": ("f1", {})}), [_candidate(GOOD_VERIFIER)])
+    assert (summary["admitted"], summary["aborted"]) == (0, 1)
+    (row,) = _jsonl(tmp_path / "run" / "aborted.jsonl")
+    assert row["gate"]["reason"].startswith("infra:to_native:InfraError") and row["native"] is None
+    assert (tmp_path / "run" / "admitted.jsonl").read_text() == ""
