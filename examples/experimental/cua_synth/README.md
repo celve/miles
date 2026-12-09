@@ -21,11 +21,11 @@ Substrate-neutral core for synthesizing computer-use tasks on existing frozen wo
 | `--strategy` | `--strategy-kwargs` | What it asks for |
 | --- | --- | --- |
 | `zero_shot` | none | a new task unlike the world's examples |
-| `parameter_variation` | `{"parents": [admitted.jsonl, ...]}` | no model call: an admitted train parent with its record id swapped literally for a sibling's, only when both ids name nothing else in the world state, the script API or Python; plus the parent's own oracle as a `wrong_entity` probe. Records keep `parent_task` and report under their own strategy name |
+| `parameter_variation` | `{"parents": [admitted.jsonl, ...]}` | an admitted train parent rebound to another real record: structurally through the substrate's `slots`/`fill` where it has them (`provenance.binding = "structural"`, plus the parent's oracle as a `wrong_entity` probe), otherwise model-written from the shown parent (`"model"`, screened against being identical to the parent) |
 | `failure_driven` | `{"trajectories": [t.jsonl, ...], "modes": ["intermediate", "compose"]}` | from a learner failure, the goal it reached: before its first deviation from a success on the same world and task (step traces), or the sub-goals its end state met, bookkeeping checks such as `submitted` aside (outcome checks); from two successes in one world, one harder task needing both |
-| `two_app_handoff` | `{"parents": [admitted.jsonl, ...]}` | no model call: an admitted train parent that writes one literal (absent from the world) into exactly one app B gets that literal replaced by a real value of a record in another app A, and its instruction says where to read it; probes are the parent's oracle with a sibling A record's value (`wrong_value_from_a`) and with its original value |
+| `two_app_handoff` | `{"parents": [admitted.jsonl, ...]}` (optional) | a value read in app A decides the write in app B: structurally where a parent writes a value in one app and the substrate has `slots`/`fill` (the value slot filled from a record in another app; `wrong_value_from_a` is the same fill with a sibling's value), otherwise model-written per ordered app pair, screened for naming two apps and carrying a `wrong_value` probe |
 
-The runner hands every strategy only train-split worlds and refuses a request for any other world before generating; the strategies filter their inputs (parents, trajectories) to those worlds, and parents must be admitted records. A request may carry a `candidate` the strategy built itself, which the runner gates without a generator (the CLI needs `--base-url`/`--model` only for strategies that ask a model). A strategy's optional `screen(request, candidate) -> cause | None` rejects a candidate as `screen_<cause>` before the gate: `failure_driven` rejects a composed task without a `partial` probe, or an intermediate task identical to its source.
+The runner hands every strategy only train-split worlds and refuses a request for any other world before generating; the strategies filter their inputs (parents, trajectories) to those worlds, parents must be admitted records, and trajectories come only from tasks in the adapter's train-task map. A request may carry a `candidate` the strategy built itself, which the runner gates without a generator (the CLI needs `--base-url`/`--model` only when a request asks a model). A strategy's optional `screen(request, candidate) -> cause | None` rejects a candidate as `screen_<cause>` before the gate. The gate is the correctness check for every record, and `provenance.binding` records how a variant was made, so the D5 audit can stratify by it.
 
 Trajectories are converted from rollout records first, with a catalog (`{task_id, world_id, instruction?, app?}` JSONL from the substrate's adapter) mapping task ids to that adapter's world ids:
 
@@ -34,7 +34,7 @@ python -m examples.experimental.cua_synth.strategies.trajectory --format mobileg
   --catalog catalog.jsonl --out trajectories.jsonl train-i29.jsonl
 ```
 
-`mobilegym-eval` reads MobileGym `evaluate.py` result rows (ordered `goal_checks`); `harbor-trials` reads Harbor `result.json` files or a JSONL of trial rows with `rewards`. Without a catalog the world defaults to the MobileGym suite or the Harbor task name.
+`mobilegym-eval` reads MobileGym `evaluate.py` result rows (ordered `goal_checks`); `harbor-trials` reads Harbor `result.json` files or a JSONL of trial rows with `rewards`. `--catalog` is required: rows whose task id it lacks are dropped and counted as `uncatalogued`, which keeps benchmark held-out tasks out.
 
 ## Gate outcomes
 

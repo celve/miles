@@ -1,13 +1,13 @@
 """Two-app handoff: a value read in app A decides the correct write in app B, within one world that holds both apps.
 
-No model writes the task. A gated parent that writes a literal into exactly one app B supplies the operation and its
-fixed destination; the strategy replaces that literal with a real value of a record in another app A (bound to A's
-frozen start state) and builds the probes from the parent's own oracle: the same B write with a sibling A record's
-value, and with the parent's original value.
+Where the substrate offers `slots`/`fill` and an admitted parent writes a value in exactly one app B, the value slot is
+filled structurally with a real value of a record in another app A, bound to A's frozen start; `wrong_value_from_a` is
+the same fill with a sibling record's value (binding "structural"). Otherwise the model writes the task for an ordered
+app pair, and must include a `wrong_value` probe (binding "model"). Either way the gate decides.
 """
 
+import itertools
 import random
-import re
 from collections.abc import Iterator
 from typing import Any
 
@@ -15,30 +15,14 @@ from examples.experimental.cua_synth.record import Candidate, Probe, TaskRecord
 from examples.experimental.cua_synth.strategies.common import (
     PlannedRequest,
     cycle,
+    has_slots,
     load_parents,
     mentions,
-    positions,
+    plan_line,
     record_sets,
-    substitute,
-    substitute_script,
 )
+from examples.experimental.cua_synth.strategy import candidate_prompt
 from examples.experimental.cua_synth.substrate import Substrate, World, WorldContext
-
-_LITERAL = re.compile(r"\"([^\"\\]{2,})\"|'([^'\\]{2,})'")
-
-
-def operand(parent: TaskRecord, ctx: WorldContext) -> str | None:
-    """The one quoted literal the parent's oracle writes: in its verifier and instruction, absent from the world."""
-    found = {a or b for a, b in _LITERAL.findall(parent.oracle.source)}
-    written = [
-        c
-        for c in sorted(found)
-        if mentions(parent.verifier.source, c)
-        and mentions(parent.instruction, c)
-        and not positions(ctx.state_schema, c)
-        and not mentions(ctx.script_api, c)
-    ]
-    return written[0] if len(written) == 1 else None
 
 
 def _subtrees(state: Any, app: str) -> list:
@@ -49,43 +33,18 @@ def _subtrees(state: Any, app: str) -> list:
     return []
 
 
-def _keys(state: Any) -> set[str]:
-    if isinstance(state, dict):
-        return {str(k).lower() for k in state}.union(*map(_keys, state.values()))
-    if isinstance(state, list):
-        return set().union(*map(_keys, state))
-    return set()
-
-
-def _words(state: Any) -> set[str]:
-    """Keys and record ids: the words a script that touches this part of the state names."""
-    return _keys(state) | {i.lower() for _, records in record_sets(state) for i in records}
-
-
-def touched_apps(parent: TaskRecord, ctx: WorldContext) -> list[str]:
-    """The apps whose own words (not shared with another app) the parent's oracle or verifier names."""
-    words = {app: set().union(*map(_words, _subtrees(ctx.state_schema, app))) for app in ctx.apps}
-    text = set(re.findall(r"\w+", (parent.oracle.source + "\n" + parent.verifier.source).lower()))
-    return [
-        app
-        for app, own in words.items()
-        if text & (own - set().union(*(w for other, w in words.items() if other != app)))
-    ]
-
-
-def sources(ctx: WorldContext, app: str, parent: TaskRecord, written: str) -> list[dict]:
-    """Records in `app` with a field whose value has the written literal's shape and a sibling's different value."""
-    everything = "\n".join([parent.instruction, parent.oracle.source, parent.verifier.source])
+def sources(ctx: WorldContext, app: str, written: str, avoid: str = "") -> list[dict]:
+    """Records in `app` with a field whose value has the written value's shape and a sibling's different value."""
     found = []
     for state in _subtrees(ctx.state_schema, app):
         for _, records in record_sets(state):
             for rid, record in records.items():
                 for field, value in record.items():
-                    if not _fits(value, written) or str(value) == rid or mentions(everything, str(value)):
+                    if not _fits(value, written) or str(value) == rid or mentions(avoid, str(value)):
                         continue
                     other = next(
                         (r[field] for k, r in records.items() if k != rid and _fits(r.get(field), written)
-                         and str(r[field]) != str(value) and not mentions(everything, str(r[field]))),
+                         and str(r[field]) != str(value)),
                         None,
                     )  # fmt: skip
                     if other is not None:
@@ -97,61 +56,82 @@ def _fits(value: Any, written: str) -> bool:
     return isinstance(value, (str, int)) and len(str(value)) >= 2 and str(value).isdigit() == written.isdigit()
 
 
-def handoff(parent: TaskRecord, written: str, read_app: str, src: dict) -> Candidate:
-    where = f"the {src['field']} of {src['record']} in {read_app}"
-    probes = [
-        p.model_copy(update={"script": substitute_script(p.script, written, src["value"])}) for p in parent.probes
-    ]
-    probes += [
-        Probe(
-            name="wrong_value_from_a",
-            kind="wrong_value",
-            script=substitute_script(parent.oracle, written, src["wrong"]),
-        ),
-        Probe(name="original_value", kind="wrong_value", script=parent.oracle),
-    ]
-    return Candidate(
-        instruction=substitute(parent.instruction, written, where),
-        verifier=substitute_script(parent.verifier, written, src["value"]),
-        oracle=substitute_script(parent.oracle, written, src["value"]),
-        probes=probes,
-    )
+def structural_handoffs(substrate: Substrate, ctx: WorldContext, parent: TaskRecord) -> list[tuple[dict, Candidate]]:
+    """Each (plan, candidate) from a parent whose slots all sit in one app B, its value slots filled from another app."""
+    slots = substrate.slots(parent)
+    apps = {s.app for s in slots}
+    if parent.reset or len(apps) != 1 or not apps <= set(ctx.apps):
+        return []
+    (write_app,) = apps
+    out = []
+    for slot in (s for s in slots if s.kind == "value"):
+        for read_app in (a for a in ctx.apps if a != write_app):
+            for src in sources(ctx, read_app, slot.current, avoid=parent.instruction):
+                phrase = {slot.name: f"the {src['field']} of {src['record']} in {read_app}"}
+                cand = substrate.fill(parent, {slot.name: src["value"]}, phrase)
+                wrong = substrate.fill(parent, {slot.name: src["wrong"]}, phrase)
+                if cand is None or wrong is None:
+                    continue
+                probes = [
+                    Probe(name="wrong_value_from_a", kind="wrong_value", script=wrong.oracle),
+                    Probe(name="original_value", kind="wrong_value", script=parent.oracle),
+                ]
+                plan = {"read_app": read_app, "write_app": write_app, "slot": slot.name, "source": src}
+                out.append((plan, cand.model_copy(update={"probes": [*cand.probes, *probes]})))
+    return out
 
 
 class TwoAppHandoff:
     name = "two_app_handoff"
 
-    def __init__(self, parents: list[str] | str):
-        self._loaded = load_parents([parents] if isinstance(parents, str) else list(parents))
-
-    def jobs(self, contexts: dict[str, WorldContext]) -> list[tuple]:
-        jobs = []
-        for parent in self._loaded:
-            ctx = contexts.get(parent.world_id)
-            if ctx is None or parent.reset or len(ctx.apps) < 2:
-                continue
-            written, touched = operand(parent, ctx), touched_apps(parent, ctx)
-            if written is None or len(touched) != 1:
-                continue
-            for app in ctx.apps:
-                if app != touched[0]:
-                    jobs += [(parent, written, app, touched[0], src) for src in sources(ctx, app, parent, written)]
-        return jobs
+    def __init__(self, parents: list[str] | str | None = None):
+        self._loaded = load_parents([parents] if isinstance(parents, str) else list(parents or []))
+        self._apps: dict[str, list[str]] = {}
 
     def requests(
         self, substrate: Substrate, worlds: list[World], count: int, rng: random.Random
     ) -> Iterator[PlannedRequest]:
-        jobs = self.jobs({w.id: substrate.world_context(w.id) for w in worlds})
+        contexts = {w.id: substrate.world_context(w.id) for w in worlds}
+        self._apps = {w: ctx.apps for w, ctx in contexts.items()}
+        jobs = []
+        for world, ctx in contexts.items():
+            built = []
+            if has_slots(substrate):
+                for p in (p for p in self._loaded if p.world_id == world):
+                    built += [(world, p.id, plan, cand) for plan, cand in structural_handoffs(substrate, ctx, p)]
+            pairs = [
+                (world, None, {"read_app": a, "write_app": b}, None) for a, b in itertools.permutations(ctx.apps, 2)
+            ]
+            jobs += built or pairs
         if not jobs:
-            raise ValueError("two_app_handoff found no train-world parent writing one literal into one of two apps")
-        for parent, written, read_app, write_app, src in cycle(jobs, count, rng):
-            plan = {"world_id": parent.world_id, "parent": parent.id, "read_app": read_app, "write_app": write_app,
-                    "operand": written, "source": src}  # fmt: skip
-            yield PlannedRequest(
-                world_id=parent.world_id,
-                messages=[],
-                strategy=self.name,
-                parent_task=parent.id,
-                plan=plan,
-                candidate=handoff(parent, written, read_app, src),
-            )
+            raise ValueError("two_app_handoff found no train world whose context lists two or more apps")
+        for world, parent, plan, cand in cycle(jobs, count, rng):
+            plan = {"world_id": world, **plan}
+            if cand is not None:
+                yield PlannedRequest(world_id=world, messages=[], strategy=self.name, parent_task=parent,
+                                     binding="structural", plan=plan, candidate=cand)  # fmt: skip
+            else:
+                ask = _ask(plan["read_app"], plan["write_app"]) + "\n\n" + plan_line(plan)
+                yield PlannedRequest(world_id=world, messages=candidate_prompt(contexts[world], ask),
+                                     strategy=self.name, binding="model", plan=plan)  # fmt: skip
+
+    def screen(self, request: PlannedRequest, candidate: Candidate) -> str | None:
+        """A model-written handoff names two of the world's apps and carries a `wrong_value` probe."""
+        if request.binding != "model":
+            return None
+        named = {a for a in self._apps[request.world_id] if mentions(candidate.instruction, a.split(":")[-1])}
+        if len(named) < 2:
+            return "fewer_than_two_apps"
+        if not any(p.kind == "wrong_value" for p in candidate.probes):
+            return "no_wrong_value_probe"
+        return None
+
+
+def _ask(a: str, b: str) -> str:
+    return (
+        f"Write a two-app handoff task: the agent must look up a value in {a} and use it to make the correct write in "
+        f"{b}. The instruction names both {a} and {b} and says where in {a} to find the value, but never states the "
+        f"value, and the value must be one only that {a} record holds. The verifier checks that {b} holds exactly that "
+        f"value where the instruction asks. Include a probe of kind wrong_value that makes the same {b} write with a "
+        f"value other than the one {a} holds, such as a different {a} record's value."
+    )

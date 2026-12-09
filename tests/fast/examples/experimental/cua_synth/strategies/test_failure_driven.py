@@ -8,7 +8,7 @@ import pytest
 from examples.experimental.cua_synth.fake import checks, set_ops
 from examples.experimental.cua_synth.record import Candidate, Probe
 from examples.experimental.cua_synth.strategies.failure_driven import FailureDriven, first_deviation, partial_outcome
-from examples.experimental.cua_synth.strategies.trajectory import OutcomeCheck, Step, Trajectory, convert
+from examples.experimental.cua_synth.strategies.trajectory import OutcomeCheck, Step, Trajectory, convert, load_catalog
 from examples.experimental.cua_synth.substrate import World
 from tests.fast.examples.experimental.cua_synth.strategies.stub import OfficeSubstrate
 from tests.fast.examples.experimental.cua_synth.strategies.test_dry_run import trajectories
@@ -43,7 +43,11 @@ def test_partial_outcome_names_met_and_missed_checks_without_bookkeeping():
 
 def _converted(tmp_path):
     path = tmp_path / "t.jsonl"
-    rows = convert("mobilegym-eval", [FIXTURES / "mobilegym_eval_train_i29.jsonl"], {})
+    rows, _ = convert(
+        "mobilegym-eval",
+        [FIXTURES / "mobilegym_eval_train_i29.jsonl"],
+        load_catalog(FIXTURES / "browser_page_tasks_subset.jsonl"),
+    )
     path.write_text("".join(t.model_dump_json() + "\n" for t in rows))
     return str(path)
 

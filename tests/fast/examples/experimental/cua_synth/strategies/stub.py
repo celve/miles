@@ -90,13 +90,18 @@ def answer(plan: dict, start: dict) -> dict:
         task["verifier"] = checks({"path": p1, "equals": "done"}, {"path": p2, "equals": "done"}).model_dump()
         task["oracle"] = set_ops((p1, "done"), (p2, "done")).model_dump()
         return task
-    src = plan["source"]
+    if "rebind" in plan:
+        (p1, _) = next(leaves(start))
+        return _set_task(p1, "v2", [_probe("orig", "wrong_value", set_ops((p1, "v3")))])
+    read = list(leaves(start[plan["read_app"]], (plan["read_app"],)))
+    (a1, v1) = read[0]
+    v2 = next(v for p, v in read[1:] if p[-1] == a1[-1])
     b = next(leaves(start[plan["write_app"]], (plan["write_app"],)))[0]
     return {
-        "instruction": f"Copy the {src['field']} of {src['record']} in {plan['read_app']} into {'/'.join(b)}.",
-        "verifier": checks({"path": b, "equals": "{{VALUE}}"}, {"only_changed": [b]}).model_dump(),
-        "oracle": set_ops((b, "{{VALUE}}")).model_dump(),
-        "probes": [_probe("no_write", "partial", set_ops())],
+        "instruction": f"Copy the {a1[-1]} of {a1[-2]} in {plan['read_app']} into {plan['write_app']} {'/'.join(b[1:])}.",
+        "verifier": checks({"path": b, "equals": v1}, {"only_changed": [b]}).model_dump(),
+        "oracle": set_ops((b, v1)).model_dump(),
+        "probes": [_probe("other_record", "wrong_value", set_ops((b, v2)))],
     }
 
 

@@ -102,6 +102,7 @@ def run(
             provenance = Provenance(
                 strategy=req.strategy,
                 parent_task=req.parent_task,
+                binding=req.binding,
                 generator_model=None if built else generator.model,
                 prompt_hash=None if built else prompt_hash(req.messages),
             )

@@ -1,63 +1,55 @@
-"""Two-app handoff: the parent's operand and app, sources in another app, and the built task at the gate."""
+"""Two-app handoff: the fake's structural fill from another app, the model fallback, and the screen."""
 
 import json
 import random
 
 import pytest
 
-from examples.experimental.cua_synth.fake import checks, set_ops
+from examples.experimental.cua_synth.fake import FakeSubstrate, checks, set_ops
 from examples.experimental.cua_synth.gate import run_gate
-from examples.experimental.cua_synth.record import Provenance, TaskRecord
-from examples.experimental.cua_synth.strategies.two_app_handoff import (
-    TwoAppHandoff,
-    handoff,
-    operand,
-    sources,
-    touched_apps,
-)
+from examples.experimental.cua_synth.record import Candidate, Probe, Provenance, TaskRecord
+from examples.experimental.cua_synth.strategies.two_app_handoff import TwoAppHandoff, sources, structural_handoffs
 from tests.fast.examples.experimental.cua_synth.strategies.stub import WORLDS, OfficeSubstrate
-from tests.fast.examples.experimental.cua_synth.strategies.test_dry_run import DRAFT_BODY, parent_record, write_jsonl
+from tests.fast.examples.experimental.cua_synth.strategies.test_dry_run import DRAFT_BODY, parent_record
 
-CTX = OfficeSubstrate().world_context("office-a")
-
-
-def _draft(instruction="Set draft d1's body to 'meet at noon'.", value="meet at noon", **kw):
-    return parent_record("office-a", instruction, path=DRAFT_BODY, value=value, **kw)
+SUB = OfficeSubstrate()
+CTX = SUB.world_context("office-a")
+CITIES = {n: r["city"] for n, r in WORLDS["office-a"][1]["crm"]["contacts"].items()}
 
 
-def test_the_operand_is_the_one_literal_the_parent_writes_that_the_world_lacks():
-    assert operand(_draft(), CTX) == "meet at noon"
-    assert operand(_draft("Set draft d1's body to hi.", value="hi"), CTX) is None  # "hi" is already d1's body
-    assert operand(_draft("Set draft d1's body.", value="meet at noon"), CTX) is None  # not in the instruction
+def _draft(instruction="Set draft d1's body to 'meet at noon'.", path=DRAFT_BODY, value="meet at noon"):
+    return parent_record("office-a", instruction, path=path, value=value)
 
 
-def test_a_parent_must_touch_exactly_one_app():
-    assert touched_apps(_draft(), CTX) == ["mail"]
+def test_sources_are_another_apps_records_whose_value_shape_matches():
+    assert {(s["record"], s["field"]) for s in sources(CTX, "crm", "meet at noon")} == {(n, "city") for n in CITIES}
+    assert {s["field"] for s in sources(CTX, "crm", "555")} == {"phone"}
+
+
+def test_the_fill_reads_a_real_value_of_app_a_and_keeps_the_b_destination():
+    built = structural_handoffs(SUB, CTX, _draft())
+    assert {plan["source"]["record"] for plan, _ in built} == set(CITIES)
+    plan, cand = next(b for b in built if b[0]["source"]["record"] == "bob")
+    assert cand.instruction == "Set draft d1's body to 'the city of bob in crm'."
+    assert cand.oracle == set_ops((list(DRAFT_BODY), CITIES["bob"]))
+    probes = {p.name: json.loads(p.script.source)[0] for p in cand.probes}
+    assert probes["wrong_value_from_a"] == {"op": "set", "path": list(DRAFT_BODY), "value": plan["source"]["wrong"]}
+    assert probes["original_value"]["value"] == "meet at noon"
+
+
+def test_a_destination_record_missing_from_the_shown_state_is_kept_not_taken_for_the_operand():
+    welcome = ["mail", "drafts", "welcome", "body"]
+    built = structural_handoffs(SUB, CTX, _draft("Mark the welcome draft 'sent'.", path=welcome, value="sent"))
+    assert built and all(json.loads(c.oracle.source)[0]["path"] == welcome for _, c in built)
+    assert all(json.loads(p.script.source)[0]["path"] == welcome for _, c in built for p in c.probes)
+
+
+def test_a_parent_touching_both_apps_or_with_a_reset_gives_no_structural_handoff():
     both = _draft().model_copy(
-        update={
-            "verifier": checks(
-                {"path": list(DRAFT_BODY), "equals": "meet at noon"}, {"path": ["crm", "contacts"], "unchanged": True}
-            )
-        }
+        update={"oracle": set_ops((list(DRAFT_BODY), "meet at noon"), (["crm", "contacts", "bob", "city"], "x"))}
     )
-    assert touched_apps(both, CTX) == ["crm", "mail"]
-    assert TwoAppHandoff(parents=[]).jobs({"office-a": CTX}) == []
-
-
-def test_sources_are_another_apps_records_whose_value_shape_matches_the_operand():
-    got = sources(CTX, "crm", _draft(), "meet at noon")
-    assert {(s["record"], s["field"]) for s in got} == {("alice", "city"), ("bob", "city"), ("carol", "city")}
-    assert {
-        (s["record"], s["field"])
-        for s in sources(CTX, "crm", _draft(value="555", instruction="Set it to 555."), "555")
-    } == {(r, "phone") for r in ("alice", "bob", "carol")}
-
-
-def test_parents_with_a_reset_or_from_held_out_or_ungated_records_give_no_jobs(tmp_path):
-    reset = _draft().model_copy(update={"reset": {"x": 1}})
-    ungated = _draft().model_copy(update={"gate": None})
-    path = write_jsonl(tmp_path / "p.jsonl", [reset, ungated, _draft(split="held_out")])
-    assert TwoAppHandoff(parents=path).jobs({"office-a": CTX}) == []
+    assert structural_handoffs(SUB, CTX, both) == []
+    assert structural_handoffs(SUB, CTX, _draft().model_copy(update={"reset": {"x": 1}})) == []
 
 
 def _gate(cand):
@@ -66,32 +58,45 @@ def _gate(cand):
     return run_gate(OfficeSubstrate(), rec)
 
 
-def test_the_built_task_reads_a_and_writes_b_and_its_probes_keep_the_destination():
-    src = next(s for s in sources(CTX, "crm", _draft(), "meet at noon") if s["record"] == "bob")
-    cand = handoff(_draft(), "meet at noon", "crm", src)
-    assert cand.instruction == "Set draft d1's body to 'the city of bob in crm'."
-    assert src["value"] == WORLDS["office-a"][1]["crm"]["contacts"]["bob"]["city"]
-    assert cand.oracle == set_ops((list(DRAFT_BODY), src["value"]))
-    probes = {p.name: json.loads(p.script.source)[0] for p in cand.probes}
-    assert probes["wrong_value_from_a"] == {"op": "set", "path": list(DRAFT_BODY), "value": src["wrong"]}
-    assert probes["original_value"]["value"] == "meet at noon"
+def test_the_built_probe_admits_a_bound_verifier_and_rejects_a_value_blind_one():
+    _, cand = structural_handoffs(SUB, CTX, _draft())[0]
     assert _gate(cand).status == "admitted"
-
-
-def test_the_built_probe_rejects_a_verifier_blind_to_the_written_value():
-    src = sources(CTX, "crm", _draft(), "meet at noon")[0]
-    blind = checks({"changed": True}, {"only_changed": [list(DRAFT_BODY)]})
-    cand = handoff(_draft().model_copy(update={"verifier": blind}), "meet at noon", "crm", src)
-    assert (_gate(cand).status, _gate(cand).reason) == ("rejected", "probe_not_zero:wrong_value_from_a")
-
-
-def test_requests_build_candidates_and_a_pool_without_one_raises(tmp_path):
-    sub = OfficeSubstrate()
-    strategy = TwoAppHandoff(parents=write_jsonl(tmp_path / "p.jsonl", [_draft()]))
-    office = [w for w in sub.list_worlds() if w.id == "office-a"]
-    reqs = list(strategy.requests(sub, office, 3, random.Random(0)))
-    assert {r.plan["source"]["record"] for r in reqs} == {"alice", "bob", "carol"} and all(
-        r.messages == [] for r in reqs
+    blind = structural_handoffs(
+        SUB,
+        CTX,
+        _draft().model_copy(update={"verifier": checks({"changed": True}, {"only_changed": [list(DRAFT_BODY)]})}),
     )
-    with pytest.raises(ValueError, match="no train-world parent"):
-        list(strategy.requests(sub, [w for w in sub.list_worlds() if w.id == "shop-a"], 1, random.Random(0)))
+    assert blind == []  # the fill finds no verifier condition bound to the value, so nothing is built
+
+
+def test_without_a_structural_parent_the_model_writes_each_app_pair(tmp_path):
+    reqs = list(
+        TwoAppHandoff().requests(SUB, [w for w in SUB.list_worlds() if w.id == "office-a"], 2, random.Random(0))
+    )
+    assert sorted((r.plan["read_app"], r.plan["write_app"], r.binding) for r in reqs) == [
+        ("crm", "mail", "model"),
+        ("mail", "crm", "model"),
+    ]
+    with pytest.raises(ValueError, match="two or more apps"):
+        list(TwoAppHandoff().requests(FakeSubstrate(), FakeSubstrate().list_worlds(), 1, random.Random(0)))
+
+
+def test_the_screen_wants_two_named_apps_and_a_wrong_value_probe():
+    strategy = TwoAppHandoff()
+    req = next(strategy.requests(SUB, [w for w in SUB.list_worlds() if w.id == "office-a"], 1, random.Random(0)))
+    probe = Probe(name="p", kind="wrong_value", script=set_ops())
+    cand = Candidate(
+        instruction="Copy alice's city in crm into the mail draft.",
+        verifier=checks(),
+        oracle=set_ops(),
+        probes=[probe],
+    )
+    assert strategy.screen(req, cand) is None
+    assert (
+        strategy.screen(req, cand.model_copy(update={"instruction": "Copy alice's city into the draft."}))
+        == "fewer_than_two_apps"
+    )
+    assert (
+        strategy.screen(req, cand.model_copy(update={"probes": [probe.model_copy(update={"kind": "partial"})]}))
+        == "no_wrong_value_probe"
+    )

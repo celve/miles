@@ -22,6 +22,7 @@ class Request(BaseModel):
     messages: list[dict]
     strategy: str
     parent_task: str | None = None
+    binding: str | None = None
     candidate: Candidate | None = None
 
 

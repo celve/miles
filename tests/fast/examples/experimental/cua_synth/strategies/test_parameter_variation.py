@@ -1,39 +1,40 @@
-"""Parameter variation: record discovery, the literal rebind, and which parents qualify."""
+"""Parameter variation: the fake's structural rebinding, the model fallback, and the screen."""
 
+import json
 import random
 
 import pytest
 
 from examples.experimental.cua_synth.fake import FakeSubstrate, checks, set_ops
-from examples.experimental.cua_synth.record import Candidate, GateResult, Probe, Provenance, TaskRecord
-from examples.experimental.cua_synth.strategies.common import entity_sets, substitute
-from examples.experimental.cua_synth.strategies.parameter_variation import ParameterVariation, rebind, rebinds
+from examples.experimental.cua_synth.record import Candidate, GateResult, Probe, Provenance, Script, TaskRecord
+from examples.experimental.cua_synth.strategies.common import entity_sets
+from examples.experimental.cua_synth.strategies.parameter_variation import ParameterVariation, structural_variants
 
-ALICE = ["contacts", "alice", "phone"]
 PEOPLE = {
     "contacts": {
         n: {"phone": f"{i}{i}{i}", "city": c}
         for i, (n, c) in enumerate([("dana", "Oslo"), ("erin", "Rome"), ("finn", "Lima")])
     }
 }
+DANA = ["contacts", "dana", "phone"]
 
 
 def _parent(
-    split="train", instruction="Change Alice's phone to 555.", oracle=None, world="crm-a", path=ALICE, gated=True
+    instruction="Change Dana's phone to 555.", path=DANA, value="555", split="train", gated=True, lang="kv-ops"
 ):
     cand = Candidate(
         instruction=instruction,
-        verifier=checks({"path": path, "equals": "555"}, {"only_changed": [path]}),
-        oracle=oracle or set_ops((path, "555")),
+        verifier=checks({"path": path, "equals": value}, {"only_changed": [path]}),
+        oracle=set_ops((path, value)) if lang == "kv-ops" else Script(lang=lang, source="print('x')"),
         probes=[Probe(name="typo", kind="wrong_value", script=set_ops((path, "556")))],
     )
-    rec = TaskRecord.from_candidate(cand, substrate="fake", world_id=world, world_family="crm", split=split,
+    rec = TaskRecord.from_candidate(cand, substrate="fake", world_id="w", world_family="crm", split=split,
                                     provenance=Provenance(strategy="zero_shot"))  # fmt: skip
     return rec.model_copy(update={"gate": GateResult(status="admitted")}) if gated else rec
 
 
-def _dana(instruction="Change Dana's phone to 555.", **kw):
-    return _parent(instruction=instruction, path=["contacts", "dana", "phone"], **kw)
+def _sub(state=PEOPLE):
+    return FakeSubstrate({"w": ("crm", state)})
 
 
 def _write(tmp_path, *records):
@@ -42,85 +43,60 @@ def _write(tmp_path, *records):
     return str(path)
 
 
-def _ctx(state):
-    return FakeSubstrate({"w": ("crm", state)}).world_context("w")
-
-
 def test_entity_sets_find_record_dicts_and_keyed_record_lists_but_not_apps():
     state = {
         "contacts": {"alice": {"phone": "1"}, "bob": {"phone": "2"}},
         "rows": [{"id": 1, "name": "red"}, {"id": 2, "name": "blue"}],
-        "flags": {"a": 1, "b": 2},
     }
     assert entity_sets(state) == [(["contacts"], ["alice", "bob"]), (["rows", "*.name"], ["red", "blue"])]
-    apps = {"crm": {"contacts": state["contacts"]}, "mail": {"drafts": {"d1": {"to": ""}}}}
-    assert entity_sets(apps) == [(["crm", "contacts"], ["alice", "bob"])]
-
-
-def test_substitute_is_literal_whole_token_and_keeps_case():
-    assert substitute("Alice met alice-b and ALICE; malice", "alice", "bob") == "Bob met alice-b and BOB; malice"
-    assert substitute("move Files\\Old", "Files\\Old", "Files\\New") == "move Files\\New"
-
-
-def test_a_variant_is_the_parent_with_only_the_record_swapped():
-    parent = _parent()
-    variant = rebind(parent, "alice", "bob")
-    assert variant.instruction == "Change Bob's phone to 555."
-    for got, want in [(variant.verifier, parent.verifier), (variant.oracle, parent.oracle)]:
-        assert got.lang == want.lang and got.source == want.source.replace('"alice"', '"bob"')
-    assert [(p.name, p.kind) for p in variant.probes] == [("typo", "wrong_value"), ("original_alice", "wrong_entity")]
-    assert variant.probes[-1].script == parent.oracle
-
-
-def test_rebinds_need_the_old_record_in_both_scripts_and_the_new_one_nowhere():
-    ctx = _ctx(PEOPLE)
-    assert [rb["to"] for rb in rebinds(ctx, _dana())] == ["erin", "finn"]
-    assert [rb["to"] for rb in rebinds(ctx, _dana(instruction="Give Dana erin's phone, 555."))] == ["finn"]
-    assert rebinds(ctx, _dana(oracle=set_ops((["contacts", "x"], "555")))) == []
-
-
-@pytest.mark.parametrize(
-    "state, path",
-    [
-        (
-            {"items": {n: {"status": "open", "priority": "low"} for n in ("status", "priority", "misc")}},
-            ["items", "status", "status"],
-        ),
-        (
-            {"items": {n: {"status": "open", "priority": "low"} for n in ("status", "priority", "misc")}},
-            ["items", "misc", "status"],
-        ),
-        (
-            {"contacts": {**PEOPLE["contacts"], "dana": {"phone": "000", "city": "erin"}}},
-            ["contacts", "erin", "phone"],
-        ),
-    ],
-    ids=["old_id_is_also_a_field", "new_ids_are_also_fields", "new_id_is_also_a_value"],
-)
-def test_ids_that_also_name_something_else_in_the_world_are_never_rebound(state, path):
-    parent = _parent(instruction=f"Set {path[1]}'s {path[2]} to 555.", path=path)
-    assert [
-        rb
-        for rb in rebinds(_ctx(state), parent)
-        if rb["to"] in {"status", "priority", "erin"} or rb["from"] in {"status", "erin"}
-    ] == []
-
-
-def test_an_id_the_script_api_names_is_never_rebound():
-    assert rebinds(FakeSubstrate().world_context("crm-a"), _parent()) == []
-
-
-def test_requests_carry_built_candidates_from_admitted_train_parents_only(tmp_path):
-    sub = FakeSubstrate({"w": ("crm", PEOPLE)})
-    held, ungated = _dana(split="held_out", instruction="Held."), _dana(gated=False, instruction="Ungated dana 555.")
-    strategy = ParameterVariation(
-        parents=_write(tmp_path, _dana(world="w"), held, ungated.model_copy(update={"world_id": "w"}))
-    )
-    reqs = list(strategy.requests(sub, sub.list_worlds(), 2, random.Random(0)))
-    assert sorted(r.candidate.instruction for r in reqs) == [
-        "Change Erin's phone to 555.",
-        "Change Finn's phone to 555.",
+    assert entity_sets({"crm": {"contacts": state["contacts"]}, "mail": {"drafts": {"d1": {"to": ""}}}}) == [
+        (["crm", "contacts"], ["alice", "bob"])
     ]
-    assert reqs[0].messages == [] and {r.parent_task for r in reqs} == {_dana(world="w").id}
-    with pytest.raises(ValueError, match="no train-world parent"):
-        list(ParameterVariation(parents=_write(tmp_path, held)).requests(sub, sub.list_worlds(), 1, random.Random(0)))
+
+
+def test_the_fake_rebinds_the_record_in_every_script_and_keeps_the_operation():
+    sub = _sub()
+    ((rebind, cand), _) = structural_variants(sub, sub.world_context("w"), _parent())
+    assert rebind["to"] == "erin" and cand.instruction == "Change Erin's phone to 555."
+    erin = ["contacts", "erin", "phone"]
+    assert cand.oracle == set_ops((erin, "555")) and cand.verifier == checks(
+        {"path": erin, "equals": "555"}, {"only_changed": [erin]}
+    )
+    assert [(p.name, json.loads(p.script.source)[0]["path"]) for p in cand.probes] == [
+        ("typo", erin),
+        ("original_dana", DANA),
+    ]
+
+
+def test_a_record_id_that_is_also_a_written_value_or_repeated_in_the_instruction_is_not_rebound():
+    sub = _sub({"towns": {"Mira": {"city": "x"}, "Zora": {"city": "y"}}})
+    mira = _parent("Set Mira's city to the Italian town named 'Mira'.", path=["towns", "Mira", "city"], value="Mira")
+    assert structural_variants(sub, sub.world_context("w"), mira) == []
+
+
+def test_requests_are_structural_where_the_substrate_can_bind_and_model_written_otherwise(tmp_path):
+    sub = _sub()
+    strategy = ParameterVariation(parents=_write(tmp_path, _parent(), _parent("Run it.", lang="python")))
+    reqs = list(strategy.requests(sub, sub.list_worlds(), 3, random.Random(0)))
+    assert sorted(r.binding for r in reqs) == ["model", "structural", "structural"]
+    model = next(r for r in reqs if r.binding == "model")
+    assert model.candidate is None and "Run it." in model.messages[-1]["content"]
+    assert all(r.candidate is not None and r.messages == [] for r in reqs if r.binding == "structural")
+
+
+def test_only_admitted_train_parents_are_used(tmp_path):
+    sub = _sub()
+    path = _write(tmp_path, _parent(split="held_out"), _parent(gated=False, instruction="Ungated."))
+    with pytest.raises(ValueError, match="no admitted parent"):
+        list(ParameterVariation(parents=path).requests(sub, sub.list_worlds(), 1, random.Random(0)))
+
+
+def test_the_screen_rejects_a_model_variant_identical_to_its_parent_in_any_part(tmp_path):
+    sub, parent = _sub(), _parent("Run it.", lang="python")
+    strategy = ParameterVariation(parents=_write(tmp_path, parent))
+    (req,) = strategy.requests(sub, sub.list_worlds(), 1, random.Random(0))
+    changed = Candidate(instruction="Run it for Erin.", verifier=checks({"path": DANA, "equals": "1"}),
+                        oracle=set_ops((DANA, "1")), probes=parent.probes)  # fmt: skip
+    assert strategy.screen(req, changed) is None
+    for field in ("instruction", "verifier", "oracle"):
+        assert strategy.screen(req, changed.model_copy(update={field: getattr(parent, field)})) == "unchanged_parent"

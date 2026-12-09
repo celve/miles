@@ -79,6 +79,7 @@ def strategies(tmp_path):
         "parameter_variation": ParameterVariation(parents=path),
         "failure_driven": FailureDriven(trajectories=trajectories(tmp_path)),
         "two_app_handoff": TwoAppHandoff(parents=path),
+        "two_app_handoff_model": TwoAppHandoff(),
     }
 
 
@@ -86,7 +87,10 @@ def _jsonl(path):
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
-@pytest.mark.parametrize("name, count", [("parameter_variation", 2), ("failure_driven", 8), ("two_app_handoff", 3)])
+@pytest.mark.parametrize(
+    "name, count",
+    [("parameter_variation", 3), ("failure_driven", 8), ("two_app_handoff", 3), ("two_app_handoff_model", 4)],
+)
 def test_stub_dry_run_admits_well_formed_candidates_on_train_worlds_only(tmp_path, name, count):
     sub = OfficeSubstrate()
     client = StubClient(sub)
@@ -96,12 +100,18 @@ def test_stub_dry_run_admits_well_formed_candidates_on_train_worlds_only(tmp_pat
                   count=count, out_dir=out)  # fmt: skip
 
     assert (summary["admitted"], summary["rejected"], summary["invalid"], summary["aborted"]) == (count, 0, 0, 0)
-    assert (name == "failure_driven") == (client.prompts != [])
+    assert (name in ("failure_driven", "two_app_handoff_model")) == (client.prompts != [])
     for row in _jsonl(out / "admitted.jsonl"):
         rec = TaskRecord.model_validate(row)
         assert rec.split == "train" and rec.world_id != "vault-a"
-        assert rec.provenance.strategy == name and [c.name for c in rec.gate.checks][:2] == ["untouched", "oracle"]
-        assert name == "two_app_handoff" or rec.provenance.parent_task
+        assert rec.provenance.strategy == name.removesuffix("_model") and [c.name for c in rec.gate.checks][:2] == [
+            "untouched",
+            "oracle",
+        ]
+        assert name.startswith("two_app_handoff") or rec.provenance.parent_task
+        assert rec.provenance.binding == {"failure_driven": None, "two_app_handoff_model": "model"}.get(
+            name, "structural"
+        )
     assert not any(HELD_OUT_SECRET in p or "zed" in p.lower() for p in client.prompts)
 
 
