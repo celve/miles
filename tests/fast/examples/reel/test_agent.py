@@ -2,6 +2,7 @@
 view-to-authorize, the host steps and infrastructure failures."""
 
 import asyncio
+import hashlib
 import json
 
 import pytest
@@ -12,7 +13,7 @@ if reel_root() is None:
     pytest.skip(f"needs REEL's checkout: set {ROOT_ENV_VAR}", allow_module_level=True)
 
 from examples.reel import agent
-from examples.reel.agent import run_shot, state_seed
+from examples.reel.agent import play_window, run_shot, state_seed
 from examples.reel.host import H3Renderer, HostInfrastructureError
 from examples.reel.reel_bridge import inherit_online_state, story_registry
 
@@ -68,7 +69,7 @@ async def test_an_episode_runs_all_nine_tools_to_a_finished_shot(engines, tmp_pa
     (clip_request,) = engines.video_engine.submissions
     prompt, definitions = clip_request["prompt"].split("\n\n")
     assert prompt == "A red fox runs through deep snow across a wide field in morning light."
-    assert definitions.startswith("<Image 1> is the first frame")
+    assert definitions.startswith("<Picture 1> is the first frame")
     assert clip_request["target"] == {"short_edge": 480, "aspect_ratio": "16:9", "duration_seconds": 5.0}
     (reference,) = clip_request["conditions"]
     assert reference["role"] == "reference" and reference["uri"].removeprefix("file://").startswith(str(tmp_path))
@@ -272,7 +273,7 @@ async def test_a_keyframe_goes_to_h3_as_a_reference_with_its_role_in_the_prompt(
 
     (clip_request,) = engines.video_engine.submissions
     assert [c["role"] for c in clip_request["conditions"]] == ["reference"]
-    assert clip_request["prompt"].split("\n\n")[1].startswith(f"<Image 1> is a {role}")
+    assert clip_request["prompt"].split("\n\n")[1].startswith(f"<Picture 1> is a {role}")
     event = result.record["host_events"][0]["observation"]
     (outcome,) = event["binding_outcomes"]
     assert (outcome["outcome"], outcome["applied_effect"]) == ("applied_as_requested", effect)
@@ -307,7 +308,7 @@ async def test_a_registry_subject_reaches_h3_by_its_label(engines, tmp_path):
     (clip_request,) = engines.video_engine.submissions
     subject_line, image_line = clip_request["prompt"].split("\n\n")[1].splitlines()
     assert subject_line == "<Subject 1> is the Fox."
-    assert image_line.startswith("<Image 1> is a reference image for <Subject 1>")
+    assert image_line.startswith("<Picture 1> is a reference image for <Subject 1>")
 
 
 async def test_h3_refuses_a_reference_outside_the_runs_media_directory(engines, tmp_path):
@@ -354,3 +355,81 @@ async def test_the_next_shot_starts_from_the_carry_with_the_tail_frame_and_the_m
     assert second.record["initial_memory_ids"] == ["memory_000001"] and seed["memory_counter_floor"] == 1
     (sequence,) = sp.Observed(policy.requests[-1]).registry["sequence_context"]
     assert sequence["evidence_id"].startswith("tail_")
+
+
+def _sha256(condition: dict) -> str:
+    with open(condition["uri"].removeprefix("file://"), "rb") as image:
+        return hashlib.sha256(image.read()).hexdigest()
+
+
+def _representation_sha256(record: dict) -> str:
+    return record["representations"][record["default_representation_id"]]["sha256"].removeprefix("sha256:")
+
+
+async def _window(engines, tmp_path, steps, shots: int):
+    """``shots`` shots of one story through ``play_window``, all from a fresh seed, as a window row gives them."""
+    policy = sp.ScriptedPolicy(steps)
+    specs = [
+        ({"shot_index": n, "episode_position": n, "shot_requirement": f"{REQUEST} {n}"}, state_seed())
+        for n in range(shots)
+    ]
+    played = await play_window(
+        specs,
+        chat=policy,
+        models=engines.models,
+        media_dir=str(tmp_path),
+        episode_dir=tmp_path / "reel" / "episode",
+        story_id="fable",
+        episode_id="episode",
+    )
+    return played, policy
+
+
+@pytest.mark.parametrize(
+    ("effect", "timeline", "keyframe"),
+    [("exact_opening_state", "opening", True), ("identity_reference", "timeless", False)],
+)
+async def test_the_previous_tail_frame_bound_as_the_opening_reaches_h3_as_its_frame_0_keyframe(
+    engines, tmp_path, effect, timeline, keyframe
+):
+    (first, second), _ = await _window(
+        engines, tmp_path, sp.happy_path() + sp.later_shot(tail_effect=effect, tail_timeline=timeline), 2
+    )
+
+    (tail,) = first.carry["previous_evidence"].values()
+    opening, following = engines.video_engine.submissions
+    assert [c["role"] for c in opening["conditions"]] == ["reference"]
+    conditions = following["conditions"]
+    frames = [(c["frame_index"], _sha256(c)) for c in conditions if c["role"] == "keyframe"]
+    assert frames == ([(0, _representation_sha256(tail))] if keyframe else [])
+    assert _sha256([c for c in conditions if c["role"] == "reference"][0]) == _representation_sha256(tail)
+    receipt = second.record["miles"]["host"]["generations"]
+    (generation,) = receipt.values()
+    assert ("first_frame_keyframe" in generation["compilation"]["compilation_receipt"]) is keyframe
+
+
+async def test_each_reference_is_defined_under_the_picture_label_h3_gives_it(engines, tmp_path):
+    (first, second), _ = await _window(engines, tmp_path, sp.happy_path() + sp.later_shot(), 2)
+
+    following = engines.video_engine.submissions[1]
+    references = [_sha256(c) for c in following["conditions"] if c["role"] == "reference"]
+    tail_line, memory_line = following["prompt"].split("\n\n")[1].splitlines()
+    assert tail_line == "<Picture 1> is the first frame of the target video."
+    assert memory_line.startswith("<Picture 2> is a reference image") and "<Image" not in following["prompt"]
+    ((tail,), (memory,)) = first.carry["previous_evidence"].values(), first.carry["memory_bank"].values()
+    assert references == [_representation_sha256(tail), _representation_sha256(memory)]
+
+
+async def test_a_policy_failure_does_not_shorten_the_window_and_the_carry_passes_through_it(engines, tmp_path):
+    steps = sp.happy_path() + ["I will search now."] * 4 + [sp.registry]
+
+    shots, policy = await _window(engines, tmp_path, steps, 3)
+
+    first, failed, last = (shot.record for shot in shots)
+    assert first["completed"] and failed["protocol_error"].startswith("format rejection budget exhausted")
+    assert _calls(last) == [("view_material_registry", True, None)]
+    assert last["initial_memory_ids"] == failed["final_memory_ids"] == ["memory_000001"]
+    assert failed["initial_state_sha256"] == first["final_state_sha256"]
+    assert last["initial_state_sha256"] == failed["final_state_sha256"]
+    openings = [request for request in policy.requests if len(request) == 2]
+    assert [request[1]["content"] for request in openings] == [f"{REQUEST} {n}" for n in range(3)]

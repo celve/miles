@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import functools
 import json
 import os
 import subprocess
@@ -405,6 +406,44 @@ async def test_an_h3_call_sends_a_request_the_ref2va_checkpoint_accepts(tmp_path
     (submission,) = env.engines[0].submissions
     assert h3_checkpoint(submission) == {"seconds": float(seconds), "task": "ref2va"}
     assert submission["target"] == {**_H3_DEFAULTS["target"], "duration_seconds": float(seconds)}
+
+
+async def test_an_opening_image_goes_to_h3_as_its_frame_0_keyframe_beside_the_references(
+    tmp_path, video_env, h3_checkpoint
+):
+    env = video_env()
+    model = _model("h3", env.server.url, request_defaults=_H3_DEFAULTS)
+    fields = functools.partial(agents.h3_fields, _H3_DEFAULTS["target"])
+    tool = VideoTool(model, seed=0, max_seconds=4, request_fields=fields, media_dir=str(tmp_path), first_frame=True)
+    tail = tmp_path / "tail.png"
+    tail.write_bytes(png_bytes(4, 4))
+    arguments = {"prompt": "<Picture 1> walks", "reference_images": [_reference(tmp_path)], "first_frame": str(tail)}
+
+    reply = await tool.call(_call("generate_video", arguments))
+
+    assert (
+        reply["content"][0]["type"] == "video_url"
+        and "first_frame" in tool.spec["function"]["parameters"]["properties"]
+    )
+    (submission,) = env.engines[0].submissions
+    keyframe, reference = submission["conditions"]
+    assert keyframe == {"type": "image", "role": "keyframe", "uri": f"file://{tail}", "frame_index": 0}
+    assert reference["role"] == "reference"
+    assert h3_checkpoint(submission) == {"seconds": 4.0, "task": "ref2va"}
+
+
+@pytest.mark.parametrize("first_frame", [False, True])
+async def test_an_opening_image_is_refused_unless_the_tool_takes_one_and_it_is_in_the_media_directory(
+    tmp_path, video_env, first_frame
+):
+    env = video_env()
+    model = _model("director", env.server.url)
+    tool = VideoTool(model, seed=0, max_seconds=4, media_dir=str(tmp_path), first_frame=first_frame)
+
+    reply = await tool.call(_call("generate_video", {"prompt": "a walk", "first_frame": "/etc/hosts"}))
+
+    assert ("is not a file in" if first_frame else "unexpected argument(s) ['first_frame']") in reply["content"]
+    assert env.engines[0].submissions == []
 
 
 async def test_an_h3_call_without_a_reference_comes_back_as_a_tool_error(tmp_path, video_env):

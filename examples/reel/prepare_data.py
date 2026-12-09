@@ -1,4 +1,4 @@
-"""Turn LIN-3507's REEL-style single-shot requests into rows for REEL's agent.
+"""Turn LIN-3507's REEL-style single-shot requests into rows for REEL's agent: single shots, and 4-shot windows.
 
 LIN-3507 (https://github.com/softlash/LIN-3507, ``docs/data``) rebuilt REEL-style requests, since REEL's own RL requests
 are not released: 421 training and 64 held-out single shots from public-domain fables and fairy tales, expanded by
@@ -7,6 +7,12 @@ and style. Each row keeps its request as the user turn and its metadata, and gai
 shot identity, and REEL's state seed for the shot as REEL's RL rows carry it (canonical JSON with its SHA-256). The
 seed's material registry is the one REEL builds (``_build_registry``) from the story's materials active by this shot;
 the plans are text, so it starts with no memory and no uploaded images.
+
+A window row (``<split>_window4.jsonl``) is REEL's multi-shot episode: REEL's ``episode_windows`` cuts each story's
+shots, in order, into windows of 4 with stride 1, so only stories of at least 4 shots have any (LIN-3507's Grimm and
+Andersen stories have 5: shots 1-4 and 2-5). Its ``reel`` entry lists the window's shot specs, each with the window's
+state seed, whose registry holds the materials active by the window's last shot, as REEL's collector shows a story's
+whole library from its first shot; a later shot's registry, memory and previous tail come from the shot before it.
 
     python -m examples.reel.prepare_data --source <LIN-3507 docs/data> --output <dir>
 """
@@ -18,7 +24,15 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from examples.reel.reel_bridge import canonical_json, sha256_text, state_seed, story_registry
+from examples.reel.paths import WINDOW_SIZE
+from examples.reel.reel_bridge import (
+    canonical_json,
+    episode_id,
+    episode_windows,
+    sha256_text,
+    state_seed,
+    story_registry,
+)
 
 ROWS_SHA256 = {
     "train.jsonl": "d2acef0337ce29bb6da6919f41c9af5af31f6550272bd625327ecc375732fae2",
@@ -26,6 +40,8 @@ ROWS_SHA256 = {
 }
 # SHA-256 of the "<file> <sha256>" lines of the 121 plans, sorted by name (LIN-3507 6a7a8d4).
 PLANS_SHA256 = "81b6bb432e70887dac97892c82929a4c1994db1a547868b94bf31fc582d67a58"
+# REEL's preprocessor's stride default (``--window-stride 1``).
+WINDOW_STRIDE = 1
 # REEL's asset types for its planner's material categories; a character reference covers people and other beings.
 ASSET_TYPES = {
     "person": "character_reference",
@@ -60,15 +76,26 @@ def story_source(plan: Mapping[str, Any], shot_index: int) -> dict:
     return {"story_id": plan["story_id"], "material_library": library}
 
 
-def reel_row(row: dict, plan: Mapping[str, Any]) -> dict:
-    """``row`` with REEL's episode, shot and state seed in ``metadata["reel"]``."""
+def _checked(row: dict, plan: Mapping[str, Any]) -> dict:
+    """``row``'s one request turn, once it is one and ``plan`` is its story's."""
     (message,) = row["messages"]
     metadata = row["metadata"]
     if message["role"] != "user" or message["content"] != metadata["request"]:
         raise ValueError(f"row {metadata.get('story_id')}/{metadata.get('shot_index')} is not one request turn")
     if plan["story_id"] != metadata["story_id"]:
         raise ValueError(f"the plan of {plan['story_id']} is not row {metadata['story_id']}'s")
-    seed = canonical_json(state_seed(story_registry(story_source(plan, int(metadata["shot_index"])))))
+    return message
+
+
+def _seed(plan: Mapping[str, Any], shot_index: int) -> str:
+    return canonical_json(state_seed(story_registry(story_source(plan, shot_index))))
+
+
+def reel_row(row: dict, plan: Mapping[str, Any]) -> dict:
+    """``row`` with REEL's episode, shot and state seed in ``metadata["reel"]``."""
+    message = _checked(row, plan)
+    metadata = row["metadata"]
+    seed = _seed(plan, int(metadata["shot_index"]))
     reel = {
         "episode_id": f"{metadata['story_id']}/{metadata['shot_index']}",
         "story_id": metadata["story_id"],
@@ -77,6 +104,36 @@ def reel_row(row: dict, plan: Mapping[str, Any]) -> dict:
         "state_seed_sha256": sha256_text(seed),
     }
     return {"messages": [message], "metadata": {**metadata, "reel": reel}}
+
+
+def window_rows(rows: list[dict], plan: Mapping[str, Any]) -> list[dict]:
+    """One story's rows as REEL's windows: the first shot's request turn, and in ``metadata["reel"]`` the window's
+    shot specs as REEL's ``episode_windows`` gives them, each with the window's state seed."""
+    rows = sorted(rows, key=lambda row: int(row["metadata"]["shot_index"]))
+    specs = [
+        {"shot_index": int(row["metadata"]["shot_index"]), "shot_requirement": _checked(row, plan)["content"]}
+        for row in rows
+    ]
+    windows = []
+    for start, window in episode_windows(specs, mode="multi", window_size=WINDOW_SIZE, window_stride=WINDOW_STRIDE):
+        seed = _seed(plan, window[-1]["shot_index"])
+        shot_specs = [{**spec, "state_seed": seed, "state_seed_sha256": sha256_text(seed)} for spec in window]
+        first = rows[start]["metadata"]
+        reel = {
+            "episode_id": episode_id(plan["story_id"], mode="multi", start=start, size=len(window)),
+            "story_id": plan["story_id"],
+            "window_start": start,
+            "shot_specs": shot_specs,
+        }
+        metadata = {
+            "story_id": first["story_id"],
+            "source": first["source"],
+            "split": first["split"],
+            "shot_indices": [spec["shot_index"] for spec in window],
+            "reel": reel,
+        }
+        windows.append({"messages": rows[start]["messages"], "metadata": metadata})
+    return windows
 
 
 def load_plans(directory: Path) -> dict[str, dict]:
@@ -97,11 +154,20 @@ def convert(source: Path, output: Path) -> dict[str, int]:
         if hashlib.sha256(payload).hexdigest() != expected:
             raise ValueError(f"{source / 'rows' / name} is not LIN-3507's {name}")
         rows = [json.loads(line) for line in payload.decode("utf-8").splitlines() if line.strip()]
-        converted = [reel_row(row, plans[row["metadata"]["story_id"]]) for row in rows]
-        (output / name).write_text(
-            "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in converted), encoding="utf-8"
-        )
-        counts[name] = len(converted)
+        stories: dict[str, list[dict]] = {}
+        for row in rows:
+            stories.setdefault(row["metadata"]["story_id"], []).append(row)
+        outputs = {
+            name: [reel_row(row, plans[row["metadata"]["story_id"]]) for row in rows],
+            name.replace(".jsonl", f"_window{WINDOW_SIZE}.jsonl"): [
+                window for story, story_rows in stories.items() for window in window_rows(story_rows, plans[story])
+            ],
+        }
+        for output_name, converted in outputs.items():
+            (output / output_name).write_text(
+                "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in converted), encoding="utf-8"
+            )
+            counts[output_name] = len(converted)
     return counts
 
 
