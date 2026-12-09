@@ -1,0 +1,9 @@
+[qt]
+qt-privacy-ask=0
+
+[lua]
+http-password=password
+
+[core]
+extraintf=http
+http-port=8080
