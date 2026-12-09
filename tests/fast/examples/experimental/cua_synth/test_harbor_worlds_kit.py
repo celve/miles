@@ -272,9 +272,19 @@ def test_oracle_kit_form_defaults_match_what_a_browser_submits(monkeypatch, tmp_
     page.feed(
         '<form action="/post"><textarea name="body">Keep this content</textarea>'
         '<select name="size"><option value="s">Small</option><option value="m" selected>Medium</option></select>'
-        "<select name=color><option>Red</option><option>Blue</option></select></form>"
+        "<select name=color><option>Red</option><option>Blue</option></select>"
+        '<select name="services" multiple size="3"><option>Priority Mail</option><option>Ground</option></select>'
+        '<select name="extras" multiple><option selected>A</option><option>B</option><option selected>C</option></select>'
+        '<select name="slot" size="2"><option>9am</option><option>1pm</option></select></form>'
     )
-    assert page.forms[0]["fields"] == {"body": "Keep this content", "size": "m", "color": "Red"}
+    assert page.forms[0]["fields"] == {
+        "body": "Keep this content",
+        "size": "m",
+        "color": "Red",
+        "services": [],
+        "extras": ["A", "C"],
+        "slot": [],
+    }
 
 
 @pytest.mark.parametrize(
@@ -282,10 +292,14 @@ def test_oracle_kit_form_defaults_match_what_a_browser_submits(monkeypatch, tmp_
     [
         ("我住在北京。", ("北京",), True),
         ("我住在上海。", ("北京",), False),
+        ("วันนี้ฝนตก", ("ฝนตก",), True),
+        ("आज दिन है", ("दीन",), False),
+        ("आज दिन है", ("दिन",), True),
+        ("Ask Renée.", ("René",), False),
+        ("Ask René.", ("rené",), True),
         ("It is the Blue Kettle, 2L.", ("Blue Kettle", "2L"), True),
         ("It is the Blue Kettle, 12L.", ("2L",), False),
         ("Café Noir", ("cafe noir",), False),
-        ("Café Noir", ("café",), True),
     ],
 )
 def test_verifier_kit_answer_matching_keeps_every_script(monkeypatch, tmp_path, answer, terms, hit):
@@ -294,7 +308,8 @@ def test_verifier_kit_answer_matching_keeps_every_script(monkeypatch, tmp_path, 
     assert run.answer_has(*terms) is hit
 
 
-def test_verifier_kit_refuses_a_term_with_no_letters(monkeypatch, tmp_path):
-    run = _kit("wh_verify", monkeypatch, tmp_path).Run(_run_dir(tmp_path, answer="anything", added=False))
+@pytest.mark.parametrize("terms", [("—",), (("valid alias", "—"),)])
+def test_verifier_kit_refuses_a_term_with_no_letters(monkeypatch, tmp_path, terms):
+    run = _kit("wh_verify", monkeypatch, tmp_path).Run(_run_dir(tmp_path, answer="valid alias", added=False))
     with pytest.raises(ValueError, match="no letters or digits"):
-        run.answer_has("—")
+        run.answer_has(*terms)

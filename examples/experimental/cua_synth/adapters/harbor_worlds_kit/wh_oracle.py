@@ -50,7 +50,9 @@ class _Page(html.parser.HTMLParser):
             self._textarea = a["name"]
             self.forms[-1]["fields"].setdefault(a["name"], "")
         elif tag == "select" and self.forms and a.get("name"):
-            self._select = {"name": a["name"], "first": None, "chosen": None, "option": None}
+            # A multiple or listbox select starts with nothing chosen; a drop-down with its first option.
+            listbox = "multiple" in a or int(a.get("size") or 1) > 1
+            self._select = {"name": a["name"], "listbox": listbox, "first": None, "chosen": [], "option": None}
         elif tag == "option" and self._select is not None:
             self._select["option"] = {"value": a.get("value"), "text": "", "selected": "selected" in a}
         elif tag == "input" and self.forms and a.get("name"):
@@ -69,9 +71,12 @@ class _Page(html.parser.HTMLParser):
             self._close_option()
         elif tag == "select" and self._select is not None:
             self._close_option()
-            # A browser submits the selected option, else the first one.
-            value = self._select["chosen"] if self._select["chosen"] is not None else self._select["first"]
-            self.forms[-1]["fields"].setdefault(self._select["name"], value or "")
+            chosen, first = self._select["chosen"], self._select["first"]
+            if self._select["listbox"]:
+                value = chosen
+            else:
+                value = chosen[-1] if chosen else (first or "")
+            self.forms[-1]["fields"].setdefault(self._select["name"], value)
             self._select = None
 
     def _close_option(self):
@@ -82,7 +87,7 @@ class _Page(html.parser.HTMLParser):
         if self._select["first"] is None:
             self._select["first"] = value
         if option["selected"]:
-            self._select["chosen"] = value
+            self._select["chosen"].append(value)
 
     def handle_data(self, data):
         if self._textarea is not None:
