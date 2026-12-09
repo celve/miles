@@ -15,6 +15,14 @@ SYSTEM_PROMPT = (
 )
 
 
+FIDELITY_RULES = """Fidelity rules, since a separate reviewer will try end states that are wrong in one way:
+- List every requirement the instruction states in `requirements`, one short line each, and check each one in the verifier, including what the instruction says must stay unchanged or must not be done.
+- Scope every query and check to the acting user, account or record the instruction means, so the same write for another user or record fails; where the world's `state_schema` has an `acting_user`, resolve the user from it.
+- Compare exactly whatever the instruction says is exact (text, IDs, case, spacing, format): no substring match, strip or case folding there. If the verifier has to be lenient, do not state exactness in the instruction.
+- When the task asks for a new item, check that it is new, so an edited existing item fails.
+- When a value moves from one app to another, the oracle reads it from the first app when it runs instead of writing it as a literal."""
+
+
 class Request(BaseModel):
     """`candidate` set means the strategy built the task itself: the runner gates it without calling the generator."""
 
@@ -40,11 +48,11 @@ class Strategy(Protocol):
 
 def candidate_prompt(ctx: WorldContext, ask: str) -> list[dict]:
     """The shared prompt frame: world context, script API, the ask, and the candidate JSON schema."""
-    world = ctx.model_dump(exclude={"script_api"})
     user = (
-        f"World:\n{json.dumps(world, indent=1)}\n\nHow scripts reach this world:\n{ctx.script_api}\n\n{ask}\n\n"
+        f"World:\n{ctx.shown()}\n\nHow scripts reach this world:\n{ctx.script_api}\n\n{ask}\n\n"
         "Rules: the verifier must score 0 on the untouched start state, 1 after the oracle, and 0 after every probe. Give at least two "
         "probes of different kinds (wrong_entity, wrong_value, partial, unrelated_write), each a realistic mistake.\n\n"
+        f"{FIDELITY_RULES}\n\n"
         f"Reply with one JSON object matching this schema and nothing else:\n{json.dumps(Candidate.model_json_schema())}"
     )
     return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}]

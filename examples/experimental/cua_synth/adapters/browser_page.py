@@ -21,6 +21,7 @@ from typing import Any, Literal
 from examples.experimental.browser_page.page_client import PageClient, PageError
 from examples.experimental.browser_page.recipes.mobilegym import mobilegym_adapter, mobilegym_synth, mobilegym_template
 from examples.experimental.browser_page.sandbox import SandboxSpec, open_sandbox
+from examples.experimental.cua_synth.adapters import browser_page_fields
 from examples.experimental.cua_synth.record import Script, TaskRecord, Verdict
 from examples.experimental.cua_synth.substrate import InfraError, ScriptResult, World, WorldContext
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -38,18 +39,33 @@ SET_STATE_JS = """({patch, deep, reload}) => {
     }
 }"""
 SIM_READY_JS = "() => Boolean(window.__SIM__?.setState)"
+APPS_STATE_JS = "() => window.__SIM__.getState().apps"
 SCRIPT_TIMEOUT_MS = 60_000
 _CALL_TIMEOUT_S = 900
+# the world part of a generator prompt, in UTF-8 bytes: a byte-level BPE token covers at least one byte, so this bounds
+# its tokens, leaving 13k of Qwen3.8's 123k prompt window (164k less 40k for output) for the rest of the prompt
+CONTEXT_BYTES = 110_000
+# (rows per list, characters per string, characters per screen description; 0 drops it) for the sample state and
+# screens, tried in order
+CONTEXT_RUNGS = ((6, 120, 400), (4, 100, 300), (3, 80, 200), (2, 60, 120), (1, 40, 60), (1, 24, 0))
+TEXT_CHARS = 400  # per string of a template or example task
 
 SCRIPT_API = """MobileGym simulates an Android phone in a browser page; app state is JSON at window.__SIM__.getState()
 ({"apps": {<app>: {...}}, "os": {...}}). The state fields under each world's apps are what scripts write and verifiers read.
+state_fields gives each app's fields as one TypeScript-like type read from its store ({key:type,...}, string, number,
+'a'|'b' for literals, * for any key, row[] for a list, (k1|k2):type for keys of one shape, any where the type is open);
+state_schema shows sample data only, lists cut to their first rows. A record whose patches, "apps" assertions (selector
+fields included), oracle or probes name a field the app does not have is rejected, and so is an assertion that reads a
+draft or a subtree holding one (a field named *Draft, or eBay's search.current, which follows the search box as the
+user types; state_fields leaves both out): check what the app records once the action is done, such as a row it adds.
 
 reset (an object) sets the task up:
   {"task_id": "<suite>.<Template>", "params": {...}, "patches": [...]}  a MobileGym template of this world's `templates`, its
                                      parameters pinned (unpinned ones are sampled once, by a seed fixed for the record)
   {"apps": ["notes", ...], "difficulty": "L1".."L4", "patches": [...]}   a new task over apps of this world, with no template
   patches: start data, each a deep-merge patch {"apps": {"<app>": {...}}} written with __SIM__.setState after setup
-           (lists are replaced whole, so write a full list to add a row).
+           (a list is replaced whole; a key "rows[]" appends a row or a list of rows, "rows[id=x]" merges into the
+           matching rows, or deletes them when its value is null).
 
 verifier (lang + JSON source):
   "mobilegym-judge"   {"task_id": "<same template>", "params": {...}}   the template's own MobileGym check, with these params
@@ -57,9 +73,14 @@ verifier (lang + JSON source):
      each assertion {"source": "apps"|"os"|"answer", "path": "<app>.<key>.<key>", "op": ..., "expected": ...};
      a path step may select a list row: "wechat.contacts[name=Alice].city"; ops: eq, contains (substring, or a list row
      matching the expected sub-object), not_contains, absent, changed, approx (+ "tolerance"), nonempty, length_at_least,
-     new_contains (a row added during the episode matches), new_contains_exactly_once, any_of (expected = assertions);
+     new_contains (a row whose id, or key, was absent at the start matches; an edited row is not new),
+     new_contains_exactly_once, any_of (expected = assertions);
      "initial_must_differ": true also requires the start value to differ from expected.
-     source "answer" is the agent's final ANSWER text (path ""). Every changed state path not in expected_changes is a
+     source "answer" is the agent's final ANSWER text (path ""): eq compares the whole answer, a number alone with at most
+     a count word and a unit such as 条/个/元/% ("1", "1条", "共1条"; not "1以下" or "现在共有1条"); contains needs a whole
+     number or token that ends a clause holding no negation ("Boss的微信号是wxid_boss_007" and "现在共有1条" contain
+     theirs; "没有超出预算", "超出预算不成立" and "超出预算是错误判断" do not contain "超出预算"); state the expected answer
+     in its affirmative form. A path step is a key, a list index or a row selector field[key=value]. Every changed state path not in expected_changes is a
      side effect, which fails the task. A "mobilegym-assert" verifier is required with an "apps" reset.
   Score is 1 only when every check passes with no side effect, else 0.
 
@@ -97,11 +118,38 @@ class BrowserPageWorldContext(WorldContext):
     """The core's context plus what parameter variation needs: the world's templates and screens."""
 
     templates: list[dict[str, Any]] = Field(default_factory=list)
+    state_fields: dict[str, str] = Field(default_factory=dict)
     screens: dict[str, list[dict[str, str]]] = Field(default_factory=dict)
+
+
+class ContextTooLarge(ValueError):
+    """A world's context stays over ``CONTEXT_BYTES`` with everything that can be cut cut; refused before generation."""
 
 
 class CandidateError(Exception):
     """The record cannot be set up or run; the candidate's fault, never infra."""
+
+
+def _sample(value: Any, rows: int | None, chars: int) -> Any:
+    """*value* with each list cut to its first *rows* rows (None keeps them) and each string to *chars* characters."""
+    if isinstance(value, str):
+        return value if len(value) <= chars else value[:chars] + "…"
+    if isinstance(value, list):
+        return [_sample(v, rows, chars) for v in value[:rows]]
+    if isinstance(value, dict):
+        return {k: _sample(v, rows, chars) for k, v in value.items()}
+    return value
+
+
+def _screen(screen: dict, chars: int) -> dict:
+    if not chars:
+        return {k: v for k, v in screen.items() if k != "states"}
+    return {**screen, "states": _sample(screen.get("states", ""), 1, chars)}
+
+
+def context_bytes(ctx: WorldContext) -> int:
+    """The UTF-8 size of what a prompt shows of *ctx*, which no byte-level BPE tokenizer exceeds in tokens."""
+    return len(ctx.shown().encode()) + len(ctx.script_api.encode())
 
 
 def load_catalog(path: Path = CATALOG) -> dict:
@@ -213,6 +261,7 @@ class BrowserPageSubstrate:
         metadata: dict[str, str] | None = None,
     ):
         self.catalog = load_catalog(Path(catalog) if catalog else CATALOG)
+        self.fields = browser_page_fields.load(self.catalog["apps"])
         self.spec = SandboxSpec(
             provider=provider,
             template=template or mobilegym_template.alias(),
@@ -227,17 +276,33 @@ class BrowserPageSubstrate:
         return [World(id=suite, family=suite) for suite in sorted(self.catalog["worlds"])]
 
     def world_context(self, world_id: str) -> BrowserPageWorldContext:
+        """The world as the generator sees it, its sample state and screens cut down a rung at a time until it fits
+        ``CONTEXT_BYTES``, or a ``ContextTooLarge``; ``state_fields`` is shown compactly, and records are still checked
+        against every field."""
         world = self.catalog["worlds"][world_id]
-        apps, templates = world["apps"], generator_templates(world)
-        return BrowserPageWorldContext(
-            world=World(id=world_id, family=world_id),
-            description=world["description"],
-            state_schema={app: self.catalog["apps"][app]["state"] for app in apps if app in self.catalog["apps"]},
-            apps=apps,
-            example_tasks=[t["example"] for t in templates if t.get("example")],
-            script_api=SCRIPT_API,
-            templates=templates,
-            screens={app: self.catalog["apps"][app]["screens"] for app in apps if app in self.catalog["apps"]},
+        apps, templates = world["apps"], _sample(generator_templates(world), None, TEXT_CHARS)
+        known = [app for app in apps if app in self.catalog["apps"]]
+        for rows, chars, screen_chars in CONTEXT_RUNGS:
+            ctx = BrowserPageWorldContext(
+                world=World(id=world_id, family=world_id),
+                description=world["description"],
+                state_schema={app: _sample(self.catalog["apps"][app]["state"], rows, chars) for app in known},
+                apps=apps,
+                example_tasks=[t["example"] for t in templates if t.get("example")],
+                script_api=SCRIPT_API,
+                templates=templates,
+                state_fields={
+                    app: browser_page_fields.render(self.fields[app], (app,)) for app in apps if app in self.fields
+                },
+                screens={
+                    app: [_screen(s, screen_chars) for s in self.catalog["apps"][app]["screens"]] for app in known
+                },
+            )
+            size = context_bytes(ctx)
+            if size <= CONTEXT_BYTES:
+                return ctx
+        raise ContextTooLarge(
+            f"world {world_id!r} is {size} bytes on the last rung, over CONTEXT_BYTES={CONTEXT_BYTES}"
         )
 
     # ---- sessions --------------------------------------------------------------------------------------------
@@ -280,12 +345,20 @@ class BrowserPageSubstrate:
         if session.reset_error is not None:
             return ScriptResult(ok=False, details={"error": f"reset: {session.reset_error}"})
         try:
-            answer = self._call(self._run_script(session.client, script))
+            answer = self._call(self._run_checked(session.client, script))
         except CandidateError as e:
             return ScriptResult(ok=False, details={"error": str(e)})
         if answer is not None:
             session.answer = answer
         return ScriptResult(ok=True, details={"answer": answer} if answer is not None else {})
+
+    async def _run_checked(self, client: PageClient, script: Script) -> str | None:
+        before = await client.evaluate(APPS_STATE_JS)
+        answer = await self._run_script(client, script)
+        unknown = browser_page_fields.added_unknown(before, await client.evaluate(APPS_STATE_JS), self.fields)
+        if unknown:
+            raise CandidateError(f"the script wrote fields the apps do not have: {unknown}; see state_fields")
+        return answer
 
     async def _run_script(self, client: PageClient, script: Script) -> str | None:
         try:
@@ -294,6 +367,9 @@ class BrowserPageSubstrate:
                 patches, answer = spec.get("patches", []), spec.get("answer")
                 if not isinstance(patches, list) or not all(isinstance(p, dict) for p in patches):
                     raise CandidateError("patches must be a list of state patch objects")
+                unknown = browser_page_fields.unknown_in_patches(patches, self.fields)
+                if unknown:
+                    raise CandidateError(f"the patches write fields the apps do not have: {unknown}; see state_fields")
                 if patches and not await client.evaluate(SIM_READY_JS):
                     raise InfraAbort("BrowserPageServerError", "the simulator's __SIM__.setState is not loaded")
                 for patch in patches:
@@ -337,7 +413,9 @@ class BrowserPageSubstrate:
         world = self.catalog["worlds"].get(record.world_id)
         if world is None:
             raise ValueError(f"no browser-page world {record.world_id!r}")
-        return native_task(record, world)
+        native = native_task(record, world)
+        browser_page_fields.check_record(native, self.fields)
+        return native
 
     # ---- helpers ---------------------------------------------------------------------------------------------
 

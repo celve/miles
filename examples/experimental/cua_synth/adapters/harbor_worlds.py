@@ -10,17 +10,18 @@ come from an index ``harbor_worlds_index.py`` builds.
         --substrate-kwargs '{"index": "/data/harbor_worlds.json", "tasks_dir": "/data/harbor_tasks"}' ...
 """
 
+import ast
 import asyncio
 import json
 import logging
 import os
 import re
 import shutil
-import tomllib
 import uuid
 from pathlib import Path
 from typing import Any, Literal
 
+import tomllib
 from examples.experimental.cua_synth.record import Script, TaskRecord, Verdict
 from examples.experimental.cua_synth.substrate import InfraError, ScriptResult, World, WorldContext
 from pydantic import BaseModel, Field
@@ -37,6 +38,27 @@ ENV_KWARGS: dict[str, dict[str, Any]] = {
 }
 # The binding a native row names, as the Harbor example's README runs each kind.
 AGENT_NAMES: dict[str, str] = {"wildawm": "opencode", "webharbor": "openwebrl"}
+
+# How each WildAWM MCP server picks the user it acts as (wildawm/apps/<app>), and the columns naming that user.
+MCP_ACTING_USER = {
+    "slack": (
+        "SELECT id FROM users ORDER BY is_bot != 0, id LIMIT 1",
+        ("messages.user_id", "reactions.user_id", "files.user_id", "channel_members.user_id"),
+    ),
+    "calendar": ("SELECT MIN(user_id) FROM calendars", ("calendars.user_id",)),
+    "notification_feed": ("SELECT MIN(user_id) FROM notifications", ("notifications.user_id",)),
+    "support_tickets": ("SELECT MIN(user_id) FROM tickets", ("tickets.user_id",)),
+    "direct_messages": (
+        "SELECT MIN(user_id) FROM participants WHERE user_id > 0",
+        ("participants.user_id", "messages.sender_id"),
+    ),
+    "canvas_lms": ("SELECT MIN(user_id) FROM submissions", ("submissions.user_id",)),
+    "library_system": (
+        "SELECT MIN(id) FROM patrons",
+        ("loans.patron_id", "reservations.patron_id", "searches.patron_id"),
+    ),
+}
+EMAIL_SENDER = "user@example.com"  # wildawm/apps/email's DEFAULT_SENDER, stamped on every message the agent sends
 
 WILDAWM_SDK_FILES = frozenset({"_verify_sdk.py", "verify_wrapper.py", "__init__.py"})
 WILDAWM_CHECK = "check.py"
@@ -110,7 +132,23 @@ Verifier: lang "wildawm-check", a Python 3 check script on WildAWM's verificatio
   Reward is 1 only when every check passes. A check that raises or reads a missing table breaks the verifier.
   (Upstream WildAWM tasks with several check scripts use lang "wildawm-checks": a JSON object of file name to source.)
 
-reset must be {}: every task starts from the world's frozen boot state."""
+reset must be {}: every task starts from the world's frozen boot state.
+
+The user the task acts as (state_schema.acting_user):
+  Each MCP app acts as one fixed user, acting_user.mcp.<app>, and stamps it on every row the agent writes there, in
+  these columns: <MCP_COLUMNS>; email sends every message with messages.sender acting_user.mcp.email.
+  On a web site the agent acts as whichever account it signs in with. acting_user.web.<site> is the persona's own
+  account, whose password is in the workspace files acting_user.sign_in lists. On the sites in acting_user.no_account
+  no row the vault names takes one of its passwords, and on those in acting_user.ambiguous several do, so the task has
+  no one account to act as there. A web table is user-owned when it has a user_id column or a foreign key to the site's
+  user table (a trimmed site lists such a table as name(user_id)). A task that writes user-owned rows on a site says to
+  sign in to the persona's account there; its oracle writes them under that account's id (resolve it with
+  acting_user.web.<site>.lookup), and every w.web_new_rows query of such a table filters on the owner column for that
+  id, so another user's row does not pass. The gate rejects a verifier whose new-row queries on a user-owned table
+  never name its owner column, and any new-row query of such a table on a no_account or ambiguous site, even one that
+  only asserts no row was added: leave that assertion out there.""".replace(
+    "<MCP_COLUMNS>", "; ".join(f"{app} {', '.join(cols)}" for app, (_, cols) in MCP_ACTING_USER.items())
+)
 
 WEBHARBOR_SCRIPT_API = """The world is one web site mirror at the URL in state_schema.url, backed by one SQLite DB (state_schema.tables).
 Scripts run as the agent's user, who reaches only the site and cannot read the DB: every write goes through the
@@ -149,6 +187,7 @@ class WorldEntry(BaseModel):
     base_task: str
     tasks: list[str]
     instructions: dict[str, str] = Field(default_factory=dict)
+    user_owned: dict[str, dict[str, list[str]]] = Field(default_factory=dict)  # site -> table -> owner columns
 
 
 class WorldIndex(BaseModel):
@@ -194,6 +233,12 @@ class HarborWorlds:
         self.timeout_multiplier = timeout_multiplier
         self.trial_timeout_s = trial_timeout_s
         self._worlds = {w.context.world.id: w for w in self.index.worlds}
+        if stale := [
+            w for w in self.index.worlds if w.kind == "wildawm" and "acting_user" not in w.context.state_schema
+        ]:
+            raise ValueError(
+                f"{len(stale)} WildAWM worlds have no acting_user; rebuild the index with harbor_worlds_index"
+            )
 
     def list_worlds(self) -> list[World]:
         return [w.context.world for w in self.index.worlds]
@@ -250,6 +295,13 @@ class HarborWorlds:
         return parent if parent in entry.tasks else entry.base_task
 
     def _check(self, entry: WorldEntry, record: TaskRecord, script: Script | None) -> TrialOutcome:
+        if entry.kind == "wildawm" and not _imported(record):
+            acting = entry.context.state_schema["acting_user"]
+            unscoped = unscoped_writes(wildawm_checks(record.verifier), acting, entry.user_owned)
+            if unscoped:
+                return TrialOutcome(
+                    verdict=Verdict(error="verifier does not scope to the acting user: " + "; ".join(unscoped))
+                )
         base = self._base_task(entry, record)
         files, drop = task_files(
             entry.kind, base_dir=self.tasks_dir / base, record=record, script=script, index=self.index
@@ -295,6 +347,94 @@ class HarborWorlds:
         if outcome.infra is not None:
             raise InfraError(outcome.infra)
         return outcome
+
+
+def _imported(record: TaskRecord) -> bool:
+    """An upstream task or a corrupted copy of one (``corrupt:<kind>:upstream``), whose instruction lets the agent
+    sign in with any account."""
+    strategy = record.provenance.strategy
+    return strategy == "upstream" or (strategy.startswith("corrupt:") and strategy.rsplit(":", 1)[1] == "upstream")
+
+
+def unscoped_writes(
+    checks: dict[str, str], acting: dict[str, Any], user_owned: dict[str, dict[str, list[str]]]
+) -> list[str]:
+    """Each user-owned web table the checks' ``web_new_rows`` queries reach without ever naming its owner column, or
+    on a site where the task has no account to act as; a query whose site, table or filter is not literal is skipped.
+    Tables and columns compare case-insensitively, as SQLite resolves them."""
+    owned = {site: {t.lower(): (t, cols) for t, cols in tables.items()} for site, tables in user_owned.items()}
+    scoped: dict[tuple[str, str], bool] = {}
+    for source in checks.values():
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            continue  # the trial reports a check that does not run
+        names = _string_names(tree)
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                continue
+            if node.func.attr != "web_new_rows":
+                continue
+            site, table = (_literal(_arg(node, i, k), names) for i, k in ((0, "site"), (1, "table")))
+            if table is None or (found := owned.get(site, {}).get(table.strip('"`[] ').lower())) is None:
+                continue
+            table, owners = found
+            where_node = _arg(node, 2, "where")
+            where = "" if where_node is None else _literal(where_node, names)
+            ok = site in acting["web"] and (
+                where is None or any(re.search(rf"\b{re.escape(c)}\b", where, re.I) for c in owners)
+            )
+            scoped[(site, table)] = scoped.get((site, table), False) or ok
+    problems = []
+    for (site, table), ok in sorted(scoped.items()):
+        if ok:
+            continue
+        if site in acting.get("ambiguous", []):
+            problems.append(f"{site}.{table} rows belong to a user, and the vault signs in to several {site} accounts")
+        elif site not in acting["web"]:
+            problems.append(f"{site}.{table} rows belong to a user, and the persona has no {site} account to act as")
+        else:
+            cols = "/".join(user_owned[site][table])
+            problems.append(
+                f"no new-row query on {site}.{table} filters on {cols} (the persona's: {acting['web'][site]['lookup']})"
+            )
+    return problems
+
+
+def _arg(call: ast.Call, i: int, name: str) -> ast.expr | None:
+    if len(call.args) > i:
+        return call.args[i]
+    return next((k.value for k in call.keywords if k.arg == name), None)
+
+
+def _string_names(tree: ast.AST) -> dict[str, str]:
+    """Names bound to one string literal and never rebound."""
+    seen: dict[str, list] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Name):
+                    seen.setdefault(t.id, []).append(node.value)
+    return {
+        n: v[0].value
+        for n, v in seen.items()
+        if len(v) == 1 and isinstance(v[0], ast.Constant) and isinstance(v[0].value, str)
+    }
+
+
+def _literal(node: ast.expr | None, names: dict[str, str]) -> str | None:
+    """A string expression's text when it is literal: constants, names bound to one string, + and f-strings."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name):
+        return names.get(node.id)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _literal(node.left, names), _literal(node.right, names)
+        return None if left is None or right is None else left + right
+    if isinstance(node, ast.JoinedStr):  # an interpolated value stands in as {}: it fills a value, not a column
+        parts = [_literal(v.value, names) if isinstance(v, ast.FormattedValue) else v.value for v in node.values]
+        return "".join("{}" if p is None else p for p in parts)
+    return None
 
 
 def classify(

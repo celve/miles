@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from examples.experimental.cua_synth.adapters.desktop_osworld import VOCABULARY, VOCABULARY_RULES
+from examples.experimental.cua_synth.adapters.desktop_osworld import GUARD, GUEST_GUARD, VOCABULARY, VOCABULARY_RULES
 from examples.experimental.cua_synth.record import Script, TaskRecord, Verdict
 from examples.experimental.cua_synth.substrate import InfraError, ScriptResult, World, WorldContext
 
@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 GUEST_DIR = "/tmp/cua_synth"
 REPLAY = Path(__file__).with_name("desktop_guest") / "replay.py"
+SETTINGS = Path(__file__).with_name("desktop_guest") / "settings.py"
 # Setup step types `desktop_guest/replay.py` runs; upstream tasks with any other step stay out of the catalog.
 SUPPORTED_STEPS = frozenset(
     {
@@ -136,10 +137,15 @@ reset: {"config": [steps], "files": {"<name>": "<base64>"}}. Steps are OSWorld s
   {"type": "sleep", "parameters": {"seconds": 2}}
 oracle and probes: lang "bash" or "python", run in the guest as `user` with DISPLAY=:0 from /home/user; exit 0 means the script ran.
   They may edit files directly (close the app first: `pkill -f soffice.bin`), drive the GUI with xdotool, or call gsettings.
-verifier, lang "python-reward": a Python 3 script run in the guest as `user` after the agent; it prints `REWARD: <0..1>`; 1 means solved.
-  It must print REWARD: 0.0 (not crash) on a wrong state. It may press Ctrl+S with pyautogui first to save open documents.
+verifier, lang "python-reward": a Python 3 script run in the guest after the agent; it prints `REWARD: <0..1>`; 1 means solved.
+  It must print REWARD: 0.0 (not crash) on a wrong state. It only reads: it runs as user `nobody` on host `cua-judge` with HOME=/home/user,
+  no display, no session bus, no network and no access to running apps; every file is readable, only /tmp is writable and nothing it writes
+  outlives it. So it judges what the agent saved, never saves for it, and names the agent's user `user` and paths /home/user/... literally.
+A settings task sets a key the app itself reads (VLC: the options `vlc -H --advanced` lists, saved in ~/.config/vlc/vlcrc; GIMP: the keys
+  `gimp-console-2.10 --dump-gimprc` prints, its icon-theme one of its icon folders but hicolor); an oracle that writes another key is rejected.
 verifier, lang "osworld-evaluator" (ScaleCUA worlds only): an OSWorld evaluator JSON {"func": metric, "result": {"type": getter, ...}, "expected": {"type": "rule", "rules": ...}},
-  or lists of each with "conj"; getters read the guest through its server (vm_command_line, vm_file, ...). Only the vocabulary below is accepted."""
+  or lists of each with "conj"; getters read the guest through its server (vm_command_line, vm_file, ...), vm_command_line under the same
+  read-only rules as python-reward. Only the vocabulary below is accepted."""
 )
 
 
@@ -201,6 +207,13 @@ def reward_command(path: str) -> str:
     """CUA-Gym ran reward.py by exec'ing its text from /home/user: no __file__, __name__ "__main__", 120 s."""
     code = "import sys; exec(compile(open(sys.argv[1]).read(), 'reward.py', 'exec'), {'__name__': '__main__'})"
     return f"timeout 120 python3 -c {shlex.quote(code)} {path}"
+
+
+def verifier_command(record: TaskRecord, path: str) -> str:
+    """Upstream reward scripts run as CUA-Gym ran them; a generated one only under the guard (`GUEST_GUARD`)."""
+    if is_upstream(record):
+        return as_user(reward_command(path))
+    return f"sh {GUEST_GUARD} {reward_command(path)}"
 
 
 def is_upstream(record: TaskRecord) -> bool:
@@ -344,6 +357,7 @@ class DesktopSubstrate:
             raise InfraError(f"reset failed (exit {code}): {(out + err)[-1500:]}")
         _, log, _ = guest.run("cat /tmp/cua_synth-reset.log", timeout=60)
         session["reset_log"] = [json.loads(line) for line in log.splitlines() if line.startswith("{")]
+        session["oracle"] = record.oracle
 
     def run_script(self, session: dict, script: Script) -> ScriptResult:
         guest = session["guest"]
@@ -351,11 +365,29 @@ class DesktopSubstrate:
             command = script_command(script, f"{GUEST_DIR}/run/script")
         except ValueError as e:
             return ScriptResult(ok=False, details={"error": str(e)})
+        oracle = script == session.get("oracle")
         guest.write({"run/script": script.source.encode()}, GUEST_DIR)
+        if oracle:
+            guest.write({"run/settings.py": SETTINGS.read_bytes()}, GUEST_DIR)
+            self._settings(guest, "snapshot")
         code, out, err = guest.run(as_user(command), timeout=self.script_timeout_s)
         time.sleep(self.after_script_s)
         details = {"exit_code": code, "stdout": out[-1000:], "stderr": err[-1000:]}
+        if oracle and code == 0:
+            details["settings"] = settings = json.loads(self._settings(guest, "check"))
+            if settings["problems"]:
+                return ScriptResult(
+                    ok=False, details={**details, "error": f"ungrounded settings: {settings['problems']}"}
+                )
         return ScriptResult(ok=code == 0, details=details)
+
+    def _settings(self, guest: "_Guest", mode: str) -> str:
+        code, out, err = guest.run(
+            as_user(f"python3 {GUEST_DIR}/run/settings.py {mode} {GUEST_DIR}/run/settings.json"), timeout=300
+        )
+        if code != 0:
+            raise InfraError(f"settings {mode} failed (exit {code}): {(out + err)[-1000:]}")
+        return out
 
     def verify(self, session: dict, record: TaskRecord) -> Verdict:
         verdict = self._verify(session, record)
@@ -367,7 +399,9 @@ class DesktopSubstrate:
         guest, lang = session["guest"], record.verifier.lang
         if lang == "python-reward":
             guest.write({"verify/reward.py": record.verifier.source.encode()}, GUEST_DIR)
-            code, out, err = guest.run(as_user(reward_command(f"{GUEST_DIR}/verify/reward.py")), timeout=180)
+            if not is_upstream(record):
+                guest.write({GUEST_GUARD.rsplit("/", 1)[1]: GUARD.read_bytes()}, GUEST_GUARD.rsplit("/", 1)[0])
+            code, out, err = guest.run(verifier_command(record, f"{GUEST_DIR}/verify/reward.py"), timeout=180)
             return parse_reward(out, err, code)
         if lang == "osworld-evaluator":
             if session["source"] != "scalecua" or self.judge is None:

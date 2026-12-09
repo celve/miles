@@ -1,5 +1,6 @@
 """The contract each substrate adapter (Harbor worlds, desktop, browser-page, the fake) implements."""
 
+import json
 from typing import Any, Literal, Protocol
 
 from examples.experimental.cua_synth.record import Script, TaskRecord, Verdict
@@ -28,6 +29,10 @@ class WorldContext(BaseModel):
     files: list[str] = Field(default_factory=list)
     example_tasks: list[str] = Field(default_factory=list)
     script_api: str = ""
+
+    def shown(self) -> str:
+        """The context as a generator's prompt shows it, ``script_api`` aside."""
+        return json.dumps(self.model_dump(exclude={"script_api"}), indent=1, ensure_ascii=False)
 
 
 class Slot(BaseModel):

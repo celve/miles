@@ -1,0 +1,2876 @@
+{
+ "alipay": {
+  "userInfo": {
+   "name": "string",
+   "phone": "string",
+   "avatar": "string",
+   "paymentPassword": "string"
+  },
+  "language": "string",
+  "balance": {
+   "total": "number",
+   "dailyIncome": "number"
+  },
+  "transferRecords": [
+   {
+    "id": "string",
+    "counterpartyName": "string",
+    "counterpartyAvatar": "string",
+    "delta": "number",
+    "timestamp": "number",
+    "displayTitle": "string",
+    "description": "string",
+    "note": "string",
+    "methodId": "string",
+    "orderId": "string",
+    "subject": "string",
+    "kind": "\"refund\"|\"redPacket\"|\"transfer\"|\"payment\"|\"recharge\"|\"withdrawal\"|\"salary\"|\"utility\"",
+    "category": "string|\"topUp\"|\"income\"|\"friendPayment\"|\"accountDepositWithdraw\"",
+    "detailTimeLabel": "\"支付时间\"|\"创建时间\"",
+    "paymentMethod": "string",
+    "transferNote": "string",
+    "targetAccount": "string",
+    "rechargeDescription": "string",
+    "productDescription": "string",
+    "phoneNumber": "string",
+    "transactionTarget": "string",
+    "acquiringInstitution": "string",
+    "clearingInstitution": "string",
+    "payeeFullName": "string",
+    "serviceDetail": "string",
+    "transactionDetail": "string",
+    "merchantOrderId": "string",
+    "rewardPoints": "number",
+    "includeInBudget": "boolean"
+   }
+  ],
+  "notifications": [
+   {
+    "id": "string",
+    "title": "string",
+    "content": "string",
+    "icon": "string",
+    "timestamp": "number",
+    "read": "boolean"
+   }
+  ],
+  "quickActions": [
+   {
+    "id": "string",
+    "name": "string",
+    "icon": "string",
+    "color": "string",
+    "badgeText": "any",
+    "dotBadge": "any"
+   }
+  ],
+  "mainServices": [
+   {
+    "id": "string",
+    "name": "string",
+    "icon": "string",
+    "color": "string"
+   }
+  ],
+  "commonServices": [
+   {
+    "id": "string",
+    "name": "string",
+    "icon": "string",
+    "color": "string"
+   }
+  ],
+  "flashSale": [
+   {
+    "id": "string",
+    "name": "string",
+    "image": "string",
+    "price": "string",
+    "label": "string"
+   }
+  ],
+  "financeServices": [
+   {
+    "id": "string",
+    "name": "string",
+    "icon": "string",
+    "color": "string"
+   }
+  ],
+  "myServicesList": [
+   {
+    "id": "string",
+    "name": "string",
+    "icon": "string",
+    "color": "string",
+    "extra": "string"
+   }
+  ],
+  "myServicesGrid": [
+   {
+    "id": "string",
+    "name": "string",
+    "icon": "string",
+    "color": "string",
+    "tag": "any"
+   }
+  ],
+  "myCivicServices": [
+   {
+    "id": "string",
+    "name": "string",
+    "icon": "string",
+    "color": "string"
+   }
+  ],
+  "conversations": [
+   {
+    "id": "string",
+    "kind": "\"person\"|\"box\"|\"service\"|\"birthday\"",
+    "contactId": "string",
+    "name": "string",
+    "avatar": "string",
+    "lastContent": "string",
+    "lastTimestamp": "number",
+    "lastReadAt": "number",
+    "isMuted": "boolean",
+    "isSticky": "boolean"
+   }
+  ],
+  "chatHistory": {
+   "*": [
+    {
+     "id": "string",
+     "senderId": "string",
+     "type": "\"system\"|\"transfer\"|\"text\"|\"image\"|\"time\"",
+     "content": "string",
+     "timestamp": "number"
+    }
+   ]
+  },
+  "contacts": [
+   {
+    "id": "string",
+    "name": "string",
+    "phone": "string",
+    "account": "string",
+    "info": "string",
+    "avatar": "string",
+    "verified": "any",
+    "gender": "any"
+   }
+  ],
+  "settings": {
+   "visualRefreshEnabled": "boolean",
+   "payment": {
+    "payOrder": {
+     "mode": "\"system\"|\"custom\"",
+     "customOrderIds": [
+      "string"
+     ]
+    },
+    "fastPay": {
+     "enabled": "boolean",
+     "noPwdEnabled": "boolean",
+     "easterEggEnabled": "boolean"
+    }
+   },
+   "notifications": {
+    "service": "boolean",
+    "tradeSecurity": "boolean",
+    "activity": "boolean",
+    "avCall": "boolean",
+    "avCallPopup": "boolean",
+    "friendReminder": "boolean",
+    "friendDetail": "boolean",
+    "sound": "boolean",
+    "vibration": "boolean",
+    "avCallRing": "boolean"
+   },
+   "general": {
+    "refreshSoundEnabled": "boolean",
+    "fontSizeLevel": "number",
+    "darkMode": {
+     "followSystem": "boolean",
+     "mode": "\"light\"|\"dark\""
+    },
+    "speedModeEnabled": "boolean",
+    "clipboardAllowRead": "boolean",
+    "homeManage": {
+     "searchBoxRecommendEnabled": "boolean",
+     "searchBoxAmbienceEnabled": "boolean",
+     "searchPreEnabled": "boolean",
+     "voiceFloatEnabled": "boolean",
+     "activityAmbienceEnabled": "boolean",
+     "appDynamicEnabled": "boolean",
+     "featureColumnEnabled": "boolean",
+     "smartSceneEnabled": "boolean"
+    },
+    "myManage": {
+     "yuebao": "boolean",
+     "antInsure": "boolean",
+     "huabei": "boolean",
+     "sesame": "boolean",
+     "yulibao": "boolean",
+     "mybank": "boolean",
+     "documents": "boolean",
+     "mybankLoan": "boolean",
+     "civic": "boolean",
+     "orders": "boolean",
+     "moreServices": "boolean"
+    }
+   }
+  },
+  "bankCards": [
+   {
+    "id": "string",
+    "bankName": "string",
+    "last4": "string",
+    "bound": "boolean",
+    "available": "number"
+   }
+  ],
+  "subscriptions": [
+   {
+    "id": "string",
+    "membershipType": "string",
+    "price": "number",
+    "billingCycle": "string",
+    "autoRenew": "boolean",
+    "createdAt": "number"
+   }
+  ],
+  "lastPaymentHint": "string",
+  "rechargeCards": [
+   {
+    "id": "string",
+    "code": "string",
+    "value": "number",
+    "redeemed": "boolean",
+    "redeemedAt": "number"
+   }
+  ],
+  "billSearchHistory": [
+   "string"
+  ],
+  "transferDraft": {
+   "contact": "any",
+   "inputValue": "string"
+  },
+  "transferReceipt": {
+   "amount": "string",
+   "contact": "any",
+   "paymentMethod": "string"
+  }
+ },
+ "answer_sheet": {
+  "question": "string",
+  "hint": "string",
+  "fields": [
+   {
+    "label": "string",
+    "type": "\"number\"|\"text\"|\"choice\"",
+    "options": [
+     "string"
+    ],
+    "hint": "string",
+    "repeatable": "boolean",
+    "matcher": "\"number\"|\"time\"|\"exact\"|\"date\"|\"duration\"",
+    "compare": "\"sequence\"|\"set\""
+   }
+  ],
+  "answers": {
+   "*": [
+    "string"
+   ]
+  },
+  "submitted": "boolean"
+ },
+ "bilibili": {
+  "user": {
+   "name": "string",
+   "level": "number",
+   "avatar": "string",
+   "bCoins": "number",
+   "coins": "number",
+   "vipExpireAt": "number",
+   "followingList": [
+    {
+     "mid": "string",
+     "name": "string",
+     "face": "string",
+     "sign": "string",
+     "level": "number",
+     "isVip": "boolean",
+     "officialVerify": {
+      "type": "number",
+      "desc": "string"
+     }
+    }
+   ],
+   "followersList": [
+    {
+     "mid": "string",
+     "name": "string",
+     "face": "string",
+     "sign": "string",
+     "level": "number",
+     "isVip": "boolean",
+     "officialVerify": {
+      "type": "number",
+      "desc": "string"
+     }
+    }
+   ],
+   "following": "number",
+   "followers": "number",
+   "dynamic": "number",
+   "isVip": "boolean",
+   "sex": "\"男\"|\"女\"|\"保密\"",
+   "birthday": "string",
+   "sign": "string",
+   "school": "string",
+   "enrollmentYear": "string",
+   "ipLocation": "string",
+   "uid": "string",
+   "likedVideoIds": [
+    "string"
+   ],
+   "dislikedVideoIds": [
+    "string"
+   ],
+   "coinedVideoCoins": {
+    "*": "number"
+   },
+   "favoritesFolders": [
+    {
+     "id": "string",
+     "title": "string",
+     "description": "string",
+     "count": "number",
+     "cover": "string",
+     "isPublic": "boolean",
+     "videoIds": [
+      "string"
+     ]
+    }
+   ],
+   "subscribedAnime": [
+    {
+     "id": "string",
+     "title": "string",
+     "cover": "string",
+     "updateInfo": "string"
+    }
+   ],
+   "subscribedDramas": [
+    {
+     "id": "string",
+     "title": "string",
+     "cover": "string",
+     "updateInfo": "string"
+    }
+   ],
+   "searchHistory": [
+    "string"
+   ]
+  },
+  "activeVideoId": "string",
+  "settings": {
+   "language": "string",
+   "timer": "string",
+   "sleepReminder": "boolean",
+   "recommend": {
+    "playMode": "string",
+    "autoPlay": "string",
+    "bigCardSound": "string",
+    "refresh": "string"
+   },
+   "avatarEntry": {
+    "watchVideo": "boolean",
+    "listenVideo": "boolean"
+   },
+   "offline": {
+    "autoDownload": "boolean"
+   },
+   "chase": {
+    "xianXiuMode": "boolean"
+   },
+   "push": {
+    "*": "boolean"
+   },
+   "message": {
+    "notify": "boolean",
+    "smartBlock": "boolean",
+    "replyAt": "string",
+    "like": "string",
+    "fan": "string",
+    "support": "string",
+    "supportCollapse": "boolean",
+    "unfollowCollapse": "boolean"
+   },
+   "harass": {
+    "oneKey": "boolean",
+    "comment": "string",
+    "danmaku": "string",
+    "pm": "string"
+   },
+   "other": {
+    "wifiPkg": "boolean",
+    "clipboard": "boolean",
+    "screenshotShare": "boolean",
+    "watermark": "string",
+    "imageQuality": "string"
+   },
+   "playback": {
+    "dataAuto": "boolean",
+    "detailAuto": "boolean",
+    "detailFullscreen": "boolean",
+    "feedAuto": "string",
+    "homeAuto": "string",
+    "portraitFullscreen": "boolean",
+    "pipOut": "boolean",
+    "pipIn": "boolean",
+    "backgroundListen": "boolean",
+    "backgroundSeries": "boolean",
+    "danmakuMemory": "boolean",
+    "danmakuQuick": "boolean",
+    "subtitleFeedback": "boolean",
+    "subtitleDrag": "boolean",
+    "hdr": "boolean",
+    "fullscreenCount": "boolean",
+    "gravity": "boolean",
+    "volumeBalance": "string",
+    "eyeCare": "boolean",
+    "colorAid": "boolean",
+    "https": "boolean"
+   }
+  }
+ },
+ "browser": {
+  "tabs": [
+   {
+    "id": "string",
+    "url": "string",
+    "title": "string"
+   }
+  ],
+  "activeTabId": "string",
+  "visitedUrls": [
+   "string"
+  ]
+ },
+ "calculator2": {
+  "state": "\"INPUT\"|\"EVALUATE\"|\"RESULT\"|\"ERROR\"",
+  "formula": "string",
+  "result": "string"
+ },
+ "calendar": {
+  "settings": {
+   "weekStartDay": "string",
+   "showExtendMonth": "boolean",
+   "showWeekNumber": "boolean",
+   "showAlmanacYiJi": "boolean",
+   "autoInsertAiEvent": "boolean",
+   "defaultReminder": "string",
+   "defaultAllDayReminder": "string",
+   "defaultReminderLaterTime": "string",
+   "holidayReminder": "boolean",
+   "showRejectAgenda": "boolean",
+   "autoImportBirthday": "boolean"
+  },
+  "events": [
+   {
+    "id": "string",
+    "type": "\"birthday\"|\"event\"|\"anniversary\"|\"countdown\"",
+    "title": "string",
+    "description": "string",
+    "location": "string",
+    "allDay": "boolean",
+    "startTs": "number",
+    "endTs": "number",
+    "reminderMinutesBefore": "number",
+    "alarmEnabled": "boolean",
+    "calendarAccount": "string",
+    "color": "string"
+   }
+  ],
+  "selectedDateTs": "number"
+ },
+ "clock": {
+  "alarms": [
+   {
+    "id": "string",
+    "hour": "number",
+    "minute": "number",
+    "enabled": "boolean",
+    "repeat": "\"once\"|\"daily\"|\"workday\"|\"holiday\"|\"weekday\"",
+    "note": "string",
+    "vibrate": "boolean",
+    "autoDelete": "boolean"
+   }
+  ],
+  "selectedCityIds": [
+   "string"
+  ]
+ },
+ "compass": {
+  "headingDeg": "number",
+  "levelAngleDeg": "number",
+  "directionText": "string",
+  "latitude": "number",
+  "longitude": "number"
+ },
+ "contacts": {
+  "searchHistory": [
+   "string"
+  ],
+  "settings": {
+   "*": "null|string|number|boolean"
+  }
+ },
+ "ebay": {
+  "recentSearches": [
+   {
+    "id": "string",
+    "query": "string"
+   }
+  ],
+  "settings": {
+   "themeId": "\"system\"|\"light\"|\"dark\"|\"battery\""
+  },
+  "search": {
+   "current": {
+    "query": "string",
+    "sortOption": "\"bestMatch\"|\"priceLow\"|\"priceHigh\"|\"endingSoon\"|\"newlyListed\"|\"distance\"",
+    "buyingFormat": "\"all\"|\"auction\"|\"buyItNow\"|\"offer\"",
+    "categoryId": "string",
+    "brand": "string",
+    "location": "string",
+    "freeShippingOnly": "boolean",
+    "conditions": [
+     "string"
+    ],
+    "priceMin": "string",
+    "priceMax": "string",
+    "resultsCount": "number",
+    "firstTitle": "string",
+    "firstTotalCents": "number"
+   },
+   "history": [
+    {
+     "id": "string",
+     "query": "string",
+     "sortOption": "\"bestMatch\"|\"priceLow\"|\"priceHigh\"|\"endingSoon\"|\"newlyListed\"|\"distance\"",
+     "buyingFormat": "\"all\"|\"auction\"|\"buyItNow\"|\"offer\"",
+     "categoryId": "string",
+     "brand": "string",
+     "location": "string",
+     "freeShippingOnly": "boolean",
+     "conditions": [
+      "string"
+     ],
+     "priceMin": "string",
+     "priceMax": "string",
+     "resultsCount": "number",
+     "firstTitle": "string",
+     "firstTotalCents": "number"
+    }
+   ],
+   "lastCompare": {
+    "a": {
+     "id": "string",
+     "query": "string",
+     "sortOption": "\"bestMatch\"|\"priceLow\"|\"priceHigh\"|\"endingSoon\"|\"newlyListed\"|\"distance\"",
+     "buyingFormat": "\"all\"|\"auction\"|\"buyItNow\"|\"offer\"",
+     "categoryId": "string",
+     "brand": "string",
+     "location": "string",
+     "freeShippingOnly": "boolean",
+     "conditions": [
+      "string"
+     ],
+     "priceMin": "string",
+     "priceMax": "string",
+     "resultsCount": "number",
+     "firstTitle": "string",
+     "firstTotalCents": "number"
+    },
+    "b": {
+     "id": "string",
+     "query": "string",
+     "sortOption": "\"bestMatch\"|\"priceLow\"|\"priceHigh\"|\"endingSoon\"|\"newlyListed\"|\"distance\"",
+     "buyingFormat": "\"all\"|\"auction\"|\"buyItNow\"|\"offer\"",
+     "categoryId": "string",
+     "brand": "string",
+     "location": "string",
+     "freeShippingOnly": "boolean",
+     "conditions": [
+      "string"
+     ],
+     "priceMin": "string",
+     "priceMax": "string",
+     "resultsCount": "number",
+     "firstTitle": "string",
+     "firstTotalCents": "number"
+    },
+    "cheaper": "\"A\"|\"B\"|\"same\""
+   }
+  },
+  "*": "any"
+ },
+ "file_manager": {
+  "clipboardItems": [
+   {
+    "id": "string",
+    "name": "string",
+    "type": "\"file\"|\"directory\"",
+    "parentId": "string",
+    "path": "string",
+    "size": "number",
+    "mimeType": "string",
+    "createdAt": "number",
+    "modifiedAt": "number",
+    "storage": "\"preset\"|\"indexeddb\"|\"memory\"",
+    "thumbnailUri": "string",
+    "width": "number",
+    "height": "number",
+    "duration": "number"
+   }
+  ],
+  "clipboardOperation": "\"copy\"|\"cut\""
+ },
+ "gallery": "any",
+ "map": {
+  "user": {
+   "id": "string",
+   "name": "string",
+   "level": "number",
+   "levelTitle": "string",
+   "contributions": {
+    "photos": "number",
+    "reviews": "number",
+    "questions": "number"
+   },
+   "lists": {
+    "favorites": {
+     "count": "number",
+     "public": "boolean"
+    },
+    "wantToGo": {
+     "count": "number",
+     "public": "boolean"
+    },
+    "starred": {
+     "count": "number",
+     "public": "boolean"
+    }
+   }
+  },
+  "searchHistory": [
+   {
+    "id": "string",
+    "kind": "\"query\"|\"place\"",
+    "text": "string",
+    "placeId": "string",
+    "subtitle": "string"
+   }
+  ],
+  "settings": {
+   "appDisplay": {
+    "wlanOnly": "boolean",
+    "satelliteView": "boolean",
+    "accessibility": "boolean",
+    "shakeFeedback": "boolean",
+    "language": "string",
+    "theme": "string",
+    "distanceUnit": "string",
+    "scaleBar": "string",
+    "videoAutoplay": "string"
+   },
+   "navigation": {
+    "muteState": "string",
+    "voiceVolume": "string",
+    "playVoiceOverBluetooth": "boolean",
+    "playVoiceDuringCalls": "boolean",
+    "playAudioCues": "boolean",
+    "showMediaControls": "boolean",
+    "trafficAlerts": "boolean",
+    "avoidTolls": "boolean",
+    "avoidHighways": "boolean",
+    "avoidFerries": "boolean",
+    "fuelEfficient": "boolean",
+    "colorScheme": "string",
+    "distanceUnits": "string",
+    "keepMapNorthUp": "boolean",
+    "showRoutePreview": "boolean",
+    "speedometer": "boolean",
+    "drivingNotifications": "boolean",
+    "bluetoothTunnelBeacon": "boolean"
+   },
+   "locationPrivacy": {
+    "saveRecentSearches": "boolean"
+   },
+   "offlineMaps": {
+    "autoUpdate": "boolean",
+    "autoDownloadRecommended": "boolean",
+    "downloadPreference": "string"
+   },
+   "notifications": {
+    "traffic": {
+     "offlineMaps": "string",
+     "nearbyTraffic": "string",
+     "publicTransport": "string",
+     "parkingLocation": "string",
+     "desktopDirections": "string"
+    },
+    "recommendations": {
+     "nearbyPlaces": "string",
+     "newPlaces": "string"
+    }
+   }
+  },
+  "currentLocation": {
+   "latitude": "number",
+   "longitude": "number"
+  },
+  "currentView": {
+   "searchResults": [
+    {
+     "*": "any"
+    }
+   ],
+   "poi": {
+    "*": "any"
+   },
+   "route": {
+    "*": "any"
+   },
+   "routeModes": {
+    "*": "any"
+   },
+   "autocomplete": {
+    "query": "string",
+    "suggestions": [
+     {
+      "*": "any"
+     }
+    ]
+   },
+   "placeResultsSheetOpen": "boolean",
+   "routeSheetOpen": "boolean",
+   "routeSetupOpen": "boolean"
+  },
+  "_temp": {
+   "locationLoading": "boolean",
+   "locationError": "string",
+   "isLoaded": "boolean",
+   "loadError": "any",
+   "google": "any",
+   "pendingPlaceSelection": {
+    "requestId": "number",
+    "placeId": "string",
+    "mode": "\"origin\"|\"destination\"",
+    "fallback": {
+     "name": "string",
+     "formattedAddress": "string",
+     "location": {
+      "lat": "number",
+      "lng": "number"
+     },
+     "types": [
+      "string"
+     ]
+    }
+   }
+  }
+ },
+ "notes": {
+  "notes": [
+   {
+    "id": "string",
+    "title": "string",
+    "content": "string",
+    "updatedAt": "number",
+    "folderId": "string",
+    "pinned": "boolean",
+    "locked": "boolean",
+    "hasVoice": "boolean",
+    "hasChecklist": "boolean",
+    "hasImage": "boolean",
+    "isPrivate": "boolean",
+    "trashedAt": "number",
+    "alarmAt": "number"
+   }
+  ],
+  "todos": [
+   {
+    "id": "string",
+    "text": "string",
+    "completed": "boolean",
+    "updatedAt": "number"
+   }
+  ],
+  "folders": [
+   {
+    "id": "string",
+    "name": "string",
+    "system": "boolean"
+   }
+  ],
+  "selectedFolderId": "string",
+  "settings": {
+   "notesViewMode": "\"list\"|\"grid\"",
+   "showWordCount": "boolean"
+  }
+ },
+ "railway12306": {
+  "from": "string",
+  "to": "string",
+  "date": "string",
+  "isStudent": "boolean",
+  "searchHistory": [
+   "string"
+  ],
+  "stationSelectTarget": "\"from\"|\"to\"",
+  "orders": [
+   {
+    "id": "string",
+    "trainNo": "string",
+    "fromStation": "string",
+    "toStation": "string",
+    "departTime": "string",
+    "arriveTime": "string",
+    "date": "string",
+    "tickets": [
+     {
+      "passengerName": "string",
+      "ticketType": "string",
+      "seatType": "string",
+      "seatNo": "string",
+      "price": "number"
+     }
+    ],
+    "status": "\"completed\"|\"pending\"|\"cancelled\"",
+    "createTime": "string",
+    "seatReassigned": "boolean",
+    "seatReassignedAcked": "boolean"
+   }
+  ],
+  "passengers": [
+   {
+    "id": "string",
+    "name": "string",
+    "idType": "string",
+    "idNo": "string",
+    "phone": "string",
+    "isDefault": "boolean",
+    "ticketType": "string"
+   }
+  ],
+  "settings": {
+   "fingerprint": "boolean",
+   "notificationEnabled": "boolean",
+   "notificationSound": "boolean",
+   "notificationVibrate": "boolean",
+   "fontSize": "\"medium\"|\"small\"|\"large\"",
+   "highContrast": "boolean",
+   "version": "\"standard\"|\"elder\"",
+   "paymentPassword": "boolean",
+   "recentRecommend": "boolean",
+   "adRecommend": "boolean"
+  },
+  "selectedTrain": {
+   "trainNo": "string",
+   "seatType": "string",
+   "trainIndex": "number",
+   "passengerIds": [
+    "string"
+   ]
+  },
+  "notificationsRead": [
+   "string"
+  ],
+  "lastQuerySummary": {
+   "from": "string",
+   "to": "string",
+   "date": "string",
+   "count": "number"
+  },
+  "invoiceHeaders": [
+   {
+    "id": "string",
+    "type": "\"企业\"|\"个人/非企业\"",
+    "name": "string",
+    "taxNo": "string",
+    "isDefault": "boolean"
+   }
+  ],
+  "invoiceEmail": "string",
+  "userProfile": {
+   "name": "string",
+   "phone": "string",
+   "phoneVerified": "boolean",
+   "realNameVerified": "boolean",
+   "memberLevel": "string",
+   "points": "number",
+   "diningPoints": "number",
+   "pointsExpireDate": "string",
+   "upgradeNeeded": "number",
+   "avatar": "string"
+  },
+  "isLoggedIn": "boolean",
+  "loginUser": {
+   "username": "string",
+   "password": "string",
+   "phone": "string",
+   "email": "string"
+  },
+  "auth": {
+   "accounts": [
+    {
+     "username": "string",
+     "password": "string",
+     "name": "string",
+     "idNo": "string",
+     "phone": "string",
+     "email": "string"
+    }
+   ],
+   "loginAttempts": [
+    {
+     "username": "string",
+     "password": "string",
+     "ok": "boolean",
+     "at": "number",
+     "reason": "string"
+    }
+   ],
+   "lastLoginHint": "string",
+   "resetVerification": {
+    "phone": "string",
+    "code": "string",
+    "issuedAt": "number",
+    "expiresInSec": "number",
+    "used": "boolean"
+   },
+   "resetVerificationAttempts": [
+    {
+     "phone": "string",
+     "code": "string",
+     "ok": "boolean",
+     "at": "number",
+     "reason": "string"
+    }
+   ]
+  },
+  "directTrains": [
+   {
+    "trainNo": "string",
+    "trainNoInternal": "string",
+    "trainType": "\"G\"|\"D\"|\"C\"|\"K\"|\"Z\"|\"T\"",
+    "fromStation": "string",
+    "toStation": "string",
+    "departTime": "string",
+    "arriveTime": "string",
+    "duration": "string",
+    "nextDay": "boolean",
+    "fromType": "\"\"|\"始\"|\"过\"",
+    "toType": "\"\"|\"过\"|\"终\"",
+    "tags": [
+     "string"
+    ],
+    "exchangeable": "boolean",
+    "quiet": "boolean",
+    "seats": [
+     {
+      "type": "string",
+      "count": "number",
+      "price": "number",
+      "canWaitlist": "boolean",
+      "discount": "number",
+      "berthPrices": [
+       {
+        "position": "\"上铺\"|\"中铺\"|\"下铺\"",
+        "price": "number"
+       }
+      ]
+     }
+    ],
+    "saleTime": "string"
+   }
+  ],
+  "transferPlans": [
+   {
+    "totalDuration": "string",
+    "transferStation": "string",
+    "leg1": {
+     "trainNo": "string",
+     "trainType": "\"G\"|\"D\"|\"C\"|\"K\"|\"Z\"|\"T\"",
+     "fromStation": "string",
+     "toStation": "string",
+     "departTime": "string",
+     "arriveTime": "string",
+     "quiet": "boolean",
+     "exchangeable": "boolean",
+     "seats": [
+      {
+       "type": "string",
+       "count": "number",
+       "price": "number",
+       "canWaitlist": "boolean",
+       "discount": "number",
+       "berthPrices": [
+        {
+         "position": "\"上铺\"|\"中铺\"|\"下铺\"",
+         "price": "number"
+        }
+       ]
+      }
+     ]
+    },
+    "leg2": {
+     "trainNo": "string",
+     "trainType": "\"G\"|\"D\"|\"C\"|\"K\"|\"Z\"|\"T\"",
+     "fromStation": "string",
+     "toStation": "string",
+     "departTime": "string",
+     "arriveTime": "string",
+     "quiet": "boolean",
+     "exchangeable": "boolean",
+     "seats": [
+      {
+       "type": "string",
+       "count": "number",
+       "price": "number",
+       "canWaitlist": "boolean",
+       "discount": "number",
+       "berthPrices": [
+        {
+         "position": "\"上铺\"|\"中铺\"|\"下铺\"",
+         "price": "number"
+        }
+       ]
+      }
+     ]
+    }
+   }
+  ],
+  "_temp": {
+   "queryLoading": "boolean",
+   "queryError": "string"
+  }
+ },
+ "redbook": {
+  "user": {
+   "id": "string",
+   "name": "string",
+   "avatar": "string",
+   "userCover": "string",
+   "following": "string|number",
+   "followers": "string|number",
+   "likesAndCollections": "string|number",
+   "intro": "string",
+   "location": "string",
+   "gender": "string",
+   "age": "string",
+   "birthday": "string",
+   "address": "string",
+   "userUrl": "string",
+   "likedNotes": [
+    "string"
+   ],
+   "collectedNotes": [
+    "string"
+   ],
+   "followingIds": [
+    "string"
+   ],
+   "followerIds": [
+    "string"
+   ],
+   "likedCommentsByNote": {
+    "*": [
+     "string"
+    ]
+   },
+   "commentIds": [
+    "string"
+   ],
+   "publishedNoteIds": [
+    "string"
+   ]
+  },
+  "notes": {
+   "*": {
+    "id": "string",
+    "title": "string",
+    "content": "string",
+    "authorId": "string",
+    "images": [
+     "string"
+    ],
+    "video": "string",
+    "cover": "string",
+    "type": "\"image\"|\"video\"",
+    "likes": "string|number",
+    "collections": "string|number",
+    "comments": "string|number",
+    "commentList": [
+     {
+      "id": "string",
+      "noteId": "string",
+      "userId": "string",
+      "username": "string",
+      "avatar": "string",
+      "content": "string",
+      "time": "number",
+      "likes": "string|number",
+      "replyToId": "string",
+      "location": "string"
+     }
+    ],
+    "createdAt": "number",
+    "category": "string",
+    "url": "string",
+    "tags": [
+     "string"
+    ],
+    "videoUrl": "string"
+   }
+  },
+  "comments": {
+   "*": {
+    "id": "string",
+    "noteId": "string",
+    "userId": "string",
+    "username": "string",
+    "avatar": "string",
+    "content": "string",
+    "time": "number",
+    "likes": "string|number",
+    "replyToId": "string",
+    "location": "string"
+   }
+  },
+  "users": {
+   "*": {
+    "id": "string",
+    "name": "string",
+    "avatar": "string",
+    "userCover": "string",
+    "following": "string|number",
+    "followers": "string|number",
+    "likesAndCollections": "string|number",
+    "intro": "string",
+    "location": "string",
+    "gender": "string",
+    "age": "string",
+    "birthday": "string",
+    "address": "string",
+    "userUrl": "string",
+    "likedNotes": [
+     "string"
+    ],
+    "collectedNotes": [
+     "string"
+    ],
+    "followingIds": [
+     "string"
+    ],
+    "followerIds": [
+     "string"
+    ],
+    "likedCommentsByNote": {
+     "*": [
+      "string"
+     ]
+    },
+    "commentIds": [
+     "string"
+    ],
+    "publishedNoteIds": [
+     "string"
+    ]
+   }
+  },
+  "chats": [
+   {
+    "userId": "string",
+    "username": "string",
+    "avatar": "string",
+    "lastMessage": "string",
+    "lastTime": "number",
+    "unreadCount": "number",
+    "messages": [
+     {
+      "id": "string",
+      "senderId": "string",
+      "content": "string",
+      "timestamp": "number",
+      "type": "\"text\"|\"image\""
+     }
+    ]
+   }
+  ],
+  "notifications": [
+   {
+    "id": "string",
+    "type": "\"like_note\"|\"collect_note\"|\"like_comment\"|\"follow\"|\"comment\"|\"reply\"",
+    "userId": "string",
+    "username": "string",
+    "userAvatar": "string",
+    "noteId": "string",
+    "noteCover": "string",
+    "content": "string",
+    "replyToContent": "string",
+    "timestamp": "number",
+    "isRead": "boolean"
+   }
+  ],
+  "history": [
+   "string"
+  ],
+  "searchHistory": [
+   "string"
+  ],
+  "hotSearch": [
+   {
+    "keyword": "string",
+    "isHot": "boolean",
+    "isNew": "boolean",
+    "label": "string",
+    "heat": "string"
+   }
+  ],
+  "guessYouLike": [
+   "string"
+  ],
+  "settings": {
+   "general": {
+    "useSystemFont": "boolean",
+    "playAudio": "boolean",
+    "autoRefresh": "boolean",
+    "muteVideo": "boolean",
+    "mobileDownload": "boolean",
+    "videoHDR": "boolean",
+    "imageHDR": "boolean",
+    "mobileNetwork": "boolean",
+    "history": "boolean",
+    "videoInteraction": "boolean",
+    "preUpload": "boolean",
+    "teenMode": "boolean"
+   },
+   "notification": {
+    "receiveMsg": "boolean",
+    "likeCollect": "boolean",
+    "newFollow": "boolean",
+    "comment": "boolean",
+    "atMe": "boolean",
+    "storeNotif": "boolean",
+    "privateChat": "boolean",
+    "groupChat": "boolean",
+    "strangers": "boolean",
+    "authorUpdates": "string",
+    "liveReminder": "string",
+    "contentRecommend": "string",
+    "userRecommend": "string",
+    "otherNotif": "string",
+    "inAppBanner": "string"
+   },
+   "privacy": {
+    "oneClickProtect": "boolean",
+    "showChatStatus": "boolean",
+    "onlyFollowComment": "boolean",
+    "onlyFollowDanmaku": "boolean",
+    "onlyFollowAt": "boolean",
+    "allowDownload": "boolean",
+    "recommendPeople": "boolean",
+    "onlineStatus": "string",
+    "messagePermission": "string",
+    "collectVisibility": "string",
+    "commentVisibility": "string"
+   },
+   "language": "string"
+  },
+  "storage": {
+   "cacheSizeBytes": "number"
+  },
+  "_temp": {
+   "activeCategory": "string",
+   "citySubTab": "string"
+  },
+  "publishDraft": {
+   "text": "string",
+   "templateId": "string",
+   "title": "string",
+   "images": [
+    "string"
+   ]
+  }
+ },
+ "reddit": {
+  "user": {
+   "username": "string",
+   "isOnline": "boolean",
+   "bio": "string",
+   "avatar": "string",
+   "bannerImage": "string",
+   "postIds": [
+    "string"
+   ],
+   "commentIds": [
+    "string"
+   ],
+   "savedPostIds": [
+    "string"
+   ],
+   "joinedCommunityIds": [
+    "string"
+   ],
+   "postVotes": {
+    "*": "\"up\"|\"down\""
+   },
+   "commentVotes": {
+    "*": "\"up\"|\"down\""
+   }
+  },
+  "posts": {
+   "*": {
+    "id": "string",
+    "subreddit": "string",
+    "subredditIcon": "string",
+    "author": "string",
+    "timeAgo": "string",
+    "title": "string",
+    "image": "string",
+    "images": [
+     "string"
+    ],
+    "upvotes": "string",
+    "comments": "string",
+    "isAd": "boolean",
+    "content": "string",
+    "shares": "number",
+    "url": "string",
+    "authorAvatar": "string",
+    "commentsData": [
+     {
+      "id": "string",
+      "author": "string",
+      "body": "string",
+      "score": "number",
+      "created_utc": "number",
+      "parentId": "string"
+     }
+    ]
+   }
+  },
+  "comments": {
+   "*": {
+    "id": "string",
+    "postId": "string",
+    "author": "string",
+    "body": "string",
+    "score": "number",
+    "created_utc": "number",
+    "parentId": "string"
+   }
+  },
+  "chatThreads": {
+   "*": [
+    {
+     "id": "string",
+     "from": "\"me\"|\"them\"",
+     "body": "string",
+     "created_utc": "number"
+    }
+   ]
+  },
+  "chatReplies": {
+   "*": [
+    {
+     "id": "string",
+     "from": "\"me\"|\"them\"",
+     "body": "string",
+     "created_utc": "number"
+    }
+   ]
+  },
+  "settings": {
+   "showNSFW": "boolean",
+   "blurNSFW": "boolean",
+   "showCommunityStyles": "boolean",
+   "theme": "\"light\"|\"auto\"|\"dark\"",
+   "autoplayVideo": "\"always\"|\"wifi\"|\"never\"",
+   "quietAudio": "boolean",
+   "inboxNotifications": "boolean",
+   "commentReplyNotifications": "boolean",
+   "upvoteNotifications": "boolean",
+   "mentionNotifications": "boolean",
+   "chatMessageNotifications": "boolean",
+   "communityAlerts": "boolean",
+   "trendingNotifications": "boolean",
+   "homeFeedRecommendations": "boolean",
+   "allowCookies": "boolean",
+   "personalizedAds": "boolean",
+   "showOnlineStatus": "boolean",
+   "defaultCommentSort": "\"best\"|\"top\"|\"new\"|\"controversial\"|\"old\"|\"qa\"",
+   "rememberPerPostSort": "boolean",
+   "textSize": "\"small\"|\"large\"|\"default\"|\"extra-large\"",
+   "reduceAnimations": "boolean",
+   "openLinksInApp": "boolean",
+   "savedImageAttribution": "boolean",
+   "defaultMarkdown": "boolean"
+  },
+  "createDraft": {
+   "selectedCommunity": {
+    "id": "string",
+    "name": "string",
+    "iconBg": "string",
+    "iconText": "string",
+    "iconTextColor": "string"
+   },
+   "selectedFlairs": [
+    "string"
+   ]
+  }
+ },
+ "settings": {
+  "_temp": {
+   "pagesData": {
+    "icons": {
+     "*": {
+      "bg": "string",
+      "paths": [
+       {
+        "d": "string",
+        "fillRule": "string"
+       }
+      ]
+     }
+    },
+    "mainSections": [
+     {
+      "items": [
+       {
+        "id": "string",
+        "title": "string",
+        "icon": "string",
+        "targetPage": "string",
+        "summary": "string"
+       }
+      ]
+     }
+    ],
+    "pages": {
+     "*": {
+      "id": "string",
+      "title": "string",
+      "categories": [
+       {
+        "title": "string",
+        "items": [
+         {
+          "type": "\"preference\"|\"switch\"|\"checkbox\"|\"seekbar\"|\"list\"|\"value\"|\"footer\"",
+          "key": "string",
+          "title": "string",
+          "summary": "string",
+          "defaultValue": "string",
+          "inputType": "string",
+          "options": [
+           {
+            "label": "any",
+            "value": "any"
+           }
+          ],
+          "targetPage": "string",
+          "icon": "string"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   },
+   "pagesLoading": "boolean",
+   "pagesError": "string"
+  },
+  "preferences": {
+   "*": "null|string|number|boolean"
+  },
+  "wifi": {
+   "savedNetworks": [
+    {
+     "ssid": "string",
+     "security": "\"WPA2\"|\"WPA3\"|\"OPEN\"",
+     "password": "string",
+     "autoJoin": "boolean",
+     "lastConnectedAt": "number"
+    }
+   ]
+  }
+ },
+ "sms": {
+  "settings": {
+   "*": "boolean"
+  },
+  "_temp": {
+   "pendingTimers": [
+    "number"
+   ]
+  }
+ },
+ "spotify": {
+  "currentUser": "any",
+  "accounts": [
+   "any"
+  ],
+  "currentTrack": {
+   "id": "string",
+   "title": "string",
+   "artist": "string",
+   "cover": "string",
+   "coverLarge": "string",
+   "duration": "string"
+  },
+  "isPlaying": "boolean",
+  "shuffle": "boolean",
+  "repeat": "\"off\"|\"context\"|\"track\"",
+  "queue": [
+   {
+    "id": "string",
+    "title": "string",
+    "artist": "string",
+    "cover": "string",
+    "coverLarge": "string",
+    "duration": "string"
+   }
+  ],
+  "recentPlays": [
+   {
+    "id": "string",
+    "title": "string",
+    "artist": "string",
+    "cover": "string",
+    "coverLarge": "string",
+    "duration": "string"
+   }
+  ],
+  "likedSongs": [
+   {
+    "id": "string",
+    "title": "string",
+    "artist": "string",
+    "cover": "string",
+    "coverLarge": "string",
+    "duration": "string"
+   }
+  ],
+  "followedArtists": [
+   "string"
+  ],
+  "customPlaylists": [
+   {
+    "id": "string",
+    "title": "string",
+    "subtitle": "string",
+    "cover": "string",
+    "coverLarge": "string",
+    "type": "\"playlist\"|\"album\"",
+    "name": "string",
+    "avatar": "string",
+    "avatarLarge": "string"
+   }
+  ],
+  "playHistory": [
+   {
+    "sourceType": "\"playlist\"|\"album\"|\"artist\"|\"standalone\"",
+    "sourceId": "string",
+    "sourceTitle": "string",
+    "sourceCover": "string",
+    "track": {
+     "id": "string",
+     "title": "string",
+     "artist": "string",
+     "cover": "string",
+     "coverLarge": "string",
+     "duration": "string"
+    },
+    "timestamp": "number"
+   }
+  ],
+  "settings": {
+   "dataSaver": {
+    "saverMode": "number",
+    "downloadCellular": "boolean",
+    "downloadAudioOnly": "boolean",
+    "streamAudioOnly": "boolean"
+   },
+   "mediaQuality": {
+    "wifiQuality": "string",
+    "cellQuality": "string",
+    "downloadQuality": "string"
+   },
+   "playback": {
+    "gapless": "boolean",
+    "automix": "boolean",
+    "crossfade": "number",
+    "autoplay": "boolean",
+    "monoAudio": "boolean",
+    "broadcast": "boolean",
+    "sleepTimer": "number",
+    "sleepFade": "boolean",
+    "lyricsEnabled": "boolean"
+   },
+   "privacy": {
+    "shareActivity": "boolean",
+    "privateSession": "boolean",
+    "recentArtists": "boolean",
+    "publicPlaylists": "boolean",
+    "profilePlaylists": "boolean"
+   },
+   "contentDisplay": {
+    "reduceMotion": "boolean",
+    "canvas": "boolean",
+    "explicit": "boolean",
+    "unavailable": "boolean",
+    "createBtn": "boolean"
+   },
+   "appsDevices": {
+    "voiceAssistant": "boolean",
+    "connectControl": "boolean",
+    "localVisibility": "boolean",
+    "localFiles": "boolean"
+   }
+  },
+  "pendingPlaylistTrack": {
+   "id": "string",
+   "title": "string",
+   "artist": "string",
+   "cover": "string",
+   "coverLarge": "string",
+   "duration": "string"
+  },
+  "searchHistory": [
+   {
+    "query": "string",
+    "tracks": [
+     {
+      "id": "string",
+      "title": "string",
+      "artist": "string",
+      "cover": "string",
+      "coverLarge": "string",
+      "duration": "string"
+     }
+    ]
+   }
+  ],
+  "_temp": {
+   "queueToast": {
+    "id": "string",
+    "title": "string",
+    "artist": "string",
+    "cover": "string",
+    "coverLarge": "string",
+    "duration": "string"
+   },
+   "likedToast": {
+    "id": "string",
+    "title": "string",
+    "artist": "string",
+    "cover": "string",
+    "coverLarge": "string",
+    "duration": "string"
+   },
+   "unlikedTracks": {
+    "*": {
+     "id": "string",
+     "title": "string",
+     "artist": "string",
+     "cover": "string",
+     "coverLarge": "string",
+     "duration": "string"
+    }
+   }
+  }
+ },
+ "tencent_meeting": {
+  "user": "any",
+  "personalRoom": "any",
+  "messages": "any",
+  "otherDevices": [
+   {
+    "id": "string",
+    "deviceType": "\"phone\"|\"pc\"|\"mac\"|\"ipad\"|\"web\"",
+    "deviceName": "string",
+    "isLoggedIn": "boolean",
+    "inMeeting": "boolean",
+    "meetingTitle": "string"
+   }
+  ],
+  "ongoingMeetings": [
+   {
+    "meetingId": "string",
+    "title": "string",
+    "hostName": "string",
+    "hostId": "string",
+    "startTime": "number",
+    "duration": "number",
+    "timezone": "string"
+   }
+  ],
+  "history": [
+   {
+    "endTime": "number",
+    "participants": [
+     {
+      "id": "string",
+      "name": "string",
+      "avatar": "string"
+     }
+    ],
+    "isRecurring": "boolean",
+    "participations": [
+     {
+      "joinTime": "number",
+      "duration": "number"
+     }
+    ],
+    "id": "string",
+    "meetingId": "string",
+    "title": "string",
+    "startTime": "number",
+    "duration": "number",
+    "timezone": "string",
+    "hostId": "string",
+    "type": "\"quick\"|\"recurring\"|\"personal\"|\"scheduled\"|\"joined\""
+   }
+  ],
+  "contacts": [
+   {
+    "id": "string",
+    "name": "string",
+    "avatar": "string"
+   }
+  ],
+  "scheduledMeetings": [
+   {
+    "id": "string",
+    "meetingId": "string",
+    "title": "string",
+    "note": "string",
+    "startTime": "number",
+    "duration": "number",
+    "timezone": "string",
+    "repeatType": "\"daily\"|\"workday\"|\"custom\"|\"none\"|\"weekly\"|\"biweekly\"|\"monthly\"",
+    "hostId": "string",
+    "invitees": [
+     {
+      "id": "string",
+      "name": "string",
+      "avatar": "string"
+     }
+    ],
+    "settings": {
+     "calendar": "boolean",
+     "waitingRoom": "boolean",
+     "password": "string",
+     "enableSignUp": "boolean",
+     "allowBeforeHost": "boolean",
+     "muteOnJoin": "\"off\"|\"on\"|\"auto_after_6\"",
+     "watermark": "boolean",
+     "allowMultiDevice": "boolean",
+     "forbidAddContact": "boolean",
+     "autoCloudRecord": "boolean",
+     "autoTranscribe": "boolean",
+     "allowUploadDoc": "boolean",
+     "virtualBackground": "string",
+     "autoUseOvertimeCard": "boolean"
+    },
+    "status": "\"pending\"|\"cancelled\"|\"ongoing\"|\"ended\"",
+    "createdAt": "number"
+   }
+  ],
+  "settings": "any",
+  "activeMeeting": {
+   "participants": [
+    {
+     "isHost": "boolean",
+     "isMuted": "boolean",
+     "isVideoOn": "boolean",
+     "isHandRaised": "boolean",
+     "isSharing": "boolean",
+     "role": "\"host\"|\"co-host\"|\"attendee\"",
+     "allowUnmute": "boolean",
+     "id": "string",
+     "name": "string",
+     "avatar": "string"
+    }
+   ],
+   "joinTime": "number",
+   "settings": {
+    "isMuted": "boolean",
+    "isVideoOn": "boolean",
+    "isHandRaised": "boolean",
+    "layout": "\"custom\"|\"gallery\"|\"speaker\"",
+    "pinnedUser": "string",
+    "captionEnabled": "boolean",
+    "captionLang": "string",
+    "isSharing": "boolean",
+    "isRecording": "boolean"
+   },
+   "chatMessages": [
+    {
+     "id": "string",
+     "text": "string",
+     "sender": "string",
+     "senderId": "string",
+     "time": "number",
+     "to": "string",
+     "toId": "string"
+    }
+   ],
+   "id": "string",
+   "meetingId": "string",
+   "title": "string",
+   "startTime": "number",
+   "duration": "number",
+   "timezone": "string",
+   "hostId": "string",
+   "type": "\"quick\"|\"recurring\"|\"personal\"|\"scheduled\"|\"joined\""
+  },
+  "pendingMeetingConfig": {
+   "usePersonalId": "boolean",
+   "videoOn": "boolean"
+  },
+  "currentScheduledMeeting": {
+   "id": "string",
+   "meetingId": "string",
+   "title": "string",
+   "note": "string",
+   "startTime": "number",
+   "duration": "number",
+   "timezone": "string",
+   "repeatType": "\"daily\"|\"workday\"|\"custom\"|\"none\"|\"weekly\"|\"biweekly\"|\"monthly\"",
+   "hostId": "string",
+   "invitees": [
+    {
+     "id": "string",
+     "name": "string",
+     "avatar": "string"
+    }
+   ],
+   "settings": {
+    "calendar": "boolean",
+    "waitingRoom": "boolean",
+    "password": "string",
+    "enableSignUp": "boolean",
+    "allowBeforeHost": "boolean",
+    "muteOnJoin": "\"off\"|\"on\"|\"auto_after_6\"",
+    "watermark": "boolean",
+    "allowMultiDevice": "boolean",
+    "forbidAddContact": "boolean",
+    "autoCloudRecord": "boolean",
+    "autoTranscribe": "boolean",
+    "allowUploadDoc": "boolean",
+    "virtualBackground": "string",
+    "autoUseOvertimeCard": "boolean"
+   },
+   "status": "\"pending\"|\"cancelled\"|\"ongoing\"|\"ended\"",
+   "createdAt": "number"
+  }
+ },
+ "weather": {
+  "version": "1",
+  "selectedCityId": "string",
+  "savedCities": [
+   {
+    "id": "string",
+    "name": "string",
+    "lon": "number",
+    "lat": "number"
+   }
+  ],
+  "bundlesByCityId": {
+   "*": {
+    "updatedAt": "number",
+    "lonLat": "string",
+    "locationName": "string",
+    "bundle": {
+     "now": {
+      "obsTime": "string",
+      "temp": "string",
+      "feelsLike": "string",
+      "icon": "string",
+      "text": "string",
+      "wind360": "string",
+      "windDir": "string",
+      "windScale": "string",
+      "windSpeed": "string",
+      "humidity": "string",
+      "precip": "string",
+      "pressure": "string",
+      "vis": "string",
+      "cloud": "string",
+      "dew": "string"
+     },
+     "daily": [
+      {
+       "fxDate": "string",
+       "sunrise": "string",
+       "sunset": "string",
+       "moonrise": "string",
+       "moonset": "string",
+       "moonPhase": "string",
+       "moonPhaseIcon": "string",
+       "tempMax": "string",
+       "tempMin": "string",
+       "iconDay": "string",
+       "textDay": "string",
+       "iconNight": "string",
+       "textNight": "string",
+       "wind360Day": "string",
+       "windDirDay": "string",
+       "windScaleDay": "string",
+       "windSpeedDay": "string",
+       "wind360Night": "string",
+       "windDirNight": "string",
+       "windScaleNight": "string",
+       "windSpeedNight": "string",
+       "humidity": "string",
+       "precip": "string",
+       "pressure": "string",
+       "vis": "string",
+       "cloud": "string",
+       "uvIndex": "string"
+      }
+     ],
+     "hourly": [
+      {
+       "fxTime": "string",
+       "temp": "string",
+       "icon": "string",
+       "text": "string",
+       "wind360": "string",
+       "windDir": "string",
+       "windScale": "string",
+       "windSpeed": "string",
+       "humidity": "string",
+       "pop": "string",
+       "precip": "string",
+       "pressure": "string",
+       "cloud": "string",
+       "dew": "string"
+      }
+     ],
+     "indices": [
+      {
+       "date": "string",
+       "type": "string",
+       "name": "string",
+       "level": "string",
+       "category": "string",
+       "text": "string"
+      }
+     ],
+     "warnings": [
+      {
+       "id": "string",
+       "sender": "string",
+       "pubTime": "string",
+       "title": "string",
+       "startTime": "string",
+       "endTime": "string",
+       "status": "string",
+       "level": "string",
+       "severity": "string",
+       "severityColor": "string",
+       "type": "string",
+       "typeName": "string",
+       "text": "string",
+       "related": "string"
+      }
+     ],
+     "airQuality": {
+      "pubTime": "string",
+      "aqi": "string",
+      "level": "string",
+      "category": "string",
+      "primaryPollutant": "string",
+      "pm10": "string",
+      "pm2p5": "string",
+      "no2": "string",
+      "so2": "string",
+      "co": "string",
+      "o3": "string"
+     },
+     "minutely": {
+      "summary": "string",
+      "minutely": [
+       {
+        "fxTime": "string",
+        "precip": "string",
+        "type": "string"
+       }
+      ]
+     }
+    },
+    "historicalYesterday": {
+     "fxDate": "string",
+     "sunrise": "string",
+     "sunset": "string",
+     "moonrise": "string",
+     "moonset": "string",
+     "moonPhase": "string",
+     "moonPhaseIcon": "string",
+     "tempMax": "string",
+     "tempMin": "string",
+     "iconDay": "string",
+     "textDay": "string",
+     "iconNight": "string",
+     "textNight": "string",
+     "wind360Day": "string",
+     "windDirDay": "string",
+     "windScaleDay": "string",
+     "windSpeedDay": "string",
+     "wind360Night": "string",
+     "windDirNight": "string",
+     "windScaleNight": "string",
+     "windSpeedNight": "string",
+     "humidity": "string",
+     "precip": "string",
+     "pressure": "string",
+     "vis": "string",
+     "cloud": "string",
+     "uvIndex": "string"
+    }
+   }
+  },
+  "settings": {
+   "morningEveningAlert": "boolean",
+   "warningAlert": "boolean",
+   "abnormalWeatherAlert": "boolean",
+   "nightDnd": "boolean",
+   "tempUnit": "\"celsius\"|\"fahrenheit\"",
+   "windUnit": "\"beaufort\"|\"kmh\"|\"ms\"|\"mph\"|\"kn\"",
+   "pressureUnit": "\"hpa\"|\"mmhg\"|\"inhg\"",
+   "nightAutoUpdate": "boolean",
+   "revokeConsent": "boolean"
+  },
+  "searchHistory": [
+   "string"
+  ],
+  "lastAccess": {
+   "cityId": "string",
+   "bundleUpdatedAt": "number",
+   "at": "number"
+  },
+  "weatherLibrary": {
+   "*": {
+    "lonLat": "string",
+    "locationName": "string",
+    "bundle": {
+     "now": {
+      "obsTime": "string",
+      "temp": "string",
+      "feelsLike": "string",
+      "icon": "string",
+      "text": "string",
+      "wind360": "string",
+      "windDir": "string",
+      "windScale": "string",
+      "windSpeed": "string",
+      "humidity": "string",
+      "precip": "string",
+      "pressure": "string",
+      "vis": "string",
+      "cloud": "string",
+      "dew": "string"
+     },
+     "daily": [
+      {
+       "fxDate": "string",
+       "sunrise": "string",
+       "sunset": "string",
+       "moonrise": "string",
+       "moonset": "string",
+       "moonPhase": "string",
+       "moonPhaseIcon": "string",
+       "tempMax": "string",
+       "tempMin": "string",
+       "iconDay": "string",
+       "textDay": "string",
+       "iconNight": "string",
+       "textNight": "string",
+       "wind360Day": "string",
+       "windDirDay": "string",
+       "windScaleDay": "string",
+       "windSpeedDay": "string",
+       "wind360Night": "string",
+       "windDirNight": "string",
+       "windScaleNight": "string",
+       "windSpeedNight": "string",
+       "humidity": "string",
+       "precip": "string",
+       "pressure": "string",
+       "vis": "string",
+       "cloud": "string",
+       "uvIndex": "string"
+      }
+     ],
+     "hourly": [
+      {
+       "fxTime": "string",
+       "temp": "string",
+       "icon": "string",
+       "text": "string",
+       "wind360": "string",
+       "windDir": "string",
+       "windScale": "string",
+       "windSpeed": "string",
+       "humidity": "string",
+       "pop": "string",
+       "precip": "string",
+       "pressure": "string",
+       "cloud": "string",
+       "dew": "string"
+      }
+     ],
+     "indices": [
+      {
+       "date": "string",
+       "type": "string",
+       "name": "string",
+       "level": "string",
+       "category": "string",
+       "text": "string"
+      }
+     ],
+     "warnings": [
+      {
+       "id": "string",
+       "sender": "string",
+       "pubTime": "string",
+       "title": "string",
+       "startTime": "string",
+       "endTime": "string",
+       "status": "string",
+       "level": "string",
+       "severity": "string",
+       "severityColor": "string",
+       "type": "string",
+       "typeName": "string",
+       "text": "string",
+       "related": "string"
+      }
+     ],
+     "airQuality": {
+      "pubTime": "string",
+      "aqi": "string",
+      "level": "string",
+      "category": "string",
+      "primaryPollutant": "string",
+      "pm10": "string",
+      "pm2p5": "string",
+      "no2": "string",
+      "so2": "string",
+      "co": "string",
+      "o3": "string"
+     },
+     "minutely": {
+      "summary": "string",
+      "minutely": [
+       {
+        "fxTime": "string",
+        "precip": "string",
+        "type": "string"
+       }
+      ]
+     }
+    },
+    "historicalYesterday": {
+     "fxDate": "string",
+     "sunrise": "string",
+     "sunset": "string",
+     "moonrise": "string",
+     "moonset": "string",
+     "moonPhase": "string",
+     "moonPhaseIcon": "string",
+     "tempMax": "string",
+     "tempMin": "string",
+     "iconDay": "string",
+     "textDay": "string",
+     "iconNight": "string",
+     "textNight": "string",
+     "wind360Day": "string",
+     "windDirDay": "string",
+     "windScaleDay": "string",
+     "windSpeedDay": "string",
+     "wind360Night": "string",
+     "windDirNight": "string",
+     "windScaleNight": "string",
+     "windSpeedNight": "string",
+     "humidity": "string",
+     "precip": "string",
+     "pressure": "string",
+     "vis": "string",
+     "cloud": "string",
+     "uvIndex": "string"
+    },
+    "airQualityForecast": [
+     {
+      "forecastStartTime": "string",
+      "forecastEndTime": "string",
+      "aqi": "string",
+      "level": "string",
+      "category": "string",
+      "primaryPollutant": "string"
+     }
+    ]
+   }
+  }
+ },
+ "wechat": {
+  "_temp": {
+   "rightAction": {
+    "id": "string",
+    "params": {
+     "*": "string|number|boolean"
+    }
+   }
+  },
+  "user": {
+   "wxid": "string",
+   "name": "string",
+   "avatar": "string",
+   "region": "string",
+   "currentLocation": "string",
+   "gender": "\"\"|\"男\"|\"女\"",
+   "phone": "string",
+   "signature": "string",
+   "pat": "string",
+   "qqId": "string",
+   "accountStatus": "\"cancelled\"|\"active\"",
+   "addresses": [
+    {
+     "id": "string",
+     "name": "string",
+     "phone": "string",
+     "region": "string",
+     "detail": "string"
+    }
+   ],
+   "invoices": [
+    {
+     "id": "string",
+     "type": "\"个人\"|\"单位\"",
+     "name": "string",
+     "taxId": "string"
+    }
+   ],
+   "beans": "number",
+   "steps": "number",
+   "likes": "number"
+  },
+  "settings": {
+   "security": {
+    "voiceprint": "boolean"
+   },
+   "modes": {
+    "care": "boolean",
+    "minor": "boolean"
+   },
+   "notifications": {
+    "message": "boolean",
+    "voiceVideo": "boolean",
+    "displayMode": "\"count\"|\"name\"|\"full\"",
+    "notificationSound": "string",
+    "incomingRingtone": "string"
+   },
+   "chat": {
+    "speakerMode": "boolean",
+    "sendButton": "boolean"
+   },
+   "general": {
+    "darkMode": "boolean",
+    "followSystem": "boolean",
+    "landscape": "boolean",
+    "nfc": "boolean",
+    "autoDownload": "string",
+    "translationLanguage": "string",
+    "autoTranslate": "boolean",
+    "mediaAutoDownload": "boolean",
+    "savePhotos": "boolean",
+    "saveVideos": "boolean",
+    "imageSearch": "boolean",
+    "keepOriginal": "boolean",
+    "mobileAutoPlay": "boolean",
+    "mobileVoiceQuality": "boolean",
+    "personalizedAudio": "boolean",
+    "losslessAudio": "boolean",
+    "showAudioInRecent": "boolean"
+   },
+   "privacy": {
+    "friendConfirmation": "boolean",
+    "recommendAddressBook": "boolean",
+    "addMeMethods": {
+     "searchByWxid": "boolean",
+     "searchByPhone": "boolean",
+     "addByGroup": "boolean",
+     "addByQrCode": "boolean",
+     "addByCard": "boolean",
+     "addByOther": "boolean"
+    },
+    "momentsStrangerTen": "boolean",
+    "momentsRange": "\"最近三天\"|\"最近一个月\"|\"最近半年\"|\"全部\""
+   },
+   "discover": {
+    "moments": {
+     "visible": "boolean",
+     "notify": "boolean"
+    },
+    "channels": {
+     "visible": "boolean",
+     "notify": "boolean"
+    },
+    "live": {
+     "visible": "boolean",
+     "notify": "boolean"
+    },
+    "scan": {
+     "visible": "boolean"
+    },
+    "listen": {
+     "visible": "boolean",
+     "notify": "boolean"
+    },
+    "topStories": {
+     "visible": "boolean",
+     "notify": "boolean"
+    },
+    "search": {
+     "visible": "boolean"
+    },
+    "nearby": {
+     "visible": "boolean",
+     "notify": "boolean",
+     "showNearbyPeople": "boolean"
+    },
+    "games": {
+     "visible": "boolean",
+     "notify": "boolean"
+    }
+   },
+   "accessibility": {
+    "tencentNews": {
+     "enabled": "boolean",
+     "sticky": "boolean",
+     "dnd": "boolean"
+    },
+    "broadcast": {
+     "enabled": "boolean",
+     "sticky": "boolean",
+     "dnd": "boolean"
+    },
+    "qqMail": {
+     "enabled": "boolean"
+    },
+    "wechatSports": {
+     "enabled": "boolean",
+     "sticky": "boolean",
+     "dnd": "boolean",
+     "joinLeaderboard": "boolean",
+     "recvLeaderboardMsg": "boolean",
+     "recvLikeMsg": "boolean"
+    },
+    "wechatPay": {
+     "enabled": "boolean"
+    },
+    "wechatGames": {
+     "enabled": "boolean"
+    }
+   }
+  },
+  "contacts": [
+   {
+    "wxid": "string",
+    "name": "string",
+    "avatar": "string",
+    "icon": "any",
+    "iconColor": "string",
+    "category": "string",
+    "signature": "string",
+    "alias": "string",
+    "region": "string",
+    "gender": "\"\"|\"男\"|\"女\"",
+    "source": "string",
+    "addedTime": "string",
+    "commonGroups": "number",
+    "memo": "string",
+    "isBlacklisted": "boolean",
+    "isStarred": "boolean",
+    "steps": "number",
+    "likes": "number",
+    "permissionMode": "\"all\"|\"chatOnly\"",
+    "hideMyMoments": "boolean",
+    "hideTheirMoments": "boolean",
+    "aiConfig": {
+     "enabled": "boolean",
+     "systemPrompt": "string",
+     "model": "string",
+     "apiEndpoint": "string",
+     "apiKey": "string",
+     "replyDelay": "number",
+     "temperature": "number",
+     "maxContextMessages": "number"
+    }
+   }
+  ],
+  "chats": [
+   {
+    "id": "string",
+    "user": {
+     "wxid": "string",
+     "name": "string",
+     "avatar": "string"
+    },
+    "isMuted": "boolean",
+    "isSticky": "boolean",
+    "isAlert": "boolean",
+    "isOfficial": "boolean",
+    "messages": [
+     {
+      "id": "string",
+      "type": "\"system\"|\"text\"|\"image\"|\"time\"|\"file\"",
+      "content": "string",
+      "senderId": "string",
+      "timestamp": "number",
+      "fileName": "string",
+      "fileSize": "number",
+      "mimeType": "string"
+     }
+    ]
+   }
+  ],
+  "moments": [
+   {
+    "id": "string",
+    "wxid": "string",
+    "userName": "string",
+    "userAvatar": "string",
+    "content": "string",
+    "images": [
+     "string"
+    ],
+    "location": "string",
+    "timestamp": "number"
+   }
+  ],
+  "authorizedApps": [
+   {
+    "id": "string",
+    "name": "string",
+    "icon": "string",
+    "type": "\"移动应用\"|\"小程序\"",
+    "permissions": [
+     "string"
+    ]
+   }
+  ],
+  "nearbyPeople": [
+   {
+    "distance": "string",
+    "wxid": "string",
+    "name": "string",
+    "avatar": "string",
+    "icon": "any",
+    "iconColor": "string",
+    "category": "string",
+    "signature": "string",
+    "alias": "string",
+    "region": "string",
+    "gender": "\"\"|\"男\"|\"女\"",
+    "source": "string",
+    "addedTime": "string",
+    "commonGroups": "number",
+    "memo": "string",
+    "isBlacklisted": "boolean",
+    "isStarred": "boolean",
+    "steps": "number",
+    "likes": "number",
+    "permissionMode": "\"all\"|\"chatOnly\"",
+    "hideMyMoments": "boolean",
+    "hideTheirMoments": "boolean",
+    "aiConfig": {
+     "enabled": "boolean",
+     "systemPrompt": "string",
+     "model": "string",
+     "apiEndpoint": "string",
+     "apiKey": "string",
+     "replyDelay": "number",
+     "temperature": "number",
+     "maxContextMessages": "number"
+    }
+   }
+  ],
+  "momentDraft": {
+   "content": "string",
+   "location": "string",
+   "selectedImages": [
+    "string"
+   ],
+   "tempCapturedImage": "string"
+  },
+  "textMomentDraft": {
+   "content": "string",
+   "location": "string"
+  },
+  "auth": {
+   "accounts": [
+    {
+     "phone": "string",
+     "password": "string",
+     "createdAt": "number",
+     "activated": "boolean",
+     "realName": "string",
+     "idNumber": "string",
+     "failedAttempts": "number",
+     "lockedUntil": "number",
+     "requireCaptcha": "boolean"
+    }
+   ],
+   "session": {
+    "loggedIn": "boolean",
+    "phone": "string",
+    "token": "string",
+    "expiresAt": "number",
+    "lastExpiredAt": "number",
+    "currentDeviceId": "string"
+   },
+   "trustedDevicesByPhone": {
+    "*": [
+     {
+      "deviceId": "string",
+      "deviceName": "string",
+      "trustedAt": "number"
+     }
+    ]
+   },
+   "verificationCodes": [
+    {
+     "id": "string",
+     "phone": "string",
+     "code": "string",
+     "issuedAt": "number",
+     "expiresInSec": "number",
+     "invalidatedByNewer": "boolean",
+     "used": "boolean"
+    }
+   ],
+   "verificationAttempts": [
+    {
+     "id": "string",
+     "phone": "string",
+     "code": "string",
+     "at": "number",
+     "ok": "boolean",
+     "reason": "\"ok\"|\"wrong\"|\"expired\"|\"superseded\"|\"used\"|\"no_active\""
+    }
+   ],
+   "loginAttempts": [
+    {
+     "id": "string",
+     "phone": "string",
+     "password": "string",
+     "code": "string",
+     "captchaPassed": "boolean",
+     "at": "number",
+     "ok": "boolean",
+     "reason": "string|\"code_used\"|\"code_no_active\"",
+     "deviceId": "string"
+    }
+   ],
+   "verificationCodeLength": "number",
+   "verificationCodeExpirySec": "number",
+   "captcha": {
+    "requiredAfterFailures": "number"
+   },
+   "nextVerificationCodeOverride": "string",
+   "pendingTrustDevice": {
+    "phone": "string",
+    "deviceId": "string",
+    "shownAt": "number"
+   },
+   "showLoginExpiredModal": "boolean"
+  },
+  "subscriptions": [
+   {
+    "id": "string",
+    "membershipType": "string",
+    "price": "number",
+    "billingCycle": "string",
+    "autoRenew": "boolean",
+    "createdAt": "number",
+    "source": "string"
+   }
+  ]
+ },
+ "wechat_reading": {
+  "user": {
+   "id": "string",
+   "name": "string",
+   "avatar": "string",
+   "gender": "string",
+   "introduction": "string",
+   "signature": "string",
+   "readingTimeMinutes": "number",
+   "coinBalance": "number",
+   "membership": "boolean",
+   "registrationDate": "string",
+   "following": [
+    "string"
+   ],
+   "isWechatFriend": "boolean",
+   "likesCount": "number",
+   "followerCount": "number",
+   "followingCount": "number",
+   "badges": [
+    {
+     "id": "string",
+     "name": "string",
+     "type": "string",
+     "value": "string"
+    }
+   ],
+   "recentBooks": [
+    "string"
+   ]
+  },
+  "shelf": [
+   {
+    "bookId": "string",
+    "isPrivate": "boolean",
+    "addedAt": "string"
+   }
+  ],
+  "store": [
+   {
+    "id": "string",
+    "title": "string",
+    "author": "string",
+    "cover": "any",
+    "coverColor": "string",
+    "category": "string",
+    "totalWords": "number",
+    "rating": "number",
+    "recommendedValue": "number",
+    "contentSource": "any",
+    "masterpiece": "any",
+    "recommendationTag": "any",
+    "totalReviews": "any",
+    "reviewBreakdown": "any",
+    "totalReads": "any",
+    "isMembership": "any",
+    "content": "any"
+   }
+  ],
+  "bookProgress": {
+   "*": {
+    "bookId": "string",
+    "charOffset": "number",
+    "lastReadAt": "string"
+   }
+  },
+  "readingRecords": [
+   {
+    "id": "string",
+    "key": "string",
+    "recordId": "string",
+    "bookId": "string",
+    "date": "string",
+    "duration": "number",
+    "timestamp": "string"
+   }
+  ],
+  "settings": {
+   "autoLock": "boolean",
+   "allowLandscape": "boolean",
+   "hideThought": "boolean",
+   "showTimeBattery": "boolean",
+   "volumeKeyTurn": "boolean",
+   "firstLineIndent": "boolean",
+   "clickLeftNext": "boolean",
+   "blockWebNovels": "boolean",
+   "mixAudio": "boolean",
+   "pageTurnStyle": "string",
+   "darkMode": "string",
+   "privacy": {
+    "requireFollowRequest": "boolean",
+    "hideVipGlobal": "boolean",
+    "autoPrivateReading": "boolean",
+    "shelfReplacement": "boolean",
+    "rejectStrangerMsg": "boolean",
+    "closePersonalizedRec": "boolean",
+    "closeReadingRank": "boolean",
+    "profile": {
+     "showShelf": "boolean",
+     "showLiked": "boolean",
+     "showLists": "boolean",
+     "showBadge": "boolean",
+     "showThought": "boolean",
+     "visibility": "string"
+    }
+   },
+   "notifications": {
+    "newFollower": "boolean",
+    "newWechatFriend": "boolean",
+    "activityWelfare": "boolean"
+   }
+  },
+  "readerPrefs": {
+   "fontSize": "number",
+   "themeColor": "\"dark\"|\"white\"|\"yellow\"|\"green\"",
+   "themeBg": "\"matchTheme\"|\"bg1\"|\"bg2\"|\"bg3\"|\"bg4\"",
+   "margin": "0|1|2|6|3|5|4",
+   "lineHeight": "0|1|2|6|3|5|4"
+  },
+  "recommendedAudiobooks": [
+   "string"
+  ],
+  "likedListBooks": [
+   {
+    "bookId": "string",
+    "recommendation": "string"
+   }
+  ],
+  "likedListSyncToHome": "boolean",
+  "_temp": {
+   "audioSubTab": "\"audio\"|\"community\""
+  }
+ },
+ "x": {
+  "user": {
+   "id": "string",
+   "name": "string",
+   "avatar": "string",
+   "restId": "string",
+   "banner": "string",
+   "verified": "boolean",
+   "bio": "string",
+   "location": "string",
+   "website": "string",
+   "birthDate": "string",
+   "joinDate": "string",
+   "following": "number",
+   "followers": "number",
+   "postIds": [
+    "string"
+   ],
+   "replyIds": [
+    "string"
+   ],
+   "followedUserIds": [
+    "string"
+   ],
+   "followerUserIds": [
+    "string"
+   ],
+   "likedPostIds": [
+    "string"
+   ],
+   "retweetedPostIds": [
+    "string"
+   ],
+   "bookmarkedPostIds": [
+    "string"
+   ]
+  },
+  "posts": {
+   "*": {
+    "id": "string",
+    "authorId": "string",
+    "content": "string",
+    "createdAt": "string",
+    "time": "string",
+    "image": "string",
+    "video": "string",
+    "tweetUrl": "string",
+    "quotedPostId": "string",
+    "retweetedPostId": "string",
+    "retweetedPost": "any",
+    "stats": {
+     "comments": "number",
+     "retweets": "number",
+     "likes": "number",
+     "views": "number"
+    },
+    "threadId": "string",
+    "replies": [
+     "any"
+    ]
+   }
+  },
+  "conversations": [
+   {
+    "id": "string",
+    "participantId": "string",
+    "lastMessageId": "string",
+    "unreadCount": "number",
+    "messages": [
+     {
+      "id": "string",
+      "senderId": "string",
+      "receiverId": "string",
+      "content": "string",
+      "time": "string",
+      "read": "boolean"
+     }
+    ],
+    "isGroup": "boolean"
+   }
+  ],
+  "settings": {
+   "showInteractionCounts": "boolean",
+   "enablePostSwipeGesture": "boolean",
+   "showLocalContent": "boolean",
+   "yourTrends": "boolean",
+   "markSensitive": "boolean",
+   "showListening": "boolean",
+   "allowEmail": "boolean",
+   "allowPhone": "boolean",
+   "syncContacts": "boolean",
+   "pushOnlyDm": "boolean",
+   "dmRequestFrom": "\"verified\"|\"none\"|\"everyone\"",
+   "enableAvCalls": "boolean",
+   "allowCallFromFollowing": "boolean",
+   "allowCallFromLogs": "boolean",
+   "allowCallFromVerified": "boolean",
+   "alwaysProxyCalls": "boolean",
+   "filterLowQualityDMs": "boolean",
+   "enableDebugLog": "boolean",
+   "privatePosts": "boolean",
+   "protectVideos": "boolean",
+   "photoTagging": "boolean",
+   "useRegion": "boolean",
+   "prefRecommend": "boolean",
+   "prefFollow": "boolean",
+   "prefLiveSpace": "boolean",
+   "prefNewsSports": "boolean",
+   "fromXFollow": "boolean",
+   "fromXNewsSports": "boolean",
+   "fromXRecommend": "boolean",
+   "fromXMoments": "boolean",
+   "fromXLiveSpace": "boolean",
+   "fromXOtherLive": "boolean",
+   "fromXAlert": "boolean",
+   "fromXNewFeatures": "boolean",
+   "proNotify": "boolean",
+   "onlyImportant": "boolean",
+   "hideSuggestions": "boolean"
+  },
+  "currentSearchQuery": "string",
+  "pendingQuotedPostId": "string"
+ }
+}
