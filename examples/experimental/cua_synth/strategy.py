@@ -17,7 +17,7 @@ SYSTEM_PROMPT = (
 
 FIDELITY_RULES = """Fidelity rules, since a separate reviewer will try end states that are wrong in one way:
 - List every requirement the instruction states in `requirements`, one short line each, and check each one in the verifier, including what the instruction says must stay unchanged or must not be done.
-- Scope every query and check to the acting user, account or record the instruction means, so the same write for another user or record fails.
+- Scope every query and check to the acting user, account or record the instruction means, so the same write for another user or record fails; where the world's `state_schema` has an `acting_user`, resolve the user from it.
 - Compare exactly whatever the instruction says is exact (text, IDs, case, spacing, format): no substring match, strip or case folding there. If the verifier has to be lenient, do not state exactness in the instruction.
 - When the task asks for a new item, check that it is new, so an edited existing item fails.
 - When a value moves from one app to another, the oracle reads it from the first app when it runs instead of writing it as a literal."""
