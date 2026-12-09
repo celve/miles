@@ -21,8 +21,10 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
 import tomllib
+import warnings
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -33,6 +35,7 @@ from examples.experimental.cua_synth.adapters.harbor_worlds import (
     HarborWorlds,
     WorldEntry,
     emit_native,
+    wildawm_checks,
 )
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.record import Probe, Provenance, Script, TaskRecord
@@ -64,7 +67,7 @@ _WILDAWM_REVERT = {
     ),
 }
 _ALWAYS_PASS = {
-    "wildawm-check": (
+    "wildawm-checks": (
         "import json\n"
         'print("RESULT_JSON=" + json.dumps({"task": "always_pass", "checks": {"always": True}, '
         '"details": {}, "errors": {}, "verdict": "completed"}))\n'
@@ -153,22 +156,27 @@ def import_task(task_dir: Path, world: WorldEntry, *, split: str, oracles: Path 
 
 def _wildawm_parts(task_dir: Path) -> tuple[Script, Script, list[Probe]]:
     checks = sorted(p for p in (task_dir / "tests").glob("*.py") if p.name not in WILDAWM_SDK_FILES)
-    if len(checks) != 1:
-        raise ValueError(f"has {len(checks)} check scripts; a record carries one")
+    if not checks:
+        raise ValueError("has no check script")
     solve = (task_dir / "solution" / "solve.sh").read_text()
     if not all(step in solve for step in _WILDAWM_SOLVE):
         raise ValueError("its solve.sh is not golden.py followed by the site restore")
     golden = (task_dir / "solution" / "golden.py").read_text()
     if _GOLDEN_EOF in golden:
         raise ValueError(f"golden.py holds the heredoc marker {_GOLDEN_EOF}")
-    config = tomllib.loads((task_dir / "task.toml").read_text())["metadata"]
-    interfaces = {seg.split(":", 1)[0].strip() for seg in config.get("interface_flow", "").split("->") if ":" in seg}
+    meta = tomllib.loads((task_dir / "task.toml").read_text())["metadata"]
+    interfaces = {
+        "web": bool(meta.get("sites")),
+        "mcp": bool(meta.get("mcp_domains")),
+        "cli": re.search(r"\bcli\b", meta.get("interface_flow", "")) is not None,
+    }
     probes = [
         Probe(name=f"no_{iface}", kind="partial", script=Script(lang="bash", source=golden_minus(golden, iface)))
-        for iface in ("web", "mcp", "cli")
-        if iface in interfaces
+        for iface, used in interfaces.items()
+        if used
     ]
-    return Script(lang="wildawm-check", source=checks[0].read_text()), Script(lang="wildawm-golden", source=golden), probes
+    verifier = Script(lang="wildawm-checks", source=json.dumps({p.name: p.read_text() for p in checks}))
+    return verifier, Script(lang="wildawm-golden", source=golden), probes
 
 
 def golden_minus(golden: str, interface: str) -> str:
@@ -211,11 +219,19 @@ def _cmd_corrupt(args) -> None:
 
 def corruptions(record: TaskRecord) -> dict[str, TaskRecord | None]:
     """Mechanically broken copies of a record's verifier: one that always passes, one checking a swapped value."""
-    swapped = value_swap(record.verifier.source, record.oracle.source)
-    copies = {
-        "always_pass": Script(lang=record.verifier.lang, source=_ALWAYS_PASS[record.verifier.lang]),
-        "value_swap": None if swapped is None else Script(lang=record.verifier.lang, source=swapped),
-    }
+    lang = record.verifier.lang
+    if lang.startswith("wildawm"):
+        scripts = wildawm_checks(record.verifier)
+        always = Script(lang="wildawm-checks", source=json.dumps({"check.py": _ALWAYS_PASS["wildawm-checks"]}))
+        swaps = {n: value_swap(src, record.oracle.source) for n, src in scripts.items()}
+        # Swap in one script only: the one whose swapped literal is longest, so a single checked value changes.
+        best = max((n for n in swaps if swaps[n]), key=lambda n: (swaps[n][1], n), default=None)
+        swapped = None if best is None else Script(lang="wildawm-checks", source=json.dumps({**scripts, best: swaps[best][0]}))
+    else:
+        always = Script(lang=lang, source=_ALWAYS_PASS[lang])
+        swap = value_swap(record.verifier.source, record.oracle.source)
+        swapped = None if swap is None else Script(lang=lang, source=swap[0])
+    copies = {"always_pass": always, "value_swap": swapped}
     return {
         kind: None
         if script is None
@@ -232,9 +248,12 @@ def corruptions(record: TaskRecord) -> dict[str, TaskRecord | None]:
     }
 
 
-def value_swap(verifier: str, oracle: str) -> str | None:
-    """The verifier with its longest checked value that the oracle also writes replaced by a different value."""
-    tree = ast.parse(verifier)
+def value_swap(verifier: str, oracle: str) -> tuple[str, int] | None:
+    """The verifier with its longest checked value that the oracle also writes replaced by a different value, and
+    that value's length."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)  # upstream verifiers hold invalid escapes
+        tree = ast.parse(verifier)
     docstrings = {
         id(node.body[0].value)
         for node in ast.walk(tree)
@@ -251,7 +270,7 @@ def value_swap(verifier: str, oracle: str) -> str | None:
     written = oracle.casefold()
     for value in sorted(values, key=lambda v: (-len(v), v)):
         if value.casefold() in written:
-            return _replace_constant(verifier, tree, value, f"{value} swapped")
+            return _replace_constant(verifier, tree, value, f"{value} swapped"), len(value)
     return None
 
 

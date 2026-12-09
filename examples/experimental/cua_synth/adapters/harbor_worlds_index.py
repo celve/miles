@@ -18,6 +18,7 @@ import sqlite3
 import tarfile
 import tempfile
 import tomllib
+import warnings
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -107,7 +108,11 @@ def build_index(
         else:
             if webharbor_seeds is None:
                 raise ValueError("WebHarbor tasks need --webharbor-seeds")
-            context = webharbor_context(tasks[0][1], webharbor_seeds, examples, budget=budget)
+            try:
+                context = webharbor_context(tasks[0][1], webharbor_seeds, examples, budget=budget)
+            except FileNotFoundError as e:
+                excluded.update({name: f"no seed DB for its site: {e}" for name, _ in tasks})
+                continue
         names = [n for n, _ in tasks]
         worlds.append(
             WorldEntry(
@@ -154,7 +159,7 @@ def llm_calls(tests_dir: Path, module: str) -> set[str]:
     """LLM helpers the verify module reaches, directly or through a function of a module beside it."""
     defs: dict[str, set[str]] = {}
     for path in tests_dir.glob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text())):
+        for node in ast.walk(_parse(path)):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 defs.setdefault(node.name, set()).update(_called_names(node))
     reaching = {name for name in defs if name.startswith(_LLM_CALLS)}
@@ -162,8 +167,14 @@ def llm_calls(tests_dir: Path, module: str) -> set[str]:
     while changed:
         grown = {name for name, calls in defs.items() if calls & reaching} | reaching
         changed, reaching = grown != reaching, grown
-    top = _called_names(ast.parse((tests_dir / f"{module}.py").read_text()))
+    top = _called_names(_parse(tests_dir / f"{module}.py"))
     return {c for c in top if c in reaching or c.startswith(_LLM_CALLS)}
+
+
+def _parse(path: Path) -> ast.AST:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)  # upstream verifiers hold invalid escapes like "\\."
+        return ast.parse(path.read_text())
 
 
 def _called_names(tree: ast.AST) -> set[str]:

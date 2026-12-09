@@ -39,7 +39,7 @@ ENV_KWARGS: dict[str, dict[str, Any]] = {
 AGENT_NAMES: dict[str, str] = {"wildawm": "opencode", "webharbor": "openwebrl"}
 
 WILDAWM_SDK_FILES = frozenset({"_verify_sdk.py", "verify_wrapper.py", "__init__.py"})
-WILDAWM_CHECK = "tests/check.py"
+WILDAWM_CHECK = "check.py"
 WILDAWM_GOLDEN_RUN = (
     "python3 /solution/golden.py --workspace /workspace --data-dir /world/data "
     "--webharbor-dir /world/webharbor --baseline-dir /baseline\n"
@@ -347,7 +347,7 @@ def task_files(
         if index.wildawm_contract:
             instruction = instruction.rstrip("\n") + "\n\n" + index.wildawm_contract.strip() + "\n"
         drop = {f"tests/{p.name}" for p in (base_dir / "tests").glob("*.py") if p.name not in WILDAWM_SDK_FILES}
-        files = {WILDAWM_CHECK: _expect(record.verifier, "wildawm-check").source}
+        files = {f"tests/{name}": source for name, source in wildawm_checks(record.verifier).items()}
     else:
         module = tomllib.loads(base_toml)["environment"]["env"]["WH_VERIFY_MODULE"]
         drop = {f"tests/{module}.py"}
@@ -361,6 +361,20 @@ def task_files(
     files.update(solution_files(kind, script))
     drop |= {str(p.relative_to(base_dir)) for p in (base_dir / "solution").rglob("*") if p.is_file()}
     return files, drop
+
+
+def wildawm_checks(verifier: Script) -> dict[str, str]:
+    """A WildAWM verifier's check scripts by file name: one ``wildawm-check``, or a ``wildawm-checks`` JSON object
+    of several (upstream tasks with more than one); WildAWM's wrapper passes a run only when every script passes."""
+    if verifier.lang == "wildawm-check":
+        return {WILDAWM_CHECK: verifier.source}
+    if verifier.lang == "wildawm-checks":
+        scripts = json.loads(verifier.source)
+        bad = [n for n in scripts if not re.fullmatch(r"[A-Za-z0-9_]+\.py", n) or n in WILDAWM_SDK_FILES]
+        if not scripts or bad:
+            raise ValueError(f"wildawm-checks needs one or more check script names, not {bad or 'none'}")
+        return scripts
+    raise ValueError(f"expected a wildawm-check verifier, got {verifier.lang!r}")
 
 
 def solution_files(kind: str, script: Script | None) -> dict[str, str]:

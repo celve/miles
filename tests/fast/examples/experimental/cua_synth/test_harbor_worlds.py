@@ -237,9 +237,12 @@ def test_upstream_wildawm_import_makes_one_partial_probe_per_interface(pool):
     assert record.provenance.parent_task == "abc123-d3-h1" and record.instruction == "Plan the visit for abc123-d3-h1."
     probe = golden_minus(GOLDEN, "mcp")
     assert GOLDEN.rstrip() in probe and "cp -a /baseline/data/. /world/data/" in probe and probe.index("golden.py --work") < probe.index("cp -a")
-    (tasks / "abc123-d3-h1/tests/check_more.py").write_text("x")
-    with pytest.raises(ValueError, match="2 check scripts"):
-        import_task(tasks / "abc123-d3-h1", world, split="train", oracles=None)
+    assert json.loads(record.verifier.source) == {"check.py": CHECK}
+    (tasks / "abc123-d3-h1/tests/check_more.py").write_text("MORE")
+    two = import_task(tasks / "abc123-d3-h1", world, split="train", oracles=None)
+    files, drop = task_files("wildawm", base_dir=tasks / "abc123-d3-h1", record=two, script=None, index=index)
+    assert files["tests/check.py"] == CHECK and files["tests/check_more.py"] == "MORE"
+    assert {"tests/check.py", "tests/check_more.py"} <= drop
 
 
 def test_upstream_webharbor_import_needs_a_hand_written_oracle(pool, tmp_path):
@@ -255,13 +258,18 @@ def test_upstream_webharbor_import_needs_a_hand_written_oracle(pool, tmp_path):
 
 
 def test_corruptions_always_pass_and_swap_a_checked_value():
-    record = _record("wildawm.abc123-d3", Script(lang="wildawm-check", source=CHECK), Script(lang="wildawm-golden", source=GOLDEN))
+    bundle = Script(lang="wildawm-checks", source=json.dumps({"a.py": "x = 'March 9'\n", "check.py": CHECK}))
+    record = _record("wildawm.abc123-d3", bundle, Script(lang="wildawm-golden", source=GOLDEN))
     copies = corruptions(record)
     assert "RESULT_JSON" in copies["always_pass"].verifier.source and copies["always_pass"].id.endswith("-always_pass")
-    swapped = copies["value_swap"].verifier.source
+    scripts = json.loads(copies["value_swap"].verifier.source)
+    assert scripts["a.py"] == "x = 'March 9'\n"
+    swapped = scripts["check.py"]
     ast.parse(swapped)
     assert "'The Standard Spa Miami Beach swapped'" in swapped and '"The Standard Spa Miami Beach"' not in swapped
     assert value_swap("x = 'only in the verifier 1'\n", "nothing shared") is None
+    webharbor = _record("webharbor.shop", Script(lang="webharbor-verify", source="F = 'Blue Kettle 2L'\n"), Script(lang="webharbor-oracle", source="site.answer('Blue Kettle 2L')"))
+    assert corruptions(webharbor)["value_swap"].verifier.source == "F = 'Blue Kettle 2L swapped'\n"
 
 
 def test_native_row_and_emitted_dir_round_trip(pool, tmp_path):
