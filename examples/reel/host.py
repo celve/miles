@@ -8,8 +8,8 @@ frames). What is written here is what differs from REEL's deployment:
 - ``H3Compiler``: REEL's offline H3 check of the plan (``H3R2AVPromptAdapter.prepare``), then a request for the run's
   H3 in place of REEL's Gemini rewrite. As in REEL's H3 transport, every image goes as a reference in binding order and
   its temporal role reaches H3 through the prompt, here REEL's prepared prompt and definitions with each ``<Image k>``
-  named ``<Picture k>``, H3's label for its k-th reference. A window's shot also sends the image its plan binds as the
-  opening frame as H3's frame-0 keyframe, so the shot opens on it.
+  named ``<Picture k>``, H3's label for its k-th reference. The image the plan binds as the opening frame also goes as
+  H3's frame-0 keyframe, so the shot opens on it.
 - ``H3Renderer``: the clip from the run's H3 engine through the diffusion tools' ``generate_video``.
 """
 
@@ -102,23 +102,22 @@ def wire_prompt(prepared: Mapping[str, Any]) -> str:
 class H3Compiler:
     """The ``backend_adapter.compile`` REEL's H3 collector calls, for the run's H3 rather than REEL's PE and transport.
 
-    With ``opening_keyframe``, the image the plan binds as the opening frame (REEL's ``first_frame`` role, one at most)
-    also goes to H3 as the clip's frame-0 keyframe.
+    The image the plan binds as the opening frame (REEL's ``first_frame`` role, one at most) also goes to H3 as the
+    clip's frame-0 keyframe.
     """
 
-    def __init__(self, *, artifact_root: Path, seconds: int, opening_keyframe: bool = False) -> None:
+    def __init__(self, *, artifact_root: Path, seconds: int) -> None:
         self._check = H3R2AVPromptAdapter(
             artifact_root=artifact_root, gemini_client=None, max_references=H3_MAX_REFERENCES
         )
         self._seconds = seconds
-        self._opening_keyframe = opening_keyframe
 
     def compile(self, *, state: Any, raw_prompt: str, seed: int) -> SimpleNamespace:
         prepared = self._check.prepare(state=state, raw_prompt=raw_prompt).document
         data = state.data
         plan = data["accepted_evidence_plan"]
         lineage = prepared["reference_lineage"]
-        opening = [row for row in lineage if row["role"] == "first_frame"] if self._opening_keyframe else []
+        opening = [row for row in lineage if row["role"] == "first_frame"]
         keyframe = [
             {"binding_id": row["binding"]["binding_id"], "content_path": str(row["content_path"])} for row in opening
         ]
@@ -238,14 +237,11 @@ def make_collector(
     request_fields,
     artifact_root: Path,
     loop: asyncio.AbstractEventLoop,
-    opening_keyframe: bool = False,
 ) -> H3StoryCollector:
     """An ``H3StoryCollector`` holding only what its host steps read; its constructor wires REEL's own services."""
     collector = object.__new__(H3StoryCollector)
     collector.visual_evidence_creator = image_creator
-    collector.backend_adapter = H3Compiler(
-        artifact_root=artifact_root, seconds=seconds, opening_keyframe=opening_keyframe
-    )
+    collector.backend_adapter = H3Compiler(artifact_root=artifact_root, seconds=seconds)
     collector.h3 = H3Renderer(video_model, media_dir=media_dir, request_fields=request_fields, loop=loop)
     collector.finalizer = FFmpegFinalEvidence()
     return collector

@@ -185,16 +185,12 @@ def episode_shots(reel: Mapping[str, Any], prompt: Any, metadata: Mapping[str, A
 
 async def play_window(specs: list[tuple[dict, dict]], **shot_kwargs) -> list["ShotResult"]:
     """REEL's ``_execute_episode_shots``: every shot in order, each later one seeded from the previous shot's carry by
-    REEL's ``_inherit_online_state``; only an infrastructure failure stops the window. Each shot of a window opens on
-    the image its plan binds as the opening frame; a single shot keeps its frame roles in the prompt."""
-    opening_keyframe = len(specs) > 1
+    REEL's ``_inherit_online_state``; only an infrastructure failure stops the window."""
     shots: list[ShotResult] = []
     for shot_spec, seed in specs:
         if shots:
             seed = inherit_online_state(seed, shots[-1].carry)
-        shots.append(
-            await run_shot(shot_spec=shot_spec, state_seed=seed, opening_keyframe=opening_keyframe, **shot_kwargs)
-        )
+        shots.append(await run_shot(shot_spec=shot_spec, state_seed=seed, **shot_kwargs))
         if shots[-1].record["infrastructure_failures"]:
             break
     return shots
@@ -224,11 +220,10 @@ async def run_shot(
     shot_spec: Mapping[str, Any],
     state_seed: Mapping[str, Any],
     max_seq_len: int | None = None,
-    opening_keyframe: bool = False,
 ) -> ShotResult:
     """One shot from ``state_seed``; the result's ``carry`` seeds the next shot of a window (REEL's
-    ``_inherit_online_state``). ``chat(messages)`` returns ``(assistant message, finish_reason, usage, response id)``;
-    ``opening_keyframe`` sends the image the plan binds as the opening frame to H3 as its frame-0 keyframe."""
+    ``_inherit_online_state``). ``chat(messages)`` returns ``(assistant message, finish_reason, usage, response id)``.
+    """
     requirement = str(shot_spec["shot_requirement"])
     loop = asyncio.get_running_loop()
     video = models[VIDEO_MODEL]
@@ -242,7 +237,6 @@ async def run_shot(
         request_fields=functools.partial(h3_fields, target),
         artifact_root=episode_dir / "h3",
         loop=loop,
-        opening_keyframe=opening_keyframe,
     )
     runtime, record, shot_dir = create_runtime(
         episode_dir=episode_dir,
