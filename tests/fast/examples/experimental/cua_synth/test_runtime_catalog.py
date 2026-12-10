@@ -11,17 +11,19 @@ RUNTIME_FIELDS = {"schema_version", "id", "template", "instruction", "reset", "v
 DESKTOP_SPLITS = SplitFile(
     seed="s",
     held_out_fraction=0.2,
-    families={"calc": "held_out", "chrome": "train", "writer": "train"},
-    worlds={
-        "scalecua-libreoffice_calc": "calc",
-        "scalecua-chrome": "chrome",
-        "hybridcua-libreoffice_writer": "writer",
-    },
+    families={"calc": "held_out", "chrome": "train", "writer": "train", "multi_apps": "train"},
+    worlds={},
+)
+CTX = rc.PilotContext(
+    mobilegym_template="mobilegym-test",
+    webharbor_revision="whrev",
+    wildawm_revision="warev",
+    wildawm_paths={"w-d1-h1": "dataset/train-rl-208-set/w-d1-h1"},
 )
 
 
-def _records(items):
-    return [i for i in items if isinstance(i, rc.RuntimeTaskRecord)]
+def _converted(items):
+    return [i for i in items if isinstance(i, rc.Converted)]
 
 
 def _skips(items):
@@ -36,27 +38,41 @@ def _write_json(path, obj):
 def test_scalecua_keeps_evaluator_and_setup_and_skips_what_the_template_cannot_reset(tmp_path):
     root = tmp_path / "osworld/rl_tasks"
     evaluator = {"func": "compare_table", "result": {"type": "vm_file", "path": "/home/user/a.xlsx"}}
+    config = [{"type": "open", "parameters": {"path": "/a"}}]
     _write_json(
-        root / "libreoffice_calc/t1.json",
-        {
-            "instruction": "Sum column B",
-            "config": [{"type": "open", "parameters": {"path": "/a"}}],
-            "evaluator": evaluator,
-        },
+        root / "libreoffice_calc/t1.json", {"instruction": "Sum column B", "config": config, "evaluator": evaluator}
     )
     _write_json(root / "chrome/t2.json", {"instruction": "x", "config": [{"type": "googledrive"}], "evaluator": {}})
     _write_json(root / "science/t3.json", {"instruction": "x", "config": [], "evaluator": {}})
 
     items = list(rc.scalecua(tmp_path, DESKTOP_SPLITS))
 
-    (rec,) = _records(items)
+    ((rec, uses),) = [(c.record, c.uses) for c in _converted(items)]
     assert set(json.loads(rec.model_dump_json())) == RUNTIME_FIELDS
-    assert rec.id == "scalecua:t1"
-    assert rec.template == "scalecua-desktop-home-d6345b87a8"
+    assert rec.id == "scalecua:t1" and rec.template == "scalecua-desktop-home-d6345b87a8"
     assert (rec.family, rec.split) == ("calc", "held_out")
-    assert rec.reset == {"config": [{"type": "open", "parameters": {"path": "/a"}}]}
+    assert rec.reset == {"config": config}
     assert rec.verify == {"lang": "osworld-evaluator", "source": json.dumps(evaluator)}
     assert set(_skips(items)) == {"t2", "t3"}
+
+
+def test_scienceboard_keeps_snapshot_setup_and_evaluator(tmp_path):
+    task = {
+        "type": "ChimeraX",
+        "instruction": "Show ladders",
+        "snapshot": "sci_bench",
+        "config": [{"type": "chimerax_open", "parameters": {"name": "3bna"}}],
+        "evaluator": {"func": "scienceboard", "eval_steps": []},
+    }
+    _write_json(tmp_path / "scienceboard/rl_tasks/ChimeraX/c1.json", task)
+    splits = SplitFile(seed="s", held_out_fraction=0.2, families={"chimerax": "train"}, worlds={})
+
+    (item,) = list(rc.scienceboard(tmp_path, splits))
+
+    assert item.record.id == "scienceboard:c1" and item.record.template == rc.SCIENCEBOARD_TEMPLATE
+    assert item.record.reset == {"snapshot": "sci_bench", "config": task["config"]}
+    assert item.record.verify == {"lang": "scienceboard-evaluator", "source": json.dumps(task["evaluator"])}
+    assert item.record.family == "chimerax"
 
 
 def test_hybridcua_inlines_bundle_files_and_reward_and_honours_upstream_reject(tmp_path):
@@ -69,17 +85,30 @@ def test_hybridcua_inlines_bundle_files_and_reward_and_honours_upstream_reject(t
     }
     _write_json(good / "config.json", cfg)
     (good / "initial_setup.py").write_text("print('setup')")
-    (good / "reward.py").write_text("print('REWARD: 1.0')")
+    (good / "reward.py").write_text("SKIP = ['.vscode']\nprint('REWARD: 1.0')")
     _write_json(tmp_path / "b2/config.json", {**cfg, "reject": True})
 
     items = list(rc.hybridcua(tmp_path, DESKTOP_SPLITS))
 
-    (rec,) = _records(items)
-    assert rec.id == "hybridcua:b1" and rec.template == "cuagym-desktop"
-    assert rec.reset["files"] == {"initial_setup.py": base64.b64encode(b"print('setup')").decode()}
-    assert rec.verify == {"lang": "python-reward", "source": "print('REWARD: 1.0')"}
-    assert (rec.family, rec.split) == ("writer", "train")
+    (item,) = _converted(items)
+    assert item.record.id == "hybridcua:b1" and item.record.template == "cuagym-desktop"
+    assert item.record.reset["files"] == {"initial_setup.py": base64.b64encode(b"print('setup')").decode()}
+    assert item.record.verify["lang"] == "python-reward"
+    assert item.uses == {"writer"}
     assert _skips(items) == {"b2": "marked reject or train_poor_fit upstream"}
+
+
+@pytest.mark.parametrize(
+    "instruction,setup,uses",
+    [
+        ("Copy the totals into report.docx", "", {"multi_apps", "writer"}),
+        ("Fill in the budget", '["libreoffice", "--calc", "/home/user/b.ods"]', {"multi_apps", "calc"}),
+        ("Open the project in VS Code", "", {"multi_apps", "vscode"}),
+        ("Tidy the notes", "SKIP = {'.vscode', 'libreoffice_calc'}", {"multi_apps"}),
+    ],
+)
+def test_desktop_uses_reads_instruction_and_setup_but_not_boilerplate(instruction, setup, uses):
+    assert rc.desktop_uses("multi_apps", instruction, setup) == uses
 
 
 def _webharbor_task(root, name, module_source):
@@ -94,43 +123,63 @@ def _webharbor_task(root, name, module_source):
     (task / "tests/verify_0.py").write_text(module_source)
 
 
-def test_webharbor_uses_the_site_image_and_leaves_out_llm_judged_tasks(tmp_path):
+def test_webharbor_names_its_task_dir_and_leaves_out_llm_judged_tasks(tmp_path):
     _webharbor_task(tmp_path, "4shared--0", "def main():\n    return check_state()\n")
     _webharbor_task(tmp_path, "4shared--1", "def main():\n    return llm_text_match('a', 'b')\n")
     splits = SplitFile(seed="s", held_out_fraction=0.2, families={"webharbor.4shared": "train"}, worlds={})
 
     items = list(rc.webharbor(tmp_path, splits, revision="abc"))
 
-    (rec,) = _records(items)
-    assert rec.id == "webharbor:4shared--0"
-    assert rec.template == "wildawm/webharbor:4shared-v1"
+    (item,) = _converted(items)
+    rec = item.record
+    assert rec.id == "webharbor:4shared--0" and rec.template == "wildawm/webharbor:4shared-v1"
     assert rec.instruction == "Find the track.\n\nUse the local mirror."
-    assert rec.reset is None
-    assert rec.verify["lang"] == "webharbor-upstream" and rec.verify["module"] == "verify_0"
-    assert rec.verify["harness"]["tests_dir"] == "tasks/4shared--0/tests"
-    assert rec.verify["env"] == {"WH_TASK_QUES": "Find the track."}
+    assert rec.reset == {
+        "harbor_task": {"dataset": "ChilleD/WebHarbor-Tasks", "revision": "abc", "path": "tasks/4shared--0"},
+        "prepare": "webharbor",
+        "env_kwargs": rc.HARBOR_ENV_KWARGS["webharbor"],
+    }
+    assert rec.verify["module"] == "verify_0" and rec.verify["tests_dir"] == "tasks/4shared--0/tests"
     assert _skips(items)["4shared--1"].startswith("verifier calls an LLM")
 
 
-def test_mobilegym_converts_the_recipe_train_split_at_its_seeds():
-    splits = SplitFile(seed="s", held_out_fraction=0.2, families={s: "train" for s in _suites()}, worlds={})
+def test_mobilegym_uses_the_prompt_rendered_at_the_seed_on_the_same_template(tmp_path):
+    rows = rc._mobilegym_rows("train")
+    prompts = tmp_path / "prompts.jsonl"
+    prompts.write_text(
+        "".join(
+            json.dumps(
+                {
+                    **{k: r[k] for k in ("task_id", "task_seed")},
+                    "template": "mobilegym-test",
+                    "instruction": f"do {r['task_id']}",
+                }
+            )
+            + "\n"
+            for r in rows[1:]
+        )
+    )
+    splits = SplitFile(seed="s", held_out_fraction=0.2, families={r["suite"]: "train" for r in rows}, worlds={})
 
-    items = list(rc.mobilegym(splits, template="mobilegym-test"))
+    items = list(rc.mobilegym(splits, template="mobilegym-test", prompts=prompts))
 
-    records = _records(items)
-    assert len(records) == len(rc.MOBILEGYM_TASKS.read_text().splitlines()) == 160
-    rec = next(r for r in records if r.id == "mobilegym:alipay.CheckBalance")
-    assert rec.template == "mobilegym-test" and rec.family == "alipay"
-    assert rec.reset == {"task_id": "alipay.CheckBalance", "task_seed": 3053764482}
-    assert json.loads(rec.verify["source"]) == {"task_id": "alipay.CheckBalance"}
-    assert rec.instruction
-
-
-def _suites():
-    return {json.loads(line)["suite"] for line in rc.MOBILEGYM_TASKS.read_text().splitlines()}
+    assert len(_converted(items)) == len(rows) - 1
+    assert list(_skips(items)) == [rows[0]["task_id"]]
+    item = next(c for c in _converted(items) if c.record.id == "mobilegym:alipay.CheckBalance")
+    assert item.record.instruction == "do alipay.CheckBalance"
+    assert item.record.reset == {"task_id": "alipay.CheckBalance", "task_seed": 3053764482}
+    with pytest.raises(ValueError, match="rendered on"):
+        list(rc.mobilegym(splits, template="mobilegym-other", prompts=prompts))
 
 
-def _pilot(id_suffix, *, substrate, world_id, family, native, verifier=None, instruction="Do it"):
+def test_committed_prompts_cover_every_train_row_on_the_recipe_template():
+    prompts = rc.load_prompts(rc.MOBILEGYM_PROMPTS, rc.mobilegym_template.alias())
+    rows = rc._mobilegym_rows("train")
+    assert {r["task_id"]: r["task_seed"] for r in rows} == {t: p["task_seed"] for t, p in prompts.items()}
+    assert not any("{" in p["instruction"] for p in prompts.values())
+
+
+def _pilot(id_suffix, *, substrate, world_id, family, native, reset=None, verifier=None, instruction="Do it"):
     record = TaskRecord(
         id=f"{substrate}-{id_suffix}",
         substrate=substrate,
@@ -138,7 +187,7 @@ def _pilot(id_suffix, *, substrate, world_id, family, native, verifier=None, ins
         world_family=family,
         split="train",
         instruction=instruction,
-        reset={},
+        reset=reset or {},
         verifier=verifier or Script(lang="python-reward", source="print('REWARD: 1')"),
         oracle=Script(lang="bash", source="true"),
         probes=[Probe(name="p", kind="partial", script=Script(lang="bash", source="true"))],
@@ -149,65 +198,151 @@ def _pilot(id_suffix, *, substrate, world_id, family, native, verifier=None, ins
     return json.loads(record.to_jsonl())
 
 
-def test_cua_synth_strips_synthesis_fields_maps_templates_and_dedupes(tmp_path):
-    wildawm_toml = (
-        '[metadata]\nworld_blob_sha256 = "0123456789abcdef0123"\n'
-        '[environment]\nmcp_servers = [{name = "email", transport = "streamable-http", url = "http://x/mcp"}]\n'
-    )
+WILDAWM_TOML = (
+    '[metadata]\nsites = ["allrecipes"]\n'
+    '[environment]\nmcp_servers = [{name = "email", transport = "streamable-http", url = "http://x/mcp"}]\n'
+)
+
+
+def test_cua_synth_keeps_what_the_native_task_runs_and_drops_synthesis_fields(tmp_path):
     rows = [
-        _pilot("a", substrate="desktop", world_id="hybridcua-libreoffice_writer", family="writer", native={}),
-        _pilot("b", substrate="browser_page", world_id="notes", family="notes", native={}),
+        _pilot(
+            "a",
+            substrate="desktop",
+            world_id="hybridcua-libreoffice_writer",
+            family="writer",
+            native={"row": {"prompt": "Do it, in Writer"}},
+        ),
+        _pilot(
+            "b",
+            substrate="browser_page",
+            world_id="notes",
+            family="notes",
+            reset={"task_id": "notes.X", "params": {"k": 1}},
+            native={"task_seed": 7, "instruction": "Do it", "apps": ["notes"]},
+        ),
         _pilot(
             "c",
             substrate="harbor_worlds",
             world_id="wildawm.w-d1",
             family="wildawm.persona",
-            native={"kind": "wildawm", "files": {"task.toml": wildawm_toml}},
+            instruction="Then go to BBC News (web:bbc_news).",
+            native={
+                "kind": "wildawm",
+                "base_task": "w-d1-h1",
+                "files": {
+                    "task.toml": WILDAWM_TOML,
+                    "instruction.md": "Then go to BBC News (web:bbc_news).\n\nContract.\n",
+                    "tests/check.py": "print(1)",
+                    "solution/golden.py": "x",
+                },
+                "drop": ["tests/old.py", "solution/solve.sh"],
+            },
         ),
     ]
-    round1 = tmp_path / "r1.jsonl"
-    round2 = tmp_path / "r2.jsonl"
+    round1, round2 = tmp_path / "r1.jsonl", tmp_path / "r2.jsonl"
     round1.write_text("".join(json.dumps(r) + "\n" for r in rows))
     round2.write_text(json.dumps({**rows[0], "pilot_run": "round2"}) + "\n")
 
-    items = list(rc.cua_synth([round1, round2], template="mobilegym-test"))
+    items = list(rc.cua_synth([round1, round2], CTX))
 
-    recs = {r.id: r for r in _records(items)}
-    assert set(recs) == {"cua_synth:desktop-a", "cua_synth:browser_page-b", "cua_synth:harbor_worlds-c"}
-    for rec in recs.values():
-        assert set(json.loads(rec.model_dump_json())) == RUNTIME_FIELDS
-        assert rec.reset is None
-    assert recs["cua_synth:desktop-a"].template == "cuagym-desktop"
-    assert recs["cua_synth:browser_page-b"].template == "mobilegym-test"
-    harbor = recs["cua_synth:harbor_worlds-c"]
-    assert harbor.template == "wildawm-world:0123456789abcdef"
-    assert [t["name"] for t in harbor.tools] == ["email"]
+    got = {c.record.id: c for c in _converted(items)}
+    for c in got.values():
+        assert set(json.loads(c.record.model_dump_json())) == RUNTIME_FIELDS
+    desktop = got["cua_synth:desktop-a"].record
+    assert desktop.template == "cuagym-desktop" and desktop.instruction == "Do it, in Writer" and desktop.reset is None
+    page = got["cua_synth:browser_page-b"].record
+    assert page.template == "mobilegym-test"
+    assert page.reset == {"task_id": "notes.X", "params": {"k": 1}, "task_seed": 7}
+    harbor = got["cua_synth:harbor_worlds-c"]
+    path = "dataset/train-rl-208-set/w-d1-h1"
+    assert harbor.record.template == f"harbor-env:ChilleD/WildAWM@warev:{path}/environment"
+    assert harbor.record.instruction == "Then go to BBC News (web:bbc_news).\n\nContract."
+    assert harbor.record.reset["harbor_task"] == {"dataset": "ChilleD/WildAWM", "revision": "warev", "path": path}
+    assert harbor.record.reset["files"] == {
+        k: v for k, v in rows[2]["native"]["files"].items() if k in ("task.toml", "instruction.md")
+    }
+    assert harbor.record.verify["files"] == {"tests/check.py": "print(1)"} and harbor.record.verify["drop"] == [
+        "tests/old.py"
+    ]
+    assert [t["name"] for t in harbor.record.tools] == ["email"]
+    assert harbor.uses == {"wildawm.persona", "webharbor.allrecipes", "webharbor.bbc_news"}
     assert list(_skips(items)) == ["desktop-a"]
 
-    changed = json.dumps({**rows[0], "instruction": "Something else"}) + "\n"
-    round2.write_text(changed)
+    round2.write_text(json.dumps({**rows[0], "native": {"row": {"prompt": "Something else"}}}) + "\n")
     with pytest.raises(ValueError, match="twice with different content"):
-        list(rc.cua_synth([round1, round2], template="mobilegym-test"))
+        list(rc.cua_synth([round1, round2], CTX))
 
 
-def test_catalog_refuses_a_family_split_two_ways(tmp_path):
-    a = rc.RuntimeTaskRecord(id="x:1", template="t", instruction="i", verify={}, split="train", family="calc")
-    b = a.model_copy(update={"id": "x:2", "split": "held_out"})
-    with pytest.raises(ValueError, match="family 'calc' is both"):
-        rc.write(tmp_path, {"x": [a, b]})
-
-
-def test_write_emits_per_source_files_catalog_and_summary(tmp_path):
-    a = rc.RuntimeTaskRecord(id="x:1", template="t1", instruction="i", verify={"lang": "l"}, split="train", family="f")
-    b = rc.RuntimeTaskRecord(
-        id="y:1", template="t2", instruction="i", verify={"lang": "l"}, split="held_out", family="g"
+def _rec(rid, family, split):
+    return rc.RuntimeTaskRecord(
+        id=rid, template="t", instruction="i", verify={"lang": "l"}, split=split, family=family
     )
 
-    summary = rc.write(tmp_path, {"x": [a, rc.Skip("x", "2", "why")], "y": [b]})
 
-    assert [json.loads(line)["id"] for line in (tmp_path / "catalog.jsonl").read_text().splitlines()] == ["x:1", "y:1"]
-    assert (tmp_path / "x.jsonl").read_text().count("\n") == 1
-    assert json.loads((tmp_path / "skipped.jsonl").read_text()) == {"source": "x", "task": "2", "reason": "why"}
-    assert summary["split"] == {"train": 1, "held_out": 1}
-    assert summary["sources"]["x"]["skipped"] == {"why": 1}
-    assert summary["template"] == {"t1": 1, "t2": 1}
+def test_a_train_task_using_a_held_out_family_is_left_out():
+    items = [
+        rc.Converted(_rec("x:held", "redbook", "held_out"), frozenset({"redbook"})),
+        rc.Converted(_rec("x:cross", "crossapp", "train"), frozenset({"crossapp", "redbook", "wechat"})),
+        rc.Converted(_rec("x:ok", "crossapp", "train"), frozenset({"crossapp", "wechat"})),
+    ]
+
+    kept, skips = rc.hold_out(items)
+
+    assert [r.id for r in kept] == ["x:held", "x:ok"]
+    assert skips == [rc.Skip("x", "cross", "train task uses held-out redbook")]
+
+
+def test_hold_out_refuses_a_family_split_two_ways():
+    items = [
+        rc.Converted(_rec("x:1", "calc", "train"), frozenset()),
+        rc.Converted(_rec("x:2", "calc", "held_out"), frozenset()),
+    ]
+    with pytest.raises(ValueError, match="family 'calc' is both"):
+        rc.hold_out(items)
+
+
+def test_cli_writes_per_source_files_catalog_skips_and_summary(tmp_path):
+    rows = rc._mobilegym_rows("train")
+    prompts = tmp_path / "prompts.jsonl"
+    prompts.write_text(
+        "".join(
+            json.dumps({"task_id": r["task_id"], "task_seed": r["task_seed"], "template": "m", "instruction": "p"})
+            + "\n"
+            for r in rows
+        )
+    )
+    splits = tmp_path / "splits.json"
+    splits.write_text(
+        json.dumps(
+            {
+                "seed": "s",
+                "held_out_fraction": 0.2,
+                "families": {r["suite"]: "train" for r in rows} | {"redbook": "held_out"},
+                "worlds": {},
+            }
+        )
+    )
+    out = tmp_path / "out"
+
+    summary = rc.main(
+        [
+            "--out",
+            str(out),
+            "--mobilegym",
+            "--mobilegym-template",
+            "m",
+            "--mobilegym-prompts",
+            str(prompts),
+            "--browser-page-splits",
+            str(splits),
+        ]
+    )
+
+    catalog = [json.loads(line) for line in (out / "catalog.jsonl").read_text().splitlines()]
+    assert (out / "mobilegym.jsonl").read_text().splitlines() == (out / "catalog.jsonl").read_text().splitlines()
+    skipped = [json.loads(line) for line in (out / "skipped.jsonl").read_text().splitlines()]
+    assert {s["reason"] for s in skipped} == {"train task uses held-out redbook"}
+    assert summary["records"] == len(catalog) == len(rows) - len(skipped)
+    assert summary["sources"]["mobilegym"]["template"] == {"m": len(catalog)}
+    assert json.loads((out / "summary.json").read_text()) == summary
