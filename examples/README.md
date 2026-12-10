@@ -10,7 +10,7 @@ End-to-end training workflows — the place to start.
   - **[multi_turn](./geo3k_vlm/multi_turn)**: The same dataset over multiple turns, with the model cropping images through an interactive environment.
 - **[timelens_video](./timelens_video)**: Video temporal-grounding RL for Qwen3.5 with token-space media and a frozen vision tower.
 - **[avqa_audio](./avqa_audio)**: AVQA audio RL for Inkling-Small with token-space audio and a LoRA on one node.
-- **[reel](./reel)**: REEL's video-generation planner: its nine-tool agent harness and its v1 single-shot reward, judged by a self-hosted VLM.
+- **[reel](./reel)**: REEL's video-generation planner: its nine-tool agent harness and its v1 reward, single-shot and multi-shot, judged by a self-hosted VLM.
 - **[lora](./lora)**: LoRA fine-tuning with the Megatron backend.
 - **[multi_lora](./multi_lora)**: Serve concurrent LoRA fine-tuning clients on one shared base model through the Tinker protocol.
   - **[harbor_tinker](./multi_lora/harbor_tinker)**: Terminal-Bench 2 training with Harbor sandboxes and the official Tinker cookbook RL loop.

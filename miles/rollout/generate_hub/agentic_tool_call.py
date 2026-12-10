@@ -71,6 +71,10 @@ from miles.utils.types import Sample
 
 logger = logging.getLogger(__name__)
 
+_SAMPLES_PER_CALL_LIMIT = 1 << 20
+# Above every sample index, so a per-sample id never equals the index another sample's rollout id falls back to.
+_PER_SAMPLE_ID_BASE = 1 << 62
+
 
 async def generate(input: GenerateFnInput) -> GenerateFnOutput:
     assert not input.args.partial_rollout, "Partial rollout is not supported"
@@ -194,7 +198,10 @@ async def generate(input: GenerateFnInput) -> GenerateFnOutput:
         for sample in samples:
             sample.metadata.pop(SESSION_ROLLOUT_METRICS_KEY, None)
             sample.metadata[SESSION_ROLLOUT_METRICS_KEY] = session_rollout_metrics
-    if use_v2 and len(samples) > 1:
+    if use_v2 and input.args.session_rollout_id_per_sample:
+        for position, sample in enumerate(samples):
+            sample.rollout_id = _per_sample_rollout_id(input.sample, position)
+    elif use_v2 and len(samples) > 1:
         # FIXME: handle sample index issues.
         rollout_id = input.sample.rollout_id if input.sample.rollout_id is not None else input.sample.index
         assert rollout_id is not None, "v2 agentic samples require input Sample.rollout_id or Sample.index"
@@ -234,6 +241,17 @@ def _warn_max_seq_len_does_not_stop_the_agent() -> None:
         "max_seq_len reaches the agent as metadata['max_seq_len'] and truncates the collected samples; "
         "Miles does not stop the agent at it, so an agent that does not read it runs on past it"
     )
+
+
+def _per_sample_rollout_id(input_sample: Sample, position: int) -> int:
+    """Distinct for every sample of every call in a batch, since each call's input has its own index."""
+    base = input_sample.rollout_id if input_sample.rollout_id is not None else input_sample.index
+    assert base is not None, "v2 agentic samples require input Sample.rollout_id or Sample.index"
+    assert (
+        0 <= position < _SAMPLES_PER_CALL_LIMIT
+    ), f"an agent call returned more than {_SAMPLES_PER_CALL_LIMIT} samples"
+    assert 0 <= base < _PER_SAMPLE_ID_BASE // _SAMPLES_PER_CALL_LIMIT, f"rollout id {base} is out of range"
+    return _PER_SAMPLE_ID_BASE + base * _SAMPLES_PER_CALL_LIMIT + position
 
 
 def _aborted_output(input_sample: Sample, exit_status: str, use_v2: bool) -> GenerateFnOutput:

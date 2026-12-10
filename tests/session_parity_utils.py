@@ -238,6 +238,7 @@ def _serve_session(*, backend_url: str, hf_checkpoint: str, version: str) -> Ite
         tito_model="qwen3",
         sglang=make_sglang_config(speculative_algorithm=None),
         use_session_server=version,
+        session_rollout_id_per_sample=False,
         use_rollout_routing_replay=False,
         use_rollout_indexer_replay=False,
         use_sampling_support_replay=False,

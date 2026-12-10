@@ -14,7 +14,7 @@ def postprocess_rollout_data(
 ) -> tuple[list[Sample], dict[str, Any]]:
     metadata = {}
 
-    validate_compact_rollout_ids(data)
+    validate_compact_rollout_ids(data, per_sample=args.session_rollout_id_per_sample)
 
     # groups can mix depths: a compact rollout is a list of samples, a single-turn one is a bare sample
     data = list(_iter_samples(data))
@@ -47,9 +47,10 @@ def postprocess_rollout_data(
     return data, metadata
 
 
-def validate_compact_rollout_ids(node, depth=0):
+def validate_compact_rollout_ids(node, depth=0, *, per_sample=False):
     """Require compact leaves (``list[Sample]`` at depth >= 2, >1 sibling) to
-    share a non-None ``rollout_id``; default rollout shapes skip validation."""
+    share a non-None ``rollout_id``, or with ``per_sample`` to carry distinct ones;
+    default rollout shapes skip validation."""
     if isinstance(node, Sample):
         return
     assert isinstance(node, list), f"unexpected rollout output node type: {type(node).__name__}"
@@ -63,10 +64,15 @@ def validate_compact_rollout_ids(node, depth=0):
                 f"positions {missing}. Set Sample.rollout_id on every sibling so the loss "
                 "reducer can aggregate them as one rollout instead of N."
             )
-            assert len(set(rids)) == 1, f"Sibling samples from one compact rollout must share rollout_id; got {rids}."
+            if per_sample:
+                assert len(set(rids)) == len(rids), f"--session-rollout-id-per-sample siblings share ids: {rids}."
+            else:
+                assert (
+                    len(set(rids)) == 1
+                ), f"Sibling samples from one compact rollout must share rollout_id; got {rids}."
         return
     for item in node:
-        validate_compact_rollout_ids(item, depth + 1)
+        validate_compact_rollout_ids(item, depth + 1, per_sample=per_sample)
 
 
 def _iter_samples(node):

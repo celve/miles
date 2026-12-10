@@ -122,6 +122,7 @@ def make_args(**overrides: Any) -> Namespace:
         miles_router_health_check_failure_threshold=3,
         sglang_server_concurrency=512,
         use_session_server=False,
+        session_rollout_id_per_sample=False,
         use_rollout_routing_replay=False,
         multimodal_token_space_processing=False,
         sglang_enable_prefill_weight_versions=False,

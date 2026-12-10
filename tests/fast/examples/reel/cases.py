@@ -235,3 +235,72 @@ def cases():
         "infra_bool_shot_index": (trajectory(shot(shot_index=True)), (7, 7)),
         "infra_not_a_video": (trajectory(shot(output_video_path="@PNG@"), shot_video_paths=["@PNG@"]), (7, 7)),
     }
+
+
+def window_shot(position, *, memory_before, memory_after, **overrides):
+    """Shot ``position`` of a window; ``miles.response_ids`` are its turns' chat ids, which samples are matched by."""
+    ids = {"initial_memory_ids": memory_before, "final_memory_ids": memory_after}
+    miles = {"response_ids": [f"chatcmpl-{position}-{turn}" for turn in range(3)]}
+    return shot(episode_position=position, shot_index=3 + position, miles=miles, **ids) | overrides
+
+
+def window(*overrides_by_shot, **trajectory_overrides):
+    """A window of ``len(overrides_by_shot)`` shots that carries memory from each shot to the next."""
+    shots = []
+    for position, overrides in enumerate(overrides_by_shot):
+        memory = [f"M{i}" for i in range(1, position + 2)]
+        shots.append(
+            window_shot(position, memory_before=memory, memory_after=memory + [f"M{position + 2}"]) | overrides
+        )
+    return {
+        "schema_version": "storymem.memory-policy.rl-rollout.v2",
+        "rollout_id": "window-1",
+        "story_id": "story-1",
+        "mode": "multi",
+        "expected_shots": len(shots),
+        "completed_shots": sum(row["completed"] for row in shots),
+        "fresh_conversation_per_shot": True,
+        "shots": shots,
+        "shot_video_paths": [
+            row["output_video_path"] for row in shots if row["completed"] and row["output_video_path"]
+        ],
+        "infrastructure_failures": [],
+    } | trajectory_overrides
+
+
+def window_cases():
+    """Each case: a window and the judge's (trajectory, video, memory utility) for each of its shots, or None."""
+    incomplete = {"completed": False, "phase": "writeback", "output_video_path": None, "tool_calls": calls(drop=(7,))}
+    penalized = {"tool_calls": calls(failed_before_plan=2), "format_rejections": [rejection(1)]}
+    broken_carry = window({}, {})
+    broken_carry["shots"][1]["initial_memory_ids"] = ["M1"]
+    gap = window({}, {})
+    gap["shots"][1]["episode_position"] = 2
+    return {
+        "window_clean": (window({}, {}), [(7, 8, 6), (9, 5, 4)]),
+        "window_four_shots_penalized": (
+            window({}, penalized, {}, {"format_rejections": [rejection(1), rejection(2)]}),
+            [(7, 8, 6), (6, 7, 5), (8, 9, 7), (5, 6.5, 3)],
+        ),
+        "window_full_marks": (window({}, {}, {}), [(10, 10, 10)] * 3),
+        "window_zero_marks": (window({}, {}), [(0, 0, 0)] * 2),
+        "window_shot_invalid": (window({}, {"tool_calls": calls(drop=(0,))}), None),
+        "window_shot_incomplete": (window({}, incomplete, {}), None),
+        "window_protocol_error": (window({"protocol_error": "assistant turn limit reached"}, {}), None),
+        # REEL raises RewardInfrastructureError on each of these.
+        "infra_window_carry_broken": (broken_carry, [(7, 7, 7)] * 2),
+        "infra_window_position_gap": (gap, [(7, 7, 7)] * 2),
+        "infra_window_one_shot": (window({}), [(7, 7, 7)]),
+        "infra_window_short": (window({}, {}, expected_shots=3), [(7, 7, 7)] * 2),
+        "infra_window_missing_clip": (
+            window(
+                {}, {"output_video_path": "/nonexistent/clip.mp4"}, shot_video_paths=[CLIP, "/nonexistent/clip.mp4"]
+            ),
+            [(7, 7, 7)] * 2,
+        ),
+        "infra_window_shot_failure": (
+            window({}, {"infrastructure_failures": [{"tool": "x", "type": "Timeout"}]}),
+            [(7, 7, 7)] * 2,
+        ),
+        "infra_window_video_paths": (window({}, {}, shot_video_paths=[CLIP]), [(7, 7, 7)] * 2),
+    }

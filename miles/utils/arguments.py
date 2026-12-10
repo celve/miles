@@ -1320,6 +1320,9 @@ def miles_validate_args(args):
         args.use_session_server and args.partial_rollout
     ), "--use-session-server does not support --partial-rollout"
 
+    if args.session_rollout_id_per_sample and args.use_session_server != "v2":
+        raise ValueError("--session-rollout-id-per-sample needs --use-session-server v2")
+
     if args.use_session_server == "v2":
         unsupported = [
             flag

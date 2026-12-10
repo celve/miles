@@ -6,6 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import torch
+import yaml
 from examples.reel.paths import ROOT_ENV_VAR, reel_root
 from tests.fast.fixtures.args_fixtures import parse_megatron_test_config
 from transformers import Qwen3_5Config
@@ -17,11 +19,15 @@ from examples.reel.paths import REEL_COMMIT
 from examples.reel.run_reel_qwen35_9b import H3_DEFAULTS, MM_PROCESS_CONFIG, ScriptArgs, _train_args, execute, prepare
 from tests.fast.backends.sglang_utils.test_compute_server_args import compute
 
+from miles.backends.megatron_utils.model import get_optimizer_param_scheduler
+from miles.utils.args.trainer_utils import compute_trainer_config
 from miles.utils.external_utils.command_utils import encode_pseudo_file
 
 SCORER_CONFIG = Path(__file__).resolve().parents[4] / "examples" / "reel" / "scorer_config.yaml"
 
 from miles.backends.sglang_utils.sglang_config import EngineKind
+
+JUDGE = {"judge": "Qwen3.8-27B", "judge_gpus": 1}
 
 
 async def reel_reward(args, samples, **kwargs):
@@ -59,9 +65,81 @@ def test_the_grpo_settings_are_reels_with_kl_off(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(("window_size", "rows"), [(1, "train.jsonl"), (4, "train_window4.jsonl")])
 def test_a_window_size_picks_its_rows(tmp_path, monkeypatch, window_size, rows):
-    _, config = _parse(tmp_path, monkeypatch, window_size=window_size)
+    _, config = _parse(tmp_path, monkeypatch, window_size=window_size, **(JUDGE if window_size > 1 else {}))
 
     assert config.prompt_data == f"{tmp_path}/reel/{rows}"
+
+
+def test_a_window_trains_each_shot_as_its_own_unit_with_reels_credit(tmp_path, monkeypatch):
+    _, config = _parse(tmp_path, monkeypatch, window_size=4, **JUDGE)
+
+    assert config.session_rollout_id_per_sample
+    assert config.custom_reward_post_process_path.path == "examples.reel.credit.post_process"
+    assert config.global_batch_size == 4 * 8 * 4
+
+
+@pytest.mark.parametrize("num_rollout", [1, 2, 3, 5, 400])
+def test_a_windows_lr_schedule_counts_one_step_per_rollout(tmp_path, monkeypatch, num_rollout):
+    """--global-batch-size counts shots, so Megatron's own train_iters would be num_rollout // 4; under 4 rollouts
+    that is 0, and the scheduler refuses a zero-length decay."""
+    _, config = _parse(tmp_path, monkeypatch, window_size=4, num_rollout=num_rollout, **JUDGE)
+    trainer = compute_trainer_config(config, config.raw_megatron.trainers[0])
+    optimizer = torch.optim.SGD([torch.nn.Parameter(torch.ones(1))], lr=5e-7)
+
+    scheduler = get_optimizer_param_scheduler(args=trainer, optimizer=optimizer)
+
+    assert scheduler.lr_decay_steps == num_rollout * config.global_batch_size
+    assert scheduler.get_lr(optimizer.param_groups[0]) == 5e-7
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [{}, {"reward_path": "examples.reel.reward.reward"}, {"reward_path": f"{__name__}.reel_reward", **JUDGE}],
+    ids=["no-judge", "reels-reward-without-its-judge", "another-reward"],
+)
+def test_a_window_needs_reels_reward_and_its_judge(tmp_path, monkeypatch, settings):
+    with pytest.raises(AssertionError, match="a window needs REEL's reward and its judge"):
+        _parse(tmp_path, monkeypatch, window_size=4, **settings)
+
+
+def test_a_window_needs_a_scorer_named_judge(tmp_path, monkeypatch):
+    (entry,) = yaml.safe_load(SCORER_CONFIG.read_text())
+    other = encode_pseudo_file(yaml.safe_dump([entry | {"name": "critic"}]))
+
+    with pytest.raises(AssertionError, match="must name a scorer 'judge'"):
+        _parse(tmp_path, monkeypatch, window_size=4, scorer_config=other, **JUDGE)
+
+
+@pytest.mark.parametrize(
+    "change", [{"zero_on_failure": True}, {"backend": "worker"}], ids=["zero-on-failure", "worker-backend"]
+)
+def test_a_windows_judge_must_be_sglang_and_drop_what_it_fails(tmp_path, monkeypatch, change):
+    (entry,) = yaml.safe_load(SCORER_CONFIG.read_text())
+    config = encode_pseudo_file(yaml.safe_dump([entry | change]))
+
+    with pytest.raises(AssertionError, match="sglang scorer with zero_on_failure: false"):
+        _parse(tmp_path, monkeypatch, window_size=4, scorer_config=config, **JUDGE)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "--scorer-config " + encode_pseudo_file("[]"),
+        f"--custom-rm-path={__name__}.reel_reward",
+        "--custom-reward-post-process-path examples.reel.credit.post_process",
+    ],
+    ids=["scorer-config", "reward", "post-process"],
+)
+def test_a_window_refuses_scoring_overrides_in_extra_args(tmp_path, monkeypatch, extra):
+    with pytest.raises(AssertionError, match="--extra-args cannot set"):
+        _parse(tmp_path, monkeypatch, window_size=4, extra_args=extra, **JUDGE)
+
+
+def test_single_shots_keep_one_unit_per_episode(tmp_path, monkeypatch):
+    _, config = _parse(tmp_path, monkeypatch)
+
+    assert not config.session_rollout_id_per_sample and config.raw_megatron.base_args["lr_decay_iters"] is None
+    assert config.custom_reward_post_process_path is None and config.global_batch_size == 32
 
 
 def test_the_agent_and_its_reward_are_the_recipes(tmp_path, monkeypatch):
