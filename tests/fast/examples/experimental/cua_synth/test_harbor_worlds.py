@@ -5,15 +5,15 @@ import json
 import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
-import tomllib
 
 import pytest
-
+import tomllib
 from examples.experimental.cua_synth.adapters import harbor_worlds_index as hwi
 from examples.experimental.cua_synth.adapters.harbor_worlds import (
     WILDAWM_SCRIPT_API,
     HarborWorlds,
     TrialOutcome,
+    accounts_note,
     classify,
     emit_native,
     materialize,
@@ -40,10 +40,10 @@ from .harbor_fixtures import (
     GOLDEN,
     _db,
     fake_signs_in,
-    wildawm_task,
-    wildawm_world,
     webharbor_seeds,
     webharbor_task,
+    wildawm_task,
+    wildawm_world,
 )
 
 
@@ -458,6 +458,31 @@ def test_concurrent_gates_through_one_adapter_keep_their_sessions_apart(pool):
         names = {w for s in solves for w in ("good", "bad", "other") if w in s}
         assert len(names) == 1
     assert not list((root / "work/tasks").iterdir())
+
+
+def test_wildawm_context_says_where_the_persona_can_write_web_rows(pool):
+    root, tasks, index = pool
+    api = HarborWorlds(str(root / "index.json"), str(tasks)).world_context("wildawm.abc123-d3").script_api
+    assert "The persona has its own account on google_map." in api
+    assert "no one account to act as on espn" in api and "(espn.favorite)" in api
+    world = next(w for w in index.worlds if w.kind == "wildawm")
+    acting = {**world.context.state_schema["acting_user"], "web": {}, "ambiguous": ["google_map"]}
+    bare = world.model_copy(
+        update={"context": world.context.model_copy(update={"state_schema": {"acting_user": acting}})}
+    )
+    note = accounts_note(bare)
+    assert "has no account on any web site" in note and "espn, google_map:" in note
+    assert "(espn.favorite, google_map.saved_list)" in note
+
+
+def test_harbor_script_apis_ask_verifiers_to_check_that_nothing_else_changed(pool):
+    root, tasks, _ = pool
+    substrate = HarborWorlds(str(root / "index.json"), str(tasks))
+    for world in ("wildawm.abc123-d3", "webharbor.shop"):
+        assert "nothing else changed" in (api := substrate.world_context(world).script_api)
+        assert "added, edited or deleted fails" in api
+    assert "(w.after.q against w.baseline.q" in substrate.world_context("wildawm.abc123-d3").script_api
+    assert "run.query(sql, initial=True)" in substrate.world_context("webharbor.shop").script_api
 
 
 def test_runner_loads_the_substrate_and_context_carries_the_script_api(pool):

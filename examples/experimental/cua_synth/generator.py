@@ -117,7 +117,7 @@ def parse_candidate(text: str) -> Candidate:
 
 def parse_reply(text: str, schema: type[T]) -> T:
     """Validate the last top-level JSON object in the reply, fenced or not, that fits `schema`; a reply may first
-    echo the schema it was shown, which is itself an object."""
+    echo the schema it was shown, which is itself an object, and then write the candidate's members without braces."""
     decoder = json.JSONDecoder()
     spans, pos = [], 0
     while (start := text.find("{", pos)) != -1:
@@ -127,14 +127,26 @@ def parse_reply(text: str, schema: type[T]) -> T:
             pos = start + 1
             continue
         if isinstance(obj, dict):
-            spans.append(text[start:end])
+            spans.append((obj, text[start:end], end))
         pos = end
     # Validated from the JSON text, as before, so a lone surrogate escape fails here rather than at emit.
-    for span in reversed(spans):
+    for _, span, _ in reversed(spans):
         try:
             return schema.model_validate_json(span)
         except ValidationError:
             pass
+    shown = schema.model_json_schema()
+    for obj, _, end in reversed(spans):
+        props = obj.get("properties")
+        if (
+            obj.get("title") == shown["title"]
+            and isinstance(props, dict)
+            and props.keys() == shown["properties"].keys()
+        ):
+            try:
+                return schema.model_validate_json(_members_after(text, end))
+            except (ValueError, RecursionError):  # ValidationError is a ValueError
+                pass
     match = re.search(r"\{.*\}", text, re.DOTALL)
     if match is None:
         raise InvalidCandidate("no JSON object in the reply", text)
@@ -142,6 +154,18 @@ def parse_reply(text: str, schema: type[T]) -> T:
         return schema.model_validate_json(match.group(0))
     except ValidationError as e:
         raise InvalidCandidate(str(e), text) from e
+
+
+def _members_after(text: str, end: int) -> str:
+    """The object a reply meant after an echoed schema, when it wrote the candidate's members bare (`"instruction": ...}`
+    or `, "instruction": ...}`) instead of opening a new object; members that go on after it closes make it invalid."""
+    rest = text[end:].lstrip().removeprefix(",").lstrip()
+    if not rest.startswith('"'):
+        raise ValueError("no members after the schema")
+    _, stop = json.JSONDecoder().raw_decode("{" + rest)
+    if not re.fullmatch(r"\s*(```\s*)?", rest[stop - 1 :]):
+        raise ValueError("the reply goes on after the members close")
+    return "{" + rest[: stop - 1]
 
 
 class Generator:
