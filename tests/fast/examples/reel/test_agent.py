@@ -2,6 +2,7 @@
 view-to-authorize, the host steps and infrastructure failures."""
 
 import asyncio
+import hashlib
 import json
 
 import pytest
@@ -12,7 +13,7 @@ if reel_root() is None:
     pytest.skip(f"needs REEL's checkout: set {ROOT_ENV_VAR}", allow_module_level=True)
 
 from examples.reel import agent
-from examples.reel.agent import run_shot, state_seed
+from examples.reel.agent import play_window, run_shot, state_seed
 from examples.reel.host import H3Renderer, HostInfrastructureError
 from examples.reel.reel_bridge import inherit_online_state, story_registry
 
@@ -68,10 +69,13 @@ async def test_an_episode_runs_all_nine_tools_to_a_finished_shot(engines, tmp_pa
     (clip_request,) = engines.video_engine.submissions
     prompt, definitions = clip_request["prompt"].split("\n\n")
     assert prompt == "A red fox runs through deep snow across a wide field in morning light."
-    assert definitions.startswith("<Image 1> is the first frame")
+    assert definitions.startswith("<Picture 1> is the first frame")
     assert clip_request["target"] == {"short_edge": 480, "aspect_ratio": "16:9", "duration_seconds": 5.0}
-    (reference,) = clip_request["conditions"]
-    assert reference["role"] == "reference" and reference["uri"].removeprefix("file://").startswith(str(tmp_path))
+    keyframe, reference = clip_request["conditions"]
+    assert (keyframe["role"], keyframe["frame_index"], reference["role"]) == ("keyframe", 0, "reference")
+    assert _sha256(keyframe) == _sha256(reference) and reference["uri"].removeprefix("file://").startswith(
+        str(tmp_path)
+    )
     (outcome,) = record["host_events"][0]["observation"]["binding_outcomes"]
     assert (outcome["outcome"], outcome["applied_effect"]) == ("applied_as_requested", "exact_opening_state")
     assert result.output_video_path == record["output_video_path"] and record["output_video_sha256"]
@@ -272,7 +276,7 @@ async def test_a_keyframe_goes_to_h3_as_a_reference_with_its_role_in_the_prompt(
 
     (clip_request,) = engines.video_engine.submissions
     assert [c["role"] for c in clip_request["conditions"]] == ["reference"]
-    assert clip_request["prompt"].split("\n\n")[1].startswith(f"<Image 1> is a {role}")
+    assert clip_request["prompt"].split("\n\n")[1].startswith(f"<Picture 1> is a {role}")
     event = result.record["host_events"][0]["observation"]
     (outcome,) = event["binding_outcomes"]
     assert (outcome["outcome"], outcome["applied_effect"]) == ("applied_as_requested", effect)
@@ -307,7 +311,7 @@ async def test_a_registry_subject_reaches_h3_by_its_label(engines, tmp_path):
     (clip_request,) = engines.video_engine.submissions
     subject_line, image_line = clip_request["prompt"].split("\n\n")[1].splitlines()
     assert subject_line == "<Subject 1> is the Fox."
-    assert image_line.startswith("<Image 1> is a reference image for <Subject 1>")
+    assert image_line.startswith("<Picture 1> is a reference image for <Subject 1>")
 
 
 async def test_h3_refuses_a_reference_outside_the_runs_media_directory(engines, tmp_path):
@@ -354,3 +358,125 @@ async def test_the_next_shot_starts_from_the_carry_with_the_tail_frame_and_the_m
     assert second.record["initial_memory_ids"] == ["memory_000001"] and seed["memory_counter_floor"] == 1
     (sequence,) = sp.Observed(policy.requests[-1]).registry["sequence_context"]
     assert sequence["evidence_id"].startswith("tail_")
+
+
+def _sha256(condition: dict) -> str:
+    with open(condition["uri"].removeprefix("file://"), "rb") as image:
+        return hashlib.sha256(image.read()).hexdigest()
+
+
+def _representation_sha256(record: dict) -> str:
+    return record["representations"][record["default_representation_id"]]["sha256"].removeprefix("sha256:")
+
+
+async def _window(engines, tmp_path, steps, shots: int, *, seed: dict | None = None, episode: str = "episode"):
+    """``shots`` shots of one story through ``play_window``, each from ``seed`` (a fresh one if None), as a row gives
+    them."""
+    policy = sp.ScriptedPolicy(steps)
+    specs = [
+        ({"shot_index": n, "episode_position": n, "shot_requirement": f"{REQUEST} {n}"}, seed or state_seed())
+        for n in range(shots)
+    ]
+    played = await play_window(
+        specs,
+        chat=policy,
+        models=engines.models,
+        media_dir=str(tmp_path),
+        episode_dir=tmp_path / "reel" / episode,
+        story_id="fable",
+        episode_id=episode,
+    )
+    return played, policy
+
+
+OPENING = ("exact_opening_state", "opening")
+REFERENCE = ("identity_reference", "timeless")
+
+
+def _keyframes(submission: dict) -> list[tuple[int, str]]:
+    return [(c["frame_index"], _sha256(c)) for c in submission["conditions"] if c["role"] == "keyframe"]
+
+
+def _first_frame_definitions(submission: dict) -> list[str]:
+    """The images the prompt defines as the clip's first frame, by content."""
+    references = [_sha256(c) for c in submission["conditions"] if c["role"] == "reference"]
+    definitions = submission["prompt"].split("\n\n")[1].splitlines()
+    first = "is the first frame of the target video."
+    return [references[n] for n, line in enumerate(definitions) if line == f"<Picture {n + 1}> {first}"]
+
+
+@pytest.mark.parametrize(
+    "tail, memory, opens_on",
+    [
+        (OPENING, REFERENCE, "tail"),
+        (REFERENCE, OPENING, "memory"),
+        (REFERENCE, REFERENCE, None),
+        (None, REFERENCE, None),
+    ],
+    ids=["tail", "picture", "tail-as-reference", "no-tail"],
+)
+async def test_each_shot_of_a_window_opens_on_the_image_its_plan_binds_as_the_opening_frame(
+    engines, tmp_path, tail, memory, opens_on
+):
+    (first, second), _ = await _window(engines, tmp_path, sp.happy_path() + sp.later_shot(tail=tail, memory=memory), 2)
+
+    opening, following = engines.video_engine.submissions
+    (created,) = _first_frame_definitions(opening)
+    assert _keyframes(opening) == [(0, created)]
+    (carried,), (stored,) = first.carry["previous_evidence"].values(), first.carry["memory_bank"].values()
+    expected = {"tail": carried, "memory": stored}.get(opens_on)
+    keyframes = [(0, _representation_sha256(expected))] if expected else []
+    assert _keyframes(following) == keyframes
+    assert _first_frame_definitions(following) == [sha for _, sha in keyframes]
+    (generation,) = second.record["miles"]["host"]["generations"].values()
+    receipt = generation["compilation"]["compilation_receipt"]
+    applied = [
+        row["binding_id"] for row in receipt["binding_outcomes"] if row["applied_effect"] == "exact_opening_state"
+    ]
+    path = following["conditions"][0]["uri"].removeprefix("file://")
+    keyframe = [{"binding_id": binding, "content_path": path} for binding in applied]
+    assert ([receipt["first_frame_keyframe"]] if "first_frame_keyframe" in receipt else []) == keyframe
+
+
+async def test_a_single_shot_opens_on_the_image_its_plan_binds_as_the_opening_frame(engines, tmp_path):
+    (fresh,), _ = await _window(engines, tmp_path, sp.happy_path(), 1)
+    seed = inherit_online_state(state_seed(), fresh.carry)
+
+    (seeded,), _ = await _window(engines, tmp_path, sp.later_shot(), 1, seed=seed, episode="seeded")
+    (unbound,), _ = await _window(engines, tmp_path, sp.later_shot(tail=None), 1, seed=seed, episode="unbound")
+
+    (carried,) = fresh.carry["previous_evidence"].values()
+    created = _first_frame_definitions(engines.video_engine.submissions[0])
+    expected = [created, [_representation_sha256(carried)], []]
+    assert [[sha for _, sha in _keyframes(s)] for s in engines.video_engine.submissions] == expected
+    assert [_first_frame_definitions(s) for s in engines.video_engine.submissions] == expected
+    for shot, keyframes in zip((fresh, seeded, unbound), expected, strict=True):
+        (generation,) = shot.record["miles"]["host"]["generations"].values()
+        assert ("first_frame_keyframe" in generation["compilation"]["compilation_receipt"]) is bool(keyframes)
+
+
+async def test_each_reference_is_defined_under_the_picture_label_h3_gives_it(engines, tmp_path):
+    (first, second), _ = await _window(engines, tmp_path, sp.happy_path() + sp.later_shot(), 2)
+
+    following = engines.video_engine.submissions[1]
+    references = [_sha256(c) for c in following["conditions"] if c["role"] == "reference"]
+    tail_line, memory_line = following["prompt"].split("\n\n")[1].splitlines()
+    assert tail_line == "<Picture 1> is the first frame of the target video."
+    assert memory_line.startswith("<Picture 2> is a reference image") and "<Image" not in following["prompt"]
+    ((tail,), (memory,)) = first.carry["previous_evidence"].values(), first.carry["memory_bank"].values()
+    assert references == [_representation_sha256(tail), _representation_sha256(memory)]
+
+
+async def test_a_policy_failure_does_not_shorten_the_window_and_the_carry_passes_through_it(engines, tmp_path):
+    steps = sp.happy_path() + ["I will search now."] * 4 + [sp.registry]
+
+    shots, policy = await _window(engines, tmp_path, steps, 3)
+
+    first, failed, last = (shot.record for shot in shots)
+    assert first["completed"] and failed["protocol_error"].startswith("format rejection budget exhausted")
+    assert _calls(last) == [("view_material_registry", True, None)]
+    assert last["initial_memory_ids"] == failed["final_memory_ids"] == ["memory_000001"]
+    assert failed["initial_state_sha256"] == first["final_state_sha256"]
+    assert last["initial_state_sha256"] == failed["final_state_sha256"]
+    openings = [request for request in policy.requests if len(request) == 2]
+    assert [request[1]["content"] for request in openings] == [f"{REQUEST} {n}" for n in range(3)]

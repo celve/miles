@@ -52,7 +52,7 @@ class ScriptedPolicy:
         self.steps = list(steps)
         self.requests: list[list[dict]] = []
 
-    async def __call__(self, messages: list[dict]) -> tuple[dict, str, dict]:
+    async def __call__(self, messages: list[dict]) -> tuple[dict, str, dict, str]:
         self.requests.append(json.loads(json.dumps(messages)))
         if not self.steps:
             # ends the shot as a refused turn would, keeping its record
@@ -67,7 +67,7 @@ class ScriptedPolicy:
             "completion_tokens": 10,
             "total_tokens": 100 * len(self.requests) + 10,
         }
-        return {"role": "assistant", "content": text}, finish_reason, usage
+        return {"role": "assistant", "content": text}, finish_reason, usage, f"chatcmpl-{len(self.requests)}"
 
 
 @dataclass
@@ -181,6 +181,65 @@ def view_created(observed: Observed) -> str:
     return xml_call("view_memories", {"snapshot_id": observed.registry["snapshot_id"], "items": [item]})
 
 
+def view_tail_and_memory(observed: Observed) -> str:
+    """The previous shot's tail frame from the registry and the first memory the last search found."""
+    (tail,) = observed.registry["sequence_context"]
+    search = observed.tool("search_memory_bank")
+    items = [
+        {
+            "source_kind": "sequence_context",
+            "source_id": tail["evidence_id"],
+            "discovery_id": observed.registry["snapshot_id"],
+            "representation_id": None,
+            "time_range": None,
+        },
+        {
+            "source_kind": "retrieved_memory",
+            "source_id": search["candidates"][0]["evidence_id"],
+            "discovery_id": search["search_id"],
+            "representation_id": None,
+            "time_range": None,
+        },
+    ]
+    return xml_call("view_memories", {"snapshot_id": observed.registry["snapshot_id"], "items": items})
+
+
+def plan_from_tail(
+    tail: tuple[str, str] | None = ("exact_opening_state", "opening"),
+    memory: tuple[str, str] = ("identity_reference", "timeless"),
+) -> Step:
+    """A plan that binds the previous shot's tail frame with ``tail``'s effect and timeline role first, unless ``tail``
+    is None, then the memory viewed with it with ``memory``'s."""
+
+    def step(observed: Observed) -> str:
+        viewed_tail, viewed_memory = observed.tool("view_memories")["items"]
+        uses = [(viewed_tail, *tail)] if tail else []
+        uses.append((viewed_memory, *memory))
+        bindings = [
+            {
+                "binding_id": f"bind_{rank}",
+                "requirement_ids": ["req_fox"],
+                "source_kind": item["source_kind"],
+                "evidence_id": item["evidence_id"],
+                "representation_id": item["representation"]["representation_id"],
+                "authorization_id": item["authorization_id"],
+                "modality": "image",
+                "semantic_roles": ["identity", "scene"],
+                "subject_ids": [],
+                "intended_effect": effect,
+                "timeline_role": timeline,
+                "rank": rank,
+                "priority": 90,
+                "required": True,
+                "fallback": "allow_as_reference",
+            }
+            for rank, (item, effect, timeline) in enumerate(uses, start=1)
+        ]
+        return _plan_call(observed, bindings, version=1, parent=False, bind=True)
+
+    return step
+
+
 def plan(
     *,
     bind: bool = True,
@@ -193,7 +252,6 @@ def plan(
     subjects: tuple[str, ...] = (),
 ) -> Step:
     def step(observed: Observed) -> str:
-        registry_result = observed.registry
         bindings = []
         if bind:
             views = [r["items"][0] for n, r in observed.tools if n == "view_memories" and r.get("ok")]
@@ -217,36 +275,39 @@ def plan(
                     "fallback": fallback,
                 }
             )
-        requirement = {
-            "requirement_id": "req_fox",
-            "description": "The fox's look and the snowy field at the start.",
-            "semantic_roles": ["identity", "scene"],
-            "subject_ids": list(subjects),
-            "acceptable_modalities": ["image"],
-            "priority": 90,
-            "required": True,
-        }
-        return xml_call(
-            "submit_evidence_plan",
-            {
-                "request_id": registry_result["request_id"],
-                "raw_request_sha256": registry_result["raw_request_sha256"],
-                "condition_budget_id": registry_result["condition_budget"]["budget_id"],
-                "parent_plan_id": (
-                    observed.tool("submit_evidence_plan")["evidence_plan"]["plan_id"] if parent else None
-                ),
-                "version": version,
-                "requirements": [requirement],
-                "ranked_bindings": bindings,
-                "unfulfilled_requirement_ids": [] if bind else ["req_fox"],
-                "selection_mode": "requirements_met" if bind else "best_effort",
-                "rationale": "The created frame covers the fox and the field.",
-                "generation_prompt": "A red fox runs through deep snow across a wide field in morning light.",
-                "attempt_kind": "initial" if version == 1 else "repair",
-            },
-        )
+        return _plan_call(observed, bindings, version=version, parent=parent, bind=bind, subjects=subjects)
 
     return step
+
+
+def _plan_call(observed: Observed, bindings: list, *, version: int, parent: bool, bind: bool, subjects=()) -> str:
+    registry_result = observed.registry
+    requirement = {
+        "requirement_id": "req_fox",
+        "description": "The fox's look and the snowy field at the start.",
+        "semantic_roles": ["identity", "scene"],
+        "subject_ids": list(subjects),
+        "acceptable_modalities": ["image"],
+        "priority": 90,
+        "required": True,
+    }
+    return xml_call(
+        "submit_evidence_plan",
+        {
+            "request_id": registry_result["request_id"],
+            "raw_request_sha256": registry_result["raw_request_sha256"],
+            "condition_budget_id": registry_result["condition_budget"]["budget_id"],
+            "parent_plan_id": observed.tool("submit_evidence_plan")["evidence_plan"]["plan_id"] if parent else None,
+            "version": version,
+            "requirements": [requirement],
+            "ranked_bindings": bindings,
+            "unfulfilled_requirement_ids": [] if bind else ["req_fox"],
+            "selection_mode": "requirements_met" if bind else "best_effort",
+            "rationale": "The created frame covers the fox and the field.",
+            "generation_prompt": "A red fox runs through deep snow across a wide field in morning light.",
+            "attempt_kind": "initial" if version == 1 else "repair",
+        },
+    )
 
 
 def view_candidate(observed: Observed) -> str:
@@ -322,6 +383,21 @@ def finish(*, staged: bool = True) -> Step:
         )
 
     return step
+
+
+def later_shot(**plan_kwargs) -> list[Step]:
+    """A window's later shot: it views the previous shot's tail frame and the carried memory, plans from them
+    (``plan_from_tail``), and stages nothing."""
+    return [
+        registry,
+        search,
+        view_tail_and_memory,
+        plan_from_tail(**plan_kwargs),
+        view_candidate,
+        inspect_video,
+        assess("condition_adherence", "accept_conditions"),
+        finish(staged=False),
+    ]
 
 
 def happy_path() -> list[Step]:

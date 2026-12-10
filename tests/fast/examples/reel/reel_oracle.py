@@ -1,6 +1,7 @@
-"""What REEL's own v1 reward makes of each case in ``cases.py``, run in its own process from a REEL checkout.
+"""What REEL's own v1 reward makes of each case in ``cases.py``, run in its own process from a REEL checkout, and REEL's
+own check of a trajectory the harness wrote.
 
-    python reel_oracle.py <REEL checkout> <out.json>
+    python reel_oracle.py <REEL checkout> <out.json> [<trajectory.json> <single|multi>]
 
 REEL's ``gemini_reward.evaluate_episode`` runs on each case with Gemini replaced by a stub that answers the case's
 judge scores; it needs REEL's requirements (jsonschema is enough). REEL puts its own ``tools`` first on ``sys.path``,
@@ -37,27 +38,28 @@ def _with_teacher_source(trajectory, work, g):
     from tools.storymem_policy.trajectory import TRAJECTORY_SCHEMA_VERSION
     from verl_recipe.storymem_memory_policy_rl.policy_profile import tool_schema_hash
 
-    shot = trajectory["shots"][0]
-    request = shot["shot_requirement"]
-    source = {
-        "schema_version": TRAJECTORY_SCHEMA_VERSION,
-        "runtime_version": RUNTIME_VERSION,
-        "tool_protocol_version": TOOL_PROTOCOL_VERSION,
-        "tool_schema_sha256": tool_schema_hash(),
-        "final_phase": "complete",
-        "raw_user_request": request,
-        "request_id": "request-1",
-        "raw_request_sha256": "sha256:" + hashlib.sha256(request.encode()).hexdigest(),
-    }
-    (work / "source.json").write_text(json.dumps(source))
     (work / "reference.mp4").write_bytes(cases.MP4_BYTES + b"reference")
-    shot.update(
-        source_trajectory_path=str(work / "source.json"),
-        source_trajectory_sha256=g._canonical_json_sha256(source),
-        source_reference_output_path=str(work / "reference.mp4"),
-        source_reference_output_sha256=g._file_sha256(work / "reference.mp4"),
-        source_request_id="request-1",
-    )
+    for position, shot in enumerate(trajectory["shots"], start=1):
+        request = shot["shot_requirement"]
+        source = {
+            "schema_version": TRAJECTORY_SCHEMA_VERSION,
+            "runtime_version": RUNTIME_VERSION,
+            "tool_protocol_version": TOOL_PROTOCOL_VERSION,
+            "tool_schema_sha256": tool_schema_hash(),
+            "final_phase": "complete",
+            "raw_user_request": request,
+            "request_id": f"request-{position}",
+            "raw_request_sha256": "sha256:" + hashlib.sha256(request.encode()).hexdigest(),
+        }
+        source_path = work / ("source.json" if position == 1 else f"source-{position}.json")
+        source_path.write_text(json.dumps(source))
+        shot.update(
+            source_trajectory_path=str(source_path),
+            source_trajectory_sha256=g._canonical_json_sha256(source),
+            source_reference_output_path=str(work / "reference.mp4"),
+            source_reference_output_sha256=g._file_sha256(work / "reference.mp4"),
+            source_request_id=f"request-{position}",
+        )
     return trajectory
 
 
@@ -101,11 +103,27 @@ def _run(case, scores, g):
         }
 
 
+def _check(trajectory_path, mode, g):
+    """REEL's own trajectory check, the multi-shot memory carry included (``gemini_reward._validate_trajectory``)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        trajectory = _with_teacher_source(json.loads(Path(trajectory_path).read_text()), Path(tmp), g)
+        try:
+            checked_mode, shots, _ = g._validate_trajectory(trajectory, requested_mode=mode)
+        except g.RewardInfrastructureError as e:
+            return {"raises": str(e)}
+        return {"mode": checked_mode, "shots": len(shots)}
+
+
 def main():
+    """``reel_oracle.py <REEL> <out.json>`` scores every case; ``... <out.json> <trajectory.json> <mode>`` checks one
+    trajectory."""
     reel, out = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
     sys.path[:0] = [str(reel), str(reel / "tools")]
     from verl_recipe.storymem_memory_policy_rl import gemini_reward as g
 
+    if len(sys.argv) == 5:
+        out.write_text(json.dumps(_check(sys.argv[3], sys.argv[4], g)))
+        return
     results = {name: _run(copy.deepcopy(case), scores, g) for name, (case, scores) in cases.cases().items()}
     out.write_text(json.dumps(results))
 
