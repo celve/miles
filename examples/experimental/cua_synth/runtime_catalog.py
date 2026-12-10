@@ -22,7 +22,7 @@ site a WildAWM task visits, a desktop app another domain's task opens) is left o
 
     python -m examples.experimental.cua_synth.runtime_catalog --out catalog/ \\
         --scalecua-data <ScaleCUA snapshot> --hybridcua-bundles <rlvr dir> --webharbor-tasks <WebHarbor-Tasks/tasks> \\
-        --mobilegym --pilot round1/desktop/admitted.jsonl ... --desktop-splits desktop.json ...
+        --mobilegym --pilot round1/browser_page/admitted.jsonl=mobilegym-<digest> ... --splits desktop.json ...
 
 It writes `<source>.jsonl` per source, `catalog.jsonl` with every record, `skipped.jsonl` with each task left out and
 why, and `summary.json` with counts by source, split, family and template.
@@ -31,6 +31,7 @@ why, and `summary.json` with counts by source, split, family and template.
 import argparse
 import base64
 import binascii
+import dataclasses
 import json
 import re
 from collections import Counter
@@ -121,10 +122,23 @@ class Skip:
 Item = Converted | Skip
 
 
-def _split(splits: SplitFile, family: str) -> str:
-    if family not in splits.families:
-        raise KeyError(f"family {family!r} has no split in the split file")
-    return splits.families[family]
+Splits = dict[str, Literal["train", "held_out"]]  # family -> split, merged from every split file
+
+
+def load_splits(paths: Iterable[Path]) -> Splits:
+    """The split policy: every family of every split file, refusing a family two files split differently."""
+    merged: Splits = {}
+    for path in paths:
+        for family, split in SplitFile.model_validate_json(Path(path).read_text()).families.items():
+            if merged.setdefault(family, split) != split:
+                raise ValueError(f"family {family!r} is {merged[family]} in one split file and {split} in {path}")
+    return merged
+
+
+def _split(splits: Splits, family: str) -> str:
+    if family not in splits:
+        raise KeyError(f"family {family!r} has no split in the split files")
+    return splits[family]
 
 
 def _replayable(config: list) -> bool:
@@ -147,7 +161,7 @@ def _text_files(files: dict[str, str]) -> list[str]:
     return out
 
 
-def scalecua(data: Path, splits: SplitFile) -> Iterator[Item]:
+def scalecua(data: Path, splits: Splits) -> Iterator[Item]:
     """ScaleCUA's OSWorld-style RL tasks the desktop replayer can reset, in the app domains its template serves."""
     source = SOURCES["scalecua"]
     for path in sorted((Path(data) / "osworld/rl_tasks").glob("*/*.json")):
@@ -173,7 +187,7 @@ def scalecua(data: Path, splits: SplitFile) -> Iterator[Item]:
         yield Converted(record, desktop_uses(family, task["instruction"], json.dumps(config), evaluator))
 
 
-def scienceboard(data: Path, splits: SplitFile) -> Iterator[Item]:
+def scienceboard(data: Path, splits: Splits) -> Iterator[Item]:
     """ScaleCUA's ScienceBoard RL tasks, which run only on its KVM disk image: no no-KVM template serves them yet."""
     for path in sorted((Path(data) / "scienceboard/rl_tasks").glob("*/*.json")):
         task = json.loads(path.read_text())
@@ -190,7 +204,7 @@ def scienceboard(data: Path, splits: SplitFile) -> Iterator[Item]:
         yield Converted(record, frozenset({family}))
 
 
-def hybridcua(bundles: Path, splits: SplitFile) -> Iterator[Item]:
+def hybridcua(bundles: Path, splits: Splits) -> Iterator[Item]:
     """HybridCUA-8K bundles the desktop replayer can reset, leaving out those their authors marked reject or poor fit."""
     source = SOURCES["hybridcua"]
     for bundle in sorted(d for d in Path(bundles).iterdir() if (d / "config.json").exists()):
@@ -231,7 +245,7 @@ def harbor_reset(kind: str, dataset: str, revision: str, path: str, **overlay: A
     return {"harbor_task": task, "prepare": kind, "env_kwargs": HARBOR_ENV_KWARGS[kind], **overlay}
 
 
-def webharbor(tasks_dir: Path, splits: SplitFile, *, revision: str) -> Iterator[Item]:
+def webharbor(tasks_dir: Path, splits: Splits, *, revision: str) -> Iterator[Item]:
     """WebHarbor tasks whose verifier is a state check; the verify module runs under the task's own `tests/`."""
     for task_dir in sorted(p for p in Path(tasks_dir).iterdir() if (p / "task.toml").is_file()):
         config = tomllib.loads((task_dir / "task.toml").read_text())
@@ -271,7 +285,7 @@ def load_prompts(path: Path, template: str) -> dict[str, dict]:
     return {r["task_id"]: r for r in rows}
 
 
-def mobilegym(splits: SplitFile, *, template: str | None = None, prompts: Path = MOBILEGYM_PROMPTS) -> Iterator[Item]:
+def mobilegym(splits: Splits, *, template: str | None = None, prompts: Path = MOBILEGYM_PROMPTS) -> Iterator[Item]:
     """MobileGym's train-split templates at the recipe's seeds, with the prompt each renders at reset on `template`
     (`mobilegym_prompts` records them); its 256 benchmark test templates stay out."""
     template = template or mobilegym_template.alias()
@@ -302,9 +316,11 @@ class PilotContext:
 
 
 def _harbor_overlay(native: dict) -> tuple[dict, dict]:
-    """A pilot Harbor record's files and dropped files over its base task: (reset's, verify's); solutions left out."""
+    """A pilot Harbor record's files and dropped files over its base task: (reset's, verify's).
+
+    Its own solution is left out and the base task's stays dropped, so the task dir holds no oracle."""
     files = {k: v for k, v in native["files"].items() if not k.startswith("solution/")}
-    drop = [p for p in native["drop"] if not p.startswith("solution/")]
+    drop = list(native["drop"])
 
     def part(tests: bool) -> dict:
         return {
@@ -370,10 +386,12 @@ def _mobilegym_apps() -> dict[str, list[str]]:
     return {r["task_id"]: r["apps"] for split in ("train", "test") for r in _mobilegym_rows(split)}
 
 
-def cua_synth(paths: Iterable[Path], ctx: PilotContext) -> Iterator[Item]:
-    """Admitted synthesis records, first occurrence of each id kept; a repeat that differs is refused."""
+def cua_synth(pools: Iterable[tuple[Path, str]], ctx: PilotContext) -> Iterator[Item]:
+    """Admitted synthesis records from (file, MobileGym template its run admitted them on), in priority order: the
+    first occurrence of an id is kept, and a repeat that differs other than by its run's template is refused."""
     seen: dict[str, RuntimeTaskRecord] = {}
-    for path in paths:
+    for path, template in pools:
+        run_ctx = dataclasses.replace(ctx, mobilegym_template=template)
         for line in Path(path).read_text().splitlines():
             if not line.strip():
                 continue
@@ -381,9 +399,9 @@ def cua_synth(paths: Iterable[Path], ctx: PilotContext) -> Iterator[Item]:
             if record.gate is not None and record.gate.status != "admitted":
                 yield Skip("cua_synth", record.id, f"gate status {record.gate.status}")
                 continue
-            item = pilot_record(record, ctx)
+            item = pilot_record(record, run_ctx)
             if item.record.id in seen:
-                if seen[item.record.id] != item.record:
+                if seen[item.record.id].model_copy(update={"template": item.record.template}) != item.record:
                     raise ValueError(f"{item.record.id} appears twice with different content")
                 yield Skip("cua_synth", record.id, f"duplicate id, kept the first ({path})")
                 continue
@@ -391,14 +409,16 @@ def cua_synth(paths: Iterable[Path], ctx: PilotContext) -> Iterator[Item]:
             yield item
 
 
-def hold_out(items: list[Converted]) -> tuple[list[RuntimeTaskRecord], list[Skip]]:
-    """Every family has one split across sources, and no train task uses a held-out family's app or site."""
-    split_of: dict[str, str] = {}
+def hold_out(items: list[Converted], splits: Splits) -> tuple[list[RuntimeTaskRecord], list[Skip]]:
+    """Every record's split is its family's in the split policy, and no train task uses a family the policy holds out,
+    whichever sources are converted together."""
     for item in items:
         r = item.record
-        if split_of.setdefault(r.family, r.split) != r.split:
-            raise ValueError(f"family {r.family!r} is both {split_of[r.family]} and {r.split} ({r.id})")
-    held = {f for f, s in split_of.items() if s == "held_out"}
+        if splits.get(r.family) != r.split:
+            raise ValueError(
+                f"{r.id}: family {r.family!r} is {splits.get(r.family)} in the split files, not {r.split}"
+            )
+    held = {f for f, s in splits.items() if s == "held_out"}
     kept, skips = [], []
     for item in items:
         r = item.record
@@ -434,10 +454,10 @@ def summarize(records: list[RuntimeTaskRecord], skips: list[Skip]) -> dict:
     return {"schema_version": SCHEMA_VERSION, **_counts(records), "sources": sources}
 
 
-def write(out: Path, results: dict[str, list[Item]]) -> dict:
+def write(out: Path, results: dict[str, list[Item]], splits: Splits) -> dict:
     items = [i for source in results.values() for i in source if isinstance(i, Converted)]
     skips = [i for source in results.values() for i in source if isinstance(i, Skip)]
-    records, crossed = hold_out(items)
+    records, crossed = hold_out(items, splits)
     skips += crossed
     out.mkdir(parents=True, exist_ok=True)
     for source in results:
@@ -450,10 +470,9 @@ def write(out: Path, results: dict[str, list[Item]]) -> dict:
     return summary
 
 
-def _load_splits(path: Path | None, flag: str) -> SplitFile:
-    if path is None:
-        raise SystemExit(f"{flag} is required for this source")
-    return SplitFile.model_validate_json(Path(path).read_text())
+def _pilot_arg(value: str) -> tuple[Path, str | None]:
+    path, _, template = value.partition("=")
+    return Path(path), template or None
 
 
 def main(argv: list[str] | None = None) -> dict:
@@ -469,36 +488,32 @@ def main(argv: list[str] | None = None) -> dict:
     p.add_argument("--mobilegym", action="store_true", help="convert the MobileGym recipe's train tasks")
     p.add_argument("--mobilegym-prompts", type=Path, default=MOBILEGYM_PROMPTS)
     p.add_argument("--mobilegym-template", help="override the alias computed from the recipe")
-    p.add_argument("--pilot", type=Path, nargs="*", default=[], help="admitted cua_synth TaskRecord JSONL files")
-    p.add_argument("--desktop-splits", type=Path)
-    p.add_argument("--scienceboard-splits", type=Path)
-    p.add_argument("--harbor-splits", type=Path)
-    p.add_argument("--browser-page-splits", type=Path)
+    p.add_argument(
+        "--pilot",
+        type=_pilot_arg,
+        nargs="*",
+        default=[],
+        help="admitted cua_synth TaskRecord JSONL, as <file>[=<MobileGym template its run admitted on>]",
+    )
+    p.add_argument(
+        "--splits", type=Path, nargs="+", required=True, help="every pool's split file: the one held-out policy"
+    )
     args = p.parse_args(argv)
     template = args.mobilegym_template or mobilegym_template.alias()
+    splits = load_splits(args.splits)
     jobs: dict[str, Callable[[], Iterable[Item]]] = {}
     if args.scalecua_data:
-        jobs["scalecua"] = lambda: scalecua(args.scalecua_data, _load_splits(args.desktop_splits, "--desktop-splits"))
+        jobs["scalecua"] = lambda: scalecua(args.scalecua_data, splits)
     if args.scienceboard_data:
-        jobs["scienceboard"] = lambda: scienceboard(
-            args.scienceboard_data, _load_splits(args.scienceboard_splits, "--scienceboard-splits")
-        )
+        jobs["scienceboard"] = lambda: scienceboard(args.scienceboard_data, splits)
     if args.hybridcua_bundles:
-        jobs["hybridcua"] = lambda: hybridcua(
-            args.hybridcua_bundles, _load_splits(args.desktop_splits, "--desktop-splits")
-        )
+        jobs["hybridcua"] = lambda: hybridcua(args.hybridcua_bundles, splits)
     if (args.webharbor_tasks or args.pilot) and not args.webharbor_revision:
         raise SystemExit("--webharbor-revision is required with --webharbor-tasks or --pilot")
     if args.webharbor_tasks:
-        jobs["webharbor"] = lambda: webharbor(
-            args.webharbor_tasks, _load_splits(args.harbor_splits, "--harbor-splits"), revision=args.webharbor_revision
-        )
+        jobs["webharbor"] = lambda: webharbor(args.webharbor_tasks, splits, revision=args.webharbor_revision)
     if args.mobilegym:
-        jobs["mobilegym"] = lambda: mobilegym(
-            _load_splits(args.browser_page_splits, "--browser-page-splits"),
-            template=template,
-            prompts=args.mobilegym_prompts,
-        )
+        jobs["mobilegym"] = lambda: mobilegym(splits, template=template, prompts=args.mobilegym_prompts)
     if args.pilot:
         if not (args.wildawm_revision and args.wildawm_paths):
             raise SystemExit("--wildawm-revision and --wildawm-paths are required with --pilot")
@@ -508,10 +523,10 @@ def main(argv: list[str] | None = None) -> dict:
             wildawm_revision=args.wildawm_revision,
             wildawm_paths=json.loads(args.wildawm_paths.read_text()),
         )
-        jobs["cua_synth"] = lambda: cua_synth(args.pilot, ctx)
+        jobs["cua_synth"] = lambda: cua_synth([(path, t or template) for path, t in args.pilot], ctx)
     if not jobs:
         raise SystemExit("name at least one source")
-    summary = write(args.out, {name: list(job()) for name, job in jobs.items()})
+    summary = write(args.out, {name: list(job()) for name, job in jobs.items()}, splits)
     print(json.dumps({k: summary[k] for k in ("records", "split", "template")}, indent=2, ensure_ascii=False))
     return summary
 

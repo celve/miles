@@ -5,15 +5,9 @@ import pytest
 
 from examples.experimental.cua_synth import runtime_catalog as rc
 from examples.experimental.cua_synth.record import Probe, Provenance, Script, TaskRecord
-from examples.experimental.cua_synth.splits import SplitFile
 
 RUNTIME_FIELDS = {"schema_version", "id", "template", "instruction", "reset", "verify", "split", "family", "tools"}
-DESKTOP_SPLITS = SplitFile(
-    seed="s",
-    held_out_fraction=0.2,
-    families={"calc": "held_out", "chrome": "train", "writer": "train", "multi_apps": "train"},
-    worlds={},
-)
+DESKTOP_SPLITS = {"calc": "held_out", "chrome": "train", "writer": "train", "multi_apps": "train"}
 CTX = rc.PilotContext(
     mobilegym_template="mobilegym-test",
     webharbor_revision="whrev",
@@ -65,7 +59,7 @@ def test_scienceboard_keeps_snapshot_setup_and_evaluator(tmp_path):
         "evaluator": {"func": "scienceboard", "eval_steps": []},
     }
     _write_json(tmp_path / "scienceboard/rl_tasks/ChimeraX/c1.json", task)
-    splits = SplitFile(seed="s", held_out_fraction=0.2, families={"chimerax": "train"}, worlds={})
+    splits = {"chimerax": "train"}
 
     (item,) = list(rc.scienceboard(tmp_path, splits))
 
@@ -126,7 +120,7 @@ def _webharbor_task(root, name, module_source):
 def test_webharbor_names_its_task_dir_and_leaves_out_llm_judged_tasks(tmp_path):
     _webharbor_task(tmp_path, "4shared--0", "def main():\n    return check_state()\n")
     _webharbor_task(tmp_path, "4shared--1", "def main():\n    return llm_text_match('a', 'b')\n")
-    splits = SplitFile(seed="s", held_out_fraction=0.2, families={"webharbor.4shared": "train"}, worlds={})
+    splits = {"webharbor.4shared": "train"}
 
     items = list(rc.webharbor(tmp_path, splits, revision="abc"))
 
@@ -159,7 +153,7 @@ def test_mobilegym_uses_the_prompt_rendered_at_the_seed_on_the_same_template(tmp
             for r in rows[1:]
         )
     )
-    splits = SplitFile(seed="s", held_out_fraction=0.2, families={r["suite"]: "train" for r in rows}, worlds={})
+    splits = {r["suite"]: "train" for r in rows}
 
     items = list(rc.mobilegym(splits, template="mobilegym-test", prompts=prompts))
 
@@ -244,7 +238,7 @@ def test_cua_synth_keeps_what_the_native_task_runs_and_drops_synthesis_fields(tm
     round1.write_text("".join(json.dumps(r) + "\n" for r in rows))
     round2.write_text(json.dumps({**rows[0], "pilot_run": "round2"}) + "\n")
 
-    items = list(rc.cua_synth([round1, round2], CTX))
+    items = list(rc.cua_synth([(round1, "mobilegym-round1"), (round2, "mobilegym-test")], CTX))
 
     got = {c.record.id: c for c in _converted(items)}
     for c in got.values():
@@ -252,7 +246,7 @@ def test_cua_synth_keeps_what_the_native_task_runs_and_drops_synthesis_fields(tm
     desktop = got["cua_synth:desktop-a"].record
     assert desktop.template == "cuagym-desktop" and desktop.instruction == "Do it, in Writer" and desktop.reset is None
     page = got["cua_synth:browser_page-b"].record
-    assert page.template == "mobilegym-test"
+    assert page.template == "mobilegym-round1"
     assert page.reset == {"task_id": "notes.X", "params": {"k": 1}, "task_seed": 7}
     harbor = got["cua_synth:harbor_worlds-c"]
     path = "dataset/train-rl-208-set/w-d1-h1"
@@ -265,13 +259,21 @@ def test_cua_synth_keeps_what_the_native_task_runs_and_drops_synthesis_fields(tm
     assert harbor.record.verify["files"] == {"tests/check.py": "print(1)"} and harbor.record.verify["drop"] == [
         "tests/old.py"
     ]
+    assert harbor.record.reset["drop"] == ["solution/solve.sh"]
     assert [t["name"] for t in harbor.record.tools] == ["email"]
     assert harbor.uses == {"wildawm.persona", "webharbor.allrecipes", "webharbor.bbc_news"}
     assert list(_skips(items)) == ["desktop-a"]
 
+    round2.write_text(json.dumps(rows[1]) + "\n")
+    readmitted = list(rc.cua_synth([(round2, "mobilegym-new"), (round1, "mobilegym-old")], CTX))
+    assert (
+        next(c.record for c in _converted(readmitted) if "browser_page-b" in c.record.id).template == "mobilegym-new"
+    )
+    assert _skips(readmitted)["browser_page-b"].startswith("duplicate id, kept the first")
+
     round2.write_text(json.dumps({**rows[0], "native": {"row": {"prompt": "Something else"}}}) + "\n")
     with pytest.raises(ValueError, match="twice with different content"):
-        list(rc.cua_synth([round1, round2], CTX))
+        list(rc.cua_synth([(round1, "m"), (round2, "m")], CTX))
 
 
 def _rec(rid, family, split):
@@ -287,19 +289,42 @@ def test_a_train_task_using_a_held_out_family_is_left_out():
         rc.Converted(_rec("x:ok", "crossapp", "train"), frozenset({"crossapp", "wechat"})),
     ]
 
-    kept, skips = rc.hold_out(items)
+    kept, skips = rc.hold_out(items, {"redbook": "held_out", "crossapp": "train", "wechat": "train"})
 
     assert [r.id for r in kept] == ["x:held", "x:ok"]
     assert skips == [rc.Skip("x", "cross", "train task uses held-out redbook")]
 
 
-def test_hold_out_refuses_a_family_split_two_ways():
-    items = [
-        rc.Converted(_rec("x:1", "calc", "train"), frozenset()),
-        rc.Converted(_rec("x:2", "calc", "held_out"), frozenset()),
-    ]
-    with pytest.raises(ValueError, match="family 'calc' is both"):
-        rc.hold_out(items)
+def test_holdout_comes_from_the_split_policy_whichever_sources_run_together():
+    held = rc.Converted(_rec("a:held", "redbook", "held_out"), frozenset({"redbook"}))
+    cross = rc.Converted(_rec("b:cross", "crossapp", "train"), frozenset({"crossapp", "file_manager", "redbook"}))
+    splits = {"redbook": "held_out", "file_manager": "held_out", "crossapp": "train"}
+
+    alone, alone_skips = rc.hold_out([cross], splits)
+    together, _ = rc.hold_out([held, cross], splits)
+
+    assert alone == [] and [r.id for r in together] == ["a:held"]
+    assert alone_skips == [rc.Skip("b", "cross", "train task uses held-out file_manager, redbook")]
+
+
+def test_hold_out_refuses_a_record_whose_split_disagrees_with_the_policy():
+    items = [rc.Converted(_rec("x:1", "calc", "train"), frozenset())]
+    with pytest.raises(ValueError, match="family 'calc' is held_out in the split files, not train"):
+        rc.hold_out(items, {"calc": "held_out"})
+    with pytest.raises(ValueError, match="family 'calc' is None"):
+        rc.hold_out(items, {})
+
+
+def test_load_splits_merges_files_and_refuses_a_conflict(tmp_path):
+    def split_file(name, families):
+        path = tmp_path / name
+        path.write_text(json.dumps({"seed": "s", "held_out_fraction": 0.2, "families": families, "worlds": {}}))
+        return path
+
+    a, b = split_file("a.json", {"calc": "held_out"}), split_file("b.json", {"notes": "train"})
+    assert rc.load_splits([a, b]) == {"calc": "held_out", "notes": "train"}
+    with pytest.raises(ValueError, match="family 'calc' is held_out in one split file and train"):
+        rc.load_splits([a, split_file("c.json", {"calc": "train"})])
 
 
 def test_cli_writes_per_source_files_catalog_skips_and_summary(tmp_path):
@@ -318,7 +343,7 @@ def test_cli_writes_per_source_files_catalog_skips_and_summary(tmp_path):
             {
                 "seed": "s",
                 "held_out_fraction": 0.2,
-                "families": {r["suite"]: "train" for r in rows} | {"redbook": "held_out"},
+                "families": {r["suite"]: "train" for r in rows} | {"redbook": "held_out", "file_manager": "held_out"},
                 "worlds": {},
             }
         )
@@ -334,7 +359,7 @@ def test_cli_writes_per_source_files_catalog_skips_and_summary(tmp_path):
             "m",
             "--mobilegym-prompts",
             str(prompts),
-            "--browser-page-splits",
+            "--splits",
             str(splits),
         ]
     )
@@ -342,7 +367,10 @@ def test_cli_writes_per_source_files_catalog_skips_and_summary(tmp_path):
     catalog = [json.loads(line) for line in (out / "catalog.jsonl").read_text().splitlines()]
     assert (out / "mobilegym.jsonl").read_text().splitlines() == (out / "catalog.jsonl").read_text().splitlines()
     skipped = [json.loads(line) for line in (out / "skipped.jsonl").read_text().splitlines()]
-    assert {s["reason"] for s in skipped} == {"train task uses held-out redbook"}
+    assert {s["reason"] for s in skipped} == {
+        "train task uses held-out redbook",
+        "train task uses held-out file_manager",
+    }
     assert summary["records"] == len(catalog) == len(rows) - len(skipped)
     assert summary["sources"]["mobilegym"]["template"] == {"m": len(catalog)}
     assert json.loads((out / "summary.json").read_text()) == summary
