@@ -204,14 +204,17 @@ def view_tail_and_memory(observed: Observed) -> str:
     return xml_call("view_memories", {"snapshot_id": observed.registry["snapshot_id"], "items": items})
 
 
-def plan_from_tail(tail: tuple[str, str] | None = ("exact_opening_state", "opening")) -> Step:
-    """A plan that keeps the fox's look from the memory viewed with the previous shot's tail frame, and binds that tail
-    with ``tail``'s effect and timeline role first, unless ``tail`` is None."""
+def plan_from_tail(
+    tail: tuple[str, str] | None = ("exact_opening_state", "opening"),
+    memory: tuple[str, str] = ("identity_reference", "timeless"),
+) -> Step:
+    """A plan that binds the previous shot's tail frame with ``tail``'s effect and timeline role first, unless ``tail``
+    is None, then the memory viewed with it with ``memory``'s."""
 
     def step(observed: Observed) -> str:
-        viewed_tail, memory = observed.tool("view_memories")["items"]
+        viewed_tail, viewed_memory = observed.tool("view_memories")["items"]
         uses = [(viewed_tail, *tail)] if tail else []
-        uses.append((memory, "identity_reference", "timeless"))
+        uses.append((viewed_memory, *memory))
         bindings = [
             {
                 "binding_id": f"bind_{rank}",
