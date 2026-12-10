@@ -1,0 +1,106 @@
+"""Candidate parsing and the cost ledger."""
+
+import json
+
+import pytest
+
+from examples.experimental.cua_synth.fidelity import FidelityVerdict
+from examples.experimental.cua_synth.generator import (
+    Completion,
+    CostLedger,
+    InvalidCandidate,
+    parse_candidate,
+    parse_reply,
+)
+from examples.experimental.cua_synth.record import Candidate
+
+ECHO = json.dumps(Candidate.model_json_schema()) + "\n"
+CANDIDATE = {
+    "instruction": "Mark the mail from eve as read.",
+    "verifier": {"lang": "python", "source": "def verify(s, i): return 0.0"},
+    "oracle": {"lang": "python", "source": "pass"},
+    "probes": [{"name": "p", "kind": "partial", "script": {"lang": "python", "source": "pass"}}],
+}
+
+
+def test_a_fenced_reply_parses():
+    cand = parse_candidate(f"Here it is:\n```json\n{json.dumps(CANDIDATE)}\n```\n")
+    assert cand.probes[0].kind == "partial" and cand.reset == {}
+
+
+def test_a_reply_that_echoes_the_schema_first_parses_its_candidate():
+    cand = parse_candidate(f"\n\n{ECHO}{json.dumps(CANDIDATE, indent=1)}")
+    assert cand.instruction == CANDIDATE["instruction"]
+
+
+@pytest.mark.parametrize("joint", ["", ","], ids=["bare", "comma"])
+def test_members_written_bare_after_an_echoed_schema_parse_as_the_candidate(joint):
+    cand = parse_candidate(ECHO + joint + json.dumps(CANDIDATE)[1:] + "\n```")
+    assert cand.instruction == CANDIDATE["instruction"] and cand.probes[0].name == "p"
+
+
+def test_a_judge_reply_that_goes_on_after_its_bare_members_close_stays_invalid():
+    echo = json.dumps(FidelityVerdict.model_json_schema())
+    passing = '"exact_completion_passes": true, "wrong_completion_fails": true, "oracle_fair": true}'
+    reply = f'{echo}\n{passing}, "wrong_completion_fails": false, "reason": "an unrelated edit passes"}}'
+    with pytest.raises(InvalidCandidate):
+        parse_reply(reply, FidelityVerdict)
+    assert parse_reply(f"{echo}\n{passing}", FidelityVerdict).wrong_completion_fails
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "no json here",
+        json.dumps({**CANDIDATE, "instruction": ""}),
+        json.dumps({**CANDIDATE, "probes": [{**CANDIDATE["probes"][0], "kind": "nonsense"}]}),
+        "{not json}",
+        json.dumps({**CANDIDATE, "reset": {"label": "\ud800"}}),
+        json.dumps(CANDIDATE)[:-1] + ', "n": ' + "9" * 5000 + "}",
+        ECHO + "}",
+        ECHO + json.dumps(CANDIDATE)[1:-2] + "}}",
+        ECHO + json.dumps({**CANDIDATE, "instruction": ""})[1:],
+        ECHO + json.dumps(CANDIDATE)[1:] + ', "requirements": ["the mail stays in the inbox"]}',
+        '{"title": "Other", "type": "object", "properties": {"unrelated": {}}}\n' + json.dumps(CANDIDATE)[1:],
+        ECHO + json.dumps(CANDIDATE)[1:-1] + ', "n": ' + "[" * 100_000 + "]" * 100_000 + "}",
+    ],
+    ids=[
+        "no-json",
+        "empty-instruction",
+        "bad-probe-kind",
+        "not-json",
+        "lone-surrogate",
+        "huge-int",
+        "schema-then-brace",
+        "schema-then-broken-members",
+        "schema-then-invalid-members",
+        "schema-then-members-that-go-on",
+        "unrelated-schema",
+        "schema-then-deep-nesting",
+    ],
+)
+def test_bad_replies_are_invalid_and_keep_the_raw_text(reply):
+    with pytest.raises(InvalidCandidate) as err:
+        parse_candidate(reply)
+    assert err.value.raw == reply
+
+
+def test_ledger_prices_paid_models_and_records_tokens_for_self_hosted():
+    ledger = CostLedger({"paid": (2.0, 10.0)})
+    ledger.add("paid", Completion(text="", prompt_tokens=1_000_000, completion_tokens=100_000), wall_s=1.5)
+    ledger.add("local", Completion(text="", prompt_tokens=500, completion_tokens=50), wall_s=0.5)
+    assert ledger.models["paid"].usd == pytest.approx(3.0)
+    assert ledger.models["local"].model_dump() == {
+        "calls": 1,
+        "prompt_tokens": 500,
+        "completion_tokens": 50,
+        "wall_s": 0.5,
+        "usd": 0.0,
+    }
+    assert ledger.total_usd == pytest.approx(3.0)
+
+
+def test_a_stage_key_books_calls_apart_at_the_models_price():
+    ledger = CostLedger({"paid": (2.0, 10.0)})
+    ledger.add("paid", Completion(text="", prompt_tokens=1_000_000, completion_tokens=0), wall_s=1, key="paid judge")
+    assert set(ledger.models) == {"paid judge"} and ledger.models["paid judge"].usd == pytest.approx(2.0)
