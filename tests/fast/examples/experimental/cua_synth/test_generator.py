@@ -27,6 +27,15 @@ def test_a_reply_that_echoes_the_schema_first_parses_its_candidate():
     assert cand.instruction == CANDIDATE["instruction"]
 
 
+@pytest.mark.parametrize("joint", ["\n", ",\n"], ids=["bare", "comma"])
+def test_members_written_bare_after_an_echoed_schema_parse_as_the_candidate(joint):
+    from examples.experimental.cua_synth.record import Candidate
+
+    members = json.dumps(CANDIDATE)[1:]
+    cand = parse_candidate(json.dumps(Candidate.model_json_schema()) + joint + members + "}")
+    assert cand.instruction == CANDIDATE["instruction"] and cand.probes[0].name == "p"
+
+
 @pytest.mark.parametrize(
     "reply",
     [
@@ -36,8 +45,21 @@ def test_a_reply_that_echoes_the_schema_first_parses_its_candidate():
         "{not json}",
         json.dumps({**CANDIDATE, "reset": {"label": "\ud800"}}),
         json.dumps(CANDIDATE)[:-1] + ', "n": ' + "9" * 5000 + "}",
+        '{"type": "object", "properties": {}}\n}',
+        '{"type": "object", "properties": {}}\n' + json.dumps(CANDIDATE)[1:-2] + "}}",
+        '{"type": "object", "properties": {}}\n' + json.dumps({**CANDIDATE, "instruction": ""})[1:],
     ],
-    ids=["no-json", "empty-instruction", "bad-probe-kind", "not-json", "lone-surrogate", "huge-int"],
+    ids=[
+        "no-json",
+        "empty-instruction",
+        "bad-probe-kind",
+        "not-json",
+        "lone-surrogate",
+        "huge-int",
+        "schema-then-brace",
+        "schema-then-broken-members",
+        "schema-then-invalid-members",
+    ],
 )
 def test_bad_replies_are_invalid_and_keep_the_raw_text(reply):
     with pytest.raises(InvalidCandidate) as err:

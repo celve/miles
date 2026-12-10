@@ -131,6 +131,11 @@ Verifier: lang "wildawm-check", a Python 3 check script on WildAWM's verificatio
   mentions(text, terms): case- and punctuation-insensitive; a nested list in terms means any one of those.
   Reward is 1 only when every check passes. A check that raises or reads a missing table breaks the verifier.
   (Upstream WildAWM tasks with several check scripts use lang "wildawm-checks": a JSON object of file name to source.)
+  A verifier also checks that nothing else changed, so a wrong or overreaching run fails: it counts the new rows or
+  files the task makes exactly (the number the instruction implies, not "at least one"), compares the values the
+  instruction fixes (ids, dates, amounts, names) with ==, keeping mentions() for free text, and checks that the other
+  rows of each table the task writes, and the other files it could touch, match /baseline (w.after.q against
+  w.baseline.q, w.after.web against w.baseline.web).
 
 reset must be {}: every task starts from the world's frozen boot state.
 
@@ -175,6 +180,9 @@ Verifier: lang "webharbor-verify", a Python 3 module on the verifier kit (stdlib
   run.query(sql, params) on the DB after the run, run.query(sql, params, initial=True) on the untouched seed
   run.added_rows(table, where="1=1", params=()); run.changed_rows(table) -> [(before, after)]; run.unchanged(*tables)
   Reward is 1 only when the run finished with site.answer(...) and every check passed. A verifier that raises is broken.
+  A verifier also checks that nothing else changed, so a wrong or overreaching run fails: run.added_rows counts exactly
+  the rows the task adds, the values the instruction fixes are compared with ==, run.changed_rows shows only the
+  intended change, and run.unchanged(...) covers the other tables a wrong run could write.
 
 reset must be {}: every task starts from the site's seed state."""
 
@@ -245,7 +253,7 @@ class HarborWorlds:
 
     def world_context(self, world_id: str) -> WorldContext:
         entry = self._worlds[world_id]
-        api = WILDAWM_SCRIPT_API if entry.kind == "wildawm" else WEBHARBOR_SCRIPT_API
+        api = WILDAWM_SCRIPT_API + "\n\n" + accounts_note(entry) if entry.kind == "wildawm" else WEBHARBOR_SCRIPT_API
         return entry.context.model_copy(update={"script_api": api})
 
     def open(self, world_id: str) -> _Session:
@@ -354,6 +362,32 @@ def _imported(record: TaskRecord) -> bool:
     sign in with any account."""
     strategy = record.provenance.strategy
     return strategy == "upstream" or (strategy.startswith("corrupt:") and strategy.rsplit(":", 1)[1] == "upstream")
+
+
+def accounts_note(entry: WorldEntry) -> str:
+    """Where this world's persona can write web rows, said outright: the acting_user block alone left generators aiming
+    tasks at user-owned tables on sites the persona has no account on, which the gate then rejects."""
+    acting = entry.context.state_schema["acting_user"]
+    own = sorted(acting["web"])
+    other = sorted({*acting.get("no_account", []), *acting.get("ambiguous", [])})
+    lines = ["In this world:"]
+    if own:
+        lines.append(
+            f"  The persona has its own account on {', '.join(own)}. A task that writes rows on a web site writes them"
+            " on one of these, signed in as the persona."
+        )
+    else:
+        lines.append(
+            "  The persona has no account on any web site, so a task writes only to the MCP apps and the workspace,"
+            " and uses the web sites only to read."
+        )
+    if other:
+        owned = [f"{site}.{table}" for site in other for table in sorted(entry.user_owned.get(site, {}))]
+        lines.append(
+            f"  It has no one account to act as on {', '.join(other)}: a task writes nothing there, and its verifier"
+            f" makes no new-row query of their user-owned tables ({', '.join(owned) or 'none'})."
+        )
+    return "\n".join(lines)
 
 
 def unscoped_writes(
