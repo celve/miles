@@ -133,9 +133,9 @@ Verifier: lang "wildawm-check", a Python 3 check script on WildAWM's verificatio
   (Upstream WildAWM tasks with several check scripts use lang "wildawm-checks": a JSON object of file name to source.)
   A verifier also checks that nothing else changed, so a wrong or overreaching run fails: it counts the new rows or
   files the task makes exactly (the number the instruction implies, not "at least one"), compares the values the
-  instruction fixes (ids, dates, amounts, names) with ==, keeping mentions() for free text, and checks that the other
-  rows of each table the task writes, and the other files it could touch, match /baseline (w.after.q against
-  w.baseline.q, w.after.web against w.baseline.web).
+  instruction fixes (ids, dates, amounts, names) with ==, keeping mentions() for free text, and compares every other
+  row of each table the task writes with /baseline by its id, so another row added, edited or deleted fails
+  (w.after.q against w.baseline.q, w.after.web against w.baseline.web), and likewise the other files it could touch.
 
 reset must be {}: every task starts from the world's frozen boot state.
 
@@ -181,8 +181,9 @@ Verifier: lang "webharbor-verify", a Python 3 module on the verifier kit (stdlib
   run.added_rows(table, where="1=1", params=()); run.changed_rows(table) -> [(before, after)]; run.unchanged(*tables)
   Reward is 1 only when the run finished with site.answer(...) and every check passed. A verifier that raises is broken.
   A verifier also checks that nothing else changed, so a wrong or overreaching run fails: run.added_rows counts exactly
-  the rows the task adds, the values the instruction fixes are compared with ==, run.changed_rows shows only the
-  intended change, and run.unchanged(...) covers the other tables a wrong run could write.
+  the rows the task adds, the values the instruction fixes are compared with ==, every other row of each table the
+  task writes is compared with the seed by its id (run.query(sql) against run.query(sql, initial=True)), so another
+  row added, edited or deleted fails, and run.unchanged(...) covers the other tables a wrong run could write.
 
 reset must be {}: every task starts from the site's seed state."""
 

@@ -135,11 +135,17 @@ def parse_reply(text: str, schema: type[T]) -> T:
             return schema.model_validate_json(span)
         except ValidationError:
             pass
+    shown = schema.model_json_schema()
     for obj, _, end in reversed(spans):
-        if isinstance(obj.get("properties"), dict) and obj.get("type") == "object":
+        props = obj.get("properties")
+        if (
+            obj.get("title") == shown["title"]
+            and isinstance(props, dict)
+            and props.keys() == shown["properties"].keys()
+        ):
             try:
                 return schema.model_validate_json(_members_after(text, end))
-            except ValueError:  # ValidationError is one
+            except (ValueError, RecursionError):  # ValidationError is a ValueError
                 pass
     match = re.search(r"\{.*\}", text, re.DOTALL)
     if match is None:
@@ -152,11 +158,13 @@ def parse_reply(text: str, schema: type[T]) -> T:
 
 def _members_after(text: str, end: int) -> str:
     """The object a reply meant after an echoed schema, when it wrote the candidate's members bare (`"instruction": ...}`
-    or `, "instruction": ...}`) instead of opening a new object."""
+    or `, "instruction": ...}`) instead of opening a new object; members that go on after it closes make it invalid."""
     rest = text[end:].lstrip().removeprefix(",").lstrip()
     if not rest.startswith('"'):
         raise ValueError("no members after the schema")
     _, stop = json.JSONDecoder().raw_decode("{" + rest)
+    if not re.fullmatch(r"\s*(```\s*)?", rest[stop - 1 :]):
+        raise ValueError("the reply goes on after the members close")
     return "{" + rest[: stop - 1]
 
 

@@ -478,8 +478,11 @@ def test_wildawm_context_says_where_the_persona_can_write_web_rows(pool):
 def test_harbor_script_apis_ask_verifiers_to_check_that_nothing_else_changed(pool):
     root, tasks, _ = pool
     substrate = HarborWorlds(str(root / "index.json"), str(tasks))
-    assert "w.after.q against\n  w.baseline.q" in substrate.world_context("wildawm.abc123-d3").script_api
-    assert "run.unchanged(...) covers the other tables" in substrate.world_context("webharbor.shop").script_api
+    for world in ("wildawm.abc123-d3", "webharbor.shop"):
+        assert "nothing else changed" in (api := substrate.world_context(world).script_api)
+        assert "added, edited or deleted fails" in api
+    assert "(w.after.q against w.baseline.q" in substrate.world_context("wildawm.abc123-d3").script_api
+    assert "run.query(sql, initial=True)" in substrate.world_context("webharbor.shop").script_api
 
 
 def test_runner_loads_the_substrate_and_context_carries_the_script_api(pool):
