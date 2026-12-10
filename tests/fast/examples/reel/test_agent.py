@@ -386,37 +386,68 @@ async def _window(engines, tmp_path, steps, shots: int, *, seed: dict | None = N
     return played, policy
 
 
+OPENING = ("exact_opening_state", "opening")
+REFERENCE = ("identity_reference", "timeless")
+
+
+def _keyframes(submission: dict) -> list[tuple[int, str]]:
+    return [(c["frame_index"], _sha256(c)) for c in submission["conditions"] if c["role"] == "keyframe"]
+
+
+def _first_frame_definitions(submission: dict) -> list[str]:
+    """The images the prompt defines as the clip's first frame, by content."""
+    references = [_sha256(c) for c in submission["conditions"] if c["role"] == "reference"]
+    definitions = submission["prompt"].split("\n\n")[1].splitlines()
+    first = "is the first frame of the target video."
+    return [references[n] for n, line in enumerate(definitions) if line == f"<Picture {n + 1}> {first}"]
+
+
 @pytest.mark.parametrize(
-    "tail",
-    [("exact_opening_state", "opening"), ("identity_reference", "timeless"), None],
-    ids=["opening", "ref", "none"],
+    "tail, memory, opens_on",
+    [
+        (OPENING, REFERENCE, "tail"),
+        (REFERENCE, OPENING, "memory"),
+        (REFERENCE, REFERENCE, None),
+        (None, REFERENCE, None),
+    ],
+    ids=["tail", "picture", "tail-as-reference", "no-tail"],
 )
-async def test_a_later_shot_opens_on_the_previous_shots_tail_frame_whatever_its_plan_binds(engines, tmp_path, tail):
-    (first, second), _ = await _window(engines, tmp_path, sp.happy_path() + sp.later_shot(tail=tail), 2)
+async def test_each_shot_of_a_window_opens_on_the_image_its_plan_binds_as_the_opening_frame(
+    engines, tmp_path, tail, memory, opens_on
+):
+    (first, second), _ = await _window(engines, tmp_path, sp.happy_path() + sp.later_shot(tail=tail, memory=memory), 2)
 
-    (carried,) = first.carry["previous_evidence"].values()
     opening, following = engines.video_engine.submissions
-    assert [c["role"] for c in opening["conditions"]] == ["reference"]
-    keyframes = [(c["frame_index"], _sha256(c)) for c in following["conditions"] if c["role"] == "keyframe"]
-    assert keyframes == [(0, _representation_sha256(carried))]
-    references = [_sha256(c) for c in following["conditions"] if c["role"] == "reference"]
-    assert (references[0] == _representation_sha256(carried)) is (tail is not None) and len(references) == 1 + (
-        tail is not None
-    )
+    (created,) = _first_frame_definitions(opening)
+    assert _keyframes(opening) == [(0, created)]
+    (carried,), (stored,) = first.carry["previous_evidence"].values(), first.carry["memory_bank"].values()
+    expected = {"tail": carried, "memory": stored}.get(opens_on)
+    keyframes = [(0, _representation_sha256(expected))] if expected else []
+    assert _keyframes(following) == keyframes
+    assert _first_frame_definitions(following) == [sha for _, sha in keyframes]
     (generation,) = second.record["miles"]["host"]["generations"].values()
-    assert generation["compilation"]["compilation_receipt"]["first_frame_keyframe"] == following["conditions"][0][
-        "uri"
-    ].removeprefix("file://")
+    receipt = generation["compilation"]["compilation_receipt"]
+    applied = [
+        row["binding_id"] for row in receipt["binding_outcomes"] if row["applied_effect"] == "exact_opening_state"
+    ]
+    path = following["conditions"][0]["uri"].removeprefix("file://")
+    keyframe = [{"binding_id": binding, "content_path": path} for binding in applied]
+    assert ([receipt["first_frame_keyframe"]] if "first_frame_keyframe" in receipt else []) == keyframe
 
 
-async def test_a_single_shot_seeded_with_a_tail_frame_opens_on_no_keyframe(engines, tmp_path):
+async def test_a_single_shot_opens_on_no_keyframe_whatever_its_plan_binds(engines, tmp_path):
     (first,), _ = await _window(engines, tmp_path, sp.happy_path(), 1)
     seed = inherit_online_state(state_seed(), first.carry)
 
     (single,), _ = await _window(engines, tmp_path, sp.later_shot(), 1, seed=seed, episode="seeded")
 
     assert single.record["completed"] and single.record["initial_memory_ids"] == ["memory_000001"]
-    assert [c["role"] for c in engines.video_engine.submissions[1]["conditions"]] == ["reference", "reference"]
+    submissions = engines.video_engine.submissions
+    assert [_first_frame_definitions(s) != [] for s in submissions] == [True, True]
+    assert [[c["role"] for c in s["conditions"]] for s in submissions] == [["reference"], ["reference", "reference"]]
+    for shot in (first, single):
+        (generation,) = shot.record["miles"]["host"]["generations"].values()
+        assert "first_frame_keyframe" not in generation["compilation"]["compilation_receipt"]
 
 
 async def test_each_reference_is_defined_under_the_picture_label_h3_gives_it(engines, tmp_path):
