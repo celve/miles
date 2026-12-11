@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 import torch
 
+from miles.rollout.feedback_sampling.group_outcome import apply_adaptive_group_filter
 from miles.rollout.filter_hub.base_types import FilterOutput, MetricGatherer, call_dynamic_filter, iter_samples
 from miles.rollout.reward_shaping import apply_length_penalty, is_correct_reward
 from miles.utils.types import Sample
@@ -83,6 +84,9 @@ def apply_preput_filters(
     # group is an infrastructure loss, not a generation result.
     if metric_gatherer is not None:
         metric_gatherer.on_group_before_dynamic_filter(args, samples)
+    output = apply_adaptive_group_filter(args, samples, **kwargs)
+    if not output.keep:
+        return output
     return call_dynamic_filter(dynamic_filter, args, samples, **kwargs)
 
 
