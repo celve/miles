@@ -32,7 +32,8 @@ CPU_COUNT = 2
 MEMORY_MB = 4096
 
 
-def extra_commands() -> list[str]:
+def app_commands() -> list[str]:
+    """MobileGym's source, its app built to ``dist``, and its data."""
     return [
         f"curl -fsSL https://codeload.github.com/{MOBILEGYM_REPO}/tar.gz/{MOBILEGYM_COMMIT} | tar -xz -C /opt"
         f" && mv /opt/mobilegym-{MOBILEGYM_COMMIT} {MOBILEGYM_ROOT}",
@@ -40,6 +41,12 @@ def extra_commands() -> list[str]:
         f"curl -fsSL -o /tmp/mobilegym-data.tar.gz {DATA_URL}"
         f" && echo '{DATA_SHA256}  /tmp/mobilegym-data.tar.gz' | sha256sum -c -"
         f" && tar -xzf /tmp/mobilegym-data.tar.gz -C {MOBILEGYM_ROOT} && rm /tmp/mobilegym-data.tar.gz",
+    ]
+
+
+def extra_commands() -> list[str]:
+    return [
+        *app_commands(),
         # bench_env imports requests without listing it
         f"pip install -r {MOBILEGYM_ROOT}/bench_env/requirements.txt requests",
         "rm -f /etc/nginx/sites-enabled/default",
