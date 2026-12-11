@@ -132,6 +132,8 @@ _CALLED_NAMES = re.compile(r"(?<![A-Za-z])(?=([A-Za-z]+(?:[ _-][A-Za-z]+)?)\s*\(
 _CALL_NAME = re.compile(r"\s*([A-Za-z]+(?:[ _-][A-Za-z]+)*)\s*(\(.*)$", re.DOTALL)
 _BARE_DONE = re.compile(r"\s*(?:done|finish)\s*(?:\(\s*\))?[.!]?\s*$", re.IGNORECASE)
 _ACTION_LINE = re.compile(r"^[ \t>*`]*Action[ \t*]*:(.*)$", re.MULTILINE | re.IGNORECASE)
+# Read only when no line starts with Action: "... from the Invoice Replies folder. Action: click(x=1460, y=41)".
+_INLINE_ACTION = re.compile(r"\bAction[ \t*]*:(.*)$", re.MULTILINE)
 _THINKING = re.compile(r"<think>.*?</think>", re.DOTALL)
 _KEY_NAMES = {
     "ctrl": "ctrl",
@@ -178,7 +180,7 @@ _MODIFIERS = frozenset({"ctrl", "alt", "shift", "super"})
 def parse(reply: str, *, screen: tuple[int, int], coordinates: Coordinates = "pixel") -> Action:
     """The one action of ``reply``, its points in pixels of ``screen`` (width, height); else ``FormatError``."""
     text = _THINKING.sub("", reply).rpartition("</think>")[2]
-    lines = _ACTION_LINE.findall(text)
+    lines = _ACTION_LINE.findall(text) or _INLINE_ACTION.findall(text) or _bare_call(text)
     if len(lines) != 1:
         raise FormatError(f"a reply needs exactly one 'Action:' line, found {len(lines)}")
     name, args, kwargs, implied = _call(lines[0])
@@ -201,6 +203,13 @@ def parse(reply: str, *, screen: tuple[int, int], coordinates: Coordinates = "pi
     return _checked(cls, values)
 
 
+def _bare_call(text: str) -> list[str]:
+    """A reply that is nothing but one call of an action, its Action: label left out: click(x=882, y=88)."""
+    stripped = text.strip(" \t\r\n*`")
+    match = None if "\n" in stripped else _CALL_NAME.fullmatch(stripped)
+    return [stripped] if match and re.sub(r"[ _-]", "", match.group(1)).lower() in _ALIASES else []
+
+
 def _call(line: str) -> tuple[str, list, dict, dict]:
     """The action's name, its literal arguments under the action's own names, and the arguments its alias implies."""
     line = line.strip(" \t*`")
@@ -211,8 +220,9 @@ def _call(line: str) -> tuple[str, list, dict, dict]:
     if alias is None:
         raise FormatError(f"not one of {', '.join(ACTIONS)}: {line[:200]!r}")
     name, implied = alias
+    source, field = name + match.group(2), _STRING_FIELDS.get(name)
     try:
-        node = ast.parse(name + match.group(2), mode="eval").body
+        node = ast.parse(source, mode="eval").body
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         if (raw := _raw_string(name, match.group(2))) is not None:
             return name, [], raw, implied
@@ -225,13 +235,21 @@ def _call(line: str) -> tuple[str, list, dict, dict]:
     if len(set(keywords)) != len(keywords):
         raise FormatError(f"{name}: an argument is given twice")
     try:
-        args = [ast.literal_eval(a) for a in node.args]
-        kwargs = {k: ast.literal_eval(v.value) for k, v in zip(keywords, node.keywords, strict=True)}
+        args = [_literal(a, source, i == 0 and field is not None) for i, a in enumerate(node.args)]
+        kwargs = {k: _literal(v.value, source, k == field) for k, v in zip(keywords, node.keywords, strict=True)}
     except (ValueError, SyntaxError, TypeError, RecursionError, MemoryError):
         if _one_unquoted_argument(node) and (raw := _raw_string(name, match.group(2))) is not None:
             return name, [], raw, implied
         raise FormatError(f"{name}: arguments must be literals") from None
     return name, args, kwargs, implied
+
+
+def _literal(node: ast.expr, source: str, text: bool):
+    """``node``'s value; a number given as a text argument is that text as written, so type(text=0) types 0."""
+    value = ast.literal_eval(node)
+    if text and isinstance(value, int | float) and not isinstance(value, bool):
+        return ast.get_source_segment(source, node)
+    return value
 
 
 def _raw_string(name: str, arguments: str) -> dict | None:
@@ -348,9 +366,7 @@ def _checked(cls: type, values: dict) -> Action:
             raise FormatError(f"wait.seconds must be above 0, not {values['seconds']}")
         values["seconds"] = min(values["seconds"], MAX_WAIT_S)
     elif cls is Done and values["answer"] is not None and not isinstance(values["answer"], str):
-        if isinstance(values["answer"], bool) or not isinstance(values["answer"], int | float):
-            raise FormatError(f"done.answer must be a string, not {values['answer']!r}")
-        values["answer"] = str(values["answer"])
+        raise FormatError(f"done.answer must be a string, not {values['answer']!r}")
     return cls(**values)
 
 

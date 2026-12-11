@@ -123,6 +123,14 @@ async def test_an_action_whose_arguments_do_not_fit_scores_minus_one_before_any_
     assert screen.acted == [] and verifier.calls == []
 
 
+@pytest.mark.parametrize(
+    ("reply", "action"), [("Action: type(text=517204)", Type("517204")), ("click(x=882, y=88)", Click(508, 112))]
+)
+async def test_a_reply_read_leniently_reaches_the_screen_as_its_one_action(reply, action):
+    _, screen, _, _ = await episode(reply, "Action: done()", coordinates="grid1000")
+    assert screen.acted == [action]
+
+
 async def test_the_turn_cap_judges_the_state_without_an_answer():
     result, screen, verifier, _ = await episode(*["Action: wait(seconds=1)"] * 3, screen=FakeScreen(max_turns=3))
     assert result["exit_status"] == "max_turns" and result["pillar1"]["turns"] == 3
