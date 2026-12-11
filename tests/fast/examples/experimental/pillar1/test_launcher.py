@@ -1,9 +1,13 @@
 import json
 import shlex
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
+from examples.experimental.pillar1 import agent
+from examples.experimental.pillar1.records import prompt_row
 
+from tests.fast.examples.experimental.pillar1.test_agent import RECORD as MOBILEGYM
 from tests.fast.launch_scripts.py_harness import (
     REPO_ROOT,
     call_entrypoint,
@@ -13,6 +17,9 @@ from tests.fast.launch_scripts.py_harness import (
     install_command_recorder,
 )
 from tests.fast.launch_scripts.sh_harness import assert_matches_snapshot
+
+from miles.utils.arguments import parse_args
+from miles.utils.misc import call_agent_preflight_hook
 
 LAUNCHER = REPO_ROOT / "examples/experimental/pillar1/run_pillar1_qwen3_8_27b.py"
 # Not in the launch-script suite, which cannot provision the AgentENV key and SDK; recorded here instead.
@@ -75,3 +82,31 @@ def test_prepare_writes_the_train_prompts_from_the_catalog(monkeypatch, tmp_path
     assert [t for t in tokens if t.startswith("/data/catalog/")] == [
         f"/data/catalog/{source}.jsonl.gz" for source in ("scalecua", "hybridcua", "webharbor", "mobilegym")
     ]
+
+
+async def test_the_launchers_arguments_parse_and_pass_the_agent_setup_check(monkeypatch, tmp_path):
+    checkouts = {field: tmp_path / field for field in ("scalecua_dir", "scalecua_data", "webharbor_tasks")}
+    for path in checkouts.values():
+        path.mkdir()
+    overrides = {field: str(path) for field, path in checkouts.items()}
+    # model_dir "Qwen" makes --hf-checkpoint the HF repo id Qwen/Qwen3.8-27B, whose config parsing reads
+    overrides |= {"model_dir": "Qwen", "data_dir": str(tmp_path / "data")}
+    recording, (env,) = _launch(monkeypatch, tmp_path, "execute", **overrides)
+    tokens = shlex.split(recording.commands[-1])
+    argv = tokens[next(i for i, t in enumerate(tokens) if t.endswith("/train.py")) + 1 :]
+    runtime_env = json.loads(next(t for t in tokens if t.startswith("--runtime-env-json=")).partition("=")[2])
+    for name, value in runtime_env["env_vars"].items():
+        if name != "PYTHONPATH":
+            monkeypatch.setenv(name, value)
+    prompts = Path(argv[argv.index("--prompt-data") + 1])
+    prompts.parent.mkdir(parents=True)
+    prompts.write_text(json.dumps(prompt_row(MOBILEGYM)) + "\n")
+    # Megatron's validation asks the GPU's architecture; the Phase 2 rank is H200 (9)
+    with patch("sys.argv", ["train.py", *argv]), patch(
+        "megatron.training.arguments.get_device_arch_version", lambda: 9
+    ):
+        args = parse_args()
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(agent, "version", lambda name: "2.30.0")
+    await call_agent_preflight_hook(args)
