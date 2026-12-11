@@ -17,8 +17,9 @@ at most {max_scroll} each.
 - wait(seconds): wait up to {max_wait} seconds for the screen to change.
 - done(answer=None): finish the task. When the task asks for information, give it as answer.
 
-Write a short thought, then the action alone on the last line, for example:
+Write a short thought, then the action alone on the last line, with text in quotes, for example:
 Action: click(x={example_x}, y={example_y})
+Action: type(text="New York")
 
 These seven actions are all there is: no terminal, shell or code. A reply without exactly one valid action ends the \
 task as a failure. You have at most {max_turns} actions."""

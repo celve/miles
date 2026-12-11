@@ -65,7 +65,6 @@ def test_every_action_parses(reply, action):
         "Action: click(x=1, y=2, count=1.0)",
         "Action: drag(x1=1, y1=2, x2=3, y2=1080)",
         "Action: scroll(x=1, y=2)",
-        "Action: scroll(x=1, y=2, dy=26)",
         "Action: scroll(x=1, y=2, dy=1.5)",
         "Action: type(text='')",
         "Action: type(text=['ls', '-la'])",
@@ -76,12 +75,9 @@ def test_every_action_parses(reply, action):
         "Action: click(x=1, y=2, button=['left'])",
         "Action: click(x=1, y=2, x=3)",
         "Action: click(1, 2, x=3)",
-        "Action: wait(seconds=" + "9" * 310 + ")",
         "Action: click(x=1e999, y=2)",
         "Action: click(x=1, \x00y=2)",
         "Action: wait(seconds=0)",
-        "Action: wait(seconds=11)",
-        "Action: done(answer=3)",
         "Action: os.system('ls')",
         "Action: click(x=__import__('os'), y=1)",
     ],
@@ -93,9 +89,90 @@ def test_malformed_output_is_a_format_failure(reply):
 
 def test_grid_points_are_thousandths_of_the_screen():
     assert parse("Action: click(x=500, y=999)", screen=SCREEN, coordinates="grid1000") == Click(960, 1078)
-    assert parse("Action: drag(0, 0, 999, 500)", screen=(576, 1280), coordinates="grid1000") == Drag(0, 0, 575, 640)
+    assert parse("Action: drag(0, 0, 1000, 500)", screen=(576, 1280), coordinates="grid1000") == Drag(0, 0, 575, 640)
     with pytest.raises(FormatError):
-        parse("Action: click(x=1000, y=0)", screen=SCREEN, coordinates="grid1000")
+        parse("Action: click(x=1001, y=0)", screen=SCREEN, coordinates="grid1000")
+
+
+# What base Qwen3.8-27B wrote in LIN-3898's coordinates probe (softlash/LIN-3898 plans/coords), as the parser quoted it.
+@pytest.mark.parametrize(
+    ("call", "action"),
+    [
+        (" double_click(x=441, y=318)", Click(846, 343, count=2)),
+        (" doubleClick(x=278, y=449)", Click(533, 484, count=2)),
+        (" double-click(x=492, y=376)", Click(944, 406, count=2)),
+        (" triple_click(x=546, y=398)", Click(1048, 429, count=3)),
+        (" triple-click(x=852, y=204)", Click(1635, 220, count=3)),
+        (" right_click(x=596, y=829)", Click(1144, 895, button="right")),
+        (" right-click(x=359, y=472)", Click(689, 509, button="right")),
+        (" rightclick(x=422, y=526)", Click(810, 568, button="right")),
+        (" right click(x=936, y=560)", Click(1797, 604, button="right")),
+        (' press("alt+f4")', Key("alt+F4")),
+        (' press(keys="home")', Key("Home")),
+        (" swipe(x=789, y=417, x2=213, y2=431)", Drag(1514, 450, 408, 465)),
+        (" swipe(x=400, y=700, toX=150, y=700)", Drag(768, 756, 288, 756)),
+        (" finish()", Done()),
+        (" done", Done()),
+        (" click(x=500, y=1000)", Click(960, 1079)),
+        (" type(text=Chapter 1)", Type("Chapter 1")),
+        (" type(text=Bellevue, WA)", Type("Bellevue, WA")),
+        (" type(text=localhost:40058/dog-breeds/)", Type("localhost:40058/dog-breeds/")),
+        (
+            " done(answer=Aborted: the required terminal (x-terminal-emulator) is not installed)",
+            Done("Aborted: the required terminal (x-terminal-emulator) is not installed"),
+        ),
+        (
+            """ done(answer="The Bears' injury report is "Bears stick with Mitchell Trubisky" (NFL.com).")""",
+            Done("""The Bears' injury report is "Bears stick with Mitchell Trubisky" (NFL.com)."""),
+        ),
+    ],
+)
+def test_what_the_model_wrote_for_one_of_the_seven_parses_as_it(call, action):
+    assert parse(f"Action:{call}", screen=SCREEN, coordinates="grid1000") == action
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        " swipe(x=500, y=500, dx=0, dy=1000)",
+        " mouse_move(x=637, y=98)",
+        " move(x=874, y=393)",
+        " start_action(suffix='ift')",
+        " await completion",
+        ' refresh(app_name="com.tencent.mm")',
+        " close()",
+        " send",
+        " click(x=1, y=2, shift=True)",
+        " double_click(x=1, y=2, count=3)",
+        " click(x=498, 342)",
+        ' type(text="(let* ((orig (car (gimp-file-load RUN-NONINTERACTIVE \\',
+        " press keys: ['Return']",
+        " type(text=)",
+    ],
+)
+def test_what_names_no_one_action_stays_a_format_failure(call):
+    with pytest.raises(FormatError):
+        parse(f"Action:{call}", screen=SCREEN, coordinates="grid1000")
+
+
+@pytest.mark.parametrize(
+    ("reply", "action"),
+    [
+        ("Action: drag(x=100, y=200, x=400, y=210)", Drag(100, 200, 400, 210)),
+        ("Action: drag(start_x=100, start_y=200, end_x=400, end_y=210)", Drag(100, 200, 400, 210)),
+        ("Action: drag(from_x=100, from_y=200, to_x=400, to_y=210)", Drag(100, 200, 400, 210)),
+        ("Action: drag(x=100, y=200, x2=400, y2=210)", Drag(100, 200, 400, 210)),
+        ("Action: scroll(x=1, y=2, dy=-300)", Scroll(1, 2, 0, -25)),
+        ("Action: scroll(x=1, y=2, delta_y=3)", Scroll(1, 2, 0, 3)),
+        ("Action: wait()", Wait(3.0)),
+        ("Action: wait(seconds=30)", Wait(10.0)),
+        ("Action: key(key='Return')", Key("Return")),
+        ("Action: click(x=1, y=2, button='Right')", Click(1, 2, "right")),
+        ("Action: done(answer=42)", Done("42")),
+    ],
+)
+def test_other_spellings_of_the_same_arguments_parse(reply, action):
+    assert parse(reply, screen=SCREEN) == action
 
 
 _ODD_VALUES = [

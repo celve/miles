@@ -11,9 +11,11 @@ A reply holds one action, alone on a line that starts with ``Action:``, written 
     Action: wait(seconds=2)
     Action: done(answer="47")
 
-The call is read with ``ast`` and only literal arguments are accepted. A reply with no such line, more than one, or an
-action whose arguments do not fit is a format failure. Points are pixels of the screenshot the model saw, or with
-``grid1000`` thousandths of its width and height (0-999, Qwen3-VL's grid); a parsed action always holds screen pixels.
+The call is read with ``ast`` and only literal arguments are accepted. Names and spellings that can mean only one of
+the seven (``double_click``, ``right-click``, ``press``, ``drag(x=, y=, x=, y=)``, ...) are read as that action; a
+reply with no such line, more than one, or an action whose arguments do not fit is a format failure. Points are
+pixels of the screenshot the model saw, or with ``grid1000`` thousandths of its width and height (0-1000, Qwen3-VL's
+grid); a parsed action always holds screen pixels.
 """
 
 import ast
@@ -75,7 +77,7 @@ class Key:
 
 @dataclass(frozen=True)
 class Wait:
-    seconds: float
+    seconds: float = 3.0
 
 
 @dataclass(frozen=True)
@@ -96,6 +98,35 @@ ACTIONS: dict[str, type] = {
 NAMES = {cls: name for name, cls in ACTIONS.items()}
 _POINTS = {Click: (("x", "y"),), Drag: (("x1", "y1"), ("x2", "y2")), Scroll: (("x", "y"),)}
 
+# Names the model writes for one of the seven, with the arguments the name implies (keys: lowercase, no ' ', '_', '-').
+_ALIASES: dict[str, tuple[str, dict]] = {
+    **{name: (name, {}) for name in ACTIONS},
+    "leftclick": ("click", {}),
+    "rightclick": ("click", {"button": "right"}),
+    "middleclick": ("click", {"button": "middle"}),
+    "doubleclick": ("click", {"count": 2}),
+    "tripleclick": ("click", {"count": 3}),
+    "press": ("key", {}),
+    "hotkey": ("key", {}),
+    "swipe": ("drag", {}),
+    "finish": ("done", {}),
+}
+_ARGUMENT_NAMES = {
+    "drag": {
+        **dict.fromkeys(("start_x", "from_x", "startX", "fromX"), "x1"),
+        **dict.fromkeys(("start_y", "from_y", "startY", "fromY"), "y1"),
+        **dict.fromkeys(("end_x", "to_x", "endX", "toX"), "x2"),
+        **dict.fromkeys(("end_y", "to_y", "endY", "toY"), "y2"),
+    },
+    "scroll": {"delta_x": "dx", "delta_y": "dy"},
+    "key": {"key": "keys"},
+    "wait": {"time": "seconds", "duration": "seconds"},
+}
+# The actions whose one argument is a string, which the model often leaves unquoted: type(text=New York).
+_STRING_FIELDS = {"type": "text", "key": "keys", "done": "answer"}
+_RAW_STRING = re.compile(r"\(\s*(?:([A-Za-z_]\w*)\s*=\s*)?(.*?)\s*\)\s*", re.DOTALL)
+_CALL_NAME = re.compile(r"\s*([A-Za-z]+(?:[ _-][A-Za-z]+)*)\s*(\(.*)$", re.DOTALL)
+_BARE_DONE = re.compile(r"\s*(?:done|finish)\s*(?:\(\s*\))?[.!]?\s*$", re.IGNORECASE)
 _ACTION_LINE = re.compile(r"^[ \t>*`]*Action[ \t*]*:(.*)$", re.MULTILINE | re.IGNORECASE)
 _THINKING = re.compile(r"<think>.*?</think>", re.DOTALL)
 _KEY_NAMES = {
@@ -146,10 +177,15 @@ def parse(reply: str, *, screen: tuple[int, int], coordinates: Coordinates = "pi
     lines = _ACTION_LINE.findall(text)
     if len(lines) != 1:
         raise FormatError(f"a reply needs exactly one 'Action:' line, found {len(lines)}")
-    name, args, kwargs = _call(lines[0])
+    name, args, kwargs, implied = _call(lines[0])
     cls = ACTIONS[name]
+    signature = inspect.signature(cls)
     try:
-        bound = inspect.signature(cls).bind(*args, **kwargs)
+        bound = signature.bind_partial(*args, **kwargs)
+        for field, value in implied.items():
+            if bound.arguments.setdefault(field, value) != value:
+                raise TypeError(f"the name says {field}={value!r}, the call {field}={bound.arguments[field]!r}")
+        bound = signature.bind(**bound.arguments)
     except TypeError as e:
         raise FormatError(f"{name}: {e}") from None
     bound.apply_defaults()
@@ -160,25 +196,61 @@ def parse(reply: str, *, screen: tuple[int, int], coordinates: Coordinates = "pi
     return _checked(cls, values)
 
 
-def _call(line: str) -> tuple[str, list, dict]:
-    try:
-        node = ast.parse(line.strip(" \t*`"), mode="eval").body
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        raise FormatError(f"not a call: {line[:200]!r}") from None
-    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ACTIONS):
+def _call(line: str) -> tuple[str, list, dict, dict]:
+    """The action's name, its literal arguments under the action's own names, and the arguments its alias implies."""
+    line = line.strip(" \t*`")
+    if _BARE_DONE.fullmatch(line):
+        return "done", [], {}, {}
+    match = _CALL_NAME.match(line)
+    alias = _ALIASES.get(re.sub(r"[ _-]", "", match.group(1)).lower()) if match else None
+    if alias is None:
         raise FormatError(f"not one of {', '.join(ACTIONS)}: {line[:200]!r}")
-    name = node.func.id
+    name, implied = alias
+    try:
+        node = ast.parse(name + match.group(2), mode="eval").body
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        if (raw := _raw_string(name, match.group(2))) is not None:
+            return name, [], raw, implied
+        raise FormatError(f"not a call: {line[:200]!r}") from None
+    if not isinstance(node, ast.Call):
+        raise FormatError(f"not a call: {line[:200]!r}")
     if any(isinstance(a, ast.Starred) for a in node.args) or any(k.arg is None for k in node.keywords):
         raise FormatError(f"{name}: no * or ** arguments")
-    keywords = [k.arg for k in node.keywords]
+    keywords = _argument_names(name, [k.arg for k in node.keywords])
     if len(set(keywords)) != len(keywords):
         raise FormatError(f"{name}: an argument is given twice")
     try:
         args = [ast.literal_eval(a) for a in node.args]
-        kwargs = {k.arg: ast.literal_eval(k.value) for k in node.keywords}
+        kwargs = {k: ast.literal_eval(v.value) for k, v in zip(keywords, node.keywords, strict=True)}
     except (ValueError, SyntaxError, TypeError, RecursionError, MemoryError):
+        if (raw := _raw_string(name, match.group(2))) is not None:
+            return name, [], raw, implied
         raise FormatError(f"{name}: arguments must be literals") from None
-    return name, args, kwargs
+    return name, args, kwargs, implied
+
+
+def _raw_string(name: str, arguments: str) -> dict | None:
+    """The one string argument of a type, key or done call, taken as written when it is not a literal."""
+    field = _STRING_FIELDS.get(name)
+    match = _RAW_STRING.fullmatch(arguments) if field else None
+    if match is None or _ARGUMENT_NAMES.get(name, {}).get(match.group(1), match.group(1)) not in (None, field):
+        return None
+    value = match.group(2)
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+        value = value[1:-1]
+    return {field: value}
+
+
+def _argument_names(name: str, keywords: list[str]) -> list[str]:
+    """``keywords`` under the action's own names; a drag's first ``x``/``y`` is its start and the second its end."""
+    renamed = [_ARGUMENT_NAMES.get(name, {}).get(k, k) for k in keywords]
+    if name == "drag":
+        seen = {"x": 0, "y": 0}
+        for i, k in enumerate(renamed):
+            if k in seen:
+                seen[k] += 1
+                renamed[i] = f"{k}{seen[k]}"
+    return renamed
 
 
 def _number(value, where: str) -> float:
@@ -196,9 +268,10 @@ def _number(value, where: str) -> float:
 def _point(value, size: int, coordinates: Coordinates, where: str) -> int:
     value = _number(value, where)
     if coordinates == "grid1000":
-        if not 0 <= value < GRID:
-            raise FormatError(f"{where}={value} is off the 0-{GRID - 1} grid")
-        return int(value * size / GRID)
+        if not 0 <= value <= GRID:
+            raise FormatError(f"{where}={value} is off the 0-{GRID} grid")
+        # 1000, which Qwen3-VL also writes, is the last pixel
+        return min(int(value * size / GRID), size - 1)
     pixel = round(value)
     if not 0 <= pixel < size:
         raise FormatError(f"{where}={value} is off the {size}-pixel screen")
@@ -219,23 +292,30 @@ def _text(value, where: str) -> str:
 
 def _checked(cls: type, values: dict) -> Action:
     if cls is Click:
+        if isinstance(values["button"], str):
+            values["button"] = values["button"].lower()
         if not isinstance(values["button"], str) or values["button"] not in BUTTONS:
             raise FormatError(f"click.button must be one of {', '.join(BUTTONS)}, not {values['button']!r}")
         if _integer(values["count"], "click.count") not in (1, 2, 3):
             raise FormatError(f"click.count must be 1, 2 or 3, not {values['count']}")
     elif cls is Scroll:
         dx, dy = _integer(values["dx"], "scroll.dx"), _integer(values["dy"], "scroll.dy")
-        if (dx, dy) == (0, 0) or max(abs(dx), abs(dy)) > MAX_SCROLL:
-            raise FormatError(f"scroll needs dx or dy between -{MAX_SCROLL} and {MAX_SCROLL}, not 0")
+        if (dx, dy) == (0, 0):
+            raise FormatError("scroll needs dx or dy, not both 0")
+        # a longer scroll keeps its direction and is cut to the most one turn may scroll
+        values["dx"], values["dy"] = (max(-MAX_SCROLL, min(MAX_SCROLL, d)) for d in (dx, dy))
     elif cls is Type:
         _text(values["text"], "type.text")
     elif cls is Key:
         values["keys"] = _keys(_text(values["keys"], "key.keys"))
     elif cls is Wait:
-        if not 0 < _number(values["seconds"], "wait.seconds") <= MAX_WAIT_S:
-            raise FormatError(f"wait.seconds must be above 0 and at most {MAX_WAIT_S:g}, not {values['seconds']}")
+        if not _number(values["seconds"], "wait.seconds") > 0:
+            raise FormatError(f"wait.seconds must be above 0, not {values['seconds']}")
+        values["seconds"] = min(values["seconds"], MAX_WAIT_S)
     elif cls is Done and values["answer"] is not None and not isinstance(values["answer"], str):
-        raise FormatError(f"done.answer must be a string, not {values['answer']!r}")
+        if isinstance(values["answer"], bool) or not isinstance(values["answer"], int | float):
+            raise FormatError(f"done.answer must be a string, not {values['answer']!r}")
+        values["answer"] = str(values["answer"])
     return cls(**values)
 
 
