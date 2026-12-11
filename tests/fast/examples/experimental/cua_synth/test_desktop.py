@@ -489,8 +489,8 @@ def test_the_guests_machine_is_read_from_the_guest(guest):
 
 @pytest.fixture
 def guest(monkeypatch):
-    """`requests` answered per path: an int is a status, an exception is raised, a list is consumed per call;
-    "truncated" sends 200 headers and breaks off the body."""
+    """`requests` answered per path: an int is a status, a (status, body) pair both, an exception is raised, a list is
+    consumed per call; "truncated" sends 200 headers and breaks off the body."""
     import requests
     from urllib3.exceptions import ProtocolError
 
@@ -511,6 +511,8 @@ def guest(monkeypatch):
             response.status_code, response._content, response.raw = 200, False, Truncated()
         elif isinstance(answer, dict):
             response.status_code, response._content = 200, json.dumps(answer).encode()
+        elif isinstance(answer, tuple):
+            response.status_code, response._content = answer
         else:
             response.status_code, response._content = answer, b"{}"
         return response

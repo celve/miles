@@ -260,10 +260,11 @@ class OSWorldJudge:
             client_password="password",
         )
         env._set_task_info({"id": task_id, "instruction": "", "config": [], "evaluator": evaluator})
+        # As DesktopEnv does once a task is bound: postconfig writes where get_cache_file reads.
+        env.setup_controller.reset_cache_dir(env.cache_dir)
         if not trusted:
             self._bind_standard(env, evaluator)
-        env.result_getter = cache_only(env.result_getter, cache_dir)
-        env.expected_getter = cache_only(env.expected_getter, cache_dir)
+        env.metric = cache_only(env.metric, cache_dir)
         return env
 
     @staticmethod
@@ -293,21 +294,28 @@ def in_cache(metric, cache_dir: str):
     return checked
 
 
-def cache_only(getter, cache_dir: str):
-    """`getter` (or a list of them, None kept), refusing an output that names a host file outside the judge's cache,
-    which a metric would open; a ValueError, since desktop_env scores a FileNotFoundError as 0."""
-    if isinstance(getter, list):
-        return [cache_only(g, cache_dir) for g in getter]
-    if getter is None:
-        return None
+def cache_only(metric, cache_dir: str):
+    """`metric` (or a list of them), refusing any input, at any depth, that names a host file outside the judge's cache;
+    a ValueError, since desktop_env scores a FileNotFoundError as 0."""
+    if isinstance(metric, list):
+        return [cache_only(m, cache_dir) for m in metric]
     root = os.path.realpath(cache_dir)
 
-    def checked(env, config):
-        value = getter(env, config)
-        for item in value if isinstance(value, (list, tuple)) else [value]:
-            if isinstance(item, str) and os.path.isfile(item) and not os.path.realpath(item).startswith(root + os.sep):
-                raise ValueError(f"{getter.__name__} gave {item!r}, a host file outside the judge's cache")
-        return value
+    def strings(value):
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, dict):
+            for item in value.values():
+                yield from strings(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                yield from strings(item)
+
+    def checked(*args, **kwargs):
+        for text in strings([args, kwargs]):
+            if os.path.isfile(text) and not os.path.realpath(text).startswith(root + os.sep):
+                raise ValueError(f"{metric.__name__} got {text!r}, a host file outside the judge's cache")
+        return metric(*args, **kwargs)
 
     return checked
 
@@ -357,13 +365,21 @@ def _raise_lost(lost: dict) -> None:
         raise InfraError(f"guest requests failed while judging: {list(lost.values())[:3]}")
 
 
+# werkzeug's page for a route the guest server lacks, unlike its own 404 for a file, window or path.
+_NO_ROUTE = b"The requested URL was not found on the server."
+
+
+def _guest_404(response, stream: bool) -> bool:
+    return response.status_code == 404 and not (stream or _NO_ROUTE in response.content)
+
+
 @contextlib.contextmanager
 def lost_requests():
     """Collect, for this thread, every `requests` call that got no complete response and was not retried to one.
 
     desktop_env's controller and getters log and swallow those, then score the `None` as missing state. A body cut
-    off mid-read counts, since `send` reads the body, and so does any error status but 404: only a success or the
-    guest's 404 for a file, window or path it lacks describes the task's state, and scores as upstream scores it.
+    off mid-read counts, since `send` reads the body, and so does any error status but the guest server's own 404 for a
+    file, window or path it lacks: only that or a success describes the task's state, and scores as upstream scores it.
     """
     global _SEND_WRAPPED
     import requests
@@ -383,7 +399,7 @@ def lost_requests():
                         lost[key] = f"{request.method} {request.path_url}: {type(e).__name__}: {e}"[:300]
                     raise
                 if lost is not None:
-                    if response.status_code >= 400 and response.status_code != 404:
+                    if response.status_code >= 400 and not _guest_404(response, kwargs.get("stream")):
                         lost[key] = f"{request.method} {request.path_url}: refused with {response.status_code}"
                     else:
                         lost.pop(key, None)

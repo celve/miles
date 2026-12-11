@@ -76,6 +76,9 @@ UNJUDGEABLE["hybridcua:b88a0860-140b-4c19-a753-79f5d1618a37"] = _PLAYWRIGHT.form
 UNJUDGEABLE["scalecua:3aaa4e37-dc91-482e-99af-132a612d40f3_traj_verify_3"] = (
     "its postconfig steps have no parameters, which desktop_env's SetupController indexes before running any"
 )
+UNJUDGEABLE["scalecua:58d3eeeb-e9d0-499f-962e-fd0db2a744d8_traj_verify_4"] = (
+    "its expected rule names a file in the dataset author's checkout (/home/lvbowen/...), which no reset reproduces"
+)
 INFEASIBLE = "an OSWorld infeasible task scores 1 only after a FAIL action, which Pillar 1's seven actions lack"
 
 

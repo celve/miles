@@ -203,13 +203,21 @@ async def test_osworld_wrong_state_is_zero_and_a_lost_read_is_infra(tmp_path, de
             await _osworld_verifier(_swallowing_getter("/image")).verify(record, session)
 
 
-@pytest.mark.parametrize("answers", [[403] * 3, [500] * 3, [405] * 3, [400, 503, 401]])
+NO_ROUTE = (
+    404,
+    b"<h1>Not Found</h1><p>The requested URL was not found on the server. If you entered the URL manually",
+)
+
+
+@pytest.mark.parametrize("answers", [[403] * 3, [500] * 3, [405] * 3, [400, 503, 401], [NO_ROUTE] * 3])
 async def test_osworld_file_read_the_guest_or_gateway_refuses_is_infra(tmp_path, desktop_box, guest, answers):
     record = _scalecua(tmp_path)
     async with desktop.open_desktop_session(pr.materialize(record)) as session:
         guest["/file"] = list(answers)
         with pytest.raises(InfraAbort, match="refused with"):
             await _osworld_verifier(_swallowing_getter("/file")).verify(record, session)
+        guest["/file"] = [(404, b'{"error": "File not found"}')]
+        assert (await _osworld_verifier(_swallowing_getter("/file")).verify(record, session)).score == 0.0
         guest["/file"] = [500, 200]
         assert (await _osworld_verifier(_swallowing_getter("/file")).verify(record, session)).score == 1.0
 
@@ -231,36 +239,42 @@ async def test_a_trusted_getter_writes_its_host_temp_files_in_the_calls_cache(tm
     assert len(caches) == 2 and not caches & {Path(tempfile.gettempdir())}
 
 
-def _env_with(getter, cache):
+class SetupController:
+    def __init__(self, cache_dir, **kwargs):
+        self.cache_dir = cache_dir
+
+    def reset_cache_dir(self, cache_dir):
+        self.cache_dir = cache_dir
+
+
+def _env(cache, metric=None):
     def check_list(result, rules):
         return 1.0 if open(result).read() == "Invoices" else 0.0
 
     class DesktopEnv:
         def _set_task_info(self, info):
             self.cache_dir = os.path.join(self.cache_dir_base, info["id"])
-            self.metric, self.result_getter, self.expected_getter = check_list, getter, None
+            self.metric = metric or check_list
 
     judge = object.__new__(OSWorldJudge)
     judge._desktop_env = SimpleNamespace(DesktopEnv=DesktopEnv)
-    judge._controllers = (lambda **kw: None, lambda **kw: None)
+    judge._controllers = (lambda **kw: None, SetupController)
     return judge._env("h:1:2:3:4", {"func": "check_list", "result": {"type": "x"}}, "t", cache, True)
 
 
-def test_a_getter_naming_a_host_file_outside_the_cache_is_refused(tmp_path):
-    outside = tmp_path / "host.txt"
+def test_a_metric_input_naming_a_host_file_outside_the_cache_is_refused_at_any_depth(tmp_path):
+    outside = tmp_path / "host.jpg"
     outside.write_text("Invoices")
     (tmp_path / "cache").mkdir()
-
-    def get_host_text(env, config):
-        return str(outside)
-
-    env = _env_with(get_host_text, str(tmp_path / "cache"))
-    with pytest.raises(ValueError, match="a host file outside the judge's cache"):
-        env.result_getter(env, {})
+    env = _env(str(tmp_path / "cache"), metric=lambda result, expected: 1.0)
+    for result, expected in ((str(outside), {}), ("Invoices", {"rules": {"original_path": str(outside)}})):
+        with pytest.raises(ValueError, match="a host file outside the judge's cache"):
+            env.metric(result, expected)
+    assert env.metric("/home/user/a.jpg", {"rules": {"expect": ["/home/user"]}}) == 1.0
 
 
 def test_a_trusted_getters_fixed_temp_file_lands_in_the_cache_and_still_scores(tmp_path):
-    def get_local_folder_list(env, config):
+    def get_local_folder_list():
         path = os.path.join(tempfile.gettempdir(), "local_folders_list.txt")
         with open(path, "w") as f:
             f.write("Invoices")
@@ -268,9 +282,14 @@ def test_a_trusted_getters_fixed_temp_file_lands_in_the_cache_and_still_scores(t
 
     cache = str(tmp_path)
     with desktop_osworld.judge_tempdir(cache):
-        env = _env_with(get_local_folder_list, cache)
-        result = env.result_getter(env, {})
+        env = _env(cache)
+        result = get_local_folder_list()
         assert result == os.path.join(cache, "local_folders_list.txt") and env.metric(result, {}) == 1.0
+
+
+def test_postconfig_writes_where_the_cache_getter_reads(tmp_path):
+    env = _env(str(tmp_path))
+    assert env.setup_controller.cache_dir == env.cache_dir == str(tmp_path / "t")
 
 
 async def test_a_grader_that_reaches_for_playwright_is_a_verdict_error_not_a_zero(tmp_path, desktop_box, monkeypatch):
@@ -520,7 +539,7 @@ def test_load_leaves_out_unjudgeable_records_by_name_with_their_reasons(tmp_path
         "webharbor:drugs-com--4": pv._RECORDER,
         "scalecua:inf": pv.INFEASIBLE,
     }
-    assert sum(i.startswith("webharbor:drugs-com--") for i in pv.UNJUDGEABLE) == 21 and len(pv.UNJUDGEABLE) == 38
+    assert sum(i.startswith("webharbor:drugs-com--") for i in pv.UNJUDGEABLE) == 21 and len(pv.UNJUDGEABLE) == 39
 
 
 async def test_verify_refuses_an_unjudgeable_record_or_the_wrong_session(tmp_path, desktop_box):
