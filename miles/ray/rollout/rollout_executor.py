@@ -115,7 +115,8 @@ class RolloutExecutor(DedicatedRpcLoopWorker):
 
     async def check_agent_setup(self) -> None:
         """Run the agent functions' ``preflight`` hooks. Needs nothing from ``init``, so it runs before the engine wait."""
-        if self.args.load_debug_rollout_data is None:  # replayed rollouts call no agent function
+        # replayed rollouts call no agent function, and worker mode runs none on this host
+        if self.args.load_debug_rollout_data is None and not _agents_run_on_a_worker(self.args):
             await call_agent_preflight_hook(self.args)
 
     @init_once
@@ -597,6 +598,21 @@ def _compute_rollout_function_config(args: BaseLeafConfig, function: CustomFunct
             *(dataset.custom_generate_function_path for dataset in args.eval_datasets),
             *args.rollout_dataset_functions.values(),
         ),
+    )
+
+
+def _agents_run_on_a_worker(args: BaseLeafConfig) -> bool:
+    # each generate hook, a dataset's own included, carries the one --custom-agent-function-mode value
+    hooks = (
+        args.custom_generate_function_path,
+        *(dataset.custom_generate_function_path for dataset in args.eval_datasets),
+        *args.rollout_dataset_functions.values(),
+    )
+    return any(
+        hook is not None
+        and hook.config is not None
+        and dict(hook.config).get("custom_agent_function_mode") == "worker"
+        for hook in hooks
     )
 
 
