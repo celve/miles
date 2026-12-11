@@ -148,6 +148,15 @@ def test_what_the_model_wrote_for_one_of_the_seven_parses_as_it(call, action):
         ' type(text="(let* ((orig (car (gimp-file-load RUN-NONINTERACTIVE \\',
         " press keys: ['Return']",
         " type(text=)",
+        " click(1, 2)(3, 4)",
+        " click(1, 2).unrecognized(3, 4)",
+        " type(text=New York, text=Boston)",
+        " type(text=New York) + type(text=Boston)",
+        " type(text=Chicago) + type(text=Boston)",
+        " type(text=Chicago, enter=True)",
+        " done(answer=Paris, reason=unconfirmed)",
+        ' done(answer="Paris", reason=unconfirmed")',
+        " left_click(x=1, y=2, button='right')",
     ],
 )
 def test_what_names_no_one_action_stays_a_format_failure(call):
@@ -168,6 +177,9 @@ def test_what_names_no_one_action_stays_a_format_failure(call):
         ("Action: wait(seconds=30)", Wait(10.0)),
         ("Action: key(key='Return')", Key("Return")),
         ("Action: click(x=1, y=2, button='Right')", Click(1, 2, "right")),
+        ("Action: right_click(x=1, y=2, button='Right')", Click(1, 2, "right")),
+        ("Action: type(text=localhost:40129/x?a=1&b=2)", Type("localhost:40129/x?a=1&b=2")),
+        ("Action: key(keys=ctrl+l)", Key("ctrl+l")),
         ("Action: done(answer=42)", Done("42")),
     ],
 )

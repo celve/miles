@@ -101,7 +101,7 @@ _POINTS = {Click: (("x", "y"),), Drag: (("x1", "y1"), ("x2", "y2")), Scroll: (("
 # Names the model writes for one of the seven, with the arguments the name implies (keys: lowercase, no ' ', '_', '-').
 _ALIASES: dict[str, tuple[str, dict]] = {
     **{name: (name, {}) for name in ACTIONS},
-    "leftclick": ("click", {}),
+    "leftclick": ("click", {"button": "left"}),
     "rightclick": ("click", {"button": "right"}),
     "middleclick": ("click", {"button": "middle"}),
     "doubleclick": ("click", {"count": 2}),
@@ -125,6 +125,7 @@ _ARGUMENT_NAMES = {
 # The actions whose one argument is a string, which the model often leaves unquoted: type(text=New York).
 _STRING_FIELDS = {"type": "text", "key": "keys", "done": "answer"}
 _RAW_STRING = re.compile(r"\(\s*(?:([A-Za-z_]\w*)\s*=\s*)?(.*?)\s*\)\s*", re.DOTALL)
+_ANOTHER_ARGUMENT = re.compile(r",\s*[A-Za-z_]\w*\s*=(?!=)")
 _CALL_NAME = re.compile(r"\s*([A-Za-z]+(?:[ _-][A-Za-z]+)*)\s*(\(.*)$", re.DOTALL)
 _BARE_DONE = re.compile(r"\s*(?:done|finish)\s*(?:\(\s*\))?[.!]?\s*$", re.IGNORECASE)
 _ACTION_LINE = re.compile(r"^[ \t>*`]*Action[ \t*]*:(.*)$", re.MULTILINE | re.IGNORECASE)
@@ -183,8 +184,9 @@ def parse(reply: str, *, screen: tuple[int, int], coordinates: Coordinates = "pi
     try:
         bound = signature.bind_partial(*args, **kwargs)
         for field, value in implied.items():
-            if bound.arguments.setdefault(field, value) != value:
-                raise TypeError(f"the name says {field}={value!r}, the call {field}={bound.arguments[field]!r}")
+            given = bound.arguments.setdefault(field, value)
+            if (given.lower() if isinstance(given, str) else given) != value:
+                raise TypeError(f"the name says {field}={value!r}, the call {field}={given!r}")
         bound = signature.bind(**bound.arguments)
     except TypeError as e:
         raise FormatError(f"{name}: {e}") from None
@@ -212,8 +214,8 @@ def _call(line: str) -> tuple[str, list, dict, dict]:
         if (raw := _raw_string(name, match.group(2))) is not None:
             return name, [], raw, implied
         raise FormatError(f"not a call: {line[:200]!r}") from None
-    if not isinstance(node, ast.Call):
-        raise FormatError(f"not a call: {line[:200]!r}")
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == name):
+        raise FormatError(f"not one call of {name}: {line[:200]!r}")
     if any(isinstance(a, ast.Starred) for a in node.args) or any(k.arg is None for k in node.keywords):
         raise FormatError(f"{name}: no * or ** arguments")
     keywords = _argument_names(name, [k.arg for k in node.keywords])
@@ -223,22 +225,35 @@ def _call(line: str) -> tuple[str, list, dict, dict]:
         args = [ast.literal_eval(a) for a in node.args]
         kwargs = {k: ast.literal_eval(v.value) for k, v in zip(keywords, node.keywords, strict=True)}
     except (ValueError, SyntaxError, TypeError, RecursionError, MemoryError):
-        if (raw := _raw_string(name, match.group(2))) is not None:
+        if len(node.args) + len(keywords) == 1 and (raw := _raw_string(name, match.group(2))) is not None:
             return name, [], raw, implied
         raise FormatError(f"{name}: arguments must be literals") from None
     return name, args, kwargs, implied
 
 
 def _raw_string(name: str, arguments: str) -> dict | None:
-    """The one string argument of a type, key or done call, taken as written when it is not a literal."""
+    """The one string argument of a type, key or done call, taken as written when it is not a literal.
+
+    Unquoted text holding another ``, name=`` or unbalanced parentheses is a second argument or call, so None."""
     field = _STRING_FIELDS.get(name)
     match = _RAW_STRING.fullmatch(arguments) if field else None
     if match is None or _ARGUMENT_NAMES.get(name, {}).get(match.group(1), match.group(1)) not in (None, field):
         return None
     value = match.group(2)
+    if _ANOTHER_ARGUMENT.search(value):
+        return None
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-        value = value[1:-1]
-    return {field: value}
+        return {field: value[1:-1]}
+    return {field: value} if _balanced(value) else None
+
+
+def _balanced(text: str) -> bool:
+    depth = 0
+    for char in text:
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if depth < 0:
+            return False
+    return depth == 0
 
 
 def _argument_names(name: str, keywords: list[str]) -> list[str]:
