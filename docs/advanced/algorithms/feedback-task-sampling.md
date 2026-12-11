@@ -144,3 +144,42 @@ refuse `--custom-reward-post-process-path`, `--length-penalty-coeff`,
 advantages. A zero-std dynamic filter would drop an all-format-failure
 pool, whose kept rewards are equal by construction. Every flag's full description is in
 `FeedbackSamplingConfig` (`miles/rollout/feedback_sampling/data_source.py`).
+
+## Per-source quotas
+
+On a catalog mixing sources of very different sizes and pass rates, one global
+selector drifts toward whichever source sits near 50% and lets the largest
+source crowd out the smallest. `--feedback-source-quotas` splits every draw
+among sources first, and the selector (with probing, when on) then picks within
+each source. A task's source is the prefix before the first `:` of
+`metadata[--feedback-source-key]` (`id`, as in the runtime catalog's
+`mobilegym:<task>`). With quotas on, an unset `--feedback-pass-rate-ema` is 0.2
+and an unset `--feedback-min-weight` is 0.1. For the mixed Tier-1 run:
+
+```bash
+--feedback-task-id-key id
+--feedback-task-selector gaussian      # sigma 0.25 by default
+--feedback-source-quotas scalecua=7 hybridcua=7 webharbor=12 mobilegym=6
+--feedback-resample-seed-sources mobilegym
+```
+
+A draw of the quotas' total (here 32) takes exactly each source's quota; a
+smaller or larger draw is split in proportion, rounding toward the sources
+furthest behind their share of all earlier draws. The counts are of prompts
+issued: when the dynamic filter drops a group, the rollout draws again and keeps
+the first groups accepted, so the trained mix can lean toward sources that pass
+the filter more often or finish sooner. A source with fewer tasks
+than its slots hands the rest to sources with tasks left, and a source with no
+task in `--prompt-data` gives all of its slots away. Every source in
+`--prompt-data` needs a quota, and each quota must be at least
+`--feedback-source-min-quota` (4). The draw counts and the selector's estimates
+are per task, so each source's frontier moves on its own; the data source logs
+each source's tasks, visited tasks, mean pass rate, tasks inside
+`--feedback-frontier-range` (endpoints included) and draws at every draw.
+
+`--feedback-resample-seed-sources` gives each draw of those sources' tasks a
+fresh `task_seed` in `metadata[--feedback-seed-reset-key]` (`reset`), shared by
+the group's attempts, where the task has an integer seed. MobileGym renders a
+task's parameters from its seed, so its few templates repeat with new
+parameters; the rollout must use the instruction the reset returns, not the
+row's prompt, which was rendered at the catalog seed.
