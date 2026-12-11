@@ -17,6 +17,7 @@ import platform
 import re
 import shlex
 import sys
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any
@@ -192,7 +193,7 @@ class OSWorldJudge:
         machine = self._guest_machine(server)
         if not trusted and evaluator != (evaluator := guarded(evaluator)):
             self._install_guard(server)
-        with lost_requests() as lost, guest_machine(machine):
+        with lost_requests() as lost, guest_machine(machine), judge_tempdir(cache_dir):
             try:
                 score = float(self._env(vm_ip, evaluator, task_id, cache_dir, trusted).evaluate())
             except (requests.exceptions.RequestException, ConnectionError, TimeoutError) as e:
@@ -259,8 +260,11 @@ class OSWorldJudge:
             client_password="password",
         )
         env._set_task_info({"id": task_id, "instruction": "", "config": [], "evaluator": evaluator})
+        # As DesktopEnv does once a task is bound: postconfig writes where get_cache_file reads.
+        env.setup_controller.reset_cache_dir(env.cache_dir)
         if not trusted:
             self._bind_standard(env, evaluator)
+        env.metric = cache_only(env.metric, cache_dir)
         return env
 
     @staticmethod
@@ -290,9 +294,90 @@ def in_cache(metric, cache_dir: str):
     return checked
 
 
+def cache_only(metric, cache_dir: str):
+    """`metric` (or a list of them), refused any open of a host path named anywhere in its inputs outside the judge's
+    cache; then a ValueError, raised even when the metric swallowed the refusal, since desktop_env scores those as 0.
+    """
+    if isinstance(metric, list):
+        return [cache_only(m, cache_dir) for m in metric]
+    _install_open_audit()
+    root = os.path.realpath(cache_dir)
+
+    def checked(*args, **kwargs):
+        named = {os.path.realpath(t) for t in _strings([args, kwargs]) if _maybe_path(t)}
+        _THREAD.watch, _THREAD.opened = {p for p in named if not p.startswith(root + os.sep)}, []
+        try:
+            score = metric(*args, **kwargs)
+        except Exception as e:
+            if _THREAD.opened:
+                raise ValueError(f"{metric.__name__} opened {_THREAD.opened[0]!r}, outside the judge's cache") from e
+            raise
+        finally:
+            opened, _THREAD.watch = _THREAD.opened, None
+        if opened:
+            raise ValueError(f"{metric.__name__} opened {opened[0]!r}, outside the judge's cache")
+        return score
+
+    return checked
+
+
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _strings(item)
+
+
+def _maybe_path(text: str) -> bool:
+    return 0 < len(text) < 4096 and not any(c in text for c in "\0\n")
+
+
+_OPEN_AUDITED = False
+
+
+def _install_open_audit() -> None:
+    """Refuse, on a thread inside a metric, each open of a file whose path its inputs named, and note it."""
+    global _OPEN_AUDITED
+
+    def audit(event, args):
+        watch = vars(_THREAD).get("watch")
+        if watch and event in ("open", "sqlite3.connect") and isinstance(args[0], (str, bytes, os.PathLike)):
+            path = os.path.realpath(os.fsdecode(args[0]))
+            if path in watch:
+                _THREAD.opened.append(path)
+                raise PermissionError(f"the judge opens no host path outside its cache: {path}")
+
+    with _LOAD_LOCK:
+        if not _OPEN_AUDITED:
+            sys.addaudithook(audit)  # hooks cannot be removed; it does nothing outside a metric's call
+            _OPEN_AUDITED = True
+
+
 _THREAD = threading.local()
 _SEND_WRAPPED = False
 _HOST_MACHINE = platform.machine
+_HOST_TEMPDIR = tempfile.gettempdir
+
+
+@contextlib.contextmanager
+def judge_tempdir(path: str):
+    """While judging on this thread, `tempfile` puts files in `path`, the call's cache.
+
+    Some shipped getters write a fixed name under the host's temp dir and their metric opens it, so concurrent
+    judgings of one task would share the file.
+    """
+    with _LOAD_LOCK:
+        if tempfile.gettempdir is _HOST_TEMPDIR:
+            tempfile.gettempdir = lambda: vars(_THREAD).get("tempdir") or _HOST_TEMPDIR()
+    _THREAD.tempdir = path
+    try:
+        yield
+    finally:
+        del _THREAD.tempdir
 
 
 @contextlib.contextmanager
@@ -317,13 +402,21 @@ def _raise_lost(lost: dict) -> None:
         raise InfraError(f"guest requests failed while judging: {list(lost.values())[:3]}")
 
 
+# werkzeug's page for a route the guest server lacks, unlike its own 404 for a file, window or path.
+_NO_ROUTE = b"The requested URL was not found on the server."
+
+
+def _guest_404(response, stream: bool) -> bool:
+    return response.status_code == 404 and not (stream or _NO_ROUTE in response.content)
+
+
 @contextlib.contextmanager
 def lost_requests():
     """Collect, for this thread, every `requests` call that got no complete response and was not retried to one.
 
     desktop_env's controller and getters log and swallow those, then score the `None` as missing state. A body cut
-    off mid-read counts, since `send` reads the body; an HTTP error status is a whole response, so a file the guest
-    reports missing still scores as upstream scores it.
+    off mid-read counts, since `send` reads the body, and so does any error status but the guest server's own 404 for a
+    file, window or path it lacks: only that or a success describes the task's state, and scores as upstream scores it.
     """
     global _SEND_WRAPPED
     import requests
@@ -343,7 +436,10 @@ def lost_requests():
                         lost[key] = f"{request.method} {request.path_url}: {type(e).__name__}: {e}"[:300]
                     raise
                 if lost is not None:
-                    lost.pop(key, None)
+                    if response.status_code >= 400 and not _guest_404(response, kwargs.get("stream")):
+                        lost[key] = f"{request.method} {request.path_url}: refused with {response.status_code}"
+                    else:
+                        lost.pop(key, None)
                 return response
 
             # Every requests call in the process passes here; it only notes failures on a thread inside a judge.

@@ -1,0 +1,586 @@
+"""The verify dispatch per kind against stand-in sandboxes, judges and page clients, and the load-time refusals."""
+
+import ast
+import contextlib
+import dataclasses
+import http.server
+import io
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import types
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from examples.experimental.cua_synth.adapters import desktop_osworld
+from examples.experimental.cua_synth.adapters.desktop import REPLAY as CUA_REPLAY
+from examples.experimental.cua_synth.adapters.desktop_osworld import GUEST_GUARD, OSWorldJudge
+from examples.experimental.pillar1 import desktop
+from examples.experimental.pillar1 import records as pr
+from examples.experimental.pillar1 import verify as pv
+from examples.experimental.pillar1.x11_chrome import session as x11
+
+from miles.rollout.agentic.errors import InfraAbort
+
+from ..cua_synth.test_desktop import _OK, _judge, _swallowing_getter
+from .test_records import _hybridcua, _jsonl, _mobilegym, _record, _scalecua, _webharbor_upstream
+from .x11_chrome.test_session import MOBILE, PASS, FakeSandbox
+
+PAGE_CLIENT = x11._Client
+STATE_REWARD = "print('checking'); print('REWARD:', 1.0 if state.get('saved') else 0.0)"
+
+
+class CommandExitException(Exception):
+    def __init__(self, exit_code, stdout="", stderr=""):
+        self.exit_code, self.stdout, self.stderr = exit_code, stdout, stderr
+
+
+class TimeoutException(Exception):
+    """What e2b raises for a command's deadline and for a stream lost with its sandbox."""
+
+
+class DesktopSandbox:
+    """`state` is the guest; a reward script is Python run with it as `state`; `lose` names a command that never returns."""
+
+    def __init__(self):
+        self.state, self.written, self.ran, self.lose = {}, {}, [], None
+        self.lost_with = ConnectionResetError("stream closed")
+        self.commands, self.files = SimpleNamespace(run=self._run), SimpleNamespace(write=self._write)
+
+    async def _write(self, path, data):
+        self.written[path] = data
+
+    async def _run(self, command, *, user, timeout, envs):
+        self.ran.append(command)
+        if self.lose and self.lose in command:
+            raise self.lost_with
+        if command == "cat /tmp/cua_synth-reset.log":
+            return SimpleNamespace(exit_code=0, stdout='{"ok": true, "index": 0}\n', stderr="")
+        if "verify/reward.py" in command:
+            out, code = io.StringIO(), 0
+            with contextlib.redirect_stdout(out):
+                try:
+                    exec(self.written["/tmp/cua_synth/verify/reward.py"].decode(), {"state": self.state})
+                except Exception:  # noqa: BLE001
+                    code = 1
+            if code:
+                raise CommandExitException(code, out.getvalue(), "Traceback")
+            return SimpleNamespace(exit_code=0, stdout=out.getvalue(), stderr="")
+        return SimpleNamespace(exit_code=0, stdout="", stderr="")
+
+
+@pytest.fixture
+def desktop_box(monkeypatch):
+    e2b = types.ModuleType("e2b")
+    e2b.CommandExitException, e2b.TimeoutException = CommandExitException, TimeoutException
+    monkeypatch.setitem(sys.modules, "e2b", e2b)
+    box = DesktopSandbox()
+
+    @contextlib.asynccontextmanager
+    async def open_e2b(spec):
+        box.template, box.ttl_s = spec.template, spec.ttl_s
+        yield box
+
+    monkeypatch.setattr(desktop, "open_e2b", open_e2b)
+    return box
+
+
+class Bridge:
+    vm_ip = "h:1:2:3:4"
+
+    def __init__(self, sandbox):
+        self.sandbox = sandbox
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+
+def _hybrid(tmp_path, source=STATE_REWARD):
+    record = _hybridcua(tmp_path)
+    return record.model_copy(update={"verify": {**record.verify, "source": source}})
+
+
+def _osworld_verifier(evaluate, seen=None):
+    return pv.Verifier(judge=_judge(evaluate, seen=seen), bridge=Bridge)
+
+
+def test_every_lang_the_loader_admits_has_a_judge():
+    assert set(pv._JUDGES) == set().union(*pr.VERIFY_LANGS.values())
+
+
+# python-reward
+
+
+async def test_python_reward_scores_the_guest_state_with_the_tasks_own_script(tmp_path, desktop_box):
+    record = _hybrid(tmp_path)
+    async with desktop.open_desktop_session(pr.materialize(record)) as session:
+        wrong = await pv.Verifier().verify(record, session)
+        desktop_box.state["saved"] = True
+        right = await pv.Verifier().verify(record, session)
+    assert (wrong.score, wrong.success, wrong.error) == (0.0, False, None)
+    assert (right.score, right.success) == (1.0, True)
+    assert desktop_box.template == "cuagym-desktop" and desktop_box.ran[0] == "sh /tmp/cua_synth/reset.sh"
+    assert right.details["reset"] == [{"ok": True, "index": 0}]
+    assert desktop_box.written["/tmp/cua_synth/replay.py"] == desktop.REPLAY.read_bytes()
+    assert desktop_box.written["/tmp/cua_synth/cua_replay.py"] == CUA_REPLAY.read_bytes()
+    assert "runuser -u user" in desktop_box.ran[-1] and GUEST_GUARD not in desktop_box.ran[-1]
+
+
+async def test_python_reward_whose_guest_read_is_lost_is_infra_not_a_zero(tmp_path, desktop_box):
+    record = _hybrid(tmp_path)
+    async with desktop.open_desktop_session(pr.materialize(record)) as session:
+        desktop_box.lose = "verify/reward.py"
+        with pytest.raises(InfraAbort, match="stream closed"):
+            await pv.Verifier().verify(record, session)
+
+
+async def test_python_reward_whose_command_stream_dies_with_its_sandbox_is_infra(tmp_path, desktop_box):
+    record = _hybrid(tmp_path)
+    async with desktop.open_desktop_session(pr.materialize(record)) as session:
+        desktop_box.lose, desktop_box.lost_with = "verify/reward.py", TimeoutException("context deadline exceeded")
+        with pytest.raises(InfraAbort, match="deadline"):
+            await pv.Verifier().verify(record, session)
+
+
+async def test_python_reward_that_crashes_is_a_verdict_error(tmp_path, desktop_box):
+    record = _hybrid(tmp_path, "print('REWARD: 1.0'); raise SystemError")
+    async with desktop.open_desktop_session(pr.materialize(record)) as session:
+        verdict = await pv.Verifier().verify(record, session)
+    assert verdict.error.startswith("reward script exited 1") and not verdict.success
+
+
+async def test_an_untrusted_reward_script_runs_under_the_guard(tmp_path, desktop_box):
+    record = _hybrid(tmp_path)
+    task = dataclasses.replace(pr.materialize(record), trusted=False)
+    async with desktop.open_desktop_session(task) as session:
+        await pv.Verifier().verify(record, session)
+    assert desktop_box.ran[-1].startswith(f"sh {GUEST_GUARD} timeout 120 python3")
+    assert desktop_box.written[GUEST_GUARD].startswith(b"#!/bin/sh")
+
+
+async def test_a_reset_that_fails_or_never_answers_is_infra(tmp_path, desktop_box):
+    desktop_box.lose = "reset.sh"
+    with pytest.raises(InfraAbort, match="DesktopCommandFailed|stream closed"):
+        async with desktop.open_desktop_session(pr.materialize(_hybrid(tmp_path))):
+            pass
+
+
+# osworld-evaluator
+
+
+async def test_osworld_scores_through_the_bridge_with_the_guest_arch(tmp_path, desktop_box):
+    record = _scalecua(tmp_path)
+    seen = []
+    verifier = _osworld_verifier(lambda: 1.0 if platform.machine() == "x86_64" else 0.5, seen)
+    async with desktop.open_desktop_session(pr.materialize(record)) as session:
+        verdict = await verifier.verify(record, session)
+    assert (verdict.score, verdict.success) == (1.0, True) and verdict.details["reset"]
+    assert seen == [json.loads(record.verify["source"])]
+
+
+async def test_osworld_wrong_state_is_zero_and_a_lost_read_is_infra(tmp_path, desktop_box, guest):
+    import requests
+
+    record = _scalecua(tmp_path)
+    async with desktop.open_desktop_session(pr.materialize(record)) as session:
+        guest["/missing"] = 404
+        assert (await _osworld_verifier(_swallowing_getter("/missing")).verify(record, session)).score == 0.0
+        guest["/file"] = requests.exceptions.ConnectionError("reset")
+        with pytest.raises(InfraAbort, match="GET /file: ConnectionError"):
+            await _osworld_verifier(_swallowing_getter("/file")).verify(record, session)
+        guest["/image"] = "truncated"
+        with pytest.raises(InfraAbort, match="GET /image: ChunkedEncodingError"):
+            await _osworld_verifier(_swallowing_getter("/image")).verify(record, session)
+
+
+NO_ROUTE = (
+    404,
+    b"<h1>Not Found</h1><p>The requested URL was not found on the server. If you entered the URL manually",
+)
+
+
+@pytest.mark.parametrize("answers", [[403] * 3, [500] * 3, [405] * 3, [400, 503, 401], [NO_ROUTE] * 3])
+async def test_osworld_file_read_the_guest_or_gateway_refuses_is_infra(tmp_path, desktop_box, guest, answers):
+    record = _scalecua(tmp_path)
+    async with desktop.open_desktop_session(pr.materialize(record)) as session:
+        guest["/file"] = list(answers)
+        with pytest.raises(InfraAbort, match="refused with"):
+            await _osworld_verifier(_swallowing_getter("/file")).verify(record, session)
+        guest["/file"] = [(404, b'{"error": "File not found"}')]
+        assert (await _osworld_verifier(_swallowing_getter("/file")).verify(record, session)).score == 0.0
+        guest["/file"] = [500, 200]
+        assert (await _osworld_verifier(_swallowing_getter("/file")).verify(record, session)).score == 1.0
+
+
+async def test_a_trusted_getter_writes_its_host_temp_files_in_the_calls_cache(tmp_path, desktop_box):
+    record = _scalecua(tmp_path)
+    written = []
+
+    def evaluate():
+        path = os.path.join(tempfile.gettempdir(), "local_folders_list.txt")
+        with tempfile.NamedTemporaryFile(delete=False) as other:
+            written.extend([path, other.name])
+        return 1.0
+
+    async with desktop.open_desktop_session(pr.materialize(record)) as session:
+        await _osworld_verifier(evaluate).verify(record, session)
+        await _osworld_verifier(evaluate).verify(record, session)
+    caches = {Path(p).parent for p in written}
+    assert len(caches) == 2 and not caches & {Path(tempfile.gettempdir())}
+
+
+class SetupController:
+    def __init__(self, cache_dir, **kwargs):
+        self.cache_dir = cache_dir
+
+    def reset_cache_dir(self, cache_dir):
+        self.cache_dir = cache_dir
+
+
+def _env(cache, metric=None):
+    def check_list(result, rules):
+        return 1.0 if open(result).read() == "Invoices" else 0.0
+
+    class DesktopEnv:
+        def _set_task_info(self, info):
+            self.cache_dir = os.path.join(self.cache_dir_base, info["id"])
+            self.metric = metric or check_list
+
+    judge = object.__new__(OSWorldJudge)
+    judge._desktop_env = SimpleNamespace(DesktopEnv=DesktopEnv)
+    judge._controllers = (lambda **kw: None, SetupController)
+    return judge._env("h:1:2:3:4", {"func": "check_list", "result": {"type": "x"}}, "t", cache, True)
+
+
+def test_a_metric_that_opens_a_host_path_its_inputs_name_outside_the_cache_is_refused(tmp_path):
+    outside = tmp_path / "host.jpg"
+    outside.write_text("Invoices")
+    (tmp_path / "cache").mkdir()
+
+    def opens_original(result, expected):
+        try:
+            return 1.0 if open(expected["rules"]["original_path"]).read() == result else 0.0
+        except OSError:
+            return 0.0
+
+    read = []
+
+    def reads_original(result, expected):
+        with open(expected["rules"]["original_path"]) as f:
+            read.append(f.read())
+        return 1.0
+
+    for metric in (opens_original, reads_original):
+        env = _env(str(tmp_path / "cache"), metric=metric)
+        for original in (outside, tmp_path / "author-checkout" / "missing.jpg"):
+            with pytest.raises(ValueError, match="outside the judge's cache"):
+                env.metric("Invoices", {"rules": {"original_path": str(original)}})
+    assert read == []
+    compares = _env(str(tmp_path / "cache"), metric=lambda result, expected: float(result == str(outside)))
+    assert compares.metric(str(outside), {}) == 1.0
+    inside = tmp_path / "cache" / "t" / "original.jpg"
+    inside.parent.mkdir()
+    inside.write_text("Invoices")
+    assert env.metric("Invoices", {"rules": {"original_path": str(inside)}}) == 1.0
+
+
+def test_a_trusted_getters_fixed_temp_file_lands_in_the_cache_and_still_scores(tmp_path):
+    def get_local_folder_list():
+        path = os.path.join(tempfile.gettempdir(), "local_folders_list.txt")
+        with open(path, "w") as f:
+            f.write("Invoices")
+        return path
+
+    cache = str(tmp_path)
+    with desktop_osworld.judge_tempdir(cache):
+        env = _env(cache)
+        result = get_local_folder_list()
+        assert result == os.path.join(cache, "local_folders_list.txt") and env.metric(result, {}) == 1.0
+
+
+def test_postconfig_writes_where_the_cache_getter_reads(tmp_path):
+    env = _env(str(tmp_path))
+    assert env.setup_controller.cache_dir == env.cache_dir == str(tmp_path / "t")
+
+
+async def test_a_grader_that_reaches_for_playwright_is_a_verdict_error_not_a_zero(tmp_path, desktop_box, monkeypatch):
+    for name in ("playwright", "playwright.sync_api"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    pv.refuse_playwright()
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+    from playwright.sync_api import sync_playwright
+
+    def evaluate():
+        try:
+            sync_playwright()
+        except PlaywrightTimeout:
+            return 0.5
+        except Exception:  # noqa: BLE001
+            return 0.0  # what desktop_env's Chrome getters do with a failed connect
+        return 1.0
+
+    record = _scalecua(tmp_path)
+    async with desktop.open_desktop_session(pr.materialize(record)) as session:
+        verdict = await _osworld_verifier(evaluate).verify(record, session)
+    assert "tried Playwright (playwright.sync_api.sync_playwright)" in verdict.error
+
+
+def test_the_scalecua_verifier_loads_its_judge_against_the_playwright_stand_in(monkeypatch):
+    for name in ("playwright", "playwright.sync_api"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    seen = []
+
+    class Judge:
+        def __init__(self, scalecua_dir, judges_dir):
+            from playwright.sync_api import sync_playwright  # desktop_env's module-level import
+
+            seen.append((sys.modules["playwright"], sync_playwright, judges_dir))
+
+    monkeypatch.setattr(desktop_osworld, "OSWorldJudge", Judge)
+    verifier = pv.Verifier(scalecua_dir="/scale-cua", scalecua_data="/data")
+    ((package, sync_playwright, judges_dir),) = seen
+    assert isinstance(verifier.judge, Judge) and judges_dir == Path("/data/osworld/judge_functions/rl_tasks")
+    assert package is pv._STAND_IN
+    with pytest.raises(pv.PlaywrightRefused):
+        sync_playwright()
+
+
+def test_the_desktop_reset_and_verify_path_imports_no_playwright():
+    modules = [Path(m.__file__) for m in (pv, desktop)] + [desktop.REPLAY]
+    for path in modules:
+        imported = set()
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Import):
+                imported |= {alias.name for alias in node.names}
+            elif isinstance(node, ast.ImportFrom):
+                imported.add(node.module or "")
+        assert not {n for n in imported if n.partition(".")[0] == "playwright"}, path
+    code = (
+        "import sys; import examples.experimental.pillar1.verify;"
+        "sys.exit(any(m.partition('.')[0] == 'playwright' for m in sys.modules))"
+    )
+    assert subprocess.run([sys.executable, "-c", code], cwd=Path(pv.__file__).parents[3]).returncode == 0
+
+
+class DevTools(http.server.BaseHTTPRequestHandler):
+    """Chrome's DevTools HTTP endpoint over a list of page targets."""
+
+    pages: list
+
+    def _answer(self, body):
+        data = json.dumps(body).encode() if not isinstance(body, bytes) else body
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/json/list":
+            return self._answer(self.pages)
+        target = self.path.removeprefix("/json/close/")
+        self.pages[:] = [p for p in self.pages if p["id"] != target]
+        self._answer(b"Target is closing")
+
+    def do_PUT(self):
+        url = self.path.partition("?")[2]
+        from urllib.parse import unquote
+
+        page = {"id": f"t{len(self.pages) + 1}", "type": "page", "url": unquote(url)}
+        self.pages.append(page)
+        self._answer(page)
+
+    def log_message(self, *args):
+        pass
+
+
+def _guest_replay(tmp_path, monkeypatch, server):
+    """The guest's replay.py beside cua_synth's, imported with Playwright blocked and DevTools at `server`."""
+    shutil.copy(CUA_REPLAY, tmp_path / "cua_replay.py")
+    shutil.copy(desktop.REPLAY, tmp_path / "replay.py")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    for name in ("playwright", "playwright.sync_api"):
+        monkeypatch.setitem(sys.modules, name, None)
+    for name in ("cua_replay", "replay"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    import cua_replay
+    import replay
+
+    monkeypatch.setattr(cua_replay, "CHROMIUM", f"http://127.0.0.1:{server.server_port}")
+    return replay
+
+
+def test_the_reset_opens_chrome_tabs_over_devtools_without_playwright(tmp_path, monkeypatch):
+    DevTools.pages = [{"id": "blank", "type": "page", "url": "about:blank"}, {"id": "w", "type": "service_worker"}]
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), DevTools)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    replay = _guest_replay(tmp_path, monkeypatch, server)
+    cua_replay = sys.modules["cua_replay"]
+    urls = ["https://www.example.com/a?b=c d", "https://www.wikipedia.org/"]
+    steps = [{"type": "chrome_open_tabs", "parameters": {"urls_to_open": urls}}]
+    (tmp_path / "reset.json").write_text(json.dumps({"config": steps}))
+    monkeypatch.setattr(sys, "argv", ["replay.py", str(tmp_path / "reset.json"), str(tmp_path), "server"])
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert cua_replay.main() == 0
+    server.shutdown()
+    assert replay.chrome_open_tabs is cua_replay.chrome_open_tabs
+    assert [p["url"] for p in DevTools.pages if p["type"] == "page"] == urls
+    assert json.loads(out.getvalue().splitlines()[0])["ok"]
+
+
+@pytest.mark.parametrize("lands", ["missing", "blank"])
+def test_the_reset_fails_when_a_tab_never_opens_its_page(tmp_path, monkeypatch, lands):
+    class Stuck(DevTools):
+        def do_PUT(self):
+            page = {"id": "new", "type": "page", "url": "about:blank"}
+            if lands == "blank":
+                self.pages.append(page)
+            self._answer(page)
+
+    Stuck.pages = [{"id": "blank", "type": "page", "url": "about:blank"}]
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stuck)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    replay = _guest_replay(tmp_path, monkeypatch, server)
+    monkeypatch.setattr(replay, "LOAD_S", 0.3)
+    result = replay.chrome_open_tabs({"urls_to_open": ["https://www.wikipedia.org/"]})
+    server.shutdown()
+    assert not result["ok"] and "never opened" in result["error"]
+
+
+async def test_a_generated_file_metric_over_a_value_getter_is_refused(tmp_path, desktop_box):
+    record = _scalecua(tmp_path)
+    reads_host_file = {**_OK, "func": "check_csv"}
+    record = record.model_copy(update={"verify": {**record.verify, "source": json.dumps(reads_host_file)}})
+    task = dataclasses.replace(pr.materialize(record), trusted=False)
+    async with desktop.open_desktop_session(task) as session:
+        verdict = await _osworld_verifier(lambda: 1.0).verify(record, session)
+    assert "pairing:check_csv" in verdict.error and verdict.score == 0.0
+
+
+# webharbor-upstream
+
+
+async def test_webharbor_wrong_state_is_zero(tmp_path, sandbox, webharbor):
+    record = _webharbor_upstream(tmp_path / "tasks")
+    sandbox.logs |= {"reward.json": '{"reward": 0}', "verifier_stdout.txt": '{"pass": false}'}
+    async with x11.open_session(webharbor) as session:
+        verdict = await pv.Verifier().verify(record, session, None)
+    assert (verdict.score, verdict.success, verdict.error) == (0.0, False, None)
+
+
+class LosesTheReward(FakeSandbox):
+    async def _run(self, command, *, user, timeout, envs):
+        if command == "cat /logs/verifier/reward.json":
+            raise ConnectionResetError("stream closed")
+        return await super()._run(command, user=user, timeout=timeout, envs=envs)
+
+
+async def test_webharbor_lost_read_is_infra(tmp_path, sandbox, webharbor):
+    record = _webharbor_upstream(tmp_path / "tasks")
+    async with x11.open_session(webharbor) as session:
+        session.sandbox = LosesTheReward(PASS)
+        with pytest.raises(InfraAbort, match="stream closed"):
+            await pv.Verifier().verify(record, session, "x")
+
+
+def _page_client(handler):
+    client = PAGE_CLIENT("http://page")
+    client._http = httpx.AsyncClient(base_url="http://page", transport=httpx.MockTransport(handler))
+    return client
+
+
+def _refusing(request):
+    return httpx.Response(409, json={"error": {"kind": "not_ready", "message": "no episode open"}})
+
+
+async def test_webharbor_finish_refused_over_http_is_infra(tmp_path, sandbox, webharbor):
+    record = _webharbor_upstream(tmp_path / "tasks")
+    async with x11.open_session(webharbor) as session:
+        session.client = _page_client(_refusing)
+        with pytest.raises(InfraAbort, match="no episode open"):
+            await pv.Verifier().verify(record, session, "x")
+
+
+# mobilegym-judge
+
+
+async def test_mobilegym_wrong_state_is_zero_and_partial_credit_passes_through(sandbox, monkeypatch):
+    record = _mobilegym()
+    async with x11.open_session(MOBILE) as session:
+        assert (await pv.Verifier().verify(record, session, "")).score == 0.4
+
+        async def wrong(task):
+            return {"reward": 0.0, "is_correct": False}
+
+        monkeypatch.setattr(session.client, "task_reward", wrong)
+        verdict = await pv.Verifier().verify(record, session, None)
+    assert (verdict.score, verdict.success, verdict.error) == (0.0, False, None)
+
+
+def _lost(request):
+    raise httpx.ReadError("connection reset by peer", request=request)
+
+
+def _cut_off(request):
+    return httpx.Response(200, headers={"content-type": "application/json"}, content=b'{"reward": 0.0, "is_co')
+
+
+@pytest.mark.parametrize(
+    "handler,match", [(_lost, "reset by peer"), (_refusing, "no episode open"), (_cut_off, "JSON")]
+)
+async def test_mobilegym_reward_read_lost_or_refused_over_http_is_infra(sandbox, handler, match):
+    async with x11.open_session(MOBILE) as session:
+        session.client = _page_client(handler)
+        with pytest.raises(InfraAbort, match=match):
+            await pv.Verifier().verify(_mobilegym(), session, None)
+
+
+# load and dispatch refusals
+
+
+def test_load_leaves_out_unjudgeable_records_by_name_with_their_reasons(tmp_path):
+    wh = _webharbor_upstream(tmp_path / "tasks")
+    drugs = [wh.model_copy(update={"id": f"webharbor:drugs-com--{n}", "split": "held_out"}) for n in (0, 4)]
+    infeasible = _record(id="scalecua:inf", verify={"lang": "osworld-evaluator", "source": '{"func": "infeasible"}'})
+    path = _jsonl(tmp_path / "c.jsonl", [wh, *drugs, infeasible, _hybrid(tmp_path / "h")])
+    verifier = pv.Verifier(judge=object())
+    assert [r.id for r in verifier.load([path])] == [wh.id, "hybridcua:b1"]
+    assert verifier.excluded == {
+        "webharbor:drugs-com--0": pv._SHOTS_DIR,
+        "webharbor:drugs-com--4": pv._RECORDER,
+        "scalecua:inf": pv.INFEASIBLE,
+    }
+    assert sum(i.startswith("webharbor:drugs-com--") for i in pv.UNJUDGEABLE) == 21 and len(pv.UNJUDGEABLE) == 53
+
+
+async def test_verify_refuses_an_unjudgeable_record_or_the_wrong_session(tmp_path, desktop_box):
+    record = _hybrid(tmp_path)
+    async with desktop.open_desktop_session(pr.materialize(record)) as session:
+        with pytest.raises(pr.RecordError, match="no harness can judge"):
+            await pv.Verifier().verify(record.model_copy(update={"id": "webharbor:drugs-com--1"}), session)
+        with pytest.raises(pr.RecordError, match="judged on a DesktopSession"):
+            await pv.Verifier().verify(_mobilegym(), session)
+        with pytest.raises(pr.RecordError, match="session of hybridcua:b1"):
+            await pv.Verifier().verify(record.model_copy(update={"id": "hybridcua:other"}), session)
+
+
+def test_an_unknown_lang_or_a_missing_judge_fails_at_load(tmp_path):
+    unknown = _record(verify={"lang": "llm-judge", "source": "{}"})
+    with pytest.raises(pr.RecordError, match="llm-judge"):
+        pv.Verifier(judge=object()).load([_jsonl(tmp_path / "u.jsonl", [unknown])])
+    with pytest.raises(pr.RecordError, match="needs Verifier"):
+        pv.Verifier().load([_jsonl(tmp_path / "o.jsonl", [_record()])])
+    with pytest.raises(pr.RecordError, match="not JSON"):
+        pv.Verifier(judge=object()).load(
+            [_jsonl(tmp_path / "j.jsonl", [_record(verify={"lang": "osworld-evaluator", "source": "{"})])]
+        )
