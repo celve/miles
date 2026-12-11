@@ -238,6 +238,7 @@ _STAND_IN = types.ModuleType("playwright")
 _STAND_IN.sync_api = types.ModuleType("playwright.sync_api")
 _STAND_IN.sync_api.Error = _STAND_IN.sync_api.TimeoutError = PlaywrightRefused
 _STAND_IN.sync_api.__getattr__ = _sync_api_attribute
+_STAND_IN.__file__ = _STAND_IN.sync_api.__file__ = None
 
 
 def refuse_playwright() -> None:
