@@ -1,0 +1,108 @@
+"""The run evidence WebHarbor's verifiers read, written as its OpenCode capture writes it.
+
+``tests/build_trajectory.py`` turns ``/logs/agent`` into the trajectory a verifier judges. Of the captures it reads, only
+the ATIF ``trajectory.json`` carries each page's text, which verifiers on 27 sites need, so every agent action becomes one
+ATIF step holding the page it ended on.
+"""
+
+import json
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+TOOLS = {
+    "click": "browser_click",
+    "drag": "browser_drag",
+    "scroll": "browser_scroll",
+    "type": "browser_type",
+    "key": "browser_press",
+    "wait": "browser_wait",
+}
+MAX_TEXT_CHARS = 200_000
+
+
+class Evidence:
+    def __init__(self, agent_dir: Path, access_log: Path, start_url: str):
+        self.agent_dir, self.access_log, self.start_url = agent_dir, access_log, start_url
+        self.steps: list[dict] = []
+        self.shots: list[dict] = []
+
+    def record(self, name: str | None, args: dict, *, tab: dict, png: bytes, now: float) -> None:
+        """One observation: the action before it (None for the first, the start page), the tab shown, the screenshot."""
+        if name is None:
+            tool, args = "browser_navigate", {"url": self.start_url}
+        else:
+            tool = TOOLS[name]
+        file = f"step_{len(self.shots):03d}.png"
+        (self.agent_dir / "screenshots").mkdir(parents=True, exist_ok=True)
+        (self.agent_dir / "screenshots" / file).write_bytes(png)
+        self.shots.append({"file": file, "ts": now})
+        self.steps.append({"tool": tool, "args": args, "tab": tab, "ts": now})
+
+    def finish(self, answer: str | None) -> None:
+        log = [json.loads(line) for line in self.access_log.read_text().splitlines() if line.strip()]
+        steps: list[dict] = []
+        for step in self.steps:
+            tab = step["tab"]
+            at = served_at(log, tab["url"], step["ts"])
+            steps.append(_atif(len(steps) + 1, step["tool"], step["args"], tab, at or step["ts"]))
+            if at is None and _on_site(tab["url"], self.start_url):
+                steps.append(_atif(len(steps) + 1, "browser_navigate", {"url": tab["url"]}, tab, step["ts"]))
+        done = answer is not None
+        self._write(
+            "trajectory.json",
+            {
+                "schema_version": "ATIF-v1.2",
+                "agent": {"name": "pillar1-x11", "version": "1", "model_name": "pillar1-x11"},
+                "steps": steps,
+            },
+        )
+        self._write(
+            "termination.json",
+            {
+                "terminated": True,
+                "termination_reason": "agent_done" if done else "max_steps",
+                "success_self_report": done,
+            },
+        )
+        (self.agent_dir / "screenshot_manifest.jsonl").write_text("".join(json.dumps(s) + "\n" for s in self.shots))
+        (self.agent_dir / "final_answer.txt").write_text(answer or "")
+
+    def _write(self, name: str, body: dict) -> None:
+        (self.agent_dir / name).write_text(json.dumps(body, ensure_ascii=False))
+
+
+def served_at(log: list[dict], url: str, until: float) -> float | None:
+    """When the site last served ``url`` by ``until``, or None when build_trajectory would read another page there.
+
+    build_trajectory gives an ATIF step the URL of the last log line whose time is not after the step's."""
+    page = _page(url)
+    times = [r["ts"] for r in log if r["ts"] <= until and (r["path"], r["query"]) == page]
+    if not times:
+        return None
+    at = max(times)
+    read = next(r for r in reversed(log) if r["ts"] <= at)
+    return at if (read["path"], read["query"]) == page else None
+
+
+def _page(url: str) -> tuple[str, str]:
+    parts = urlsplit(url)  # the access log holds WSGI's decoded path and raw query
+    return unquote(parts.path) or "/", parts.query
+
+
+def _on_site(url: str, start_url: str) -> bool:
+    return urlsplit(url).netloc == urlsplit(start_url).netloc
+
+
+def _atif(n: int, tool: str, args: dict, tab: dict, ts: float) -> dict:
+    # build_trajectory keeps an observation's text only when it holds a Playwright-MCP style [ref=...] marker.
+    content = (
+        f"Page URL: {tab['url']}\nPage Title: {tab['title']}\n- document [ref=e1]:\n{tab['text'][:MAX_TEXT_CHARS]}"
+    )
+    return {
+        "step_id": n,
+        "timestamp": repr(ts),
+        "source": "agent",
+        "message": "",
+        "tool_calls": [{"tool_call_id": str(n), "function_name": tool, "arguments": args}],
+        "observation": {"results": [{"content": content}]},
+    }
