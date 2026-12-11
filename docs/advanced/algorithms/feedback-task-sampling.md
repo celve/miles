@@ -153,28 +153,29 @@ source crowd out the smallest. `--feedback-source-quotas` splits every draw
 among sources first, and the selector (with probing, when on) then picks within
 each source. A task's source is the prefix before the first `:` of
 `metadata[--feedback-source-key]` (`id`, as in the runtime catalog's
-`mobilegym:<task>`). For the mixed Tier-1 run:
+`mobilegym:<task>`). With quotas on, an unset `--feedback-pass-rate-ema` is 0.2
+and an unset `--feedback-min-weight` is 0.1. For the mixed Tier-1 run:
 
 ```bash
 --feedback-task-id-key id
---feedback-task-selector gaussian
---feedback-gaussian-sigma 0.25
---feedback-pass-rate-ema 0.2
---feedback-min-weight 0.1
+--feedback-task-selector gaussian      # sigma 0.25 by default
 --feedback-source-quotas scalecua=7 hybridcua=7 webharbor=12 mobilegym=6
 --feedback-resample-seed-sources mobilegym
 ```
 
 A draw of the quotas' total (here 32) takes exactly each source's quota; a
 smaller or larger draw is split in proportion, rounding toward the sources
-furthest behind their share of all earlier draws. A source with fewer tasks
+furthest behind their share of all earlier draws. The counts are of prompts
+issued: when the dynamic filter drops a group, the rollout draws again and keeps
+the first groups accepted, so the trained mix can lean toward sources that pass
+the filter more often or finish sooner. A source with fewer tasks
 than its slots hands the rest to sources with tasks left, and a source with no
 task in `--prompt-data` gives all of its slots away. Every source in
 `--prompt-data` needs a quota, and each quota must be at least
 `--feedback-source-min-quota` (4). The draw counts and the selector's estimates
 are per task, so each source's frontier moves on its own; the data source logs
 each source's tasks, visited tasks, mean pass rate, tasks inside
-`--feedback-frontier-range` and draws at every draw.
+`--feedback-frontier-range` (endpoints included) and draws at every draw.
 
 `--feedback-resample-seed-sources` gives each draw of those sources' tasks a
 fresh `task_seed` in `metadata[--feedback-seed-reset-key]` (`reset`), shared by

@@ -44,9 +44,14 @@ class FeedbackSamplingConfig(BaseConfig):
         ),
     ] = "gaussian"
     feedback_pass_rate_ema: A[
-        float,
-        Arg(help="Weight of a visit's successful fraction in the pass-rate update (ScaleCUA 0.2, OS-Helix 0.1)."),
-    ] = 0.1
+        float | None,
+        Arg(
+            help=(
+                "Weight of a visit's successful fraction in the pass-rate update (ScaleCUA 0.2, OS-Helix 0.1). "
+                "Unset: 0.1, or 0.2 with --feedback-source-quotas."
+            )
+        ),
+    ] = None
     feedback_initial_pass_rate: A[float, Arg(help="Pass-rate estimate of a task never visited.")] = 0.5
     feedback_probe_unseen_tasks: A[
         bool,
@@ -60,7 +65,10 @@ class FeedbackSamplingConfig(BaseConfig):
     feedback_gaussian_sigma: A[
         float, Arg(help="Width of the weight exp(-(p - 0.5)^2 / (2 sigma^2)) (OSWorld 0.25, ScienceBoard 0.15).")
     ] = 0.25
-    feedback_min_weight: A[float, Arg(help="Floor on a task's Gaussian weight (OS-Helix 0.1).")] = 0.0
+    feedback_min_weight: A[
+        float | None,
+        Arg(help="Floor on a task's Gaussian weight (OS-Helix 0.1). Unset: 0, or 0.1 with --feedback-source-quotas."),
+    ] = None
     feedback_frontier_range: A[
         list[float],
         Arg(
@@ -171,7 +179,7 @@ class FeedbackDataSource(RolloutDataSource):
         _check_args(args)
         super().__init__(args)
         self.tracker = TaskOutcomeTracker(
-            alpha=args.feedback_pass_rate_ema,
+            alpha=_quota_default(args.feedback_pass_rate_ema, args, plain=0.1, with_quotas=0.2),
             initial_pass_rate=args.feedback_initial_pass_rate,
             replace_on_first_visit=args.feedback_probe_unseen_tasks,
         )
@@ -243,7 +251,8 @@ class FeedbackDataSource(RolloutDataSource):
             sample.metadata[key] = {**sample.metadata[key], "task_seed": seed}
 
     def source_stats(self) -> dict[str, dict[str, float]]:
-        """Per source: tasks, visited tasks, their mean pass rate, how many sit inside the frontier range, draws."""
+        """Per source: tasks, visited tasks, their mean pass rate, how many are in --feedback-frontier-range
+        (endpoints included, as the frontier selector counts them), and draws."""
         low, high = self.args.feedback_frontier_range
         stats = {}
         for source, rows in self.source_rows.items():
@@ -253,7 +262,7 @@ class FeedbackDataSource(RolloutDataSource):
                 "tasks": len(rows),
                 "visited": len(rates),
                 "mean_pass_rate": sum(rates) / len(rates) if rates else float("nan"),
-                "frontier": sum(low < rate < high for rate in rates),
+                "frontier": sum(low <= rate <= high for rate in rates),
                 "drawn": self.source_drawn[source],
             }
         return stats
@@ -368,7 +377,8 @@ class FeedbackDataSource(RolloutDataSource):
             return []
         args = self.args
         pass_rate = lambda row: self.tracker.pass_rate(self.task_ids[row])  # noqa: E731
-        weighting = dict(sigma=args.feedback_gaussian_sigma, min_weight=args.feedback_min_weight, rng=self.rng)
+        min_weight = _quota_default(args.feedback_min_weight, args, plain=0.0, with_quotas=0.1)
+        weighting = dict(sigma=args.feedback_gaussian_sigma, min_weight=min_weight, rng=self.rng)
         if args.feedback_task_selector == "gaussian":
             return gaussian_select(rows, pass_rate, num_samples, **weighting)
         return frontier_select(
@@ -432,6 +442,13 @@ def _check_adaptive_args(args) -> None:
         raise ValueError("--feedback-adaptive-max-retries must be non-negative")
     if args.feedback_adaptive_max_consecutive_drops < 1:
         raise ValueError("--feedback-adaptive-max-consecutive-drops must be at least 1")
+
+
+def _quota_default(value: float | None, args, *, plain: float, with_quotas: float) -> float:
+    """An unset flag takes the mixed-catalog recipe's value when quotas are on, and the earlier default otherwise."""
+    if value is not None:
+        return value
+    return with_quotas if args.feedback_source_quotas else plain
 
 
 def _task_id(sample: Sample, row: int, key: str | None) -> str:

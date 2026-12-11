@@ -5,6 +5,7 @@ import pytest
 from tests.fast.fixtures.rollout_fixtures import make_data_source
 from tests.fast.rollout.inference_rollout.integration.utils import integration_env_config
 
+from miles.rollout.feedback_sampling import data_source
 from miles.rollout.feedback_sampling.data_source import TASK_ID_KEY, FeedbackDataSource
 from miles.rollout.feedback_sampling.quotas import apportion, parse_source_quotas
 from miles.utils.args.custom_view import ImmutableNamespace
@@ -39,10 +40,6 @@ def _env(*extra, pool=POOL):
             "32",
             "--feedback-task-id-key",
             "id",
-            "--feedback-pass-rate-ema",
-            "0.2",
-            "--feedback-min-weight",
-            "0.1",
             *extra,
         ],
         data_rows=_rows(pool),
@@ -77,6 +74,47 @@ def test_each_round_holds_the_quotas_while_each_source_tracks_its_own_pass_rate(
     rates = {name: stats[name]["mean_pass_rate"] for name in PLAN_QUOTAS}
     assert rates["webharbor"] < rates["mobilegym"] < rates["hybridcua"] < rates["scalecua"]
     assert stats["mobilegym"]["visited"] == POOL["mobilegym"]
+
+
+@pytest.mark.parametrize(
+    "rollout_env,ema,min_weight",
+    [
+        pytest.param(_env(*_QUOTA_ARGS), 0.2, 0.1, id="quotas"),
+        pytest.param(_env(), 0.1, 0.0, id="global"),
+        pytest.param(
+            _env(*_QUOTA_ARGS, "--feedback-pass-rate-ema", "0.3", "--feedback-min-weight", "0"), 0.3, 0.0, id="set"
+        ),
+    ],
+    indirect=["rollout_env"],
+)
+def test_quotas_default_to_the_mixed_recipes_ema_and_min_weight(rollout_env, ema, min_weight, monkeypatch):
+    weights = []
+    real = data_source.gaussian_select
+    monkeypatch.setattr(
+        data_source, "gaussian_select", lambda *a, **kw: weights.append(kw["min_weight"]) or real(*a, **kw)
+    )
+
+    rollout_env.data_source.get_samples(32)
+
+    assert rollout_env.data_source.tracker.alpha == ema
+    assert set(weights) == {min_weight}
+
+
+@pytest.mark.parametrize(
+    "rollout_env",
+    [pytest.param(_env(*_QUOTA_ARGS, "--feedback-frontier-range", "0.1", "0.9"), id="range")],
+    indirect=True,
+)
+def test_the_per_source_frontier_counts_visited_tasks_inside_the_range(rollout_env):
+    source = rollout_env.data_source
+    for task_id, rate in {"webharbor:t0": 0.05, "webharbor:t1": 0.1, "webharbor:t2": 0.5, "scalecua:t0": 0.95}.items():
+        source.tracker.pass_rates[task_id] = rate
+        source.tracker.visits[task_id] = 1
+
+    stats = source.source_stats()
+
+    assert [stats[name]["frontier"] for name in ("webharbor", "scalecua", "mobilegym")] == [2, 0, 0]
+    assert stats["webharbor"]["visited"] == 3
 
 
 @pytest.mark.parametrize("rollout_env", [pytest.param(_env(), id="global")], indirect=True)
