@@ -12,7 +12,7 @@ Actions:
 - drag(x1, y1, x2, y2): press the left button at (x1, y1), move to (x2, y2) and release.
 - scroll(x, y, dx=0, dy=0): scroll at (x, y) by dy wheel notches down (negative: up) and dx right (negative: left), \
 at most {max_scroll} each.
-- type(text): type text into the focused field.
+- type(text): type text into the focused field; put the text in quotes, as in type(text="New York").
 - key(keys): press one key or one combination, such as "Return", "ctrl+l" or "ctrl+shift+t".
 - wait(seconds): wait up to {max_wait} seconds for the screen to change.
 - done(answer=None): finish the task. When the task asks for information, give it as answer.
