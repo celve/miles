@@ -165,6 +165,12 @@ def test_what_the_model_wrote_for_one_of_the_seven_parses_as_it(call, action):
         ' type(text="New York") type(text="Boston")',
         ' done(answer="Paris") Action: type(text="Boston")',
         " type(text='New York') and then key(keys='Return')",
+        """ done(answer="The Bears' injury report is "Bears stick with Mitchell Trubisky" (NFL.com).") Action: type(text="Boston")""",
+        ' type(text="He said "hello" today") Action: type(text="Boston")',
+        ' type(text="He said "hello" today") type(text="Boston")',
+        " type(text=a () type(text=b))",
+        " type(text=a () Action: press Return)",
+        ' done(answer="Paris") thanks")',
     ],
 )
 def test_what_names_no_one_action_stays_a_format_failure(call):

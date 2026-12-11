@@ -113,6 +113,8 @@ async def test_a_malformed_reply_scores_minus_one_unjudged():
         'Action: type(text="New York" or "Boston")',
         'Action: type(text="New York") Action: type(text="Boston")',
         'Action: done(answer="Paris") Action: type(text="Boston")',
+        """Action: done(answer="The Bears' injury report is "Bears stick with Mitchell Trubisky" (NFL.com).") Action: type(text="Boston")""",
+        'Action: type(text="He said "hello" today") type(text="Boston")',
     ],
 )
 async def test_an_action_whose_arguments_do_not_fit_scores_minus_one_before_any_input(reply):

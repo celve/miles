@@ -127,6 +127,8 @@ _STRING_FIELDS = {"type": "text", "key": "keys", "done": "answer"}
 _RAW_STRING = re.compile(r"\(\s*(?:([A-Za-z_]\w*)\s*=\s*)?(.*?)\s*\)\s*", re.DOTALL)
 # A comma before a name= or next to a quote starts another argument: text=New York, "Boston".
 _ANOTHER_ARGUMENT = re.compile(r",\s*[A-Za-z_]\w*\s*=(?!=)|[\"']\s*,|,\s*[\"']")
+# Every word, or pair of words, that a ( follows: the names a second call in the text would carry.
+_CALLED_NAMES = re.compile(r"(?<![A-Za-z])(?=([A-Za-z]+(?:[ _-][A-Za-z]+)?)\s*\()")
 _CALL_NAME = re.compile(r"\s*([A-Za-z]+(?:[ _-][A-Za-z]+)*)\s*(\(.*)$", re.DOTALL)
 _BARE_DONE = re.compile(r"\s*(?:done|finish)\s*(?:\(\s*\))?[.!]?\s*$", re.IGNORECASE)
 _ACTION_LINE = re.compile(r"^[ \t>*`]*Action[ \t*]*:(.*)$", re.MULTILINE | re.IGNORECASE)
@@ -235,32 +237,26 @@ def _call(line: str) -> tuple[str, list, dict, dict]:
 def _raw_string(name: str, arguments: str) -> dict | None:
     """The one string argument of a type, key or done call, taken as written when it is not a literal.
 
-    Text holding another argument (``, name=`` or a quote next to a comma), a call that already closed at an earlier
-    ``)``, or unquoted text with unbalanced parentheses, is more than one argument or call, so None."""
+    Text holding another argument (``, name=`` or a quote next to a comma), another action (``Action:`` or a call of
+    one), a quote that closes the call before its end (``")``), or unquoted text with unbalanced parentheses, is more
+    than one argument or call, so None."""
     field = _STRING_FIELDS.get(name)
-    match = _RAW_STRING.fullmatch(arguments) if field and not _closes_early(name, arguments) else None
+    match = _RAW_STRING.fullmatch(arguments) if field else None
     if match is None or _ARGUMENT_NAMES.get(name, {}).get(match.group(1), match.group(1)) not in (None, field):
         return None
     value = match.group(2)
-    if _ANOTHER_ARGUMENT.search(value):
+    if _ANOTHER_ARGUMENT.search(value) or _names_an_action(value):
         return None
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-        return {field: value[1:-1]}
+        inner = value[1:-1]
+        return None if re.search(re.escape(value[0]) + r"\s*\)", inner) else {field: inner}
     return {field: value} if _balanced(value) else None
 
 
-def _closes_early(name: str, arguments: str) -> bool:
-    """Whether the call is already complete at a ``)`` before its last, as in type(text="a") Action: type(text="b")."""
-    ends = [i for i, char in enumerate(arguments.rstrip()) if char == ")"][:-1]
-    return any(_parses(name + arguments[: i + 1]) for i in ends)
-
-
-def _parses(source: str) -> bool:
-    try:
-        ast.parse(source, mode="eval")
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return False
-    return True
+def _names_an_action(text: str) -> bool:
+    if re.search(r"\bAction\s*:", text, re.IGNORECASE):
+        return True
+    return any(re.sub(r"[ _-]", "", m.group(1)).lower() in _ALIASES for m in _CALLED_NAMES.finditer(text))
 
 
 def _one_unquoted_argument(node: ast.Call) -> bool:
