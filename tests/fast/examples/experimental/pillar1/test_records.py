@@ -1,5 +1,6 @@
 import gzip
 import json
+import shutil
 
 import pytest
 import tomllib
@@ -153,6 +154,15 @@ def test_webharbor_refuses_another_revision_or_a_task_dir_that_differs_from_the_
         pr.materialize(stale, webharbor=pr.WebHarborTasks(tmp_path / "tasks", REVISION, tmp_path / "out"))
 
 
+def test_webharbor_refuses_an_existing_dir_that_is_not_the_prepared_task(tmp_path):
+    record = _webharbor_upstream(tmp_path / "tasks", solution=False)
+    shutil.copytree(tmp_path / "tasks/shop--0", tmp_path / "out/shop--0")
+
+    with pytest.raises(pr.RecordError, match="exists and is not this task as prepare_task writes it"):
+        pr.materialize(record, webharbor=pr.WebHarborTasks(tmp_path / "tasks", REVISION, tmp_path / "out"))
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["shop--0"]
+
+
 def test_mobilegym_task_is_the_recipe_row_at_the_record_seed():
     record = _mobilegym()
 
@@ -196,9 +206,21 @@ def test_load_filters_by_split_source_and_family_and_leaves_out_pilot_and_scienc
     assert [r.id for r in pr.load_records(paths)] == ["hybridcua:h", "scalecua:t"]
     assert [r.id for r in pr.load_records(paths, splits=["train"])] == ["scalecua:t"]
     assert [r.id for r in pr.load_records(paths, families=["calc"])] == ["hybridcua:h"]
-    assert [r.id for r in pr.load_records(paths, sources=["scalecua", "cua_synth"])] == ["scalecua:t", "cua_synth:p"]
-    with pytest.raises(pr.RecordError, match="no Pillar 1 sandbox runs template .kvm-disk"):
-        pr.load_records(paths, sources=["scienceboard"])
+    assert [r.id for r in pr.load_records(paths, sources=["scalecua"])] == ["scalecua:t"]
+    for excluded in ("cua_synth", "scienceboard"):
+        with pytest.raises(pr.RecordError, match=f"not \\['{excluded}'\\]"):
+            pr.load_records(paths, sources=["scalecua", excluded])
+
+
+def test_a_pilot_or_mismatched_row_does_not_materialize_even_when_parsed_directly():
+    pilot = _record(id="cua_synth:desktop-hybridcua-writer-1", template="cuagym-desktop", family="writer")
+    pilot = pilot.model_copy(update={"verify": {"lang": "python-reward", "source": "print('REWARD: 1')"}})
+    with pytest.raises(pr.RecordError, match="source 'cua_synth' is not one Pillar 1 runs"):
+        pr.materialize(pilot)
+    with pytest.raises(pr.RecordError, match="a scalecua record does not run on template 'cuagym-desktop'"):
+        pr.materialize(_record(template="cuagym-desktop"))
+    with pytest.raises(pr.RecordError, match="a mobilegym record does not run"):
+        pr.kind_of(_record(id="mobilegym:x"))
 
 
 def test_load_refuses_a_duplicate_an_invalid_line_and_a_kind_mismatch(tmp_path):
@@ -230,7 +252,11 @@ def test_prompt_row_carries_the_record_as_metadata():
 def test_main_reports_counts_per_source_and_errors(tmp_path, capsys):
     paths = [_jsonl(tmp_path / "s.jsonl", [_scalecua(tmp_path / "s"), _record(id="scalecua:bad", reset={"x": 1})])]
 
-    summary = pr.main([str(p) for p in paths])
+    with pytest.raises(SystemExit) as exit_:
+        pr.main([str(p) for p in paths])
 
+    summary = json.loads(capsys.readouterr().out)
+    assert exit_.value.code == 1
     assert summary["by_source"] == {"scalecua": {"train": 1}} and summary["errors"] == 1
     assert summary["first_errors"][0][0] == "scalecua:bad"
+    assert pr.main([str(_jsonl(tmp_path / "ok.jsonl", [_scalecua(tmp_path / "ok")]))])["errors"] == 0

@@ -20,6 +20,7 @@ import base64
 import gzip
 import json
 import shutil
+import tempfile
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -37,8 +38,13 @@ from examples.experimental.harbor.prepare_web_tasks import prepare_task
 
 Kind = Literal["desktop", "webharbor", "mobilegym"]
 SPLITS = ("train", "held_out")
-# The cua_synth pilot rows and ScienceBoard (KVM-only) are out of Pillar 1's scope unless named.
-EXCLUDED_SOURCES = frozenset({"cua_synth", "scienceboard"})
+# The upstream sources Pillar 1 runs; the cua_synth pilot (generated verifiers) and ScienceBoard (KVM-only) are not.
+SOURCE_KINDS: dict[str, "Kind"] = {
+    "scalecua": "desktop",
+    "hybridcua": "desktop",
+    "webharbor": "webharbor",
+    "mobilegym": "mobilegym",
+}
 DESKTOP_SOURCES = {source.template: name for name, source in SOURCES.items()}
 WEBHARBOR_IMAGE_PREFIX = "wildawm/webharbor:"
 MOBILEGYM_TEMPLATE_PREFIX = "mobilegym-"
@@ -60,7 +66,10 @@ def source_of(record: RuntimeTaskRecord) -> str:
 
 
 def kind_of(record: RuntimeTaskRecord) -> Kind:
-    """The family of sandbox a record runs in, from its template; its `verify.lang` must be one that family judges."""
+    """The family of sandbox a record runs in, from its template; its source and `verify.lang` must fit that family."""
+    source = source_of(record)
+    if source not in SOURCE_KINDS:
+        raise RecordError(f"{record.id}: source {source!r} is not one Pillar 1 runs ({sorted(SOURCE_KINDS)})")
     if record.template in DESKTOP_SOURCES:
         kind = "desktop"
     elif record.template.startswith(WEBHARBOR_IMAGE_PREFIX):
@@ -69,6 +78,8 @@ def kind_of(record: RuntimeTaskRecord) -> Kind:
         kind = "mobilegym"
     else:
         raise RecordError(f"{record.id}: no Pillar 1 sandbox runs template {record.template!r}")
+    if kind != SOURCE_KINDS[source] or (kind == "desktop" and DESKTOP_SOURCES[record.template] != source):
+        raise RecordError(f"{record.id}: a {source} record does not run on template {record.template!r}")
     lang = record.verify.get("lang")
     if lang not in VERIFY_LANGS[kind]:
         raise RecordError(f"{record.id}: a {kind} task is judged by {sorted(VERIFY_LANGS[kind])}, not {lang!r}")
@@ -103,13 +114,16 @@ def load_records(
     sources: Iterable[str] | None = None,
     families: Iterable[str] | None = None,
 ) -> list[RuntimeTaskRecord]:
-    """The records of `paths` in the given splits, sources (default: all but `EXCLUDED_SOURCES`) and families.
+    """The records of `paths` in the given splits, sources (default: every one of `SOURCE_KINDS`) and families; rows
+    of other sources are left out.
 
     Each kept record's kind is checked, so a template or verify kind no sandbox runs fails here, not mid-run."""
     splits = frozenset(splits)
     if unknown := splits - set(SPLITS):
         raise ValueError(f"unknown splits {sorted(unknown)}")
-    sources = None if sources is None else frozenset(sources)
+    sources = frozenset(SOURCE_KINDS if sources is None else sources)
+    if unknown := sources - set(SOURCE_KINDS):
+        raise RecordError(f"Pillar 1 runs only the sources {sorted(SOURCE_KINDS)}, not {sorted(unknown)}")
     families = None if families is None else frozenset(families)
     kept: list[RuntimeTaskRecord] = []
     seen: set[str] = set()
@@ -117,8 +131,7 @@ def load_records(
         if record.id in seen:
             raise RecordError(f"{record.id} appears twice")
         seen.add(record.id)
-        source = source_of(record)
-        if (source in EXCLUDED_SOURCES) if sources is None else (source not in sources):
+        if source_of(record) not in sources:
             continue
         if record.split not in splits or (families is not None and record.family not in families):
             continue
@@ -246,12 +259,20 @@ def webharbor_task(record: RuntimeTaskRecord, tasks: WebHarborTasks) -> WebHarbo
         raise RecordError(f"{record.id}: needs {WEBHARBOR_DATASET}@{upstream.get('revision')}, not @{tasks.revision}")
     base = upstream["path"].removeprefix("tasks/")
     task_dir = tasks.out_dir / base
-    if not task_dir.exists():
-        tasks.out_dir.mkdir(parents=True, exist_ok=True)
-        prepare_task(tasks.tasks_dir / base, tasks.out_dir, kind="webharbor", contract=None)
-        shutil.rmtree(task_dir / "solution", ignore_errors=True)
-    _check_webharbor_dir(record, task_dir, base)
+    tasks.out_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=tasks.out_dir, prefix=".prepare-") as staging:
+        fresh = prepare_task(tasks.tasks_dir / base, Path(staging), kind="webharbor", contract=None)
+        shutil.rmtree(fresh / "solution", ignore_errors=True)
+        _check_webharbor_dir(record, fresh, base)
+        if not task_dir.exists():
+            fresh.rename(task_dir)
+        elif _tree(task_dir) != _tree(fresh):
+            raise RecordError(f"{record.id}: {task_dir} exists and is not this task as prepare_task writes it")
     return WebHarborTask(record=record, task_dir=task_dir, env_kwargs=dict(reset["env_kwargs"]))
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
 
 
 def _check_webharbor_dir(record: RuntimeTaskRecord, task_dir: Path, base: str) -> None:
@@ -324,7 +345,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("catalog", type=Path, nargs="+", help="per-source catalog JSONL (.jsonl or .jsonl.gz)")
     p.add_argument("--split", nargs="+", default=list(SPLITS))
-    p.add_argument("--source", nargs="+", help=f"default: every source but {sorted(EXCLUDED_SOURCES)}")
+    p.add_argument("--source", nargs="+", help=f"default: all of {sorted(SOURCE_KINDS)}")
     p.add_argument("--family", nargs="+")
     p.add_argument("--webharbor-tasks", type=Path, help="the tasks/ dir of a ChilleD/WebHarbor-Tasks checkout")
     p.add_argument("--webharbor-revision", help="that checkout's commit")
@@ -338,6 +359,8 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     records = load_records(args.catalog, splits=args.split, sources=args.source, families=args.family)
     summary = summarize(*materialize_all(records, webharbor=webharbor))
     print(json.dumps(summary, indent=2, ensure_ascii=False))
+    if summary["errors"]:
+        raise SystemExit(1)
     return summary
 
 
