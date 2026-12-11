@@ -1,0 +1,80 @@
+"""A ScaleCUA or HybridCUA task on its desktop template, open on an AgentENV sandbox and reset to its start state.
+
+    async with open_desktop_session(materialize(record)) as session:
+        result = await session.run("DISPLAY=:0 xdotool getmouselocation", user="user", timeout_s=30)
+        verdict = await verifier.verify(record, session)
+
+The reset is LIN-3778's desktop adapter's: the task's guest files uploaded under ``task.guest_dir`` and
+``task.reset_command`` run once, which replays its setup steps on display ``:0`` at 1920x1080. A sandbox, transport
+or reset failure raises ``InfraAbort``.
+"""
+
+import contextlib
+import dataclasses
+import json
+from collections.abc import AsyncIterator
+
+from examples.experimental.browser_page.sandbox import SandboxSpec, open_e2b
+from examples.experimental.pillar1.records import DesktopTask
+
+from miles.rollout.agentic.errors import InfraAbort
+
+# The desktop adapter's limits: a reset may take 20 minutes, and an episode with its judging well under half an hour.
+RESET_TIMEOUT_S = 1200
+TTL_S = 1800
+
+
+class DesktopSession:
+    """One desktop task on one sandbox; ``reset_log`` is each setup step's outcome, downloads with their sha256."""
+
+    def __init__(self, sandbox, task: DesktopTask):
+        self.sandbox, self.task = sandbox, task
+        self.instruction, self.display, self.screen = task.record.instruction, task.display, task.screen
+        self.reset_log: list[dict] = []
+
+    async def run(self, command: str, *, user: str | None = None, timeout_s: float, envs: dict | None = None):
+        """A command's ``exit_code``, ``stdout`` and ``stderr``, a timeout as exit 124; any other failure is ``InfraAbort``."""
+        from e2b import CommandExitException, TimeoutException
+
+        try:
+            return await self.sandbox.commands.run(command, user=user, timeout=timeout_s, envs=envs)
+        except CommandExitException as e:
+            return e
+        except TimeoutException:
+            return _Result(124, "", f"timed out after {timeout_s:g} s")
+        except Exception as e:
+            raise InfraAbort("DesktopCommandFailed", f"{command[:200]}: {e!r}") from e
+
+    async def write(self, files: dict[str, bytes], root: str) -> None:
+        try:
+            for rel, data in files.items():
+                await self.sandbox.files.write(f"{root}/{rel}", data)
+        except Exception as e:
+            raise InfraAbort("DesktopUploadFailed", f"{root}: {e!r}") from e
+
+    async def reset(self) -> None:
+        await self.write(self.task.guest_files, self.task.guest_dir)
+        result = await self.run(self.task.reset_command, timeout_s=RESET_TIMEOUT_S)
+        if result.exit_code:
+            raise InfraAbort(
+                "DesktopResetFailed", f"exit {result.exit_code}: {(result.stdout + result.stderr)[-1500:]}"
+            )
+        log = await self.run("cat /tmp/cua_synth-reset.log", timeout_s=60)
+        self.reset_log = [json.loads(line) for line in log.stdout.splitlines() if line.startswith("{")]
+
+
+@dataclasses.dataclass
+class _Result:
+    exit_code: int
+    stdout: str
+    stderr: str
+
+
+@contextlib.asynccontextmanager
+async def open_desktop_session(task: DesktopTask, spec: SandboxSpec | None = None) -> AsyncIterator[DesktopSession]:
+    """Boot ``task``'s template and reset it; the sandbox is killed on exit. ``spec``'s own template is ignored."""
+    spec = dataclasses.replace(spec or SandboxSpec(ttl_s=TTL_S), template=task.record.template)
+    async with open_e2b(spec) as sandbox:
+        session = DesktopSession(sandbox, task)
+        await session.reset()
+        yield session
