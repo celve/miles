@@ -121,7 +121,7 @@ class TorchtitanTrainRayActor(TorchNativeTrainRayActor):
             if args.lora_adapter_path is not None:
                 iteration = self._lora_checkpoint.restore()
         # after the restore, which may set the step
-        start_rollout_id = self.trainer.step // _steps_per_rollout(args) if iteration is None else iteration + 1
+        start_rollout_id = self._next_rollout_id() if iteration is None else iteration + 1
         # after the restore: setup keeps the moments it wrote
         if args.stream_optimizer_state_to_disk:
             setup_adam_state_on_disk(self.optimizers, state_dir_root=optimizer_state_dir_root(args))
@@ -214,5 +214,14 @@ class TorchtitanTrainRayActor(TorchNativeTrainRayActor):
     def _save_checkpoint(self, rollout_id: int) -> None:
         if is_lora_enabled(self.args):
             self._lora_checkpoint.save(rollout_id, weight_version=self._published_weight_version)
-        else:
-            self.trainer.engine.save_checkpoint(last_step=True)
+            return
+        self.trainer.engine.checkpointer.record_rollout_id(rollout_id, step=self.trainer.step)
+        self.trainer.engine.save_checkpoint(last_step=True)
+
+    def _next_rollout_id(self) -> int:
+        """The rollout after the one the loaded checkpoint was saved at."""
+        rollout_id = self.trainer.engine.checkpointer.loaded_rollout_id()
+        if rollout_id is not None:
+            return rollout_id + 1
+        # nothing was loaded, or it was saved before its rollout was recorded
+        return self.trainer.step // _steps_per_rollout(self.args)
