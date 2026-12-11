@@ -19,6 +19,7 @@ import argparse
 import base64
 import gzip
 import json
+import os
 import shutil
 import tempfile
 from collections import Counter
@@ -217,17 +218,20 @@ class WebHarborTasks:
 
 
 def materialize(record: RuntimeTaskRecord, *, webharbor: WebHarborTasks | None = None) -> Task:
+    """The one way to build a task from a record: its source, template and verify kind are checked first.
+
+    A WebHarbor record is prepared into `webharbor.out_dir / <task>`, which must not exist yet."""
     kind = kind_of(record)
     if kind == "desktop":
-        return desktop_task(record)
+        return _desktop_task(record)
     if kind == "webharbor":
         if webharbor is None:
             raise RecordError(f"{record.id}: a WebHarbor record needs its task checkout (WebHarborTasks)")
-        return webharbor_task(record, webharbor)
-    return mobilegym_task(record)
+        return _webharbor_task(record, webharbor)
+    return _mobilegym_task(record)
 
 
-def desktop_task(record: RuntimeTaskRecord) -> DesktopTask:
+def _desktop_task(record: RuntimeTaskRecord) -> DesktopTask:
     source = DESKTOP_SOURCES[record.template]
     if set(record.reset or {}) - {"config", "files"}:
         raise RecordError(f"{record.id}: a desktop reset holds only config and files, not {sorted(record.reset)}")
@@ -249,7 +253,7 @@ def desktop_task(record: RuntimeTaskRecord) -> DesktopTask:
     return DesktopTask(record=record, source=source, guest_files=guest_files(synth, source), harbor=native)
 
 
-def webharbor_task(record: RuntimeTaskRecord, tasks: WebHarborTasks) -> WebHarborTask:
+def _webharbor_task(record: RuntimeTaskRecord, tasks: WebHarborTasks) -> WebHarborTask:
     """The prepared upstream task dir, checked as LIN-3835's `check_harbor_materialize.py` checks it."""
     reset = record.reset or {}
     upstream = reset.get("harbor_task") or {}
@@ -259,20 +263,16 @@ def webharbor_task(record: RuntimeTaskRecord, tasks: WebHarborTasks) -> WebHarbo
         raise RecordError(f"{record.id}: needs {WEBHARBOR_DATASET}@{upstream.get('revision')}, not @{tasks.revision}")
     base = upstream["path"].removeprefix("tasks/")
     task_dir = tasks.out_dir / base
+    # Never reused: only a dir this call prepared and checked is returned.
+    if os.path.lexists(task_dir):
+        raise RecordError(f"{record.id}: {task_dir} exists; materialize WebHarbor records into a fresh out_dir")
     tasks.out_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=tasks.out_dir, prefix=".prepare-") as staging:
         fresh = prepare_task(tasks.tasks_dir / base, Path(staging), kind="webharbor", contract=None)
         shutil.rmtree(fresh / "solution", ignore_errors=True)
         _check_webharbor_dir(record, fresh, base)
-        if not task_dir.exists():
-            fresh.rename(task_dir)
-        elif _tree(task_dir) != _tree(fresh):
-            raise RecordError(f"{record.id}: {task_dir} exists and is not this task as prepare_task writes it")
+        fresh.rename(task_dir)
     return WebHarborTask(record=record, task_dir=task_dir, env_kwargs=dict(reset["env_kwargs"]))
-
-
-def _tree(root: Path) -> dict[str, bytes]:
-    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
 
 
 def _check_webharbor_dir(record: RuntimeTaskRecord, task_dir: Path, base: str) -> None:
@@ -285,7 +285,7 @@ def _check_webharbor_dir(record: RuntimeTaskRecord, task_dir: Path, base: str) -
         problems.append(f"verify module {record.verify['module']}")
     if (task_dir / "instruction.md").read_text().strip() != record.instruction:
         problems.append("instruction")
-    if (task_dir / "solution").exists():
+    if os.path.lexists(task_dir / "solution"):
         problems.append("a solution/ dir")
     if problems:
         raise RecordError(f"{record.id}: the prepared task dir {task_dir} differs from the record: {problems}")
@@ -301,7 +301,7 @@ def _mobilegym_rows() -> dict[str, dict]:
     return rows
 
 
-def mobilegym_task(record: RuntimeTaskRecord) -> MobileGymTask:
+def _mobilegym_task(record: RuntimeTaskRecord) -> MobileGymTask:
     reset = record.reset or {}
     if set(reset) != {"task_id", "task_seed"}:
         raise RecordError(f"{record.id}: a MobileGym reset is {{task_id, task_seed}}, not {sorted(reset)}")

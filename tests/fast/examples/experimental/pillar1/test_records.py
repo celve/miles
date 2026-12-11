@@ -139,7 +139,17 @@ def test_webharbor_task_is_the_prepared_upstream_dir_without_its_solution(tmp_pa
     assert "after.db" not in (task.task_dir / "tests/test.sh").read_text()
     assert (task.image, task.verify_module) == ("wildawm/webharbor:shop-v1", "verify_0")
     assert task.env_kwargs == rc.HARBOR_ENV_KWARGS["webharbor"]
-    assert pr.materialize(record, webharbor=where).task_dir == task.task_dir
+
+
+def test_webharbor_drops_an_upstream_solution_given_as_a_symlink(tmp_path):
+    record = _webharbor_upstream(tmp_path / "tasks", solution=False)
+    (tmp_path / "answers").mkdir()
+    (tmp_path / "answers/solve.sh").write_text("#!/bin/bash\necho answer\n")
+    (tmp_path / "tasks/shop--0/solution").symlink_to(tmp_path / "answers")
+
+    task = pr.materialize(record, webharbor=pr.WebHarborTasks(tmp_path / "tasks", REVISION, tmp_path / "out"))
+
+    assert not (task.task_dir / "solution").exists() and not (task.task_dir / "solution").is_symlink()
 
 
 def test_webharbor_refuses_another_revision_or_a_task_dir_that_differs_from_the_record(tmp_path):
@@ -154,12 +164,18 @@ def test_webharbor_refuses_another_revision_or_a_task_dir_that_differs_from_the_
         pr.materialize(stale, webharbor=pr.WebHarborTasks(tmp_path / "tasks", REVISION, tmp_path / "out"))
 
 
-def test_webharbor_refuses_an_existing_dir_that_is_not_the_prepared_task(tmp_path):
+def test_webharbor_never_reuses_an_existing_task_dir(tmp_path):
     record = _webharbor_upstream(tmp_path / "tasks", solution=False)
+    where = pr.WebHarborTasks(tmp_path / "tasks", REVISION, tmp_path / "out")
     shutil.copytree(tmp_path / "tasks/shop--0", tmp_path / "out/shop--0")
+    with pytest.raises(pr.RecordError, match="exists; materialize WebHarbor records into a fresh out_dir"):
+        pr.materialize(record, webharbor=where)
 
-    with pytest.raises(pr.RecordError, match="exists and is not this task as prepare_task writes it"):
-        pr.materialize(record, webharbor=pr.WebHarborTasks(tmp_path / "tasks", REVISION, tmp_path / "out"))
+    shutil.rmtree(tmp_path / "out/shop--0")
+    task = pr.materialize(record, webharbor=where)
+    (task.task_dir / "solution").symlink_to(tmp_path / "tasks")
+    with pytest.raises(pr.RecordError, match="exists"):
+        pr.materialize(record, webharbor=where)
     assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["shop--0"]
 
 
