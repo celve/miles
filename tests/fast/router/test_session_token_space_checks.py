@@ -23,7 +23,7 @@ from miles.rollout.session.config import compute_session_server_config
 from miles.rollout.session.samples.codec import COMPUTED_FIELDS_V2, decode_samples_and_merge_input_sample
 from miles.rollout.session.server import SessionServer
 from miles.utils.http_utils import find_available_port
-from miles.utils.media_refs import collect_media_refs
+from miles.utils.media_refs import collect_media_refs, release_run_media
 from miles.utils.processing_utils import load_processor, load_tokenizer
 from miles.utils.test_utils.uvicorn_thread_server import UvicornThreadServer
 from miles.utils.types import Sample
@@ -160,6 +160,7 @@ def server_args(shared_media_dir: Path, **extra) -> dict[str, Any]:
         "multimodal_token_space_processing": True,
         "shared_media_dir": str(shared_media_dir),
         "run_uuid": "run0",
+        "keep_run_media": False,
         "session_message_matcher": "strict",
         "session_server_instance_id": uuid.uuid4().hex,
         "pause_generation_mode": "retract",
@@ -235,3 +236,14 @@ class TestRetryPicker:
             assert chat(env, session_id, [user_turn(SHOT1, "look")]).status_code == 200
             assert chat(env, session_id, [user_turn(SHOT1, "look")]).status_code == 200
             assert len(collect(env, session_id)) == 1
+
+
+class TestRunMediaDir:
+    def test_session_media_are_written_under_the_run_and_released_with_it(self, vlm, tmp_path):
+        with session_server(vlm, tmp_path) as env:
+            session_id = _create_session(env.url)
+            assert chat(env, session_id, [user_turn(SHOT1, "look")]).status_code == 200
+            (path,) = collect_media_refs(env.backend.calls[0]["messages"], None)["images"]
+            assert Path(path).is_relative_to((tmp_path / "run0").resolve())
+            release_run_media(env.args)
+            assert not Path(path).exists()
