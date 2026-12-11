@@ -86,6 +86,11 @@ async def test_the_task_turn_shows_the_screens_instruction_and_the_system_prompt
     assert messages[1]["content"][1]["text"] == "Task: Create a note at the drawn seed."
 
 
+async def test_done_without_an_answer_still_tells_the_verifier_the_agent_finished():
+    _, screen, verifier, _ = await episode("Action: done()")
+    assert verifier.calls == [(RECORD.id, screen.session, "")]
+
+
 async def test_a_malformed_reply_scores_minus_one_unjudged():
     result, screen, verifier, _ = await episode("Action: click(x=100, y=200)", "I think I am finished.")
     assert result["reward"] == -1.0 and result["exit_status"] == "format_error"

@@ -187,7 +187,8 @@ async def run_episode(
             return _result(FORMAT_FAILURE_REWARD, "format_error", log, started)
         log.actions.append(describe(action))
         if isinstance(action, Done):
-            answer, end = action.answer, "done"
+            # the verifiers read None as "never called done", which scores MobileGym as overdue
+            answer, end = action.answer or "", "done"
             break
         _watch(action, screen, log)
         refused = None
