@@ -145,7 +145,6 @@ _INVOICE = (
         ("Action: type(text=800000000000)", Type("800000000000")),
         ("Action: type(text=517204)", Type("517204")),
         ("Type 0 for X position and commit.\n\nAction: type(text=0)", Type("0")),
-        ("click(x=882, y=88)", Click(1693, 95)),
     ],
 )
 def test_a_whole_reply_the_model_wrote_parses_as_its_one_action(reply, action):
@@ -155,14 +154,13 @@ def test_a_whole_reply_the_model_wrote_parses_as_its_one_action(reply, action):
 @pytest.mark.parametrize(
     ("reply", "action"),
     [
-        (_INVOICE, Click(1460, 41)),
         ("Action: done(answer=3.50)", Done("3.50")),
         ('Action: type(text="Action: foo")', Type("Action: foo")),
         ('Action: type(text="Issue #5")', Type("Issue #5")),
         ("Action: type(text=Issue #5)", Type("Issue #5")),
     ],
 )
-def test_a_label_inside_a_line_a_number_as_text_and_a_literal_hash_parse(reply, action):
+def test_a_number_as_text_a_quoted_label_and_a_literal_hash_parse(reply, action):
     assert parse(reply, screen=SCREEN) == action
 
 
@@ -185,8 +183,6 @@ def test_a_label_inside_a_line_a_number_as_text_and_a_literal_hash_parse(reply, 
         "Action: click(x=1539, y=933)",
         "Action: type(text=True)",
         _INVOICE,
-        "Action: click(1, 2)\nOr Action: click(3, 4)",
-        "Or Action: click(3, 4)\nAction: click(1, 2)",
         "click(1, 2) # or click(3, 4)",
         "I will use the menu. Action: click(1, 2) # or click(3, 4)",
         "Action: click(x=1, y=2) # or click(3, 4)",

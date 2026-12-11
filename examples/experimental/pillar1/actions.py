@@ -131,9 +131,7 @@ _ANOTHER_ARGUMENT = re.compile(r",\s*[A-Za-z_]\w*\s*=(?!=)|[\"']\s*,|,\s*[\"']")
 _CALLED_NAMES = re.compile(r"(?<![A-Za-z])(?=([A-Za-z]+(?:[ _-][A-Za-z]+)?)\s*\()")
 _CALL_NAME = re.compile(r"\s*([A-Za-z]+(?:[ _-][A-Za-z]+)*)\s*(\(.*)$", re.DOTALL)
 _BARE_DONE = re.compile(r"\s*(?:done|finish)\s*(?:\(\s*\))?[.!]?\s*$", re.IGNORECASE)
-_ACTION_LINE = re.compile(r"[ \t>*`]*Action[ \t*]*:(.*)", re.IGNORECASE)
-# The label may also end a line of prose: "... from the Invoice Replies folder. Action: click(x=1460, y=41)".
-_INLINE_ACTION = re.compile(r"\bAction[ \t*]*:(.*)")
+_ACTION_LINE = re.compile(r"^[ \t>*`]*Action[ \t*]*:(.*)$", re.MULTILINE | re.IGNORECASE)
 _THINKING = re.compile(r"<think>.*?</think>", re.DOTALL)
 _KEY_NAMES = {
     "ctrl": "ctrl",
@@ -180,7 +178,7 @@ _MODIFIERS = frozenset({"ctrl", "alt", "shift", "super"})
 def parse(reply: str, *, screen: tuple[int, int], coordinates: Coordinates = "pixel") -> Action:
     """The one action of ``reply``, its points in pixels of ``screen`` (width, height); else ``FormatError``."""
     text = _THINKING.sub("", reply).rpartition("</think>")[2]
-    lines = _labelled_lines(text) or _bare_call(text)
+    lines = _ACTION_LINE.findall(text)
     if len(lines) != 1:
         raise FormatError(f"a reply needs exactly one 'Action:' line, found {len(lines)}")
     name, args, kwargs, implied = _call(lines[0])
@@ -201,19 +199,6 @@ def parse(reply: str, *, screen: tuple[int, int], coordinates: Coordinates = "pi
         for axis, field in zip(screen, pair, strict=True):
             values[field] = _point(values[field], axis, coordinates, f"{name}.{field}")
     return _checked(cls, values)
-
-
-def _labelled_lines(text: str) -> list[str]:
-    """What follows the first Action: label on each line that has one; later labels on that line are the call's text."""
-    found = (_ACTION_LINE.match(line) or _INLINE_ACTION.search(line) for line in text.splitlines())
-    return [match.group(1) for match in found if match]
-
-
-def _bare_call(text: str) -> list[str]:
-    """A reply that is nothing but one call of an action, its Action: label left out: click(x=882, y=88)."""
-    stripped = text.strip(" \t\r\n*`")
-    match = None if "\n" in stripped else _CALL_NAME.fullmatch(stripped)
-    return [stripped] if match and re.sub(r"[ _-]", "", match.group(1)).lower() in _ALIASES else []
 
 
 def _call(line: str) -> tuple[str, list, dict, dict]:

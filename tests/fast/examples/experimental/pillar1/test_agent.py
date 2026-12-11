@@ -114,8 +114,7 @@ async def test_a_malformed_reply_scores_minus_one_unjudged():
         'Action: type(text="New York") Action: type(text="Boston")',
         'Action: done(answer="Paris") Action: type(text="Boston")',
         """Action: done(answer="The Bears' injury report is "Bears stick with Mitchell Trubisky" (NFL.com).") Action: type(text="Boston")""",
-        "Action: click(1, 2)\nOr Action: click(3, 4)",
-        "click(1, 2) # or click(3, 4)",
+        "Action: click(1, 2) # or click(3, 4)",
         'Action: type(text="He said "hello" today") type(text="Boston")',
     ],
 )
@@ -125,12 +124,9 @@ async def test_an_action_whose_arguments_do_not_fit_scores_minus_one_before_any_
     assert screen.acted == [] and verifier.calls == []
 
 
-@pytest.mark.parametrize(
-    ("reply", "action"), [("Action: type(text=517204)", Type("517204")), ("click(x=882, y=88)", Click(508, 112))]
-)
-async def test_a_reply_read_leniently_reaches_the_screen_as_its_one_action(reply, action):
-    _, screen, _, _ = await episode(reply, "Action: done()", coordinates="grid1000")
-    assert screen.acted == [action]
+async def test_a_number_given_as_text_reaches_the_screen_and_the_verifier_as_written():
+    _, screen, verifier, _ = await episode("Action: type(text=517204)", "Action: done(answer=3.50)")
+    assert screen.acted == [Type("517204")] and verifier.calls == [(RECORD.id, screen.session, "3.50")]
 
 
 async def test_the_turn_cap_judges_the_state_without_an_answer():
