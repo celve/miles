@@ -295,29 +295,64 @@ def in_cache(metric, cache_dir: str):
 
 
 def cache_only(metric, cache_dir: str):
-    """`metric` (or a list of them), refusing any input, at any depth, that names a host file outside the judge's cache;
-    a ValueError, since desktop_env scores a FileNotFoundError as 0."""
+    """`metric` (or a list of them), failing if it opens a host path named anywhere in its inputs outside the judge's
+    cache; a ValueError, raised even when the metric swallowed the open, since desktop_env scores those as 0."""
     if isinstance(metric, list):
         return [cache_only(m, cache_dir) for m in metric]
+    _install_open_audit()
     root = os.path.realpath(cache_dir)
 
-    def strings(value):
-        if isinstance(value, str):
-            yield value
-        elif isinstance(value, dict):
-            for item in value.values():
-                yield from strings(item)
-        elif isinstance(value, (list, tuple)):
-            for item in value:
-                yield from strings(item)
-
     def checked(*args, **kwargs):
-        for text in strings([args, kwargs]):
-            if os.path.isfile(text) and not os.path.realpath(text).startswith(root + os.sep):
-                raise ValueError(f"{metric.__name__} got {text!r}, a host file outside the judge's cache")
-        return metric(*args, **kwargs)
+        named = {os.path.realpath(t) for t in _strings([args, kwargs]) if _maybe_path(t)}
+        _THREAD.watch, _THREAD.opened = {p for p in named if not p.startswith(root + os.sep)}, []
+        try:
+            score = metric(*args, **kwargs)
+        except Exception as e:
+            if _THREAD.opened:
+                raise ValueError(f"{metric.__name__} opened {_THREAD.opened[0]!r}, outside the judge's cache") from e
+            raise
+        finally:
+            opened, _THREAD.watch = _THREAD.opened, None
+        if opened:
+            raise ValueError(f"{metric.__name__} opened {opened[0]!r}, outside the judge's cache")
+        return score
 
     return checked
+
+
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _strings(item)
+
+
+def _maybe_path(text: str) -> bool:
+    return 0 < len(text) < 4096 and not any(c in text for c in "\0\n")
+
+
+_OPEN_AUDITED = False
+
+
+def _install_open_audit() -> None:
+    """Note, on a thread inside a metric, each file it opens whose path its inputs named."""
+    global _OPEN_AUDITED
+
+    def audit(event, args):
+        watch = vars(_THREAD).get("watch")
+        if watch and event in ("open", "sqlite3.connect") and isinstance(args[0], (str, bytes, os.PathLike)):
+            path = os.path.realpath(os.fsdecode(args[0]))
+            if path in watch:
+                _THREAD.opened.append(path)
+
+    with _LOAD_LOCK:
+        if not _OPEN_AUDITED:
+            sys.addaudithook(audit)  # hooks cannot be removed; it does nothing outside a metric's call
+            _OPEN_AUDITED = True
 
 
 _THREAD = threading.local()

@@ -79,6 +79,22 @@ UNJUDGEABLE["scalecua:3aaa4e37-dc91-482e-99af-132a612d40f3_traj_verify_3"] = (
 UNJUDGEABLE["scalecua:58d3eeeb-e9d0-499f-962e-fd0db2a744d8_traj_verify_4"] = (
     "its expected rule names a file in the dataset author's checkout (/home/lvbowen/...), which no reset reproduces"
 )
+_SETUP_TIMEOUT = "its postconfig passes execute a timeout, which desktop_env's SetupController rejects on every run"
+_ARITY = "its metric takes one argument but desktop_env passes it the expected rule too, failing on every run"
+UNJUDGEABLE |= {f"scalecua:4188d3a4-077d-46b7-9c86-23e1a036f6c1_traj_verify_{n}": _SETUP_TIMEOUT for n in (3, 4, 5)}
+UNJUDGEABLE |= {f"scalecua:358aa0a7-6677-453f-ae35-e440f004c31e_traj_verify_{n}": _SETUP_TIMEOUT for n in (3, 4)}
+UNJUDGEABLE |= {
+    f"scalecua:{task}": _ARITY
+    for task in (
+        "2cd43775-7085-45d8-89fa-9e35c0a915cf_traj_verify_1",
+        "455d3c66-7dc6-4537-a39a-36d3e9119df7_traj_verify_0",
+        "c59742c0-4323-4b9d-8a02-723c251deaa0_traj_verify_1",
+        "ce88f674-ab7a-43da-9201-468d38539e4a_traj_verify_0",
+        "3ce045a0-877b-42aa-8d2c-b4a863336ab8_traj_verify_7",
+        "b6781586-6346-41cd-935a-a6b1487918fc_traj_verify_5",
+        "c288e301-e626-4b98-a1ab-159dcb162af5_traj_verify_1",
+    )
+}
 INFEASIBLE = "an OSWorld infeasible task scores 1 only after a FAIL action, which Pillar 1's seven actions lack"
 
 

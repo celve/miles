@@ -262,15 +262,27 @@ def _env(cache, metric=None):
     return judge._env("h:1:2:3:4", {"func": "check_list", "result": {"type": "x"}}, "t", cache, True)
 
 
-def test_a_metric_input_naming_a_host_file_outside_the_cache_is_refused_at_any_depth(tmp_path):
+def test_a_metric_that_opens_a_host_path_its_inputs_name_outside_the_cache_is_refused(tmp_path):
     outside = tmp_path / "host.jpg"
     outside.write_text("Invoices")
     (tmp_path / "cache").mkdir()
-    env = _env(str(tmp_path / "cache"), metric=lambda result, expected: 1.0)
-    for result, expected in ((str(outside), {}), ("Invoices", {"rules": {"original_path": str(outside)}})):
-        with pytest.raises(ValueError, match="a host file outside the judge's cache"):
-            env.metric(result, expected)
-    assert env.metric("/home/user/a.jpg", {"rules": {"expect": ["/home/user"]}}) == 1.0
+
+    def opens_original(result, expected):
+        try:
+            return 1.0 if open(expected["rules"]["original_path"]).read() == result else 0.0
+        except OSError:
+            return 0.0
+
+    env = _env(str(tmp_path / "cache"), metric=opens_original)
+    for original in (outside, tmp_path / "author-checkout" / "missing.jpg"):
+        with pytest.raises(ValueError, match="outside the judge's cache"):
+            env.metric("Invoices", {"rules": {"original_path": str(original)}})
+    compares = _env(str(tmp_path / "cache"), metric=lambda result, expected: float(result == str(outside)))
+    assert compares.metric(str(outside), {}) == 1.0
+    inside = tmp_path / "cache" / "t" / "original.jpg"
+    inside.parent.mkdir()
+    inside.write_text("Invoices")
+    assert env.metric("Invoices", {"rules": {"original_path": str(inside)}}) == 1.0
 
 
 def test_a_trusted_getters_fixed_temp_file_lands_in_the_cache_and_still_scores(tmp_path):
@@ -539,7 +551,7 @@ def test_load_leaves_out_unjudgeable_records_by_name_with_their_reasons(tmp_path
         "webharbor:drugs-com--4": pv._RECORDER,
         "scalecua:inf": pv.INFEASIBLE,
     }
-    assert sum(i.startswith("webharbor:drugs-com--") for i in pv.UNJUDGEABLE) == 21 and len(pv.UNJUDGEABLE) == 39
+    assert sum(i.startswith("webharbor:drugs-com--") for i in pv.UNJUDGEABLE) == 21 and len(pv.UNJUDGEABLE) == 51
 
 
 async def test_verify_refuses_an_unjudgeable_record_or_the_wrong_session(tmp_path, desktop_box):
