@@ -40,13 +40,15 @@ def chrome_open_tabs(params):
         if i == 0 and before:
             _devtools("GET", f"/json/close/{before[0]['id']}")
     deadline = time.monotonic() + LOAD_S
-    # The HTTP endpoint cannot see the load event; a tab counts as loaded once it has left about:blank.
-    while time.monotonic() < deadline:
+    # The HTTP endpoint cannot see the load event; a tab counts as opened once it has left about:blank.
+    while True:
         urls = {t["id"]: t.get("url", "") for t in _pages()}
-        if all(urls.get(i, "about:blank") not in ("", "about:blank") for i in opened):
-            break
+        pending = [i for i in opened if urls.get(i, "") in ("", "about:blank")]
+        if not pending:
+            return {"ok": True, "tabs": len(opened)}
+        if time.monotonic() >= deadline:
+            return {"ok": False, "error": f"tabs never opened their pages in {LOAD_S:g} s: {pending}"}
         time.sleep(0.5)
-    return {"ok": True, "tabs": len(opened)}
 
 
 cua_replay.chrome_open_tabs = chrome_open_tabs

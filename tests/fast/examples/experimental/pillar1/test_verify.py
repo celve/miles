@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from examples.experimental.cua_synth.adapters import desktop_osworld
 from examples.experimental.cua_synth.adapters.desktop import REPLAY as CUA_REPLAY
 from examples.experimental.cua_synth.adapters.desktop_osworld import GUEST_GUARD, OSWorldJudge
 from examples.experimental.pillar1 import desktop
@@ -202,7 +203,7 @@ async def test_osworld_wrong_state_is_zero_and_a_lost_read_is_infra(tmp_path, de
             await _osworld_verifier(_swallowing_getter("/image")).verify(record, session)
 
 
-@pytest.mark.parametrize("answers", [[403] * 3, [500] * 3, [401, 503, 502]])
+@pytest.mark.parametrize("answers", [[403] * 3, [500] * 3, [405] * 3, [400, 503, 401]])
 async def test_osworld_file_read_the_guest_or_gateway_refuses_is_infra(tmp_path, desktop_box, guest, answers):
     record = _scalecua(tmp_path)
     async with desktop.open_desktop_session(pr.materialize(record)) as session:
@@ -230,25 +231,46 @@ async def test_a_trusted_getter_writes_its_host_temp_files_in_the_calls_cache(tm
     assert len(caches) == 2 and not caches & {Path(tempfile.gettempdir())}
 
 
-def test_a_trusted_file_metric_takes_only_a_cache_path(tmp_path):
-    def check_csv(result, rules):
-        return 1.0
+def _env_with(getter, cache):
+    def check_list(result, rules):
+        return 1.0 if open(result).read() == "Invoices" else 0.0
 
     class DesktopEnv:
         def _set_task_info(self, info):
             self.cache_dir = os.path.join(self.cache_dir_base, info["id"])
-            funcs = info["evaluator"]["func"]
-            self.metric = [check_csv for _ in funcs] if isinstance(funcs, list) else check_csv
+            self.metric, self.result_getter, self.expected_getter = check_list, getter, None
 
     judge = object.__new__(OSWorldJudge)
     judge._desktop_env = SimpleNamespace(DesktopEnv=DesktopEnv)
     judge._controllers = (lambda **kw: None, lambda **kw: None)
-    for func in ("check_csv", ["exact_match", "check_csv"]):
-        env = judge._env("h:1:2:3:4", {"func": func, "result": {}}, "t", str(tmp_path), True)
-        metric = env.metric[-1] if isinstance(func, list) else env.metric
-        assert metric(str(tmp_path / "t" / "a.csv"), {}) == 1.0
-        with pytest.raises(ValueError, match="not a file in the judge's cache"):
-            metric("/etc/passwd", {})
+    return judge._env("h:1:2:3:4", {"func": "check_list", "result": {"type": "x"}}, "t", cache, True)
+
+
+def test_a_getter_naming_a_host_file_outside_the_cache_is_refused(tmp_path):
+    outside = tmp_path / "host.txt"
+    outside.write_text("Invoices")
+    (tmp_path / "cache").mkdir()
+
+    def get_host_text(env, config):
+        return str(outside)
+
+    env = _env_with(get_host_text, str(tmp_path / "cache"))
+    with pytest.raises(ValueError, match="a host file outside the judge's cache"):
+        env.result_getter(env, {})
+
+
+def test_a_trusted_getters_fixed_temp_file_lands_in_the_cache_and_still_scores(tmp_path):
+    def get_local_folder_list(env, config):
+        path = os.path.join(tempfile.gettempdir(), "local_folders_list.txt")
+        with open(path, "w") as f:
+            f.write("Invoices")
+        return path
+
+    cache = str(tmp_path)
+    with desktop_osworld.judge_tempdir(cache):
+        env = _env_with(get_local_folder_list, cache)
+        result = env.result_getter(env, {})
+        assert result == os.path.join(cache, "local_folders_list.txt") and env.metric(result, {}) == 1.0
 
 
 async def test_a_grader_that_reaches_for_playwright_is_a_verdict_error_not_a_zero(tmp_path, desktop_box, monkeypatch):
@@ -271,6 +293,26 @@ async def test_a_grader_that_reaches_for_playwright_is_a_verdict_error_not_a_zer
     async with desktop.open_desktop_session(pr.materialize(record)) as session:
         verdict = await _osworld_verifier(evaluate).verify(record, session)
     assert "tried Playwright (playwright.sync_api.sync_playwright)" in verdict.error
+
+
+def test_the_scalecua_verifier_loads_its_judge_against_the_playwright_stand_in(monkeypatch):
+    for name in ("playwright", "playwright.sync_api"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    seen = []
+
+    class Judge:
+        def __init__(self, scalecua_dir, judges_dir):
+            from playwright.sync_api import sync_playwright  # desktop_env's module-level import
+
+            seen.append((sys.modules["playwright"], sync_playwright, judges_dir))
+
+    monkeypatch.setattr(desktop_osworld, "OSWorldJudge", Judge)
+    verifier = pv.Verifier(scalecua_dir="/scale-cua", scalecua_data="/data")
+    ((package, sync_playwright, judges_dir),) = seen
+    assert isinstance(verifier.judge, Judge) and judges_dir == Path("/data/osworld/judge_functions/rl_tasks")
+    assert package is pv._STAND_IN
+    with pytest.raises(pv.PlaywrightRefused):
+        sync_playwright()
 
 
 def test_the_desktop_reset_and_verify_path_imports_no_playwright():
@@ -321,26 +363,31 @@ class DevTools(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def test_the_reset_opens_chrome_tabs_over_devtools_without_playwright(tmp_path, monkeypatch):
-    DevTools.pages = [{"id": "blank", "type": "page", "url": "about:blank"}, {"id": "w", "type": "service_worker"}]
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), DevTools)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+def _guest_replay(tmp_path, monkeypatch, server):
+    """The guest's replay.py beside cua_synth's, imported with Playwright blocked and DevTools at `server`."""
     shutil.copy(CUA_REPLAY, tmp_path / "cua_replay.py")
     shutil.copy(desktop.REPLAY, tmp_path / "replay.py")
-    urls = ["https://www.example.com/a?b=c d", "https://www.wikipedia.org/"]
-    steps = [{"type": "chrome_open_tabs", "parameters": {"urls_to_open": urls}}]
-    (tmp_path / "reset.json").write_text(json.dumps({"config": steps}))
     monkeypatch.syspath_prepend(str(tmp_path))
-    for name in ("playwright", "playwright.sync_api", "cua_replay", "replay"):
-        (
-            monkeypatch.setitem(sys.modules, name, None)
-            if name.startswith("playwright")
-            else monkeypatch.delitem(sys.modules, name, raising=False)
-        )
+    for name in ("playwright", "playwright.sync_api"):
+        monkeypatch.setitem(sys.modules, name, None)
+    for name in ("cua_replay", "replay"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
     import cua_replay
     import replay
 
     monkeypatch.setattr(cua_replay, "CHROMIUM", f"http://127.0.0.1:{server.server_port}")
+    return replay
+
+
+def test_the_reset_opens_chrome_tabs_over_devtools_without_playwright(tmp_path, monkeypatch):
+    DevTools.pages = [{"id": "blank", "type": "page", "url": "about:blank"}, {"id": "w", "type": "service_worker"}]
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), DevTools)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    replay = _guest_replay(tmp_path, monkeypatch, server)
+    cua_replay = sys.modules["cua_replay"]
+    urls = ["https://www.example.com/a?b=c d", "https://www.wikipedia.org/"]
+    steps = [{"type": "chrome_open_tabs", "parameters": {"urls_to_open": urls}}]
+    (tmp_path / "reset.json").write_text(json.dumps({"config": steps}))
     monkeypatch.setattr(sys, "argv", ["replay.py", str(tmp_path / "reset.json"), str(tmp_path), "server"])
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
@@ -349,6 +396,25 @@ def test_the_reset_opens_chrome_tabs_over_devtools_without_playwright(tmp_path, 
     assert replay.chrome_open_tabs is cua_replay.chrome_open_tabs
     assert [p["url"] for p in DevTools.pages if p["type"] == "page"] == urls
     assert json.loads(out.getvalue().splitlines()[0])["ok"]
+
+
+@pytest.mark.parametrize("lands", ["missing", "blank"])
+def test_the_reset_fails_when_a_tab_never_opens_its_page(tmp_path, monkeypatch, lands):
+    class Stuck(DevTools):
+        def do_PUT(self):
+            page = {"id": "new", "type": "page", "url": "about:blank"}
+            if lands == "blank":
+                self.pages.append(page)
+            self._answer(page)
+
+    Stuck.pages = [{"id": "blank", "type": "page", "url": "about:blank"}]
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stuck)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    replay = _guest_replay(tmp_path, monkeypatch, server)
+    monkeypatch.setattr(replay, "LOAD_S", 0.3)
+    result = replay.chrome_open_tabs({"urls_to_open": ["https://www.wikipedia.org/"]})
+    server.shutdown()
+    assert not result["ok"] and "never opened" in result["error"]
 
 
 async def test_a_generated_file_metric_over_a_value_getter_is_refused(tmp_path, desktop_box):
@@ -454,7 +520,7 @@ def test_load_leaves_out_unjudgeable_records_by_name_with_their_reasons(tmp_path
         "webharbor:drugs-com--4": pv._RECORDER,
         "scalecua:inf": pv.INFEASIBLE,
     }
-    assert sum(i.startswith("webharbor:drugs-com--") for i in pv.UNJUDGEABLE) == 21 and len(pv.UNJUDGEABLE) == 37
+    assert sum(i.startswith("webharbor:drugs-com--") for i in pv.UNJUDGEABLE) == 21 and len(pv.UNJUDGEABLE) == 38
 
 
 async def test_verify_refuses_an_unjudgeable_record_or_the_wrong_session(tmp_path, desktop_box):

@@ -73,6 +73,9 @@ UNJUDGEABLE |= {
     }.items()
 }
 UNJUDGEABLE["hybridcua:b88a0860-140b-4c19-a753-79f5d1618a37"] = _PLAYWRIGHT.format("reward.py imports it")
+UNJUDGEABLE["scalecua:3aaa4e37-dc91-482e-99af-132a612d40f3_traj_verify_3"] = (
+    "its postconfig steps have no parameters, which desktop_env's SetupController indexes before running any"
+)
 INFEASIBLE = "an OSWorld infeasible task scores 1 only after a FAIL action, which Pillar 1's seven actions lack"
 
 
