@@ -1,14 +1,22 @@
+import json
 import shlex
+from pathlib import Path
+
+import pytest
 
 from tests.fast.launch_scripts.py_harness import (
     REPO_ROOT,
     call_entrypoint,
+    format_recording,
     freeze_environment,
     import_launch_script,
     install_command_recorder,
 )
+from tests.fast.launch_scripts.sh_harness import assert_matches_snapshot
 
 LAUNCHER = REPO_ROOT / "examples/experimental/pillar1/run_pillar1_qwen3_8_27b.py"
+# Not in the launch-script suite, which cannot provision the AgentENV key and SDK; recorded here instead.
+SNAPSHOTS = Path(__file__).parent / "snapshots"
 
 
 def _launch(monkeypatch, tmp_path, entrypoint, **overrides):
@@ -18,12 +26,20 @@ def _launch(monkeypatch, tmp_path, entrypoint, **overrides):
     provisioned = []
     monkeypatch.setattr(module, "provision_provider", lambda env, spec, arg_path: provisioned.append(dict(env)))
     call_entrypoint(module, entrypoint, overrides, sandbox=tmp_path)
-    return recording.commands, provisioned
+    return recording, provisioned
+
+
+@pytest.mark.parametrize("entrypoint", ["prepare", "execute"])
+def test_each_entrypoint_matches_its_recording(monkeypatch, tmp_path, entrypoint):
+    recording, provisioned = _launch(monkeypatch, tmp_path, entrypoint, model_dir=str(tmp_path / "models"))
+    agent_env = "".join(f"### agent env\n{json.dumps(env, indent=1, sort_keys=True)}\n" for env in provisioned)
+    actual = format_recording(recording, sandbox=tmp_path) + agent_env
+    assert_matches_snapshot(SNAPSHOTS / f"{entrypoint}.txt", actual, f"{LAUNCHER.name}::{entrypoint}")
 
 
 def test_the_run_trains_pillar1_episodes_with_lin2761s_recipe(monkeypatch, tmp_path):
-    commands, (env,) = _launch(monkeypatch, tmp_path, "execute", coordinates="grid1000", max_sandboxes=48)
-    tokens = shlex.split(commands[-1])
+    recording, (env,) = _launch(monkeypatch, tmp_path, "execute", coordinates="grid1000", max_sandboxes=48)
+    tokens = shlex.split(recording.commands[-1])
 
     def value(flag):
         return tokens[tokens.index(flag) + 1]
@@ -52,8 +68,8 @@ def test_the_run_trains_pillar1_episodes_with_lin2761s_recipe(monkeypatch, tmp_p
 
 
 def test_prepare_writes_the_train_prompts_from_the_catalog(monkeypatch, tmp_path):
-    commands, _ = _launch(monkeypatch, tmp_path, "prepare", catalog_dir="/data/catalog", model_dir=str(tmp_path))
-    (write,) = [c for c in commands if "--write-prompts" in c]
+    recording, _ = _launch(monkeypatch, tmp_path, "prepare", catalog_dir="/data/catalog", model_dir=str(tmp_path))
+    (write,) = [c for c in recording.commands if "--write-prompts" in c]
     tokens = shlex.split(write)
     assert tokens[tokens.index("--split") + 1] == "train"
     assert [t for t in tokens if t.startswith("/data/catalog/")] == [

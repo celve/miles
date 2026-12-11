@@ -13,7 +13,7 @@ A reply holds one action, alone on a line that starts with ``Action:``, written 
 
 The call is read with ``ast`` and only literal arguments are accepted. A reply with no such line, more than one, or an
 action whose arguments do not fit is a format failure. Points are pixels of the screenshot the model saw, or with
-``grid1000`` a 0-999 grid over it; a parsed action always holds screen pixels.
+``grid1000`` thousandths of its width and height (0-999, Qwen3-VL's grid); a parsed action always holds screen pixels.
 """
 
 import ast
@@ -68,7 +68,7 @@ class Type:
 
 @dataclass(frozen=True)
 class Key:
-    """xdotool key chords, pressed in turn: ``"ctrl+l"``, ``"ctrl+a Delete"``."""
+    """One key or one chord, in xdotool's names: ``"Return"``, ``"ctrl+l"``."""
 
     keys: str
 
@@ -163,22 +163,32 @@ def parse(reply: str, *, screen: tuple[int, int], coordinates: Coordinates = "pi
 def _call(line: str) -> tuple[str, list, dict]:
     try:
         node = ast.parse(line.strip(" \t*`"), mode="eval").body
-    except SyntaxError:
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         raise FormatError(f"not a call: {line[:200]!r}") from None
     if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ACTIONS):
         raise FormatError(f"not one of {', '.join(ACTIONS)}: {line[:200]!r}")
+    name = node.func.id
     if any(isinstance(a, ast.Starred) for a in node.args) or any(k.arg is None for k in node.keywords):
-        raise FormatError(f"{node.func.id}: no * or ** arguments")
+        raise FormatError(f"{name}: no * or ** arguments")
+    keywords = [k.arg for k in node.keywords]
+    if len(set(keywords)) != len(keywords):
+        raise FormatError(f"{name}: an argument is given twice")
     try:
         args = [ast.literal_eval(a) for a in node.args]
         kwargs = {k.arg: ast.literal_eval(k.value) for k in node.keywords}
-    except (ValueError, SyntaxError, TypeError):
-        raise FormatError(f"{node.func.id}: arguments must be literals") from None
-    return node.func.id, args, kwargs
+    except (ValueError, SyntaxError, TypeError, RecursionError, MemoryError):
+        raise FormatError(f"{name}: arguments must be literals") from None
+    return name, args, kwargs
 
 
 def _number(value, where: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+    # an int never overflows here; math.isfinite(10**400) would
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int | float)
+        or isinstance(value, float)
+        and not math.isfinite(value)
+    ):
         raise FormatError(f"{where} must be a number, not {value!r}")
     return value
 
@@ -186,9 +196,9 @@ def _number(value, where: str) -> float:
 def _point(value, size: int, coordinates: Coordinates, where: str) -> int:
     value = _number(value, where)
     if coordinates == "grid1000":
-        if not 0 <= value <= GRID:
+        if not 0 <= value < GRID:
             raise FormatError(f"{where}={value} is off the 0-{GRID - 1} grid")
-        return min(int(value * size / GRID), size - 1)
+        return int(value * size / GRID)
     pixel = round(value)
     if not 0 <= pixel < size:
         raise FormatError(f"{where}={value} is off the {size}-pixel screen")
@@ -209,7 +219,7 @@ def _text(value, where: str) -> str:
 
 def _checked(cls: type, values: dict) -> Action:
     if cls is Click:
-        if values["button"] not in BUTTONS:
+        if not isinstance(values["button"], str) or values["button"] not in BUTTONS:
             raise FormatError(f"click.button must be one of {', '.join(BUTTONS)}, not {values['button']!r}")
         if _integer(values["count"], "click.count") not in (1, 2, 3):
             raise FormatError(f"click.count must be 1, 2 or 3, not {values['count']}")
@@ -230,17 +240,17 @@ def _checked(cls: type, values: dict) -> Action:
 
 
 def _keys(keys: str) -> str:
-    chords = []
-    for chord in keys.split():
-        parts = chord.split("+")
-        if not all(parts):
-            raise FormatError(f"key.keys has an empty key in {chord!r}")
-        names = [_KEY_NAMES.get(p.lower(), p) for p in parts]
-        # "ctrl+L" means ctrl+l: xdotool would add shift for the capital
-        if len(names) > 1 and len(names[-1]) == 1 and names[-1].isupper() and "shift" not in names:
-            names[-1] = names[-1].lower()
-        chords.append("+".join(names))
-    return " ".join(chords)
+    chord = re.sub(r"\s*\+\s*", "+", keys.strip())
+    if not chord or any(c.isspace() for c in chord):
+        raise FormatError(f"key.keys must be one key or one combination, not {keys!r}")
+    parts = chord.split("+")
+    if not all(parts):
+        raise FormatError(f"key.keys has an empty key in {keys!r}")
+    names = [_KEY_NAMES.get(p.lower(), p) for p in parts]
+    # "ctrl+L" means ctrl+l: xdotool would add shift for the capital
+    if len(names) > 1 and len(names[-1]) == 1 and names[-1].isupper() and "shift" not in names:
+        names[-1] = names[-1].lower()
+    return "+".join(names)
 
 
 def xdotool_argv(action: Action) -> list[str]:
@@ -262,7 +272,7 @@ def xdotool_argv(action: Action) -> list[str]:
                 argv += ["click", "--repeat", str(abs(notches)), "--delay", "40", forward if notches > 0 else back]
         return argv
     if isinstance(action, Key):
-        return ["key", "--delay", "80", *action.keys.split()]
+        return ["key", action.keys]
     raise ValueError(f"{type(action).__name__} is not sent through xdotool")
 
 

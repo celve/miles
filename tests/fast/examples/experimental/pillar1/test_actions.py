@@ -28,7 +28,8 @@ SCREEN = (1920, 1080)
         ('Action: type(text="nature ambience")', Type("nature ambience")),
         ("Action: type('读书笔记')", Type("读书笔记")),
         ('Action: key(keys="Ctrl+L")', Key("ctrl+l")),
-        ('Action: key(keys="ctrl+a Delete enter")', Key("ctrl+a Delete Return")),
+        ('Action: key(keys="ctrl + shift + T")', Key("ctrl+shift+T")),
+        ("Action: key(keys=' enter ')", Key("Return")),
         ('Action: key("shift+A")', Key("shift+A")),
         ("Action: wait(seconds=2)", Wait(2)),
         ("Action: wait(0.5)", Wait(0.5)),
@@ -70,6 +71,14 @@ def test_every_action_parses(reply, action):
         "Action: type(text=['ls', '-la'])",
         "Action: key(keys='ctrl++')",
         "Action: key(keys=['ctrl', 'l'])",
+        "Action: key(keys='   ')",
+        "Action: key(keys='ctrl+a Delete')",
+        "Action: click(x=1, y=2, button=['left'])",
+        "Action: click(x=1, y=2, x=3)",
+        "Action: click(1, 2, x=3)",
+        "Action: wait(seconds=" + "9" * 310 + ")",
+        "Action: click(x=1e999, y=2)",
+        "Action: click(x=1, \x00y=2)",
         "Action: wait(seconds=0)",
         "Action: wait(seconds=11)",
         "Action: done(answer=3)",
@@ -82,11 +91,71 @@ def test_malformed_output_is_a_format_failure(reply):
         parse(reply, screen=SCREEN)
 
 
-def test_grid_points_scale_to_the_screen():
+def test_grid_points_are_thousandths_of_the_screen():
     assert parse("Action: click(x=500, y=999)", screen=SCREEN, coordinates="grid1000") == Click(960, 1078)
-    assert parse("Action: drag(0, 0, 1000, 500)", screen=(576, 1280), coordinates="grid1000") == Drag(0, 0, 575, 640)
+    assert parse("Action: drag(0, 0, 999, 500)", screen=(576, 1280), coordinates="grid1000") == Drag(0, 0, 575, 640)
     with pytest.raises(FormatError):
-        parse("Action: click(x=1001, y=0)", screen=SCREEN, coordinates="grid1000")
+        parse("Action: click(x=1000, y=0)", screen=SCREEN, coordinates="grid1000")
+
+
+_ODD_VALUES = [
+    None,
+    True,
+    -1,
+    0,
+    3,
+    10**400,
+    -(10**400),
+    1e999,
+    2.5,
+    1j,
+    "",
+    " ",
+    "left",
+    "ctrl+l",
+    b"x",
+    [],
+    ["l"],
+    {},
+    {"a": 1},
+    (1, 2),
+    {1},
+]
+_CALLS = {
+    "click": ["x", "y", "button", "count"],
+    "drag": ["x1", "y1", "x2", "y2"],
+    "scroll": ["x", "y", "dx", "dy"],
+    "type": ["text"],
+    "key": ["keys"],
+    "wait": ["seconds"],
+    "done": ["answer"],
+}
+_GOOD = {
+    "x": 5,
+    "y": 5,
+    "button": "left",
+    "count": 1,
+    "x1": 1,
+    "y1": 1,
+    "x2": 9,
+    "y2": 9,
+    "dx": 0,
+    "dy": 1,
+    "text": "a",
+}
+_GOOD |= {"keys": "Return", "seconds": 1, "answer": "a"}
+
+
+@pytest.mark.parametrize("coordinates", ["pixel", "grid1000"])
+@pytest.mark.parametrize("name", sorted(_CALLS))
+def test_any_literal_in_any_argument_parses_or_is_a_format_failure(name, coordinates):
+    for field in _CALLS[name]:
+        for value in _ODD_VALUES:
+            args = ", ".join(f"{f}={value!r}" if f == field else f"{f}={_GOOD[f]!r}" for f in _CALLS[name])
+            try:
+                parse(f"Action: {name}({args})", screen=SCREEN, coordinates=coordinates)
+            except FormatError:
+                pass
 
 
 def test_pixel_points_are_checked_against_the_screen_the_model_saw():
@@ -103,7 +172,7 @@ def test_actions_become_xdotool_input():
         *("mousemove", "5", "6", "click", "--repeat", "3", "--delay", "40", "5"),
         *("click", "--repeat", "2", "--delay", "40", "6"),
     ]
-    assert xdotool_argv(Key("ctrl+l Return")) == ["key", "--delay", "80", "ctrl+l", "Return"]
+    assert xdotool_argv(Key("ctrl+l")) == ["key", "ctrl+l"]
     drag = xdotool_argv(Drag(0, 0, 100, 50))
     assert drag[:5] == ["mousemove", "0", "0", "mousedown", "1"]
     assert drag[-4:] == ["100", "50", "mouseup", "1"] and drag.count("mousemove") == 11

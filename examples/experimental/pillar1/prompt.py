@@ -13,8 +13,7 @@ Actions:
 - scroll(x, y, dx=0, dy=0): scroll at (x, y) by dy wheel notches down (negative: up) and dx right (negative: left), \
 at most {max_scroll} each.
 - type(text): type text into the focused field.
-- key(keys): press a key or a combination, such as "Return", "ctrl+l" or "ctrl+shift+t"; several, separated by \
-spaces, are pressed in turn.
+- key(keys): press one key or one combination, such as "Return", "ctrl+l" or "ctrl+shift+t".
 - wait(seconds): wait up to {max_wait} seconds for the screen to change.
 - done(answer=None): finish the task. When the task asks for information, give it as answer.
 
@@ -26,8 +25,8 @@ task as a failure. You have at most {max_turns} actions."""
 
 _POINTS = {
     "pixel": "x and y are pixels of the screenshot, which is {width}x{height}, counted from its top-left corner.",
-    "grid1000": f"x and y are on a 0-{GRID - 1} grid over the screenshot, from its top-left corner (0, 0) to its "
-    f"bottom-right corner ({GRID - 1}, {GRID - 1}).",
+    "grid1000": f"x and y are thousandths of the screenshot's width and height, 0 to {GRID - 1}, counted from its "
+    "top-left corner.",
 }
 
 

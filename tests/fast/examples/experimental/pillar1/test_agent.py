@@ -98,6 +98,16 @@ async def test_a_malformed_reply_scores_minus_one_unjudged():
     assert "exactly one 'Action:' line" in result["pillar1"]["format_error"]
 
 
+@pytest.mark.parametrize(
+    "reply",
+    ["Action: click(x=1, y=2, button=['left'])", "Action: wait(seconds=" + "9" * 310 + ")", "Action: key(keys=' ')"],
+)
+async def test_an_action_whose_arguments_do_not_fit_scores_minus_one_before_any_input(reply):
+    result, screen, verifier, _ = await episode(reply)
+    assert (result["reward"], result["exit_status"]) == (-1.0, "format_error")
+    assert screen.acted == [] and verifier.calls == []
+
+
 async def test_the_turn_cap_judges_the_state_without_an_answer():
     result, screen, verifier, _ = await episode(*["Action: wait(seconds=1)"] * 3, screen=FakeScreen(max_turns=3))
     assert result["exit_status"] == "max_turns" and result["pillar1"]["turns"] == 3
