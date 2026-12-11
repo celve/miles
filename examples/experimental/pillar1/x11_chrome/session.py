@@ -1,10 +1,10 @@
 """A WebHarbor or MobileGym task in full Chrome on an AgentENV sandbox's X11 display.
 
-    async with open_webharbor(task_dir) as session:        # or open_mobilegym(task_row)
-        png = await session.observe()                      # the X11 screen at the start page
+    async with open_session(materialize(record, webharbor=...)) as session:
+        png = await session.observe()                       # the X11 screen at the start page
         await session.xdotool("mousemove", "628", "360", "click", "1")
-        png = await session.observe("click", x=628, y=360) # after each action: wait for the page, record, screenshot
-        verdict = await session.verify(answer="...")       # None when the agent never called done
+        png = await session.observe("click", x=628, y=360)  # after each action: wait for the page, record, screenshot
+        verdict = await session.verify(answer="...")        # None when the agent never called done
 
 The agent sees the X11 root window and acts through xdotool as the sandbox's agent user. Only the grader reads Chrome, over
 its DevTools port, from inside the sandbox. A sandbox, transport or verifier-setup failure raises ``InfraAbort``.
@@ -25,6 +25,7 @@ from examples.experimental.browser_page.page_client import PageClient
 from examples.experimental.browser_page.sandbox import SandboxSpec, open_e2b
 from examples.experimental.cua_synth.adapters.harbor_worlds import classify, webharbor_test_sh
 from examples.experimental.cua_synth.record import Verdict
+from examples.experimental.pillar1.records import MobileGymTask, WebHarborTask
 from examples.experimental.pillar1.x11_chrome import templates
 
 from miles.rollout.agentic.errors import InfraAbort
@@ -48,8 +49,10 @@ class _Client(PageClient):
 class ChromeSession:
     """One task on one sandbox. ``display`` is the screen's size in pixels, the space of screenshots and clicks."""
 
-    def __init__(self, sandbox, client: _Client, template: templates.X11Template, instruction: str):
-        self.sandbox, self.client, self.instruction = sandbox, client, instruction
+    instruction: str
+
+    def __init__(self, sandbox, client: _Client, template: templates.X11Template):
+        self.sandbox, self.client = sandbox, client
         self.display = template.display
         self.steps = 0
 
@@ -63,6 +66,21 @@ class ChromeSession:
         )
         if result.exit_code:
             raise InputError(f"xdotool {argv}: {result.stderr.strip()[-500:]}")
+
+    async def type_text(self, text: str) -> None:
+        """Type into the focused field, pasting what xdotool cannot type: it drops most characters no key holds."""
+        if text.isascii():
+            return await self.xdotool("type", "--delay", "12", "--", text)
+        copy = f"printf %s {shlex.quote(text)} | DISPLAY={DISPLAY} xclip -selection clipboard >/dev/null 2>&1"
+        await self.run(copy, user=AGENT_USER, timeout_s=60)
+        await self.xdotool("key", "ctrl+v")
+
+    async def drag(self, x1: int, y1: int, x2: int, y2: int) -> None:
+        """Drag the left button in ten moves over 0.2 s; MobileGym's swipes ignore a single jump."""
+        argv = ["mousemove", str(x1), str(y1), "mousedown", "1"]
+        for i in range(1, 11):
+            argv += ["sleep", "0.02", "mousemove", str(x1 + (x2 - x1) * i // 10), str(y1 + (y2 - y1) * i // 10)]
+        await self.xdotool(*argv, "mouseup", "1")
 
     async def observe(self, name: str | None = None, **args) -> bytes:
         """The screen once the page has settled after the action ``name``, which the verifier's evidence records.
@@ -91,7 +109,9 @@ class ChromeSession:
 class WebHarborSession(ChromeSession):
     """Judged by the task's own ``tests/test.sh``, run as root in the site's sandbox as Harbor runs it."""
 
-    task_dir: Path
+    def __init__(self, sandbox, client: _Client, template: templates.X11Template, task: WebHarborTask):
+        super().__init__(sandbox, client, template)
+        self.task_dir, self.instruction = task.task_dir, task.record.instruction
 
     async def verify(self, answer: str | None) -> Verdict:
         await self.client.finish(answer)
@@ -132,8 +152,10 @@ class WebHarborSession(ChromeSession):
 class MobileGymSession(ChromeSession):
     """Judged by MobileGym's own judge on the page's final state, through the recipe's adapter."""
 
-    task: dict
-    max_steps: int
+    def __init__(self, sandbox, client: _Client, template: templates.X11Template, task: MobileGymTask, reset: dict):
+        super().__init__(sandbox, client, template)
+        # the prompt MobileGym renders at the task's seed, and its own step limit
+        self.task, self.instruction, self.max_steps = task.task, reset["instruction"], reset["max_steps"]
 
     async def verify(self, answer: str | None) -> Verdict:
         stop_reason = "MAX_STEPS" if answer is None else "COMPLETE"
@@ -145,35 +167,22 @@ class MobileGymSession(ChromeSession):
 
 
 @contextlib.asynccontextmanager
-async def open_webharbor(task_dir: Path, spec: SandboxSpec | None = None) -> AsyncIterator[WebHarborSession]:
-    """A prepared WebHarbor task dir (``prepare_web_tasks.py --kind webharbor``) with Chrome on its site's start page."""
-    template = templates.webharbor_template(task_dir)
-    instruction = (Path(task_dir) / "instruction.md").read_text().strip()
-    async with _open(WebHarborSession, template, instruction, spec) as session:
-        session.task_dir = Path(task_dir)
-        yield session
-
-
-@contextlib.asynccontextmanager
-async def open_mobilegym(task: dict, spec: SandboxSpec | None = None) -> AsyncIterator[MobileGymSession]:
-    """A MobileGym task row (``tasks/*.jsonl``, with its ``task_seed``) reset on the phone-shaped display.
-
-    ``instruction`` is the prompt MobileGym renders at that seed."""
-    async with _open(MobileGymSession, templates.mobilegym_x11_template(), "", spec) as session:
-        reset = await session.client.task_reset(task)
-        session.task, session.instruction, session.max_steps = task, reset["instruction"], reset["max_steps"]
-        yield session
-
-
-@contextlib.asynccontextmanager
-async def _open(cls, template: templates.X11Template, instruction: str, spec: SandboxSpec | None) -> AsyncIterator:
+async def open_session(
+    task: WebHarborTask | MobileGymTask, spec: SandboxSpec | None = None
+) -> AsyncIterator[ChromeSession]:
+    """Boot ``task``'s template and reset it; the sandbox is killed on exit. ``spec``'s own template is ignored."""
+    webharbor = isinstance(task, WebHarborTask)
+    template = templates.webharbor_template(task.task_dir) if webharbor else templates.mobilegym_x11_template()
     spec = dataclasses.replace(spec or SandboxSpec(), template=template.alias)
     async with open_e2b(spec) as sandbox:
         url = f"{spec.scheme}://{sandbox.get_host(templates.PORT)}"
         client = _Client(url, traffic_token=sandbox.traffic_access_token, timeout_s=spec.request_timeout_s)
         try:
             await client.wait_healthy(spec.ready_timeout_s)
-            yield cls(sandbox, client, template, instruction)
+            if webharbor:
+                yield WebHarborSession(sandbox, client, template, task)
+            else:
+                yield MobileGymSession(sandbox, client, template, task, await client.task_reset(task.task))
         finally:
             await client.aclose()
 
