@@ -211,27 +211,39 @@ def _call(line: str) -> tuple[str, list, dict, dict]:
     if alias is None:
         raise FormatError(f"not one of {', '.join(ACTIONS)}: {line[:200]!r}")
     name, implied = alias
+    source, field = name + match.group(2), _STRING_FIELDS.get(name)
     try:
-        node = ast.parse(name + match.group(2), mode="eval").body
+        node = ast.parse(source, mode="eval").body
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         if (raw := _raw_string(name, match.group(2))) is not None:
             return name, [], raw, implied
         raise FormatError(f"not a call: {line[:200]!r}") from None
     if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == name):
         raise FormatError(f"not one call of {name}: {line[:200]!r}")
+    # the parser drops a comment, so click(1, 2) # or click(3, 4) would otherwise read as its first call
+    if ast.get_source_segment(source, node) != source.rstrip():
+        raise FormatError(f"text after the call of {name}: {line[:200]!r}")
     if any(isinstance(a, ast.Starred) for a in node.args) or any(k.arg is None for k in node.keywords):
         raise FormatError(f"{name}: no * or ** arguments")
     keywords = _argument_names(name, [k.arg for k in node.keywords])
     if len(set(keywords)) != len(keywords):
         raise FormatError(f"{name}: an argument is given twice")
     try:
-        args = [ast.literal_eval(a) for a in node.args]
-        kwargs = {k: ast.literal_eval(v.value) for k, v in zip(keywords, node.keywords, strict=True)}
+        args = [_literal(a, source, i == 0 and field is not None) for i, a in enumerate(node.args)]
+        kwargs = {k: _literal(v.value, source, k == field) for k, v in zip(keywords, node.keywords, strict=True)}
     except (ValueError, SyntaxError, TypeError, RecursionError, MemoryError):
         if _one_unquoted_argument(node) and (raw := _raw_string(name, match.group(2))) is not None:
             return name, [], raw, implied
         raise FormatError(f"{name}: arguments must be literals") from None
     return name, args, kwargs, implied
+
+
+def _literal(node: ast.expr, source: str, text: bool):
+    """``node``'s value; a number given as a text argument is that text as written, so type(text=0) types 0."""
+    value = ast.literal_eval(node)
+    if text and isinstance(value, int | float) and not isinstance(value, bool):
+        return ast.get_source_segment(source, node)
+    return value
 
 
 def _raw_string(name: str, arguments: str) -> dict | None:
@@ -348,9 +360,7 @@ def _checked(cls: type, values: dict) -> Action:
             raise FormatError(f"wait.seconds must be above 0, not {values['seconds']}")
         values["seconds"] = min(values["seconds"], MAX_WAIT_S)
     elif cls is Done and values["answer"] is not None and not isinstance(values["answer"], str):
-        if isinstance(values["answer"], bool) or not isinstance(values["answer"], int | float):
-            raise FormatError(f"done.answer must be a string, not {values['answer']!r}")
-        values["answer"] = str(values["answer"])
+        raise FormatError(f"done.answer must be a string, not {values['answer']!r}")
     return cls(**values)
 
 

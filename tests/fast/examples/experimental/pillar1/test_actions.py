@@ -131,6 +131,73 @@ def test_what_the_model_wrote_for_one_of_the_seven_parses_as_it(call, action):
     assert parse(f"Action:{call}", screen=SCREEN, coordinates="grid1000") == action
 
 
+_INVOICE = (
+    "I can see the invoice draft is open in LibreOffice Writer. The table under INVOICE has Client Name, Client Email, "
+    "Invoice Number, and Amount Due rows that need to be filled. Let me first check Thunderbird to get the client "
+    "details from the Invoice Replies folder. Action: click(x=1460, y=41)"
+)
+
+
+# Whole replies from LIN-3898's refused-reply pass (softlash/LIN-3898 plans/coords/rawreply-21b1a34a5a.jsonl).
+@pytest.mark.parametrize(
+    ("reply", "action"),
+    [
+        ("Action: type(text=800000000000)", Type("800000000000")),
+        ("Action: type(text=517204)", Type("517204")),
+        ("Type 0 for X position and commit.\n\nAction: type(text=0)", Type("0")),
+    ],
+)
+def test_a_whole_reply_the_model_wrote_parses_as_its_one_action(reply, action):
+    assert parse(reply, screen=SCREEN, coordinates="grid1000") == action
+
+
+@pytest.mark.parametrize(
+    ("reply", "action"),
+    [
+        ("Action: done(answer=3.50)", Done("3.50")),
+        ('Action: type(text="Action: foo")', Type("Action: foo")),
+        ('Action: type(text="Issue #5")', Type("Issue #5")),
+        ("Action: type(text=Issue #5)", Type("Issue #5")),
+    ],
+)
+def test_a_number_as_text_a_quoted_label_and_a_literal_hash_parse(reply, action):
+    assert parse(reply, screen=SCREEN) == action
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "<tool_call>\n<function=computer_use>\n<parameter=action>\nclick\n</parameter>\n<parameter=x>\n428\n"
+        "</parameter>\n<parameter=y>\n456\n</parameter>\n</function>\n</tool_call>",
+        'Action: key(keys="home")\n\nAction: wait(seconds=1)\n\nAction: type(text="答题卡")\n\nAction: done(answer="5")\n',
+        "Action: hold(x=500, y=500)",
+        "Action: send([224])",
+        'Action: switch_app(target="微信读书")',
+        "Action: hover(x=185, y=101)",
+        'Action: type(text="Sub MakeNotesHandout\\n    Dim oSF As Object\\n    Dim oF As New com.sun.star.beans',
+        'Action: done(answer="I could not safely make all three requested changes.\n\nIn short: I stopped rather '
+        "than alter the clean config. If you'd like, I can proceed with whichever of these you accept.\"",
+        'Action: click(x=490, y=334, button="left", count=5)',
+        "Action: drag(x=500, y=300, y2=800)",
+        "Action: drag(x=500, y=500, dx=0, dy=-200)",
+        "Action: click(x=1539, y=933)",
+        "Action: type(text=True)",
+        _INVOICE,
+        "click(1, 2) # or click(3, 4)",
+        "I will use the menu. Action: click(1, 2) # or click(3, 4)",
+        "Action: click(x=1, y=2) # or click(3, 4)",
+        'Action: type(text="a") # or type(text="b")',
+        "I will open it. Action: click(x=1, y=2)\nThen Action: type(text=a)",
+        "I will open it. Action: click(x=1, y=2). Next Action: click(x=3, y=4)",
+        "click(x=1, y=2)\nThat should open the menu.",
+        "I think so (maybe)",
+    ],
+)
+def test_a_whole_reply_naming_no_one_action_stays_a_format_failure(reply):
+    with pytest.raises(FormatError):
+        parse(reply, screen=SCREEN, coordinates="grid1000")
+
+
 @pytest.mark.parametrize(
     "call",
     [
