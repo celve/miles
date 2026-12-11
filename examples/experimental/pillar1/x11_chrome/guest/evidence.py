@@ -1,8 +1,9 @@
 """The run evidence WebHarbor's verifiers read, written as its OpenCode capture writes it.
 
 ``tests/build_trajectory.py`` turns ``/logs/agent`` into the trajectory a verifier judges. Of the captures it reads, only
-the ATIF ``trajectory.json`` carries each page's text, which verifiers on 27 sites need, so every agent action becomes one
-ATIF step holding the page it ended on.
+the ATIF ``trajectory.json`` carries each page's text, which verifiers on 27 sites need. Every agent action becomes two ATIF
+steps: the action, at the page it was made on, and a snapshot of the page it led to. Verifiers read a click that left a page
+from such a pair, and a page's text from the snapshot.
 """
 
 import json
@@ -41,12 +42,22 @@ class Evidence:
     def finish(self, answer: str | None) -> None:
         log = [json.loads(line) for line in self.access_log.read_text().splitlines() if line.strip()]
         steps: list[dict] = []
+
+        def add(tool: str, args: dict, ts: float, observed: dict | None = None) -> None:
+            steps.append(_atif(len(steps) + 1, tool, args, ts, observed))
+
+        page_at, since = None, 0.0
         for step in self.steps:
-            tab = step["tab"]
-            at = served_at(log, tab["url"], step["ts"])
-            steps.append(_atif(len(steps) + 1, step["tool"], step["args"], tab, at or step["ts"]))
-            if at is None and _on_site(tab["url"], self.start_url):
-                steps.append(_atif(len(steps) + 1, "browser_navigate", {"url": tab["url"]}, tab, step["ts"]))
+            tab, now = step["tab"], step["ts"]
+            add(step["tool"], step["args"], page_at or since)
+            page_at = None
+            if urlsplit(tab["url"]).netloc == urlsplit(self.start_url).netloc:
+                page_at = served_at(log, tab["url"], now)
+                if page_at:
+                    add("browser_snapshot", {}, page_at, tab)
+                else:
+                    add("browser_navigate", {"url": tab["url"]}, now, tab)
+            since = now
         done = answer is not None
         self._write(
             "trajectory.json",
@@ -89,20 +100,17 @@ def _page(url: str) -> tuple[str, str]:
     return unquote(parts.path) or "/", parts.query
 
 
-def _on_site(url: str, start_url: str) -> bool:
-    return urlsplit(url).netloc == urlsplit(start_url).netloc
-
-
-def _atif(n: int, tool: str, args: dict, tab: dict, ts: float) -> dict:
-    # build_trajectory keeps an observation's text only when it holds a Playwright-MCP style [ref=...] marker.
-    content = (
-        f"Page URL: {tab['url']}\nPage Title: {tab['title']}\n- document [ref=e1]:\n{tab['text'][:MAX_TEXT_CHARS]}"
-    )
+def _atif(n: int, tool: str, args: dict, ts: float, observed: dict | None) -> dict:
+    results = []
+    if observed:
+        # build_trajectory keeps an observation's text only when it holds a Playwright-MCP style [ref=...] marker.
+        text = f"- document [ref=e1]:\n{observed['text'][:MAX_TEXT_CHARS]}"
+        results = [{"content": f"Page URL: {observed['url']}\nPage Title: {observed['title']}\n{text}"}]
     return {
         "step_id": n,
         "timestamp": repr(ts),
         "source": "agent",
         "message": "",
         "tool_calls": [{"tool_call_id": str(n), "function_name": tool, "arguments": args}],
-        "observation": {"results": [{"content": content}]},
+        "observation": {"results": results},
     }

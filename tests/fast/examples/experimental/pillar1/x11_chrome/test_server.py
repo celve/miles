@@ -78,7 +78,7 @@ async def _png():
 
 def _contents(tmp_path):
     steps = json.loads((tmp_path / "agent/trajectory.json").read_text())["steps"]
-    return [s["observation"]["results"][0]["content"] for s in steps]
+    return [result["content"] for step in steps for result in step["observation"]["results"]]
 
 
 async def test_an_observation_records_the_tab_on_screen_once_it_has_loaded(chrome, site, tmp_path):

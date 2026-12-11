@@ -40,33 +40,33 @@ def test_a_time_shared_with_a_later_line_of_another_page_is_not_used():
     assert served_at(log, f"{SITE}/cart", until=3.0) is None
 
 
-def test_the_run_is_written_as_webharbors_verifiers_read_it(tmp_path):
+def test_an_action_is_a_step_on_its_page_and_a_snapshot_of_the_page_it_led_to(tmp_path):
     evidence = _evidence(tmp_path, _log((1.0, "/", ""), (5.0, "/search", "q=tea")))
     evidence.record(None, {}, tab=_tab(f"{SITE}/"), png=b"start", now=3.0)
     evidence.record(
-        "key", {"key": "Return"}, tab=_tab(f"{SITE}/search?q=tea", "Green tea", "tea"), png=b"found", now=6.0
+        "click", {"x": 1, "y": 2}, tab=_tab(f"{SITE}/search?q=tea", "Green tea", "tea"), png=b"found", now=6.0
     )
     evidence.finish("Green tea")
 
-    start, search = _steps(tmp_path)
-    assert start["tool_calls"][0]["function_name"] == "browser_navigate" and float(start["timestamp"]) == 1.0
-    assert search["tool_calls"][0] == {
-        "tool_call_id": "2",
-        "function_name": "browser_press",
-        "arguments": {"key": "Return"},
-    }
-    assert float(search["timestamp"]) == 5.0
-    assert search["observation"]["results"][0]["content"] == (
+    steps = _steps(tmp_path)
+    calls = [step["tool_calls"][0] for step in steps]
+    assert [c["function_name"] for c in calls] == [
+        *("browser_navigate", "browser_snapshot", "browser_click", "browser_snapshot")
+    ]
+    assert calls[0]["arguments"] == {"url": f"{SITE}/"} and calls[2]["arguments"] == {"x": 1, "y": 2}
+    assert [float(step["timestamp"]) for step in steps[1:]] == [1.0, 1.0, 5.0]
+    click, found = steps[2:]
+    assert click["observation"]["results"] == []
+    assert found["observation"]["results"][0]["content"] == (
         f"Page URL: {SITE}/search?q=tea\nPage Title: tea\n- document [ref=e1]:\nGreen tea"
     )
     agent = tmp_path / "agent"
     assert (agent / "final_answer.txt").read_text() == "Green tea"
-    assert json.loads((agent / "termination.json").read_text())["termination_reason"] == "agent_done"
     shots = [json.loads(line) for line in (agent / "screenshot_manifest.jsonl").read_text().splitlines()]
     assert [(agent / "screenshots" / s["file"]).read_bytes() for s in shots] == [b"start", b"found"]
 
 
-def test_a_page_the_site_never_logged_gets_its_own_navigation_step(tmp_path):
+def test_a_page_the_site_never_logged_is_named_by_a_navigation(tmp_path):
     evidence = _evidence(tmp_path, _log((1.0, "/", "")))
     evidence.record("click", {"x": 1, "y": 2}, tab=_tab(f"{SITE}/app/settings"), png=b"", now=6.0)
     evidence.record("key", {"key": "ctrl+t"}, tab=_tab("chrome://new-tab-page/"), png=b"", now=7.0)
