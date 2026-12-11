@@ -131,9 +131,9 @@ _ANOTHER_ARGUMENT = re.compile(r",\s*[A-Za-z_]\w*\s*=(?!=)|[\"']\s*,|,\s*[\"']")
 _CALLED_NAMES = re.compile(r"(?<![A-Za-z])(?=([A-Za-z]+(?:[ _-][A-Za-z]+)?)\s*\()")
 _CALL_NAME = re.compile(r"\s*([A-Za-z]+(?:[ _-][A-Za-z]+)*)\s*(\(.*)$", re.DOTALL)
 _BARE_DONE = re.compile(r"\s*(?:done|finish)\s*(?:\(\s*\))?[.!]?\s*$", re.IGNORECASE)
-_ACTION_LINE = re.compile(r"^[ \t>*`]*Action[ \t*]*:(.*)$", re.MULTILINE | re.IGNORECASE)
-# Read only when no line starts with Action: "... from the Invoice Replies folder. Action: click(x=1460, y=41)".
-_INLINE_ACTION = re.compile(r"\bAction[ \t*]*:(.*)$", re.MULTILINE)
+_ACTION_LINE = re.compile(r"[ \t>*`]*Action[ \t*]*:(.*)", re.IGNORECASE)
+# The label may also end a line of prose: "... from the Invoice Replies folder. Action: click(x=1460, y=41)".
+_INLINE_ACTION = re.compile(r"\bAction[ \t*]*:(.*)")
 _THINKING = re.compile(r"<think>.*?</think>", re.DOTALL)
 _KEY_NAMES = {
     "ctrl": "ctrl",
@@ -180,7 +180,7 @@ _MODIFIERS = frozenset({"ctrl", "alt", "shift", "super"})
 def parse(reply: str, *, screen: tuple[int, int], coordinates: Coordinates = "pixel") -> Action:
     """The one action of ``reply``, its points in pixels of ``screen`` (width, height); else ``FormatError``."""
     text = _THINKING.sub("", reply).rpartition("</think>")[2]
-    lines = _ACTION_LINE.findall(text) or _INLINE_ACTION.findall(text) or _bare_call(text)
+    lines = _labelled_lines(text) or _bare_call(text)
     if len(lines) != 1:
         raise FormatError(f"a reply needs exactly one 'Action:' line, found {len(lines)}")
     name, args, kwargs, implied = _call(lines[0])
@@ -201,6 +201,12 @@ def parse(reply: str, *, screen: tuple[int, int], coordinates: Coordinates = "pi
         for axis, field in zip(screen, pair, strict=True):
             values[field] = _point(values[field], axis, coordinates, f"{name}.{field}")
     return _checked(cls, values)
+
+
+def _labelled_lines(text: str) -> list[str]:
+    """What follows the first Action: label on each line that has one; later labels on that line are the call's text."""
+    found = (_ACTION_LINE.match(line) or _INLINE_ACTION.search(line) for line in text.splitlines())
+    return [match.group(1) for match in found if match]
 
 
 def _bare_call(text: str) -> list[str]:
@@ -229,6 +235,9 @@ def _call(line: str) -> tuple[str, list, dict, dict]:
         raise FormatError(f"not a call: {line[:200]!r}") from None
     if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == name):
         raise FormatError(f"not one call of {name}: {line[:200]!r}")
+    # the parser drops a comment, so click(1, 2) # or click(3, 4) would otherwise read as its first call
+    if ast.get_source_segment(source, node) != source.rstrip():
+        raise FormatError(f"text after the call of {name}: {line[:200]!r}")
     if any(isinstance(a, ast.Starred) for a in node.args) or any(k.arg is None for k in node.keywords):
         raise FormatError(f"{name}: no * or ** arguments")
     keywords = _argument_names(name, [k.arg for k in node.keywords])

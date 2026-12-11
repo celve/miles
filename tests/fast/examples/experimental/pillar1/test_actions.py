@@ -140,18 +140,30 @@ _INVOICE = (
 
 # Whole replies from LIN-3898's refused-reply pass (softlash/LIN-3898 plans/coords/rawreply-21b1a34a5a.jsonl).
 @pytest.mark.parametrize(
-    ("reply", "coordinates", "action"),
+    ("reply", "action"),
     [
-        ("Action: type(text=800000000000)", "grid1000", Type("800000000000")),
-        ("Action: type(text=517204)", "grid1000", Type("517204")),
-        ("Action: type(text=0)", "grid1000", Type("0")),
-        ("Action: done(answer=3.50)", "grid1000", Done("3.50")),
-        ("click(x=882, y=88)", "grid1000", Click(1693, 95)),
-        (_INVOICE, "pixel", Click(1460, 41)),
+        ("Action: type(text=800000000000)", Type("800000000000")),
+        ("Action: type(text=517204)", Type("517204")),
+        ("Type 0 for X position and commit.\n\nAction: type(text=0)", Type("0")),
+        ("click(x=882, y=88)", Click(1693, 95)),
     ],
 )
-def test_a_whole_reply_the_model_wrote_parses_as_its_one_action(reply, coordinates, action):
-    assert parse(reply, screen=SCREEN, coordinates=coordinates) == action
+def test_a_whole_reply_the_model_wrote_parses_as_its_one_action(reply, action):
+    assert parse(reply, screen=SCREEN, coordinates="grid1000") == action
+
+
+@pytest.mark.parametrize(
+    ("reply", "action"),
+    [
+        (_INVOICE, Click(1460, 41)),
+        ("Action: done(answer=3.50)", Done("3.50")),
+        ('Action: type(text="Action: foo")', Type("Action: foo")),
+        ('Action: type(text="Issue #5")', Type("Issue #5")),
+        ("Action: type(text=Issue #5)", Type("Issue #5")),
+    ],
+)
+def test_a_label_inside_a_line_a_number_as_text_and_a_literal_hash_parse(reply, action):
+    assert parse(reply, screen=SCREEN) == action
 
 
 @pytest.mark.parametrize(
@@ -172,6 +184,13 @@ def test_a_whole_reply_the_model_wrote_parses_as_its_one_action(reply, coordinat
         "Action: drag(x=500, y=500, dx=0, dy=-200)",
         "Action: click(x=1539, y=933)",
         "Action: type(text=True)",
+        _INVOICE,
+        "Action: click(1, 2)\nOr Action: click(3, 4)",
+        "Or Action: click(3, 4)\nAction: click(1, 2)",
+        "click(1, 2) # or click(3, 4)",
+        "I will use the menu. Action: click(1, 2) # or click(3, 4)",
+        "Action: click(x=1, y=2) # or click(3, 4)",
+        'Action: type(text="a") # or type(text="b")',
         "I will open it. Action: click(x=1, y=2)\nThen Action: type(text=a)",
         "I will open it. Action: click(x=1, y=2). Next Action: click(x=3, y=4)",
         "click(x=1, y=2)\nThat should open the menu.",
