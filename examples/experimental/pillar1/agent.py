@@ -57,6 +57,7 @@ from examples.experimental.pillar1.actions import (
 )
 from examples.experimental.pillar1.prompt import observation_turn, system_prompt, task_turn
 from examples.experimental.pillar1.records import (
+    SPLITS,
     RecordError,
     WebHarborTasks,
     kind_of,
@@ -282,7 +283,8 @@ def _check_setup(args) -> None:
 
 def _lines(prompt_data) -> list[str]:
     path = prompt_data[0] if isinstance(prompt_data, list | tuple) else prompt_data
-    return [line for line in Path(path).read_text().splitlines() if line.strip()]
+    # split on newlines only: str.splitlines also breaks at U+2028 inside a JSON string
+    return [line for line in Path(path).read_text().split("\n") if line.strip()]
 
 
 def write_prompts(out: Path, catalog: list[Path], *, splits: list[str]) -> dict:
@@ -290,7 +292,7 @@ def write_prompts(out: Path, catalog: list[Path], *, splits: list[str]) -> dict:
     verifier = Config.from_env().make_verifier(osworld=True)
     records = verifier.load(catalog, splits=splits)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text("".join(json.dumps(prompt_row(r), ensure_ascii=False) + "\n" for r in records))
+    out.write_text("".join(json.dumps(prompt_row(r)) + "\n" for r in records))
     out.with_suffix(".excluded.json").write_text(json.dumps(verifier.excluded, indent=1, ensure_ascii=False))
     by_source = Counter(source_of(r) for r in records)
     return {"records": len(records), "by_source": dict(sorted(by_source.items())), "excluded": len(verifier.excluded)}
@@ -299,10 +301,10 @@ def write_prompts(out: Path, catalog: list[Path], *, splits: list[str]) -> dict:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Write Pillar 1 prompt data from the Tier-1 catalog.")
     parser.add_argument("--write-prompts", type=Path, required=True, help="the JSONL to write")
-    parser.add_argument("--split", nargs="+", default=["train"])
+    parser.add_argument("--split", action="append", choices=SPLITS, help="repeatable; default train")
     parser.add_argument("catalog", type=Path, nargs="+", help="per-source catalog JSONL (.jsonl or .jsonl.gz)")
     args = parser.parse_args(argv)
-    print(json.dumps(write_prompts(args.write_prompts, args.catalog, splits=args.split), indent=1))
+    print(json.dumps(write_prompts(args.write_prompts, args.catalog, splits=args.split or ["train"]), indent=1))
 
 
 if __name__ == "__main__":

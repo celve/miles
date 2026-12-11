@@ -222,3 +222,36 @@ def test_the_coordinate_space_and_sandbox_cap_come_from_the_environment(monkeypa
     monkeypatch.setenv("PILLAR1_COORDINATES", "normalized")
     with pytest.raises(ValueError):
         agent.Config.from_env()
+
+
+WEBHARBOR = RuntimeTaskRecord(
+    id="webharbor:shop--0",
+    template="wildawm/webharbor:shop-v1",
+    instruction="Find the kettle.",
+    reset={"prepare": "webharbor"},
+    verify={"lang": "webharbor-upstream", "module": "verify", "source": ""},
+    split="train",
+    family="shop",
+)
+
+
+def test_preflight_refuses_webharbor_records_without_their_checkout(tmp_path, monkeypatch):
+    prompts = tmp_path / "train.jsonl"
+    rows = (RECORD.model_copy(update={"instruction": "Line\u2028separated"}), WEBHARBOR)
+    prompts.write_text("".join(json.dumps(prompt_row(r), ensure_ascii=False) + "\n" for r in rows))
+    args = type("Args", (), {"prompt_data": str(prompts), "custom_agent_function_mode": "subproc"})()
+    monkeypatch.setattr(agent, "version", lambda name: "2.30.0")
+    with pytest.raises(RuntimeError, match="PILLAR1_WEBHARBOR_TASKS"):
+        agent._check_setup(args)
+    monkeypatch.setenv("PILLAR1_WEBHARBOR_TASKS", str(tmp_path))
+    monkeypatch.setenv("PILLAR1_WEBHARBOR_REVISION", "3b1da40d")
+    agent._check_setup(args)
+
+
+def test_write_prompts_takes_splits_after_or_before_the_catalog(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(agent, "write_prompts", lambda out, catalog, *, splits: calls.append((catalog, splits)) or {})
+    agent.main(["--write-prompts", "out.jsonl", "--split", "train", "a.jsonl.gz", "b.jsonl.gz"])
+    agent.main(["--write-prompts", "out.jsonl", "a.jsonl.gz", "--split", "train", "--split", "held_out"])
+    agent.main(["--write-prompts", "out.jsonl", "a.jsonl.gz"])
+    assert [(len(c), s) for c, s in calls] == [(2, ["train"]), (1, ["train", "held_out"]), (1, ["train"])]
