@@ -4,6 +4,7 @@ import ast
 import contextlib
 import dataclasses
 import http.server
+import inspect
 import io
 import json
 import os
@@ -353,6 +354,22 @@ def test_the_scalecua_verifier_loads_its_judge_against_the_playwright_stand_in(m
     assert package is pv._STAND_IN
     with pytest.raises(pv.PlaywrightRefused):
         sync_playwright()
+
+
+def test_code_that_inspects_its_caller_still_runs_once_playwright_is_refused(monkeypatch):
+    for name in ("playwright", "playwright.sync_api"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    pv.refuse_playwright()
+    namespace = {}
+    exec(compile("import sys; frame = sys._getframe()", "<no module>", "exec"), namespace)
+
+    assert inspect.getframeinfo(namespace["frame"]).filename == "<no module>"
+    assert inspect.getmodule(namespace["frame"]) is None
+    assert inspect.getmodule(pv._refuse) is pv
+    stand_in = sys.modules["playwright.sync_api"]
+    assert stand_in.__spec__ is None and not hasattr(stand_in, "__file__") and not hasattr(stand_in, "_impl")
+    with pytest.raises(pv.PlaywrightRefused):
+        stand_in.sync_playwright()
 
 
 def test_the_desktop_reset_and_verify_path_imports_no_playwright():
