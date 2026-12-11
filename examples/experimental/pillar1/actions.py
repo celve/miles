@@ -272,7 +272,7 @@ def xdotool_argv(action: Action) -> list[str]:
                 argv += ["click", "--repeat", str(abs(notches)), "--delay", "40", forward if notches > 0 else back]
         return argv
     if isinstance(action, Key):
-        return ["key", action.keys]
+        return ["key", "--delay", "80", action.keys]
     raise ValueError(f"{type(action).__name__} is not sent through xdotool")
 
 

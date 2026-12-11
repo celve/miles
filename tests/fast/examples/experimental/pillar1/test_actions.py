@@ -172,7 +172,7 @@ def test_actions_become_xdotool_input():
         *("mousemove", "5", "6", "click", "--repeat", "3", "--delay", "40", "5"),
         *("click", "--repeat", "2", "--delay", "40", "6"),
     ]
-    assert xdotool_argv(Key("ctrl+l")) == ["key", "ctrl+l"]
+    assert xdotool_argv(Key("ctrl+l")) == ["key", "--delay", "80", "ctrl+l"]
     drag = xdotool_argv(Drag(0, 0, 100, 50))
     assert drag[:5] == ["mousemove", "0", "0", "mousedown", "1"]
     assert drag[-4:] == ["100", "50", "mouseup", "1"] and drag.count("mousemove") == 11
