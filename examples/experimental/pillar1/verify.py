@@ -227,10 +227,18 @@ def _refuse(name: str):
     return refused
 
 
+def _sync_api_attribute(name: str):
+    # inspect.getmodule reads __file__ off every module in sys.modules, so a private name must stay missing.
+    if name.startswith("_"):
+        raise AttributeError(f"module 'playwright.sync_api' has no attribute {name!r}")
+    return _refuse(f"playwright.sync_api.{name}")
+
+
 _STAND_IN = types.ModuleType("playwright")
 _STAND_IN.sync_api = types.ModuleType("playwright.sync_api")
 _STAND_IN.sync_api.Error = _STAND_IN.sync_api.TimeoutError = PlaywrightRefused
-_STAND_IN.sync_api.__getattr__ = lambda name: _refuse(f"playwright.sync_api.{name}")
+_STAND_IN.sync_api.__getattr__ = _sync_api_attribute
+_STAND_IN.__file__ = _STAND_IN.sync_api.__file__ = None
 
 
 def refuse_playwright() -> None:
