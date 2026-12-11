@@ -65,6 +65,11 @@ FILE_METRICS = (
 )
 METRICS = VALUE_METRICS + FILE_METRICS
 VOCABULARY = {"getters": sorted(GETTERS), "metrics": sorted(METRICS)}
+# VeriGen names left as desktop_env defines them, because VeriGen's version is wrong for this guest image.
+KEEP_STANDARD = {
+    "get_active_url_from_accessTree": "VeriGen's reads the old uri:deskat accessibility namespaces and wants an "
+    "https://www. frame name, so it returns None on this image's tree and every URL check scores 0",
+}
 VOCABULARY_RULES = (
     'A generated evaluator: "result" names one of the getters (args: vm_command_line command/shell, vm_file path/dest, '
     "vlc_config dest, gimp_config_file file_name/dest; dest and file_name are bare file names). "
@@ -173,7 +178,7 @@ class OSWorldJudge:
                 _STANDARD["metrics"] = {n: vars(metrics)[n] for n in METRICS}
                 for module_name, target in (("verigen_getters", getters), ("verigen_metrics", metrics)):
                     module = vars(importlib.import_module(module_name))
-                    for name in module["__all__"]:
+                    for name in set(module["__all__"]) - KEEP_STANDARD.keys():
                         setattr(
                             target, name, module[name]
                         )  # config-access-exempt: ScaleCUA's worker registers VeriGen judges by name
