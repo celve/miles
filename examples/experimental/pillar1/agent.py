@@ -70,6 +70,7 @@ from examples.experimental.pillar1.verify import Verifier
 from examples.experimental.pillar1.x11 import Screen, open_screen
 from examples.experimental.pillar1.x11_chrome.session import InputError
 
+from miles.rollout.agentic.agent_function import only_worker_mode
 from miles.rollout.agentic.errors import InfraAbort
 
 WORKER_ENV = ("PILLAR1_*", "BROWSER_PAGE_*")
@@ -265,7 +266,7 @@ def _check_setup(args) -> None:
         version("e2b")
     except PackageNotFoundError as e:
         raise RuntimeError("Pillar 1 opens AgentENV sandboxes with the e2b SDK: pip install 'e2b>=2.12'") from e
-    if args.custom_agent_function_mode == "worker":
+    if only_worker_mode(args):
         return  # the agent worker holds the checkouts and the key
     records = [record_of(json.loads(line)["metadata"]) for line in _lines(args.prompt_data)]
     verifiers: dict[bool, Verifier] = {}

@@ -11,6 +11,7 @@ from examples.experimental.pillar1.records import prompt_row
 from examples.experimental.pillar1.x11_chrome.session import InputError
 
 from miles.rollout.agentic.errors import InfraAbort
+from miles.utils.args.custom_view import ImmutableNamespace
 
 RECORD = RuntimeTaskRecord(
     id="mobilegym:notes.CreateNewNote",
@@ -249,7 +250,9 @@ def test_preflight_refuses_webharbor_records_without_their_checkout(tmp_path, mo
     prompts = tmp_path / "train.jsonl"
     rows = (RECORD.model_copy(update={"instruction": "Line\u2028separated"}), WEBHARBOR)
     prompts.write_text("".join(json.dumps(prompt_row(r), ensure_ascii=False) + "\n" for r in rows))
-    args = type("Args", (), {"prompt_data": str(prompts), "custom_agent_function_mode": "subproc"})()
+    args = ImmutableNamespace(
+        prompt_data=str(prompts), custom_generate_function_path=None, rollout_dataset_functions={}
+    )
     monkeypatch.setattr(agent, "version", lambda name: "2.30.0")
     with pytest.raises(RuntimeError, match="PILLAR1_WEBHARBOR_TASKS"):
         agent._check_setup(args)
