@@ -479,6 +479,77 @@ def test_chrome_getters_see_the_guests_machine_while_judging():
     assert seen == ["guest-arch"] and platform.machine() == host
 
 
+_TREE_NS = "https://accessibility.ubuntu.example.org/ns/state"
+_STANDARD_ACTIVE_URL = """
+import xml.etree.ElementTree as ET
+
+def get_active_url_from_accessTree(env, config):
+    root = ET.fromstring(env.controller.get_accessibility_tree())
+    entry = root.find(".//application[@name='Google Chrome']//entry[@name='Address and search bar']")
+    return None if entry is None else config.get("goto_prefix", "https://") + entry.text
+"""
+# ScaleCUA's verigen_getters/chrome.py:366, on ElementTree instead of lxml.
+_VERIGEN_ACTIVE_URL = """
+import xml.etree.ElementTree as ET
+
+def get_active_url_from_accessTree(env, config):
+    root = ET.fromstring(env.controller.get_accessibility_tree())
+    for frame in root.iter("frame"):
+        name = frame.get("name")
+        if frame.get("{uri:deskat:state.at-spi.gnome.org}focused") == "true" and name.startswith(config.get("goto_prefix", "https://www.")):
+            return name
+
+def get_title__0(env, config):
+    return "verigen"
+
+__all__ = ["get_active_url_from_accessTree", "get_title__0"]
+"""
+
+
+@pytest.fixture
+def scalecua_judge(tmp_path, monkeypatch):
+    """`OSWorldJudge` loaded from a stand-in SCALE-CUA checkout and judge pack, with its module state restored after."""
+    from examples.experimental.cua_synth.adapters import desktop_osworld
+
+    pkg = tmp_path / "scale" / "osworld_eval" / "desktop_env"
+    getters = "\n".join(f"def get_{n}(env, config): pass" for n in [*desktop_osworld.GETTERS, "rule"])
+    files = {
+        pkg / "__init__.py": "",
+        pkg / "desktop_env.py": "",
+        pkg / "controllers" / "__init__.py": "",
+        pkg / "controllers" / "python.py": "class PythonController: pass",
+        pkg / "controllers" / "setup.py": "class SetupController: pass",
+        pkg / "evaluators" / "__init__.py": "",
+        pkg / "evaluators" / "getters.py": getters + _STANDARD_ACTIVE_URL,
+        pkg / "evaluators" / "metrics.py": "\n".join(f"def {n}(*a): pass" for n in desktop_osworld.METRICS),
+        tmp_path / "judges" / "verigen_getters.py": _VERIGEN_ACTIVE_URL,
+        tmp_path / "judges" / "verigen_metrics.py": "__all__ = []",
+    }
+    for path, text in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(desktop_osworld, "_STANDARD", {})
+    before = set(sys.modules)
+    yield OSWorldJudge(tmp_path / "scale", tmp_path / "judges")
+    for name in set(sys.modules) - before:
+        del sys.modules[name]
+
+
+def test_scalecua_active_url_checks_read_this_images_tree_with_desktop_envs_getter(scalecua_judge):
+    from desktop_env.evaluators import getters
+
+    tree = (
+        f'<desktop-frame xmlns:st="{_TREE_NS}"><application name="Google Chrome">'
+        '<frame st:focused="true" name="Wikipedia - Google Chrome">'
+        '<entry name="Address and search bar">wikipedia.org</entry></frame></application></desktop-frame>'
+    )
+    env = type("Env", (), {"controller": type("C", (), {"get_accessibility_tree": lambda self: tree})()})()
+    assert getters.get_active_url_from_accessTree(env, {}) == "https://wikipedia.org"
+    assert getters.get_active_url_from_accessTree(env, {"goto_prefix": ""}) == "wikipedia.org"
+    assert getters.get_title__0(env, {}) == "verigen"
+
+
 def test_the_guests_machine_is_read_from_the_guest(guest):
     guest["/execute"] = {"status": "success", "output": "x86_64\n", "error": "", "returncode": 0}
     assert OSWorldJudge._guest_machine(object.__new__(OSWorldJudge), "http://h:1") == "x86_64"
