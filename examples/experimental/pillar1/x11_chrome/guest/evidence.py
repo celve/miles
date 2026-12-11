@@ -3,7 +3,9 @@
 ``tests/build_trajectory.py`` turns ``/logs/agent`` into the trajectory a verifier judges. Of the captures it reads, only
 the ATIF ``trajectory.json`` carries each page's text, which verifiers on 27 sites need. Every agent action becomes two ATIF
 steps: the action, at the page it was made on, and a snapshot of the page it led to. Verifiers read a click that left a page
-from such a pair, and a page's text from the snapshot.
+from such a pair, and a page's text from the snapshot. A few also ask which control was used, so typing carries the
+selector of the field it went into and a click that of the link or button under it, with its label, as they were on the page
+before the action.
 """
 
 import json
@@ -29,15 +31,13 @@ class Evidence:
 
     def record(self, name: str | None, args: dict, *, tab: dict, png: bytes, now: float) -> None:
         """One observation: the action before it (None for the first, the start page), the tab shown, the screenshot."""
-        if name is None:
-            tool, args = "browser_navigate", {"url": self.start_url}
-        else:
-            tool = TOOLS[name]
+        page = self.steps[-1]["tab"] if self.steps else {}
+        tool = TOOLS[name] if name else None
         file = f"step_{len(self.shots):03d}.png"
         (self.agent_dir / "screenshots").mkdir(parents=True, exist_ok=True)
         (self.agent_dir / "screenshots" / file).write_bytes(png)
         self.shots.append({"file": file, "ts": now})
-        self.steps.append({"tool": tool, "args": args, "tab": tab, "ts": now})
+        self.steps.append({"tool": tool, "args": {**args, **_control(name, args, page)}, "tab": tab, "ts": now})
 
     def finish(self, answer: str | None) -> None:
         log = [json.loads(line) for line in self.access_log.read_text().splitlines() if line.strip()]
@@ -46,18 +46,19 @@ class Evidence:
         def add(tool: str, args: dict, ts: float, observed: dict | None = None) -> None:
             steps.append(_atif(len(steps) + 1, tool, args, ts, observed))
 
-        page_at, since = None, 0.0
+        page_at = 0.0
         for step in self.steps:
             tab, now = step["tab"], step["ts"]
-            add(step["tool"], step["args"], page_at or since)
-            page_at = None
-            if urlsplit(tab["url"]).netloc == urlsplit(self.start_url).netloc:
-                page_at = served_at(log, tab["url"], now)
-                if page_at:
-                    add("browser_snapshot", {}, page_at, tab)
-                else:
-                    add("browser_navigate", {"url": tab["url"]}, now, tab)
-            since = now
+            if step["tool"]:
+                add(step["tool"], step["args"], page_at)
+            if urlsplit(tab["url"]).netloc != urlsplit(self.start_url).netloc:
+                continue
+            served = served_at(log, tab["url"], now)
+            page_at = served or page_at
+            if step["tool"] and served:
+                add("browser_snapshot", {}, served, tab)
+            else:
+                add("browser_navigate", {"url": tab["url"]}, now, tab)
         done = answer is not None
         self._write(
             "trajectory.json",
@@ -80,6 +81,17 @@ class Evidence:
 
     def _write(self, name: str, body: dict) -> None:
         (self.agent_dir / name).write_text(json.dumps(body, ensure_ascii=False))
+
+
+def _control(name: str | None, args: dict, page: dict) -> dict:
+    if name == "type" and page.get("focus"):
+        return {"selector": page["focus"]}
+    if name == "click":
+        for control in reversed(page.get("controls", [])):
+            left, top, right, bottom = control["box"]
+            if left <= args["x"] < right and top <= args["y"] < bottom:
+                return {"selector": control["selector"], "label": control["label"]}
+    return {}
 
 
 def served_at(log: list[dict], url: str, until: float) -> float | None:

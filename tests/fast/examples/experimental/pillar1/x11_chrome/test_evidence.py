@@ -50,12 +50,10 @@ def test_an_action_is_a_step_on_its_page_and_a_snapshot_of_the_page_it_led_to(tm
 
     steps = _steps(tmp_path)
     calls = [step["tool_calls"][0] for step in steps]
-    assert [c["function_name"] for c in calls] == [
-        *("browser_navigate", "browser_snapshot", "browser_click", "browser_snapshot")
-    ]
-    assert calls[0]["arguments"] == {"url": f"{SITE}/"} and calls[2]["arguments"] == {"x": 1, "y": 2}
-    assert [float(step["timestamp"]) for step in steps[1:]] == [1.0, 1.0, 5.0]
-    click, found = steps[2:]
+    assert [c["function_name"] for c in calls] == ["browser_navigate", "browser_click", "browser_snapshot"]
+    assert calls[0]["arguments"] == {"url": f"{SITE}/"} and calls[1]["arguments"] == {"x": 1, "y": 2}
+    _, click, found = steps
+    assert (float(click["timestamp"]), float(found["timestamp"])) == (1.0, 5.0)
     assert click["observation"]["results"] == []
     assert found["observation"]["results"][0]["content"] == (
         f"Page URL: {SITE}/search?q=tea\nPage Title: tea\n- document [ref=e1]:\nGreen tea"
@@ -74,6 +72,24 @@ def test_a_page_the_site_never_logged_is_named_by_a_navigation(tmp_path):
     calls = [step["tool_calls"][0] for step in _steps(tmp_path)]
     assert [c["function_name"] for c in calls] == ["browser_click", "browser_navigate", "browser_press"]
     assert calls[1]["arguments"] == {"url": f"{SITE}/app/settings"}
+
+
+def test_an_action_names_the_control_it_used_on_the_page_before_it(tmp_path):
+    evidence = _evidence(tmp_path, _log((1.0, "/", "")))
+    card = {"selector": 'a[href="/pet"]', "label": "Milo", "box": [0, 0, 200, 200]}
+    save = {"selector": 'button[type="submit"]', "label": "Save", "box": [50, 100, 90, 120]}
+    page = {**_tab(f"{SITE}/"), "focus": 'input[name="email"]', "controls": [card, save]}
+    for now, (name, args) in enumerate(
+        [(None, {}), ("type", {"text": "a"}), ("click", {"x": 60, "y": 110}), ("click", {"x": 300, "y": 110})], 2
+    ):
+        evidence.record(name, args, tab=page, png=b"", now=now)
+    evidence.finish("done")
+    arguments = [step["tool_calls"][0]["arguments"] for step in _steps(tmp_path)]
+    assert arguments[1::2] == [
+        {"text": "a", "selector": 'input[name="email"]'},
+        {"x": 60, "y": 110, "selector": 'button[type="submit"]', "label": "Save"},
+        {"x": 300, "y": 110},
+    ]
 
 
 @pytest.mark.parametrize("answer,reason", [(None, "max_steps"), ("", "agent_done")])

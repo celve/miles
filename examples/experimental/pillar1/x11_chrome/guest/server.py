@@ -29,8 +29,26 @@ SETTLE_S = 0.8
 LOAD_TIMEOUT_S = 15.0
 # A page showing a JavaScript dialog answers no script until the agent closes the dialog.
 DIALOG_TIMEOUT_S = 2.0
-TAB_STATE = """({visible: document.visibilityState === 'visible', ready: document.readyState === 'complete',
-url: location.href, title: document.title, text: document.body ? document.body.innerText : ''})"""
+# Boxes are in X11 screen pixels, the space of the agent's clicks: the page starts below Chrome's toolbar.
+TAB_STATE = """(() => {
+  const top = screenY + outerHeight - innerHeight, focused = document.activeElement
+  const selector = e => e.tagName.toLowerCase() + ['type', 'name', 'href']
+    .filter(k => e.hasAttribute(k)).map(k => `[${k}="${e.getAttribute(k)}"]`).join('')
+  const controls = document.querySelectorAll('a, button, input[type=submit], summary, [role=button]')
+  return {
+    visible: document.visibilityState === 'visible', ready: document.readyState === 'complete',
+    url: location.href, title: document.title, text: document.body ? document.body.innerText : '',
+    focus: focused && focused !== document.body ? selector(focused) : null,
+    controls: [...controls].map(e => {
+      const r = e.getBoundingClientRect()
+      return {
+        selector: selector(e),
+        label: (e.innerText || e.value || e.getAttribute('aria-label') || '').trim().slice(0, 200),
+        box: [screenX + r.left, top + r.top, screenX + r.right, top + r.bottom],
+      }
+    }),
+  }
+})()"""
 
 
 async def x11_screenshot() -> bytes:

@@ -85,8 +85,8 @@ class ChromeSession:
     async def observe(self, name: str | None = None, **args) -> bytes:
         """The screen once the page has settled after the action ``name``, which the verifier's evidence records.
 
-        ``name`` is ``click``, ``drag``, ``scroll``, ``type``, ``key`` or ``wait`` with the arguments it ran with (``text``
-        for what was typed); call it once without a name before the first action."""
+        ``name`` is ``click`` (with ``x`` and ``y``), ``type`` (with ``text``), ``drag``, ``scroll``, ``key`` or ``wait``, with
+        the arguments it ran with; call it once without a name before the first action."""
         if name is not None:
             self.steps += 1
         return await self.client.observe(name, args)
