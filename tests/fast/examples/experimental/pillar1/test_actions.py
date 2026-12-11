@@ -161,6 +161,10 @@ def test_what_the_model_wrote_for_one_of_the_seven_parses_as_it(call, action):
         ' type(text=New York, "Boston")',
         ' done(answer="Paris", "Boston")',
         ' type(text="New York" or "Boston")',
+        ' type(text="New York") Action: type(text="Boston")',
+        ' type(text="New York") type(text="Boston")',
+        ' done(answer="Paris") Action: type(text="Boston")',
+        " type(text='New York') and then key(keys='Return')",
     ],
 )
 def test_what_names_no_one_action_stays_a_format_failure(call):

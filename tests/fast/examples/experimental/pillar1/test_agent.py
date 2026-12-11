@@ -111,6 +111,8 @@ async def test_a_malformed_reply_scores_minus_one_unjudged():
         "Action: left_click(x=1, y=2, button='right')",
         'Action: type(text="New York", "Boston")',
         'Action: type(text="New York" or "Boston")',
+        'Action: type(text="New York") Action: type(text="Boston")',
+        'Action: done(answer="Paris") Action: type(text="Boston")',
     ],
 )
 async def test_an_action_whose_arguments_do_not_fit_scores_minus_one_before_any_input(reply):

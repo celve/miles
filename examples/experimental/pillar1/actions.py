@@ -235,10 +235,10 @@ def _call(line: str) -> tuple[str, list, dict, dict]:
 def _raw_string(name: str, arguments: str) -> dict | None:
     """The one string argument of a type, key or done call, taken as written when it is not a literal.
 
-    Text holding another argument (``, name=`` or a quote next to a comma), or unquoted text with unbalanced
-    parentheses, is more than one argument or call, so None."""
+    Text holding another argument (``, name=`` or a quote next to a comma), a call that already closed at an earlier
+    ``)``, or unquoted text with unbalanced parentheses, is more than one argument or call, so None."""
     field = _STRING_FIELDS.get(name)
-    match = _RAW_STRING.fullmatch(arguments) if field else None
+    match = _RAW_STRING.fullmatch(arguments) if field and not _closes_early(name, arguments) else None
     if match is None or _ARGUMENT_NAMES.get(name, {}).get(match.group(1), match.group(1)) not in (None, field):
         return None
     value = match.group(2)
@@ -247,6 +247,20 @@ def _raw_string(name: str, arguments: str) -> dict | None:
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
         return {field: value[1:-1]}
     return {field: value} if _balanced(value) else None
+
+
+def _closes_early(name: str, arguments: str) -> bool:
+    """Whether the call is already complete at a ``)`` before its last, as in type(text="a") Action: type(text="b")."""
+    ends = [i for i, char in enumerate(arguments.rstrip()) if char == ")"][:-1]
+    return any(_parses(name + arguments[: i + 1]) for i in ends)
+
+
+def _parses(source: str) -> bool:
+    try:
+        ast.parse(source, mode="eval")
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    return True
 
 
 def _one_unquoted_argument(node: ast.Call) -> bool:
