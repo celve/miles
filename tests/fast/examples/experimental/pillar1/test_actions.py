@@ -157,6 +157,10 @@ def test_what_the_model_wrote_for_one_of_the_seven_parses_as_it(call, action):
         " done(answer=Paris, reason=unconfirmed)",
         ' done(answer="Paris", reason=unconfirmed")',
         " left_click(x=1, y=2, button='right')",
+        ' type(text="New York", "Boston")',
+        ' type(text=New York, "Boston")',
+        ' done(answer="Paris", "Boston")',
+        ' type(text="New York" or "Boston")',
     ],
 )
 def test_what_names_no_one_action_stays_a_format_failure(call):

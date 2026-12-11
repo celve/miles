@@ -125,7 +125,8 @@ _ARGUMENT_NAMES = {
 # The actions whose one argument is a string, which the model often leaves unquoted: type(text=New York).
 _STRING_FIELDS = {"type": "text", "key": "keys", "done": "answer"}
 _RAW_STRING = re.compile(r"\(\s*(?:([A-Za-z_]\w*)\s*=\s*)?(.*?)\s*\)\s*", re.DOTALL)
-_ANOTHER_ARGUMENT = re.compile(r",\s*[A-Za-z_]\w*\s*=(?!=)")
+# A comma before a name= or next to a quote starts another argument: text=New York, "Boston".
+_ANOTHER_ARGUMENT = re.compile(r",\s*[A-Za-z_]\w*\s*=(?!=)|[\"']\s*,|,\s*[\"']")
 _CALL_NAME = re.compile(r"\s*([A-Za-z]+(?:[ _-][A-Za-z]+)*)\s*(\(.*)$", re.DOTALL)
 _BARE_DONE = re.compile(r"\s*(?:done|finish)\s*(?:\(\s*\))?[.!]?\s*$", re.IGNORECASE)
 _ACTION_LINE = re.compile(r"^[ \t>*`]*Action[ \t*]*:(.*)$", re.MULTILINE | re.IGNORECASE)
@@ -225,7 +226,7 @@ def _call(line: str) -> tuple[str, list, dict, dict]:
         args = [ast.literal_eval(a) for a in node.args]
         kwargs = {k: ast.literal_eval(v.value) for k, v in zip(keywords, node.keywords, strict=True)}
     except (ValueError, SyntaxError, TypeError, RecursionError, MemoryError):
-        if len(node.args) + len(keywords) == 1 and (raw := _raw_string(name, match.group(2))) is not None:
+        if _one_unquoted_argument(node) and (raw := _raw_string(name, match.group(2))) is not None:
             return name, [], raw, implied
         raise FormatError(f"{name}: arguments must be literals") from None
     return name, args, kwargs, implied
@@ -234,7 +235,8 @@ def _call(line: str) -> tuple[str, list, dict, dict]:
 def _raw_string(name: str, arguments: str) -> dict | None:
     """The one string argument of a type, key or done call, taken as written when it is not a literal.
 
-    Unquoted text holding another ``, name=`` or unbalanced parentheses is a second argument or call, so None."""
+    Text holding another argument (``, name=`` or a quote next to a comma), or unquoted text with unbalanced
+    parentheses, is more than one argument or call, so None."""
     field = _STRING_FIELDS.get(name)
     match = _RAW_STRING.fullmatch(arguments) if field else None
     if match is None or _ARGUMENT_NAMES.get(name, {}).get(match.group(1), match.group(1)) not in (None, field):
@@ -245,6 +247,14 @@ def _raw_string(name: str, arguments: str) -> dict | None:
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
         return {field: value[1:-1]}
     return {field: value} if _balanced(value) else None
+
+
+def _one_unquoted_argument(node: ast.Call) -> bool:
+    """A call with one argument and no string in it: type(text=Chicago), key(keys=ctrl+l), not "a" or "b"."""
+    arguments = [*node.args, *(k.value for k in node.keywords)]
+    return len(arguments) == 1 and not any(
+        isinstance(n, ast.Constant) and isinstance(n.value, str) for n in ast.walk(arguments[0])
+    )
 
 
 def _balanced(text: str) -> bool:
