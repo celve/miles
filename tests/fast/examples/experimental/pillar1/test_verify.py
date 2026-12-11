@@ -4,6 +4,7 @@ import ast
 import contextlib
 import dataclasses
 import http.server
+import inspect
 import io
 import json
 import os
@@ -313,9 +314,15 @@ def test_postconfig_writes_where_the_cache_getter_reads(tmp_path):
     assert env.setup_controller.cache_dir == env.cache_dir == str(tmp_path / "t")
 
 
-async def test_a_grader_that_reaches_for_playwright_is_a_verdict_error_not_a_zero(tmp_path, desktop_box, monkeypatch):
+@pytest.fixture
+def no_playwright(monkeypatch):
     for name in ("playwright", "playwright.sync_api"):
-        monkeypatch.delitem(sys.modules, name, raising=False)
+        monkeypatch.setitem(sys.modules, name, None)  # undone by deleting the key, whatever the test put there
+
+
+async def test_a_grader_that_reaches_for_playwright_is_a_verdict_error_not_a_zero(
+    tmp_path, desktop_box, no_playwright
+):
     pv.refuse_playwright()
     from playwright.sync_api import TimeoutError as PlaywrightTimeout
     from playwright.sync_api import sync_playwright
@@ -335,9 +342,7 @@ async def test_a_grader_that_reaches_for_playwright_is_a_verdict_error_not_a_zer
     assert "tried Playwright (playwright.sync_api.sync_playwright)" in verdict.error
 
 
-def test_the_scalecua_verifier_loads_its_judge_against_the_playwright_stand_in(monkeypatch):
-    for name in ("playwright", "playwright.sync_api"):
-        monkeypatch.delitem(sys.modules, name, raising=False)
+def test_the_scalecua_verifier_loads_its_judge_against_the_playwright_stand_in(monkeypatch, no_playwright):
     seen = []
 
     class Judge:
@@ -353,6 +358,21 @@ def test_the_scalecua_verifier_loads_its_judge_against_the_playwright_stand_in(m
     assert package is pv._STAND_IN
     with pytest.raises(pv.PlaywrightRefused):
         sync_playwright()
+
+
+def test_code_that_inspects_its_caller_still_runs_once_playwright_is_refused(no_playwright):
+    pv.refuse_playwright()
+    namespace = {}
+    exec(compile("import sys; frame = sys._getframe()", "<no module>", "exec"), namespace)
+
+    assert inspect.getframeinfo(namespace["frame"]).filename == "<no module>"
+    assert inspect.getmodule(namespace["frame"]) is None
+    assert inspect.getmodule(pv._refuse) is pv
+    for name in ("playwright", "playwright.sync_api"):
+        assert sys.modules[name].__spec__ is None and sys.modules[name].__file__ is None
+    assert not hasattr(sys.modules["playwright.sync_api"], "_impl")
+    with pytest.raises(pv.PlaywrightRefused):
+        sys.modules["playwright.sync_api"].sync_playwright()
 
 
 def test_the_desktop_reset_and_verify_path_imports_no_playwright():
