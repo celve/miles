@@ -273,10 +273,19 @@ def test_a_metric_that_opens_a_host_path_its_inputs_name_outside_the_cache_is_re
         except OSError:
             return 0.0
 
-    env = _env(str(tmp_path / "cache"), metric=opens_original)
-    for original in (outside, tmp_path / "author-checkout" / "missing.jpg"):
-        with pytest.raises(ValueError, match="outside the judge's cache"):
-            env.metric("Invoices", {"rules": {"original_path": str(original)}})
+    read = []
+
+    def reads_original(result, expected):
+        with open(expected["rules"]["original_path"]) as f:
+            read.append(f.read())
+        return 1.0
+
+    for metric in (opens_original, reads_original):
+        env = _env(str(tmp_path / "cache"), metric=metric)
+        for original in (outside, tmp_path / "author-checkout" / "missing.jpg"):
+            with pytest.raises(ValueError, match="outside the judge's cache"):
+                env.metric("Invoices", {"rules": {"original_path": str(original)}})
+    assert read == []
     compares = _env(str(tmp_path / "cache"), metric=lambda result, expected: float(result == str(outside)))
     assert compares.metric(str(outside), {}) == 1.0
     inside = tmp_path / "cache" / "t" / "original.jpg"
@@ -551,7 +560,7 @@ def test_load_leaves_out_unjudgeable_records_by_name_with_their_reasons(tmp_path
         "webharbor:drugs-com--4": pv._RECORDER,
         "scalecua:inf": pv.INFEASIBLE,
     }
-    assert sum(i.startswith("webharbor:drugs-com--") for i in pv.UNJUDGEABLE) == 21 and len(pv.UNJUDGEABLE) == 51
+    assert sum(i.startswith("webharbor:drugs-com--") for i in pv.UNJUDGEABLE) == 21 and len(pv.UNJUDGEABLE) == 53
 
 
 async def test_verify_refuses_an_unjudgeable_record_or_the_wrong_session(tmp_path, desktop_box):

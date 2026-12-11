@@ -95,6 +95,8 @@ UNJUDGEABLE |= {
         "c288e301-e626-4b98-a1ab-159dcb162af5_traj_verify_1",
     )
 }
+_CLIPBOARD = "its metric is_in_vm_clickboard indexes its first argument as the config, but desktop_env passes the clipboard text"
+UNJUDGEABLE |= {f"scalecua:716a6079-22da-47f1-ba73-c9d58f986a38_traj_verify_{n}": _CLIPBOARD for n in (0, 1)}
 INFEASIBLE = "an OSWorld infeasible task scores 1 only after a FAIL action, which Pillar 1's seven actions lack"
 
 

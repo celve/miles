@@ -295,8 +295,9 @@ def in_cache(metric, cache_dir: str):
 
 
 def cache_only(metric, cache_dir: str):
-    """`metric` (or a list of them), failing if it opens a host path named anywhere in its inputs outside the judge's
-    cache; a ValueError, raised even when the metric swallowed the open, since desktop_env scores those as 0."""
+    """`metric` (or a list of them), refused any open of a host path named anywhere in its inputs outside the judge's
+    cache; then a ValueError, raised even when the metric swallowed the refusal, since desktop_env scores those as 0.
+    """
     if isinstance(metric, list):
         return [cache_only(m, cache_dir) for m in metric]
     _install_open_audit()
@@ -339,7 +340,7 @@ _OPEN_AUDITED = False
 
 
 def _install_open_audit() -> None:
-    """Note, on a thread inside a metric, each file it opens whose path its inputs named."""
+    """Refuse, on a thread inside a metric, each open of a file whose path its inputs named, and note it."""
     global _OPEN_AUDITED
 
     def audit(event, args):
@@ -348,6 +349,7 @@ def _install_open_audit() -> None:
             path = os.path.realpath(os.fsdecode(args[0]))
             if path in watch:
                 _THREAD.opened.append(path)
+                raise PermissionError(f"the judge opens no host path outside its cache: {path}")
 
     with _LOAD_LOCK:
         if not _OPEN_AUDITED:
