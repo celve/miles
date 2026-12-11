@@ -17,6 +17,7 @@ import platform
 import re
 import shlex
 import sys
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any
@@ -192,7 +193,7 @@ class OSWorldJudge:
         machine = self._guest_machine(server)
         if not trusted and evaluator != (evaluator := guarded(evaluator)):
             self._install_guard(server)
-        with lost_requests() as lost, guest_machine(machine):
+        with lost_requests() as lost, guest_machine(machine), judge_tempdir(cache_dir):
             try:
                 score = float(self._env(vm_ip, evaluator, task_id, cache_dir, trusted).evaluate())
             except (requests.exceptions.RequestException, ConnectionError, TimeoutError) as e:
@@ -261,6 +262,11 @@ class OSWorldJudge:
         env._set_task_info({"id": task_id, "instruction": "", "config": [], "evaluator": evaluator})
         if not trusted:
             self._bind_standard(env, evaluator)
+        else:
+            many = isinstance(env.metric, list)
+            funcs, bound = _listed(evaluator["func"]), _listed(env.metric)
+            bound = [in_cache(m, env.cache_dir) if f in FILE_METRICS else m for f, m in zip(funcs, bound, strict=True)]
+            env.metric = bound if many else bound[0]
         return env
 
     @staticmethod
@@ -293,6 +299,26 @@ def in_cache(metric, cache_dir: str):
 _THREAD = threading.local()
 _SEND_WRAPPED = False
 _HOST_MACHINE = platform.machine
+_HOST_TEMPDIR = tempfile.gettempdir
+# Gateway and guest answers that refuse a request rather than report the guest's state.
+REFUSED = frozenset({401, 403, 407, 408, 429})
+
+
+@contextlib.contextmanager
+def judge_tempdir(path: str):
+    """While judging on this thread, `tempfile` puts files in `path`, the call's cache.
+
+    Some shipped getters write a fixed name under the host's temp dir and their metric opens it, so concurrent
+    judgings of one task would share the file.
+    """
+    with _LOAD_LOCK:
+        if tempfile.gettempdir is _HOST_TEMPDIR:
+            tempfile.gettempdir = lambda: vars(_THREAD).get("tempdir") or _HOST_TEMPDIR()
+    _THREAD.tempdir = path
+    try:
+        yield
+    finally:
+        del _THREAD.tempdir
 
 
 @contextlib.contextmanager
@@ -322,8 +348,8 @@ def lost_requests():
     """Collect, for this thread, every `requests` call that got no complete response and was not retried to one.
 
     desktop_env's controller and getters log and swallow those, then score the `None` as missing state. A body cut
-    off mid-read counts, since `send` reads the body; an HTTP error status is a whole response, so a file the guest
-    reports missing still scores as upstream scores it.
+    off mid-read counts, since `send` reads the body, and so does an answer that refuses the request or reports the
+    server failing (`REFUSED`, 5xx); any other status, such as the 404 of a file the guest lacks, scores as upstream scores it.
     """
     global _SEND_WRAPPED
     import requests
@@ -343,7 +369,10 @@ def lost_requests():
                         lost[key] = f"{request.method} {request.path_url}: {type(e).__name__}: {e}"[:300]
                     raise
                 if lost is not None:
-                    lost.pop(key, None)
+                    if response.status_code in REFUSED or response.status_code >= 500:
+                        lost[key] = f"{request.method} {request.path_url}: refused with {response.status_code}"
+                    else:
+                        lost.pop(key, None)
                 return response
 
             # Every requests call in the process passes here; it only notes failures on a thread inside a judge.

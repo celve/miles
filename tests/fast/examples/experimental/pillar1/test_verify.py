@@ -1,17 +1,26 @@
 """The verify dispatch per kind against stand-in sandboxes, judges and page clients, and the load-time refusals."""
 
+import ast
 import contextlib
 import dataclasses
+import http.server
 import io
 import json
+import os
 import platform
+import shutil
+import subprocess
 import sys
+import tempfile
+import threading
 import types
+from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
-from examples.experimental.browser_page.page_client import PageError
-from examples.experimental.cua_synth.adapters.desktop_osworld import GUEST_GUARD
+from examples.experimental.cua_synth.adapters.desktop import REPLAY as CUA_REPLAY
+from examples.experimental.cua_synth.adapters.desktop_osworld import GUEST_GUARD, OSWorldJudge
 from examples.experimental.pillar1 import desktop
 from examples.experimental.pillar1 import records as pr
 from examples.experimental.pillar1 import verify as pv
@@ -23,6 +32,7 @@ from ..cua_synth.test_desktop import _OK, _judge, _swallowing_getter
 from .test_records import _hybridcua, _jsonl, _mobilegym, _record, _scalecua, _webharbor_upstream
 from .x11_chrome.test_session import MOBILE, PASS, FakeSandbox
 
+PAGE_CLIENT = x11._Client
 STATE_REWARD = "print('checking'); print('REWARD:', 1.0 if state.get('saved') else 0.0)"
 
 
@@ -32,7 +42,7 @@ class CommandExitException(Exception):
 
 
 class TimeoutException(Exception):
-    pass
+    """What e2b raises for a command's deadline and for a stream lost with its sandbox."""
 
 
 class DesktopSandbox:
@@ -40,6 +50,7 @@ class DesktopSandbox:
 
     def __init__(self):
         self.state, self.written, self.ran, self.lose = {}, {}, [], None
+        self.lost_with = ConnectionResetError("stream closed")
         self.commands, self.files = SimpleNamespace(run=self._run), SimpleNamespace(write=self._write)
 
     async def _write(self, path, data):
@@ -48,7 +59,7 @@ class DesktopSandbox:
     async def _run(self, command, *, user, timeout, envs):
         self.ran.append(command)
         if self.lose and self.lose in command:
-            raise ConnectionResetError("stream closed")
+            raise self.lost_with
         if command == "cat /tmp/cua_synth-reset.log":
             return SimpleNamespace(exit_code=0, stdout='{"ok": true, "index": 0}\n', stderr="")
         if "verify/reward.py" in command:
@@ -119,6 +130,8 @@ async def test_python_reward_scores_the_guest_state_with_the_tasks_own_script(tm
     assert (right.score, right.success) == (1.0, True)
     assert desktop_box.template == "cuagym-desktop" and desktop_box.ran[0] == "sh /tmp/cua_synth/reset.sh"
     assert right.details["reset"] == [{"ok": True, "index": 0}]
+    assert desktop_box.written["/tmp/cua_synth/replay.py"] == desktop.REPLAY.read_bytes()
+    assert desktop_box.written["/tmp/cua_synth/cua_replay.py"] == CUA_REPLAY.read_bytes()
     assert "runuser -u user" in desktop_box.ran[-1] and GUEST_GUARD not in desktop_box.ran[-1]
 
 
@@ -127,6 +140,14 @@ async def test_python_reward_whose_guest_read_is_lost_is_infra_not_a_zero(tmp_pa
     async with desktop.open_desktop_session(pr.materialize(record)) as session:
         desktop_box.lose = "verify/reward.py"
         with pytest.raises(InfraAbort, match="stream closed"):
+            await pv.Verifier().verify(record, session)
+
+
+async def test_python_reward_whose_command_stream_dies_with_its_sandbox_is_infra(tmp_path, desktop_box):
+    record = _hybrid(tmp_path)
+    async with desktop.open_desktop_session(pr.materialize(record)) as session:
+        desktop_box.lose, desktop_box.lost_with = "verify/reward.py", TimeoutException("context deadline exceeded")
+        with pytest.raises(InfraAbort, match="deadline"):
             await pv.Verifier().verify(record, session)
 
 
@@ -181,6 +202,155 @@ async def test_osworld_wrong_state_is_zero_and_a_lost_read_is_infra(tmp_path, de
             await _osworld_verifier(_swallowing_getter("/image")).verify(record, session)
 
 
+@pytest.mark.parametrize("answers", [[403] * 3, [500] * 3, [401, 503, 502]])
+async def test_osworld_file_read_the_guest_or_gateway_refuses_is_infra(tmp_path, desktop_box, guest, answers):
+    record = _scalecua(tmp_path)
+    async with desktop.open_desktop_session(pr.materialize(record)) as session:
+        guest["/file"] = list(answers)
+        with pytest.raises(InfraAbort, match="refused with"):
+            await _osworld_verifier(_swallowing_getter("/file")).verify(record, session)
+        guest["/file"] = [500, 200]
+        assert (await _osworld_verifier(_swallowing_getter("/file")).verify(record, session)).score == 1.0
+
+
+async def test_a_trusted_getter_writes_its_host_temp_files_in_the_calls_cache(tmp_path, desktop_box):
+    record = _scalecua(tmp_path)
+    written = []
+
+    def evaluate():
+        path = os.path.join(tempfile.gettempdir(), "local_folders_list.txt")
+        with tempfile.NamedTemporaryFile(delete=False) as other:
+            written.extend([path, other.name])
+        return 1.0
+
+    async with desktop.open_desktop_session(pr.materialize(record)) as session:
+        await _osworld_verifier(evaluate).verify(record, session)
+        await _osworld_verifier(evaluate).verify(record, session)
+    caches = {Path(p).parent for p in written}
+    assert len(caches) == 2 and not caches & {Path(tempfile.gettempdir())}
+
+
+def test_a_trusted_file_metric_takes_only_a_cache_path(tmp_path):
+    def check_csv(result, rules):
+        return 1.0
+
+    class DesktopEnv:
+        def _set_task_info(self, info):
+            self.cache_dir = os.path.join(self.cache_dir_base, info["id"])
+            funcs = info["evaluator"]["func"]
+            self.metric = [check_csv for _ in funcs] if isinstance(funcs, list) else check_csv
+
+    judge = object.__new__(OSWorldJudge)
+    judge._desktop_env = SimpleNamespace(DesktopEnv=DesktopEnv)
+    judge._controllers = (lambda **kw: None, lambda **kw: None)
+    for func in ("check_csv", ["exact_match", "check_csv"]):
+        env = judge._env("h:1:2:3:4", {"func": func, "result": {}}, "t", str(tmp_path), True)
+        metric = env.metric[-1] if isinstance(func, list) else env.metric
+        assert metric(str(tmp_path / "t" / "a.csv"), {}) == 1.0
+        with pytest.raises(ValueError, match="not a file in the judge's cache"):
+            metric("/etc/passwd", {})
+
+
+async def test_a_grader_that_reaches_for_playwright_is_a_verdict_error_not_a_zero(tmp_path, desktop_box, monkeypatch):
+    for name in ("playwright", "playwright.sync_api"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    pv.refuse_playwright()
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+    from playwright.sync_api import sync_playwright
+
+    def evaluate():
+        try:
+            sync_playwright()
+        except PlaywrightTimeout:
+            return 0.5
+        except Exception:  # noqa: BLE001
+            return 0.0  # what desktop_env's Chrome getters do with a failed connect
+        return 1.0
+
+    record = _scalecua(tmp_path)
+    async with desktop.open_desktop_session(pr.materialize(record)) as session:
+        verdict = await _osworld_verifier(evaluate).verify(record, session)
+    assert "tried Playwright (playwright.sync_api.sync_playwright)" in verdict.error
+
+
+def test_the_desktop_reset_and_verify_path_imports_no_playwright():
+    modules = [Path(m.__file__) for m in (pv, desktop)] + [desktop.REPLAY]
+    for path in modules:
+        imported = set()
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Import):
+                imported |= {alias.name for alias in node.names}
+            elif isinstance(node, ast.ImportFrom):
+                imported.add(node.module or "")
+        assert not {n for n in imported if n.partition(".")[0] == "playwright"}, path
+    code = (
+        "import sys; import examples.experimental.pillar1.verify;"
+        "sys.exit(any(m.partition('.')[0] == 'playwright' for m in sys.modules))"
+    )
+    assert subprocess.run([sys.executable, "-c", code], cwd=Path(pv.__file__).parents[3]).returncode == 0
+
+
+class DevTools(http.server.BaseHTTPRequestHandler):
+    """Chrome's DevTools HTTP endpoint over a list of page targets."""
+
+    pages: list
+
+    def _answer(self, body):
+        data = json.dumps(body).encode() if not isinstance(body, bytes) else body
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/json/list":
+            return self._answer(self.pages)
+        target = self.path.removeprefix("/json/close/")
+        self.pages[:] = [p for p in self.pages if p["id"] != target]
+        self._answer(b"Target is closing")
+
+    def do_PUT(self):
+        url = self.path.partition("?")[2]
+        from urllib.parse import unquote
+
+        page = {"id": f"t{len(self.pages) + 1}", "type": "page", "url": unquote(url)}
+        self.pages.append(page)
+        self._answer(page)
+
+    def log_message(self, *args):
+        pass
+
+
+def test_the_reset_opens_chrome_tabs_over_devtools_without_playwright(tmp_path, monkeypatch):
+    DevTools.pages = [{"id": "blank", "type": "page", "url": "about:blank"}, {"id": "w", "type": "service_worker"}]
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), DevTools)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    shutil.copy(CUA_REPLAY, tmp_path / "cua_replay.py")
+    shutil.copy(desktop.REPLAY, tmp_path / "replay.py")
+    urls = ["https://www.example.com/a?b=c d", "https://www.wikipedia.org/"]
+    steps = [{"type": "chrome_open_tabs", "parameters": {"urls_to_open": urls}}]
+    (tmp_path / "reset.json").write_text(json.dumps({"config": steps}))
+    monkeypatch.syspath_prepend(str(tmp_path))
+    for name in ("playwright", "playwright.sync_api", "cua_replay", "replay"):
+        (
+            monkeypatch.setitem(sys.modules, name, None)
+            if name.startswith("playwright")
+            else monkeypatch.delitem(sys.modules, name, raising=False)
+        )
+    import cua_replay
+    import replay
+
+    monkeypatch.setattr(cua_replay, "CHROMIUM", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setattr(sys, "argv", ["replay.py", str(tmp_path / "reset.json"), str(tmp_path), "server"])
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert cua_replay.main() == 0
+    server.shutdown()
+    assert replay.chrome_open_tabs is cua_replay.chrome_open_tabs
+    assert [p["url"] for p in DevTools.pages if p["type"] == "page"] == urls
+    assert json.loads(out.getvalue().splitlines()[0])["ok"]
+
+
 async def test_a_generated_file_metric_over_a_value_getter_is_refused(tmp_path, desktop_box):
     record = _scalecua(tmp_path)
     reads_host_file = {**_OK, "func": "check_csv"}
@@ -209,19 +379,29 @@ class LosesTheReward(FakeSandbox):
         return await super()._run(command, user=user, timeout=timeout, envs=envs)
 
 
-async def test_webharbor_lost_read_or_refused_request_is_infra(tmp_path, monkeypatch, sandbox, webharbor):
+async def test_webharbor_lost_read_is_infra(tmp_path, sandbox, webharbor):
     record = _webharbor_upstream(tmp_path / "tasks")
     async with x11.open_session(webharbor) as session:
         session.sandbox = LosesTheReward(PASS)
         with pytest.raises(InfraAbort, match="stream closed"):
             await pv.Verifier().verify(record, session, "x")
 
-    async def refuses(answer):
-        raise PageError("bad_request", 400, "no session")
 
+def _page_client(handler):
+    client = PAGE_CLIENT("http://page")
+    client._http = httpx.AsyncClient(base_url="http://page", transport=httpx.MockTransport(handler))
+    return client
+
+
+def _refusing(request):
+    return httpx.Response(409, json={"error": {"kind": "not_ready", "message": "no episode open"}})
+
+
+async def test_webharbor_finish_refused_over_http_is_infra(tmp_path, sandbox, webharbor):
+    record = _webharbor_upstream(tmp_path / "tasks")
     async with x11.open_session(webharbor) as session:
-        monkeypatch.setattr(session.client, "finish", refuses)
-        with pytest.raises(InfraAbort, match="no session"):
+        session.client = _page_client(_refusing)
+        with pytest.raises(InfraAbort, match="no episode open"):
             await pv.Verifier().verify(record, session, "x")
 
 
@@ -241,16 +421,21 @@ async def test_mobilegym_wrong_state_is_zero_and_partial_credit_passes_through(s
     assert (verdict.score, verdict.success, verdict.error) == (0.0, False, None)
 
 
-@pytest.mark.parametrize(
-    "error", [InfraAbort("BrowserPageUnreachable", "reset by peer"), PageError("not_found", 404, "no page")]
-)
-async def test_mobilegym_lost_read_or_refused_request_is_infra(sandbox, monkeypatch, error):
-    async def lost(task):
-        raise error
+def _lost(request):
+    raise httpx.ReadError("connection reset by peer", request=request)
 
+
+def _cut_off(request):
+    return httpx.Response(200, headers={"content-type": "application/json"}, content=b'{"reward": 0.0, "is_co')
+
+
+@pytest.mark.parametrize(
+    "handler,match", [(_lost, "reset by peer"), (_refusing, "no episode open"), (_cut_off, "JSON")]
+)
+async def test_mobilegym_reward_read_lost_or_refused_over_http_is_infra(sandbox, handler, match):
     async with x11.open_session(MOBILE) as session:
-        monkeypatch.setattr(session.client, "task_reward", lost)
-        with pytest.raises(InfraAbort):
+        session.client = _page_client(handler)
+        with pytest.raises(InfraAbort, match=match):
             await pv.Verifier().verify(_mobilegym(), session, None)
 
 
@@ -269,7 +454,7 @@ def test_load_leaves_out_unjudgeable_records_by_name_with_their_reasons(tmp_path
         "webharbor:drugs-com--4": pv._RECORDER,
         "scalecua:inf": pv.INFEASIBLE,
     }
-    assert len(pv.UNJUDGEABLE) == 21
+    assert sum(i.startswith("webharbor:drugs-com--") for i in pv.UNJUDGEABLE) == 21 and len(pv.UNJUDGEABLE) == 37
 
 
 async def test_verify_refuses_an_unjudgeable_record_or_the_wrong_session(tmp_path, desktop_box):

@@ -13,12 +13,18 @@
 | `mobilegym-judge` | `MobileGymSession` | MobileGym's judge on the page's final state (`x11_chrome.session`) |
 
 The verdict's `score` may be partial (MobileGym). A verdict with `error` set is a verifier that crashed on this state,
-never a 0 to train on. A guest read or request that never completed raises `InfraAbort`, the rollout's discard.
+never a 0 to train on. A guest read or request that never completed or was refused raises `InfraAbort`, the rollout's
+discard. Upstream graders run as their benchmark defines them, OSWorld's postconfig saves included (Manager's ruling on
+LIN-3892, 2026-12-12), so they credit an edit the agent left unsaved; a verifier that is not upstream runs under
+`guard.sh`. No grader runs Playwright: the judge's process gets a stand-in that refuses it.
 """
 
 import asyncio
 import json
+import sys
 import tempfile
+import threading
+import types
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
@@ -45,6 +51,28 @@ _RECORDER = "its verifier wants the screenshot chain of another recorder than th
 UNJUDGEABLE: dict[str, str] = {
     f"webharbor:drugs-com--{n}": _RECORDER if n in (2, 4, 10, 11) else _SHOTS_DIR for n in range(21)
 }
+_PLAYWRIGHT = "its grader reaches Playwright ({}), which Pillar 1 never runs (Linyu: only X11, no Playwright)"
+UNJUDGEABLE |= {
+    f"scalecua:{task}": _PLAYWRIGHT.format(why)
+    for task, why in {
+        "236833a3-5704-47fc-888c-4f298f09f799_traj_verify_2": "active_tab_info",
+        "2888b4e6-5b47-4b57-8bf5-c73827890774_traj_verify_4": "active_tab_info",
+        "82279c77-8fc6-46f6-9622-3ba96f61b477_traj_verify_5": "open_tabs_info",
+        "ae78f875-5b98-4907-bbb5-9c737fc68c03_traj_verify_4": "postconfig chrome_open_tabs",
+        "b4f95342-463e-4179-8c3f-193cd7241fb2_traj_verify_2": "open_tabs_info",
+        "b4f95342-463e-4179-8c3f-193cd7241fb2_traj_verify_3": "active_tab_info",
+        "b4f95342-463e-4179-8c3f-193cd7241fb2_traj_verify_4": "active_tab_info",
+        "b7895e80-f4d1-4648-bee0-4eb45a6f1fa8_traj_verify_0": "active_tab_html_parse",
+        "b7895e80-f4d1-4648-bee0-4eb45a6f1fa8_traj_verify_2": "active_tab_html_parse",
+        "c1fa57f3-c3db-4596-8f09-020701085416_traj_verify_0": "active_tab_info",
+        "c1fa57f3-c3db-4596-8f09-020701085416_traj_verify_1": "active_tab_info",
+        "c1fa57f3-c3db-4596-8f09-020701085416_traj_verify_2": "active_tab_info",
+        "c1fa57f3-c3db-4596-8f09-020701085416_traj_verify_3": "open_tabs_info",
+        "da46d875-6b82-4681-9284-653b0c7ae241_traj_verify_4": "active_tab_info",
+        "0e5303d4-8820-42f6-b18d-daf7e633de21_traj_verify_5": "active_tab_info",
+    }.items()
+}
+UNJUDGEABLE["hybridcua:b88a0860-140b-4c19-a753-79f5d1618a37"] = _PLAYWRIGHT.format("reward.py imports it")
 INFEASIBLE = "an OSWorld infeasible task scores 1 only after a FAIL action, which Pillar 1's seven actions lack"
 
 
@@ -82,6 +110,7 @@ class Verifier:
         if judge is None and scalecua_dir and scalecua_data:
             from examples.experimental.cua_synth.adapters.desktop_osworld import OSWorldJudge
 
+            refuse_playwright()
             judge = OSWorldJudge(scalecua_dir, Path(scalecua_data) / "osworld/judge_functions/rl_tasks")
         if bridge is None:
             from examples.experimental.scalecua_desktop.bridge import SandboxBridge as bridge
@@ -144,13 +173,47 @@ class Verifier:
 
         # The judge's lost-request log and guest-arch shim are per thread, so it runs whole on one.
         def judge() -> Verdict:
+            _TRIED.playwright = []
             with self.bridge(session.sandbox) as bridge, tempfile.TemporaryDirectory() as cache:
-                return self.judge.verdict(bridge.vm_ip, evaluator, record.id, cache, trusted=trusted)
+                verdict = self.judge.verdict(bridge.vm_ip, evaluator, record.id, cache, trusted=trusted)
+            if _TRIED.playwright:
+                return Verdict(
+                    error=f"the grader tried Playwright ({_TRIED.playwright[0]}), which Pillar 1 never runs"
+                )
+            return verdict
 
         return _with_reset(await asyncio.to_thread(judge), session)
 
     async def _chrome(self, record: RuntimeTaskRecord, session, answer: str | None) -> Verdict:
         return await session.verify(answer)
+
+
+_TRIED = threading.local()
+
+
+class PlaywrightRefused(RuntimeError):
+    pass
+
+
+def _refuse(name: str):
+    def refused(*args, **kwargs):
+        vars(_TRIED).setdefault("playwright", []).append(name)
+        raise PlaywrightRefused(f"Pillar 1 runs no Playwright: {name}")
+
+    return refused
+
+
+_STAND_IN = types.ModuleType("playwright")
+_STAND_IN.sync_api = types.ModuleType("playwright.sync_api")
+_STAND_IN.sync_api.Error = _STAND_IN.sync_api.TimeoutError = PlaywrightRefused
+_STAND_IN.sync_api.__getattr__ = lambda name: _refuse(f"playwright.sync_api.{name}")
+
+
+def refuse_playwright() -> None:
+    """Make `playwright` a stand-in that refuses every use, before desktop_env imports it at module level."""
+    if sys.modules.get("playwright") not in (None, _STAND_IN):
+        raise RuntimeError("Playwright is already imported in this process; Pillar 1's judge runs without it")
+    sys.modules |= {"playwright": _STAND_IN, "playwright.sync_api": _STAND_IN.sync_api}
 
 
 def _with_reset(verdict: Verdict, session: DesktopSession) -> Verdict:

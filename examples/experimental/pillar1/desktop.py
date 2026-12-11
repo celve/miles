@@ -5,14 +5,16 @@
         verdict = await verifier.verify(record, session)
 
 The reset is LIN-3778's desktop adapter's: the task's guest files uploaded under ``task.guest_dir`` and
-``task.reset_command`` run once, which replays its setup steps on display ``:0`` at 1920x1080. A sandbox, transport
-or reset failure raises ``InfraAbort``.
+``task.reset_command`` run once, which replays its setup steps on display ``:0`` at 1920x1080, with
+``desktop_guest/replay.py`` opening Chrome tabs over DevTools instead of Playwright. A sandbox, transport or reset
+failure raises ``InfraAbort``.
 """
 
 import contextlib
 import dataclasses
 import json
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 from examples.experimental.browser_page.sandbox import SandboxSpec, open_e2b
 from examples.experimental.pillar1.records import DesktopTask
@@ -22,6 +24,7 @@ from miles.rollout.agentic.errors import InfraAbort
 # The desktop adapter's limits: a reset may take 20 minutes, and an episode with its judging well under half an hour.
 RESET_TIMEOUT_S = 1200
 TTL_S = 1800
+REPLAY = Path(__file__).with_name("desktop_guest") / "replay.py"
 
 
 class DesktopSession:
@@ -33,15 +36,14 @@ class DesktopSession:
         self.reset_log: list[dict] = []
 
     async def run(self, command: str, *, user: str | None = None, timeout_s: float, envs: dict | None = None):
-        """A command's ``exit_code``, ``stdout`` and ``stderr``, a timeout as exit 124; any other failure is ``InfraAbort``."""
-        from e2b import CommandExitException, TimeoutException
+        """A command's ``exit_code``, ``stdout`` and ``stderr``; a command that never finished, its deadline passed or its
+        stream lost, raises ``InfraAbort``."""
+        from e2b import CommandExitException
 
         try:
             return await self.sandbox.commands.run(command, user=user, timeout=timeout_s, envs=envs)
         except CommandExitException as e:
             return e
-        except TimeoutException:
-            return _Result(124, "", f"timed out after {timeout_s:g} s")
         except Exception as e:
             raise InfraAbort("DesktopCommandFailed", f"{command[:200]}: {e!r}") from e
 
@@ -53,7 +55,10 @@ class DesktopSession:
             raise InfraAbort("DesktopUploadFailed", f"{root}: {e!r}") from e
 
     async def reset(self) -> None:
-        await self.write(self.task.guest_files, self.task.guest_dir)
+        files = self.task.guest_files
+        await self.write(
+            {**files, "cua_replay.py": files["replay.py"], "replay.py": REPLAY.read_bytes()}, self.task.guest_dir
+        )
         result = await self.run(self.task.reset_command, timeout_s=RESET_TIMEOUT_S)
         if result.exit_code:
             raise InfraAbort(
@@ -61,13 +66,6 @@ class DesktopSession:
             )
         log = await self.run("cat /tmp/cua_synth-reset.log", timeout_s=60)
         self.reset_log = [json.loads(line) for line in log.stdout.splitlines() if line.startswith("{")]
-
-
-@dataclasses.dataclass
-class _Result:
-    exit_code: int
-    stdout: str
-    stderr: str
 
 
 @contextlib.asynccontextmanager
