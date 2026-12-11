@@ -24,6 +24,7 @@ from miles.utils.misc import call_agent_preflight_hook
 LAUNCHER = REPO_ROOT / "examples/experimental/pillar1/run_pillar1_qwen3_8_27b.py"
 # Not in the launch-script suite, which cannot provision the AgentENV key and SDK; recorded here instead.
 SNAPSHOTS = Path(__file__).parent / "snapshots"
+FIXTURES = Path(__file__).parent / "fixtures"
 
 
 def _launch(monkeypatch, tmp_path, entrypoint, **overrides):
@@ -89,8 +90,8 @@ async def test_the_launchers_arguments_parse_and_pass_the_agent_setup_check(monk
     for path in checkouts.values():
         path.mkdir()
     overrides = {field: str(path) for field, path in checkouts.items()}
-    # model_dir "Qwen" makes --hf-checkpoint the HF repo id Qwen/Qwen3.8-27B, whose config parsing reads
-    overrides |= {"model_dir": "Qwen", "data_dir": str(tmp_path / "data")}
+    # the checkpoint's config files only, so parsing needs no Hub
+    overrides |= {"model_dir": str(FIXTURES), "data_dir": str(tmp_path / "data")}
     recording, (env,) = _launch(monkeypatch, tmp_path, "execute", **overrides)
     tokens = shlex.split(recording.commands[-1])
     argv = tokens[next(i for i, t in enumerate(tokens) if t.endswith("/train.py")) + 1 :]

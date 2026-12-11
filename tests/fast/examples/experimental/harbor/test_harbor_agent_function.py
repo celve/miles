@@ -9,6 +9,7 @@ import asyncio
 import enum
 import json
 import os
+import subprocess
 import sys
 import types
 from datetime import datetime, timedelta
@@ -839,3 +840,10 @@ def test_preflight_fails_when_harbor_cannot_be_imported(tasks_dir, monkeypatch):
     monkeypatch.setitem(sys.modules, "harbor.trial.trial", None)
     with pytest.raises(ImportError):
         run_async(haf.preflight(_INLINE))
+
+
+def test_the_module_loads_on_an_agent_worker_without_ray():
+    """The README's agent worker installs no torch, sglang or ray, and imports this module for every trial."""
+    code = "import sys; sys.modules['ray'] = None; import harbor_agent_function"
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    assert subprocess.run([sys.executable, "-c", code], env=env).returncode == 0

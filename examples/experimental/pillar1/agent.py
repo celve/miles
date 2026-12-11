@@ -70,8 +70,8 @@ from examples.experimental.pillar1.verify import Verifier
 from examples.experimental.pillar1.x11 import Screen, open_screen
 from examples.experimental.pillar1.x11_chrome.session import InputError
 
+from miles.rollout.agentic.agent_function import only_worker_mode
 from miles.rollout.agentic.errors import InfraAbort
-from miles.utils.misc import only_worker_mode
 
 WORKER_ENV = ("PILLAR1_*", "BROWSER_PAGE_*")
 FORMAT_FAILURE_REWARD = -1.0

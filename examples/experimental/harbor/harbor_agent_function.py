@@ -111,10 +111,9 @@ from typing import Any
 
 from aenv_cli import preflight_aenv
 
-from miles.rollout.agentic.agent_function import InfraAbort
+from miles.rollout.agentic.agent_function import InfraAbort, only_worker_mode
 from miles.rollout.agentic.credentials import PROVIDER_CREDENTIALS, resolve_provider, resolve_provider_api_key
 from miles.rollout.agentic.session import openai_session_url
-from miles.utils.misc import only_worker_mode
 from miles.utils.retry_utils import NonRetryableError
 
 logger = logging.getLogger(__name__)
