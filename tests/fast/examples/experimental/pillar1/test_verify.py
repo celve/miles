@@ -11,6 +11,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -590,25 +591,61 @@ def _with_file(record, rel, text):
     return record.model_copy(update={"reset": {**record.reset, "files": files}})
 
 
+def _in_reset_file(record, source):
+    return _with_file(record, "initial_setup.py", f"import os\n{source}\n"), "reset.files[initial_setup.py]"
+
+
+def _in_grader(record, source):
+    return (
+        record.model_copy(update={"verify": {**record.verify, "source": f"{source}\nprint('REWARD: 1.0')"}}),
+        "verify.source",
+    )
+
+
+def _in_reset_step(record, source):
+    step = {"type": "execute", "parameters": {"command": ["python3", "-c", source]}}
+    return record.model_copy(update={"reset": {**record.reset, "config": [step]}}), "reset.config"
+
+
+def _in_reset_shell(record, source):
+    step = {"type": "execute", "parameters": {"command": shlex.join(["python3", "-c", source]), "shell": True}}
+    return record.model_copy(update={"reset": {**record.reset, "config": [step]}}), "reset.config"
+
+
+@pytest.mark.parametrize("place", [_in_reset_file, _in_grader, _in_reset_step, _in_reset_shell])
 @pytest.mark.parametrize(
-    "line", ["from playwright.sync_api import sync_playwright", "  import playwright", "__import__('playwright')"]
+    "source",
+    [
+        "from playwright.sync_api import sync_playwright",
+        "import os, playwright.sync_api",
+        "if True: import playwright",
+        "__import__('playwright')",
+        "import importlib\nimportlib.import_module('playwright.async_api')",
+    ],
 )
-def test_an_unnamed_record_whose_reset_or_grader_imports_playwright_fails_at_load(tmp_path, line):
-    record = _hybrid(tmp_path)
-    in_reset = _with_file(record, "initial_setup.py", f"import os\n{line}\n")
-    in_grader = record.model_copy(update={"verify": {**record.verify, "source": f"{line}\nprint('REWARD: 1.0')"}})
-    for bad, where in ((in_reset, "reset.files[initial_setup.py]"), (in_grader, "verify.source")):
-        with pytest.raises(pr.RecordError, match=re.escape(where) + " imports Playwright"):
-            pv.Verifier(judge=object()).load([_jsonl(tmp_path / "p.jsonl", [bad])])
-    named = in_reset.model_copy(update={"id": "hybridcua:73488edc-895e-4d5d-8e0c-7c84f3958773"})
+def test_an_unnamed_record_whose_reset_or_grader_imports_playwright_fails_at_load(tmp_path, place, source):
+    compile(source, "<case>", "exec")
+    bad, where = place(_hybrid(tmp_path), source)
+    with pytest.raises(pr.RecordError, match=re.escape(where) + " imports Playwright"):
+        pv.Verifier(judge=object()).load([_jsonl(tmp_path / "p.jsonl", [bad])])
+
+
+def test_a_named_playwright_record_is_excluded_with_its_reason(tmp_path):
+    bad, _ = _in_reset_file(_hybrid(tmp_path), "import playwright")
+    named = bad.model_copy(update={"id": "hybridcua:73488edc-895e-4d5d-8e0c-7c84f3958773"})
     verifier = pv.Verifier(judge=object())
     assert verifier.load([_jsonl(tmp_path / "n.jsonl", [named])]) == []
     assert verifier.excluded == {named.id: pv._RESET_PLAYWRIGHT}
 
 
-def test_a_script_that_only_discusses_playwright_loads(tmp_path):
-    prose = '"""Read tabs over CDP; Playwright\'s context.pages order is not the tab strip.\nfrom playwright docs.\nimport playwright later."""\n'
-    record = _with_file(_hybrid(tmp_path), "initial_setup.py", prose)
+@pytest.mark.parametrize("place", [_in_reset_file, _in_grader, _in_reset_step])
+def test_a_script_that_only_discusses_playwright_loads(tmp_path, place):
+    prose = (
+        '"""Read tabs over CDP, not Playwright\'s context.pages:\n\n'
+        '    from playwright.sync_api import sync_playwright\n    import playwright\n"""\n'
+        "# import playwright\nNOTE = 'playwright is not installed'"
+    )
+    record, _ = place(_hybrid(tmp_path), prose)
     assert pv.Verifier(judge=object()).load([_jsonl(tmp_path / "c.jsonl", [record])]) == [record]
 
 

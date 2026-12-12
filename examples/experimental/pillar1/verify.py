@@ -19,16 +19,19 @@ LIN-3892, 2026-12-12), so they credit an edit the agent left unsaved; a verifier
 `guard.sh`. No grader runs Playwright: the judge's process gets a stand-in that refuses it.
 """
 
+import ast
 import asyncio
 import base64
 import json
 import re
+import shlex
 import sys
 import tempfile
 import threading
 import types
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import Any
 
 from examples.experimental.browser_page.page_client import PageError
 from examples.experimental.cua_synth.adapters.desktop import as_user, parse_reward, reward_command
@@ -123,22 +126,85 @@ def unjudgeable(record: RuntimeTaskRecord) -> str | None:
     return None
 
 
-# A line that imports it, not a docstring that discusses it: HybridCUA's setup and reward scripts often do the latter.
-_IMPORTS_PLAYWRIGHT = re.compile(
-    r"^\s*(?:from\s+playwright(?:\.\w+)*\s+import\b|import\s+playwright(?:\.\w+)*\s*(?:$|[,;#]|as\b))"
-    r"|(?:__import__|import_module)\(\s*['\"]playwright\b",
-    re.M,
-)
+# Text that is not Python is held to anything that reads as an import of it, so an unparsable script fails closed.
+_IMPORT_TEXT = re.compile(r"(?:import|from)\s[\w\s.,()]*\bplaywright\b|['\"]playwright\b")
+
+
+def _called_name(func: ast.expr) -> str | None:
+    if isinstance(func, ast.Name):
+        return func.id
+    return func.attr if isinstance(func, ast.Attribute) else None
+
+
+def _python_imports_playwright(source: str) -> bool:
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return bool(_IMPORT_TEXT.search(source))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            names = [node.module or ""] if node.level == 0 else []
+        elif (
+            isinstance(node, ast.Call)
+            and _called_name(node.func) in ("__import__", "import_module")
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+        ):
+            names = [node.args[0].value]
+        else:
+            continue
+        if any(name.split(".")[0] == "playwright" for name in names):
+            return True
+    return False
+
+
+def _argv_imports_playwright(argv: list[str]) -> bool:
+    for flag, arg in zip(argv, argv[1:], strict=False):
+        if flag == "-c" and (_python_imports_playwright(arg) or _command_imports_playwright(arg)):
+            return True
+        if flag == "-m" and arg.split(".")[0] == "playwright":
+            return True
+    return False
+
+
+def _command_imports_playwright(value: Any) -> bool:
+    """Whether a reset step or evaluator, at any depth, runs Python inline (`-c`, `-m`) that imports Playwright."""
+    if isinstance(value, dict):
+        return any(_command_imports_playwright(v) for v in value.values())
+    if isinstance(value, list):
+        argv = all(isinstance(v, str) for v in value) and _argv_imports_playwright(value)
+        return argv or any(_command_imports_playwright(v) for v in value)
+    if isinstance(value, str):
+        try:
+            return _argv_imports_playwright(shlex.split(value))
+        except ValueError:
+            return bool(_IMPORT_TEXT.search(value))
+    return False
 
 
 def playwright_imports(record: RuntimeTaskRecord) -> list[str]:
-    """The reset files and verify fields of `record` that import Playwright."""
-    files = {
-        f"reset.files[{rel}]": base64.b64decode(data).decode("utf-8", "replace")
-        for rel, data in ((record.reset or {}).get("files") or {}).items()
-    }
-    fields = {f"verify.{key}": value for key, value in record.verify.items() if isinstance(value, str)}
-    return [where for where, text in (files | fields).items() if _IMPORTS_PLAYWRIGHT.search(text)]
+    """Where `record`'s reset files, reset steps or verify fields import Playwright."""
+    reset = dict(record.reset or {})
+    found = [
+        f"reset.files[{rel}]"
+        for rel, data in (reset.pop("files", None) or {}).items()
+        if _python_imports_playwright(base64.b64decode(data).decode("utf-8", "replace"))
+    ]
+    found += [f"reset.{key}" for key, value in reset.items() if _command_imports_playwright(value)]
+    for key, value in record.verify.items():
+        if not isinstance(value, str):
+            continue
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            parsed = None
+        structured = isinstance(parsed, (dict, list))
+        if _command_imports_playwright(parsed) if structured else _python_imports_playwright(value):
+            found.append(f"verify.{key}")
+    return found
 
 
 def _evaluator(record: RuntimeTaskRecord) -> dict:
