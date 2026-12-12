@@ -146,8 +146,8 @@ def _literal(node: ast.expr) -> Any:
 def _python_imports_playwright(source: str) -> bool:
     """Whether `source` imports Playwright by a literal name, or runs a literal command that does.
 
-    Known limit: a computed module name, `exec`/`eval` or an encoded payload is not seen; such a record still fails
-    at reset (`DesktopResetFailed`), so it is discarded, never scored."""
+    Known limit: a static scan does not see a computed module name, `exec`/`eval` or an encoded payload, and nothing
+    at runtime refuses one on the guest (the ScaleCUA image installs Playwright)."""
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
@@ -161,18 +161,23 @@ def _python_imports_playwright(source: str) -> bool:
             names = [alias.name for alias in node.names]
         elif isinstance(node, ast.ImportFrom):
             names = [node.module or ""] if node.level == 0 else []
-        elif isinstance(node, ast.Call):
-            values = [_literal(arg) for arg in node.args] + [_literal(kw.value) for kw in node.keywords]
-            if _called_name(node.func) in importers:
-                names = [
-                    v
-                    for v in values[:1] + [_literal(kw.value) for kw in node.keywords if kw.arg == "name"]
-                    if isinstance(v, str)
-                ]
-            elif any(_command_imports_playwright(v) for v in values if isinstance(v, (str, list, tuple))):
-                return True  # subprocess.run([...]), os.system("..."): a literal child command
-            else:
+        elif isinstance(node, ast.Call) and _called_name(node.func) in importers:
+            keywords = {kw.arg: _literal(kw.value) for kw in node.keywords}
+            name = _literal(node.args[0]) if node.args else keywords.get("name")
+            package = _literal(node.args[1]) if len(node.args) > 1 else keywords.get("package")
+            if not isinstance(name, str):
                 continue
+            if name.startswith(".") and isinstance(package, str):
+                name = package  # importlib resolves ".x" against `package`, so the top level is the package's
+            names = [name]
+        elif isinstance(node, ast.Call) and _called_name(node.func) in _RUNS_COMMAND:
+            values = [_literal(arg) for arg in node.args] + [_literal(kw.value) for kw in node.keywords]
+            words = [v for v in values if isinstance(v, str)]
+            if _argv_imports_playwright(words) or any(
+                _command_imports_playwright(v) for v in values if isinstance(v, (str, list, tuple))
+            ):
+                return True
+            continue
         else:
             continue
         if any(name.split(".")[0] == "playwright" for name in names):
@@ -180,16 +185,26 @@ def _python_imports_playwright(source: str) -> bool:
     return False
 
 
-# `-c` and the shells' combined short options that end in it (`bash -lc`, `sh -ec`).
-_INLINE = re.compile(r"-[A-Za-z]*c")
+# subprocess, os and asyncio calls that run their literal arguments as a child command.
+_RUNS_COMMAND = frozenset(
+    {"run", "call", "check_call", "check_output", "Popen", "getoutput", "getstatusoutput", "system", "popen"}
+    | {"create_subprocess_exec", "create_subprocess_shell"}
+    | {f"{base}{suffix}" for base in ("exec", "spawn") for suffix in ("l", "le", "lp", "lpe", "v", "ve", "vp", "vpe")}
+)
+# `-c` with its payload in the next word or attached (`-c'…'`), and the shells' combined options ending in it.
+_INLINE = re.compile(r"-[A-Za-z]*c(?P<attached>.*)", re.S)
+_MODULE = re.compile(r"-m(?P<attached>.*)", re.S)
 
 
 def _argv_imports_playwright(argv: list[str]) -> bool:
-    for flag, arg in zip(argv, argv[1:], strict=False):
-        if _INLINE.fullmatch(flag) and (_python_imports_playwright(arg) or _command_imports_playwright(arg)):
-            return True
-        if flag == "-m" and arg.split(".")[0] == "playwright":
-            return True
+    for flag, arg in zip(argv, [*argv[1:], ""], strict=False):
+        if inline := _INLINE.fullmatch(flag):
+            code = inline["attached"] or arg
+            if _python_imports_playwright(code) or _command_imports_playwright(code):
+                return True
+        if module := _MODULE.fullmatch(flag):
+            if (module["attached"] or arg).split(".")[0] == "playwright":
+                return True
     return False
 
 

@@ -612,13 +612,21 @@ def _in_reset_shell(record, source):
     return record.model_copy(update={"reset": {**record.reset, "config": [step]}}), "reset.config"
 
 
+def _in_reset_attached_flag(record, source):
+    step = {"type": "execute", "parameters": {"command": ["python3", f"-c{source}"]}}
+    return record.model_copy(update={"reset": {**record.reset, "config": [step]}}), "reset.config"
+
+
 def _in_reset_login_shell(record, source):
     command = f"bash -lc {shlex.quote(shlex.join(['python3', '-c', source]))}"
     step = {"type": "execute", "parameters": {"command": command, "shell": True}}
     return record.model_copy(update={"reset": {**record.reset, "config": [step]}}), "reset.config"
 
 
-@pytest.mark.parametrize("place", [_in_reset_file, _in_grader, _in_reset_step, _in_reset_shell, _in_reset_login_shell])
+@pytest.mark.parametrize(
+    "place",
+    [_in_reset_file, _in_grader, _in_reset_step, _in_reset_shell, _in_reset_attached_flag, _in_reset_login_shell],
+)
 @pytest.mark.parametrize(
     "source",
     [
@@ -629,7 +637,10 @@ def _in_reset_login_shell(record, source):
         "import importlib\nimportlib.import_module('playwright.async_api')",
         "from importlib import import_module as load\nload('playwright.sync_api')",
         "from importlib import import_module\nimport_module(name='playwright.sync_api')",
+        "from importlib import import_module\nimport_module('.sync_api', package='playwright')",
         "import subprocess\nsubprocess.run(['python3', '-c', 'import playwright'], check=True)",
+        "import subprocess\nsubprocess.run(\"python3 -c'import playwright'\", shell=True)",
+        "import os\nos.execvp('python3', ['python3', '-m', 'playwright', '--version'])",
         'import os\nos.system(\'bash -lc "python3 -c \\\\"import playwright\\\\""\')',
     ],
 )
@@ -653,7 +664,8 @@ def test_a_script_that_only_discusses_playwright_loads(tmp_path, place):
     prose = (
         '"""Read tabs over CDP, not Playwright\'s context.pages:\n\n'
         '    from playwright.sync_api import sync_playwright\n    import playwright\n"""\n'
-        "# import playwright\nNOTE = 'playwright is not installed'"
+        "# import playwright\nNOTE = 'playwright is not installed'\n"
+        "print('Example: python3 -m playwright --version', ['python3', '-c', 'import playwright'])"
     )
     record, _ = place(_hybrid(tmp_path), prose)
     assert pv.Verifier(judge=object()).load([_jsonl(tmp_path / "c.jsonl", [record])]) == [record]
