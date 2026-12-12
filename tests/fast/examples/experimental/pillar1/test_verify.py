@@ -1,6 +1,7 @@
 """The verify dispatch per kind against stand-in sandboxes, judges and page clients, and the load-time refusals."""
 
 import ast
+import base64
 import contextlib
 import dataclasses
 import http.server
@@ -9,6 +10,8 @@ import io
 import json
 import os
 import platform
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -580,7 +583,92 @@ def test_load_leaves_out_unjudgeable_records_by_name_with_their_reasons(tmp_path
         "webharbor:drugs-com--4": pv._RECORDER,
         "scalecua:inf": pv.INFEASIBLE,
     }
-    assert sum(i.startswith("webharbor:drugs-com--") for i in pv.UNJUDGEABLE) == 21 and len(pv.UNJUDGEABLE) == 53
+    assert sum(i.startswith("webharbor:drugs-com--") for i in pv.UNJUDGEABLE) == 21 and len(pv.UNJUDGEABLE) == 57
+
+
+def _with_file(record, rel, text):
+    files = {**record.reset["files"], rel: base64.b64encode(text.encode()).decode()}
+    return record.model_copy(update={"reset": {**record.reset, "files": files}})
+
+
+def _in_reset_file(record, source):
+    return _with_file(record, "initial_setup.py", f"import os\n{source}\n"), "reset.files[initial_setup.py]"
+
+
+def _in_grader(record, source):
+    return (
+        record.model_copy(update={"verify": {**record.verify, "source": f"{source}\nprint('REWARD: 1.0')"}}),
+        "verify.source",
+    )
+
+
+def _in_reset_step(record, source):
+    step = {"type": "execute", "parameters": {"command": ["python3", "-c", source]}}
+    return record.model_copy(update={"reset": {**record.reset, "config": [step]}}), "reset.config"
+
+
+def _in_reset_shell(record, source):
+    step = {"type": "execute", "parameters": {"command": shlex.join(["python3", "-c", source]), "shell": True}}
+    return record.model_copy(update={"reset": {**record.reset, "config": [step]}}), "reset.config"
+
+
+def _in_reset_attached_flag(record, source):
+    step = {"type": "execute", "parameters": {"command": ["python3", f"-c{source}"]}}
+    return record.model_copy(update={"reset": {**record.reset, "config": [step]}}), "reset.config"
+
+
+def _in_reset_login_shell(record, source):
+    command = f"bash -lc {shlex.quote(shlex.join(['python3', '-c', source]))}"
+    step = {"type": "execute", "parameters": {"command": command, "shell": True}}
+    return record.model_copy(update={"reset": {**record.reset, "config": [step]}}), "reset.config"
+
+
+@pytest.mark.parametrize(
+    "place",
+    [_in_reset_file, _in_grader, _in_reset_step, _in_reset_shell, _in_reset_attached_flag, _in_reset_login_shell],
+)
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from playwright.sync_api import sync_playwright",
+        "import os, playwright.sync_api",
+        "if True: import playwright",
+        "__import__('playwright')",
+        "import importlib\nimportlib.import_module('playwright.async_api')",
+        "from importlib import import_module as load\nload('playwright.sync_api')",
+        "from importlib import import_module\nimport_module(name='playwright.sync_api')",
+        "from importlib import import_module\nimport_module('.sync_api', package='playwright')",
+        "import subprocess\nsubprocess.run(['python3', '-c', 'import playwright'], check=True)",
+        "import subprocess\nsubprocess.run(\"python3 -c'import playwright'\", shell=True)",
+        "import os\nos.execvp('python3', ['python3', '-m', 'playwright', '--version'])",
+        'import os\nos.system(\'bash -lc "python3 -c \\\\"import playwright\\\\""\')',
+    ],
+)
+def test_an_unnamed_record_whose_reset_or_grader_imports_playwright_fails_at_load(tmp_path, place, source):
+    compile(source, "<case>", "exec")
+    bad, where = place(_hybrid(tmp_path), source)
+    with pytest.raises(pr.RecordError, match=re.escape(where) + " imports Playwright"):
+        pv.Verifier(judge=object()).load([_jsonl(tmp_path / "p.jsonl", [bad])])
+
+
+def test_a_named_playwright_record_is_excluded_with_its_reason(tmp_path):
+    bad, _ = _in_reset_file(_hybrid(tmp_path), "import playwright")
+    named = bad.model_copy(update={"id": "hybridcua:73488edc-895e-4d5d-8e0c-7c84f3958773"})
+    verifier = pv.Verifier(judge=object())
+    assert verifier.load([_jsonl(tmp_path / "n.jsonl", [named])]) == []
+    assert verifier.excluded == {named.id: pv._RESET_PLAYWRIGHT}
+
+
+@pytest.mark.parametrize("place", [_in_reset_file, _in_grader, _in_reset_step])
+def test_a_script_that_only_discusses_playwright_loads(tmp_path, place):
+    prose = (
+        '"""Read tabs over CDP, not Playwright\'s context.pages:\n\n'
+        '    from playwright.sync_api import sync_playwright\n    import playwright\n"""\n'
+        "# import playwright\nNOTE = 'playwright is not installed'\n"
+        "print('Example: python3 -m playwright --version', ['python3', '-c', 'import playwright'])"
+    )
+    record, _ = place(_hybrid(tmp_path), prose)
+    assert pv.Verifier(judge=object()).load([_jsonl(tmp_path / "c.jsonl", [record])]) == [record]
 
 
 async def test_verify_refuses_an_unjudgeable_record_or_the_wrong_session(tmp_path, desktop_box):

@@ -19,14 +19,19 @@ LIN-3892, 2026-12-12), so they credit an edit the agent left unsaved; a verifier
 `guard.sh`. No grader runs Playwright: the judge's process gets a stand-in that refuses it.
 """
 
+import ast
 import asyncio
+import base64
 import json
+import re
+import shlex
 import sys
 import tempfile
 import threading
 import types
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import Any
 
 from examples.experimental.browser_page.page_client import PageError
 from examples.experimental.cua_synth.adapters.desktop import as_user, parse_reward, reward_command
@@ -73,6 +78,18 @@ UNJUDGEABLE |= {
     }.items()
 }
 UNJUDGEABLE["hybridcua:b88a0860-140b-4c19-a753-79f5d1618a37"] = _PLAYWRIGHT.format("reward.py imports it")
+_RESET_PLAYWRIGHT = (
+    "its reset initial_setup.py imports Playwright, which Pillar 1 never runs (Linyu: only X11, no Playwright)"
+)
+UNJUDGEABLE |= {
+    f"hybridcua:{task}": _RESET_PLAYWRIGHT
+    for task in (
+        "00000000-0000-4000-8000-000000000023",
+        "05e00b74-59ec-4a60-be63-8e5e59dbb91e",
+        "73488edc-895e-4d5d-8e0c-7c84f3958773",
+        "aa90a833-40be-4b0c-b5d1-a61f3e76c9bc",
+    )
+}
 UNJUDGEABLE["scalecua:3aaa4e37-dc91-482e-99af-132a612d40f3_traj_verify_3"] = (
     "its postconfig steps have no parameters, which desktop_env's SetupController indexes before running any"
 )
@@ -107,6 +124,125 @@ def unjudgeable(record: RuntimeTaskRecord) -> str | None:
     if record.verify.get("lang") == "osworld-evaluator" and _evaluator(record).get("func") == "infeasible":
         return INFEASIBLE
     return None
+
+
+# Text that is not Python is held to anything that reads as an import of it, so an unparsable script fails closed.
+_IMPORT_TEXT = re.compile(r"(?:import|from)\s[\w\s.,()]*\bplaywright\b|['\"]playwright\b")
+
+
+def _called_name(func: ast.expr) -> str | None:
+    if isinstance(func, ast.Name):
+        return func.id
+    return func.attr if isinstance(func, ast.Attribute) else None
+
+
+def _literal(node: ast.expr) -> Any:
+    try:
+        return ast.literal_eval(node)
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return None
+
+
+def _python_imports_playwright(source: str) -> bool:
+    """Whether `source` imports Playwright by a literal name, or runs a literal command that does.
+
+    Known limit: a static scan does not see a computed module name, `exec`/`eval` or an encoded payload, and nothing
+    at runtime refuses one on the guest (the ScaleCUA image installs Playwright)."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return bool(_IMPORT_TEXT.search(source))
+    importers = {"__import__", "import_module"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "importlib":
+            importers |= {alias.asname for alias in node.names if alias.name == "import_module" and alias.asname}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            names = [node.module or ""] if node.level == 0 else []
+        elif isinstance(node, ast.Call) and _called_name(node.func) in importers:
+            keywords = {kw.arg: _literal(kw.value) for kw in node.keywords}
+            name = _literal(node.args[0]) if node.args else keywords.get("name")
+            package = _literal(node.args[1]) if len(node.args) > 1 else keywords.get("package")
+            if not isinstance(name, str):
+                continue
+            if name.startswith(".") and isinstance(package, str):
+                name = package  # importlib resolves ".x" against `package`, so the top level is the package's
+            names = [name]
+        elif isinstance(node, ast.Call) and _called_name(node.func) in _RUNS_COMMAND:
+            values = [_literal(arg) for arg in node.args] + [_literal(kw.value) for kw in node.keywords]
+            words = [v for v in values if isinstance(v, str)]
+            if _argv_imports_playwright(words) or any(
+                _command_imports_playwright(v) for v in values if isinstance(v, (str, list, tuple))
+            ):
+                return True
+            continue
+        else:
+            continue
+        if any(name.split(".")[0] == "playwright" for name in names):
+            return True
+    return False
+
+
+# subprocess, os and asyncio calls that run their literal arguments as a child command.
+_RUNS_COMMAND = frozenset(
+    {"run", "call", "check_call", "check_output", "Popen", "getoutput", "getstatusoutput", "system", "popen"}
+    | {"create_subprocess_exec", "create_subprocess_shell"}
+    | {f"{base}{suffix}" for base in ("exec", "spawn") for suffix in ("l", "le", "lp", "lpe", "v", "ve", "vp", "vpe")}
+)
+# `-c` with its payload in the next word or attached (`-c'…'`), and the shells' combined options ending in it.
+_INLINE = re.compile(r"-[A-Za-z]*c(?P<attached>.*)", re.S)
+_MODULE = re.compile(r"-m(?P<attached>.*)", re.S)
+
+
+def _argv_imports_playwright(argv: list[str]) -> bool:
+    for flag, arg in zip(argv, [*argv[1:], ""], strict=False):
+        if inline := _INLINE.fullmatch(flag):
+            code = inline["attached"] or arg
+            if _python_imports_playwright(code) or _command_imports_playwright(code):
+                return True
+        if module := _MODULE.fullmatch(flag):
+            if (module["attached"] or arg).split(".")[0] == "playwright":
+                return True
+    return False
+
+
+def _command_imports_playwright(value: Any) -> bool:
+    """Whether a reset step or evaluator, at any depth, runs Python inline (`-c`, `-m`) that imports Playwright."""
+    if isinstance(value, dict):
+        return any(_command_imports_playwright(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        argv = all(isinstance(v, str) for v in value) and _argv_imports_playwright(list(value))
+        return argv or any(_command_imports_playwright(v) for v in value)
+    if isinstance(value, str):
+        try:
+            return _argv_imports_playwright(shlex.split(value))
+        except ValueError:
+            return bool(_IMPORT_TEXT.search(value))
+    return False
+
+
+def playwright_imports(record: RuntimeTaskRecord) -> list[str]:
+    """Where `record`'s reset files, reset steps or verify fields import Playwright."""
+    reset = dict(record.reset or {})
+    found = [
+        f"reset.files[{rel}]"
+        for rel, data in (reset.pop("files", None) or {}).items()
+        if _python_imports_playwright(base64.b64decode(data).decode("utf-8", "replace"))
+    ]
+    found += [f"reset.{key}" for key, value in reset.items() if _command_imports_playwright(value)]
+    for key, value in record.verify.items():
+        if not isinstance(value, str):
+            continue
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            parsed = None
+        structured = isinstance(parsed, (dict, list))
+        if _command_imports_playwright(parsed) if structured else _python_imports_playwright(value):
+            found.append(f"verify.{key}")
+    return found
 
 
 def _evaluator(record: RuntimeTaskRecord) -> dict:
@@ -157,6 +293,10 @@ class Verifier:
         """Raise `RecordError` unless this verifier can judge `record`."""
         if reason := unjudgeable(record):
             raise RecordError(f"{record.id}: no harness can judge it: {reason}")
+        if found := playwright_imports(record):
+            raise RecordError(
+                f"{record.id}: {', '.join(found)} imports Playwright and the record is not in UNJUDGEABLE"
+            )
         lang = record.verify.get("lang")
         if lang not in _JUDGES:
             raise RecordError(f"{record.id}: no verifier for verify.lang {lang!r}; known: {sorted(_JUDGES)}")
