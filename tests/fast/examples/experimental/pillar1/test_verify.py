@@ -1,6 +1,7 @@
 """The verify dispatch per kind against stand-in sandboxes, judges and page clients, and the load-time refusals."""
 
 import ast
+import base64
 import contextlib
 import dataclasses
 import http.server
@@ -9,6 +10,7 @@ import io
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -580,7 +582,34 @@ def test_load_leaves_out_unjudgeable_records_by_name_with_their_reasons(tmp_path
         "webharbor:drugs-com--4": pv._RECORDER,
         "scalecua:inf": pv.INFEASIBLE,
     }
-    assert sum(i.startswith("webharbor:drugs-com--") for i in pv.UNJUDGEABLE) == 21 and len(pv.UNJUDGEABLE) == 53
+    assert sum(i.startswith("webharbor:drugs-com--") for i in pv.UNJUDGEABLE) == 21 and len(pv.UNJUDGEABLE) == 57
+
+
+def _with_file(record, rel, text):
+    files = {**record.reset["files"], rel: base64.b64encode(text.encode()).decode()}
+    return record.model_copy(update={"reset": {**record.reset, "files": files}})
+
+
+@pytest.mark.parametrize(
+    "line", ["from playwright.sync_api import sync_playwright", "  import playwright", "__import__('playwright')"]
+)
+def test_an_unnamed_record_whose_reset_or_grader_imports_playwright_fails_at_load(tmp_path, line):
+    record = _hybrid(tmp_path)
+    in_reset = _with_file(record, "initial_setup.py", f"import os\n{line}\n")
+    in_grader = record.model_copy(update={"verify": {**record.verify, "source": f"{line}\nprint('REWARD: 1.0')"}})
+    for bad, where in ((in_reset, "reset.files[initial_setup.py]"), (in_grader, "verify.source")):
+        with pytest.raises(pr.RecordError, match=re.escape(where) + " imports Playwright"):
+            pv.Verifier(judge=object()).load([_jsonl(tmp_path / "p.jsonl", [bad])])
+    named = in_reset.model_copy(update={"id": "hybridcua:73488edc-895e-4d5d-8e0c-7c84f3958773"})
+    verifier = pv.Verifier(judge=object())
+    assert verifier.load([_jsonl(tmp_path / "n.jsonl", [named])]) == []
+    assert verifier.excluded == {named.id: pv._RESET_PLAYWRIGHT}
+
+
+def test_a_script_that_only_discusses_playwright_loads(tmp_path):
+    prose = '"""Read tabs over CDP; Playwright\'s context.pages order is not the tab strip.\nfrom playwright docs.\nimport playwright later."""\n'
+    record = _with_file(_hybrid(tmp_path), "initial_setup.py", prose)
+    assert pv.Verifier(judge=object()).load([_jsonl(tmp_path / "c.jsonl", [record])]) == [record]
 
 
 async def test_verify_refuses_an_unjudgeable_record_or_the_wrong_session(tmp_path, desktop_box):

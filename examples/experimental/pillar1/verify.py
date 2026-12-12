@@ -20,7 +20,9 @@ LIN-3892, 2026-12-12), so they credit an edit the agent left unsaved; a verifier
 """
 
 import asyncio
+import base64
 import json
+import re
 import sys
 import tempfile
 import threading
@@ -73,6 +75,18 @@ UNJUDGEABLE |= {
     }.items()
 }
 UNJUDGEABLE["hybridcua:b88a0860-140b-4c19-a753-79f5d1618a37"] = _PLAYWRIGHT.format("reward.py imports it")
+_RESET_PLAYWRIGHT = (
+    "its reset initial_setup.py imports Playwright, which Pillar 1 never runs (Linyu: only X11, no Playwright)"
+)
+UNJUDGEABLE |= {
+    f"hybridcua:{task}": _RESET_PLAYWRIGHT
+    for task in (
+        "00000000-0000-4000-8000-000000000023",
+        "05e00b74-59ec-4a60-be63-8e5e59dbb91e",
+        "73488edc-895e-4d5d-8e0c-7c84f3958773",
+        "aa90a833-40be-4b0c-b5d1-a61f3e76c9bc",
+    )
+}
 UNJUDGEABLE["scalecua:3aaa4e37-dc91-482e-99af-132a612d40f3_traj_verify_3"] = (
     "its postconfig steps have no parameters, which desktop_env's SetupController indexes before running any"
 )
@@ -107,6 +121,24 @@ def unjudgeable(record: RuntimeTaskRecord) -> str | None:
     if record.verify.get("lang") == "osworld-evaluator" and _evaluator(record).get("func") == "infeasible":
         return INFEASIBLE
     return None
+
+
+# A line that imports it, not a docstring that discusses it: HybridCUA's setup and reward scripts often do the latter.
+_IMPORTS_PLAYWRIGHT = re.compile(
+    r"^\s*(?:from\s+playwright(?:\.\w+)*\s+import\b|import\s+playwright(?:\.\w+)*\s*(?:$|[,;#]|as\b))"
+    r"|(?:__import__|import_module)\(\s*['\"]playwright\b",
+    re.M,
+)
+
+
+def playwright_imports(record: RuntimeTaskRecord) -> list[str]:
+    """The reset files and verify fields of `record` that import Playwright."""
+    files = {
+        f"reset.files[{rel}]": base64.b64decode(data).decode("utf-8", "replace")
+        for rel, data in ((record.reset or {}).get("files") or {}).items()
+    }
+    fields = {f"verify.{key}": value for key, value in record.verify.items() if isinstance(value, str)}
+    return [where for where, text in (files | fields).items() if _IMPORTS_PLAYWRIGHT.search(text)]
 
 
 def _evaluator(record: RuntimeTaskRecord) -> dict:
@@ -157,6 +189,10 @@ class Verifier:
         """Raise `RecordError` unless this verifier can judge `record`."""
         if reason := unjudgeable(record):
             raise RecordError(f"{record.id}: no harness can judge it: {reason}")
+        if found := playwright_imports(record):
+            raise RecordError(
+                f"{record.id}: {', '.join(found)} imports Playwright and the record is not in UNJUDGEABLE"
+            )
         lang = record.verify.get("lang")
         if lang not in _JUDGES:
             raise RecordError(f"{record.id}: no verifier for verify.lang {lang!r}; known: {sorted(_JUDGES)}")
