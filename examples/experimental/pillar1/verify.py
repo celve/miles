@@ -136,24 +136,43 @@ def _called_name(func: ast.expr) -> str | None:
     return func.attr if isinstance(func, ast.Attribute) else None
 
 
+def _literal(node: ast.expr) -> Any:
+    try:
+        return ast.literal_eval(node)
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return None
+
+
 def _python_imports_playwright(source: str) -> bool:
+    """Whether `source` imports Playwright by a literal name, or runs a literal command that does.
+
+    Known limit: a computed module name, `exec`/`eval` or an encoded payload is not seen; such a record still fails
+    at reset (`DesktopResetFailed`), so it is discarded, never scored."""
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return bool(_IMPORT_TEXT.search(source))
+    importers = {"__import__", "import_module"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "importlib":
+            importers |= {alias.asname for alias in node.names if alias.name == "import_module" and alias.asname}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names = [alias.name for alias in node.names]
         elif isinstance(node, ast.ImportFrom):
             names = [node.module or ""] if node.level == 0 else []
-        elif (
-            isinstance(node, ast.Call)
-            and _called_name(node.func) in ("__import__", "import_module")
-            and node.args
-            and isinstance(node.args[0], ast.Constant)
-            and isinstance(node.args[0].value, str)
-        ):
-            names = [node.args[0].value]
+        elif isinstance(node, ast.Call):
+            values = [_literal(arg) for arg in node.args] + [_literal(kw.value) for kw in node.keywords]
+            if _called_name(node.func) in importers:
+                names = [
+                    v
+                    for v in values[:1] + [_literal(kw.value) for kw in node.keywords if kw.arg == "name"]
+                    if isinstance(v, str)
+                ]
+            elif any(_command_imports_playwright(v) for v in values if isinstance(v, (str, list, tuple))):
+                return True  # subprocess.run([...]), os.system("..."): a literal child command
+            else:
+                continue
         else:
             continue
         if any(name.split(".")[0] == "playwright" for name in names):
@@ -161,9 +180,13 @@ def _python_imports_playwright(source: str) -> bool:
     return False
 
 
+# `-c` and the shells' combined short options that end in it (`bash -lc`, `sh -ec`).
+_INLINE = re.compile(r"-[A-Za-z]*c")
+
+
 def _argv_imports_playwright(argv: list[str]) -> bool:
     for flag, arg in zip(argv, argv[1:], strict=False):
-        if flag == "-c" and (_python_imports_playwright(arg) or _command_imports_playwright(arg)):
+        if _INLINE.fullmatch(flag) and (_python_imports_playwright(arg) or _command_imports_playwright(arg)):
             return True
         if flag == "-m" and arg.split(".")[0] == "playwright":
             return True
@@ -174,8 +197,8 @@ def _command_imports_playwright(value: Any) -> bool:
     """Whether a reset step or evaluator, at any depth, runs Python inline (`-c`, `-m`) that imports Playwright."""
     if isinstance(value, dict):
         return any(_command_imports_playwright(v) for v in value.values())
-    if isinstance(value, list):
-        argv = all(isinstance(v, str) for v in value) and _argv_imports_playwright(value)
+    if isinstance(value, (list, tuple)):
+        argv = all(isinstance(v, str) for v in value) and _argv_imports_playwright(list(value))
         return argv or any(_command_imports_playwright(v) for v in value)
     if isinstance(value, str):
         try:

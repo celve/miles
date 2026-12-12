@@ -612,7 +612,13 @@ def _in_reset_shell(record, source):
     return record.model_copy(update={"reset": {**record.reset, "config": [step]}}), "reset.config"
 
 
-@pytest.mark.parametrize("place", [_in_reset_file, _in_grader, _in_reset_step, _in_reset_shell])
+def _in_reset_login_shell(record, source):
+    command = f"bash -lc {shlex.quote(shlex.join(['python3', '-c', source]))}"
+    step = {"type": "execute", "parameters": {"command": command, "shell": True}}
+    return record.model_copy(update={"reset": {**record.reset, "config": [step]}}), "reset.config"
+
+
+@pytest.mark.parametrize("place", [_in_reset_file, _in_grader, _in_reset_step, _in_reset_shell, _in_reset_login_shell])
 @pytest.mark.parametrize(
     "source",
     [
@@ -621,6 +627,10 @@ def _in_reset_shell(record, source):
         "if True: import playwright",
         "__import__('playwright')",
         "import importlib\nimportlib.import_module('playwright.async_api')",
+        "from importlib import import_module as load\nload('playwright.sync_api')",
+        "from importlib import import_module\nimport_module(name='playwright.sync_api')",
+        "import subprocess\nsubprocess.run(['python3', '-c', 'import playwright'], check=True)",
+        'import os\nos.system(\'bash -lc "python3 -c \\\\"import playwright\\\\""\')',
     ],
 )
 def test_an_unnamed_record_whose_reset_or_grader_imports_playwright_fails_at_load(tmp_path, place, source):
