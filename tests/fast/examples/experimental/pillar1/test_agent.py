@@ -3,6 +3,7 @@ import json
 
 import httpx
 import pytest
+from examples.experimental.browser_page.episode import image_part
 from examples.experimental.cua_synth.record import Verdict
 from examples.experimental.cua_synth.runtime_catalog import RuntimeTaskRecord
 from examples.experimental.pillar1 import agent
@@ -53,18 +54,18 @@ def scripted(*replies):
     requests = []
 
     async def chat(messages, first):
-        requests.append((messages, first))
+        requests.append((list(messages), first))
         reply = replies[len(requests) - 1]
         return None if reply is None else {"role": "assistant", "content": reply}
 
     return chat, requests
 
 
-async def episode(*replies, screen=None, verdict=None, coordinates="pixel"):
+async def episode(*replies, screen=None, verdict=None, coordinates="pixel", **window):
     screen = screen or FakeScreen()
     verifier = FakeVerifier(verdict or Verdict(score=0.6, success=False))
     chat, requests = scripted(*replies)
-    result = await agent.run_episode(screen, RECORD, verifier, chat, coordinates=coordinates)
+    result = await agent.run_episode(screen, RECORD, verifier, chat, coordinates=coordinates, **window)
     return result, screen, verifier, requests
 
 
@@ -155,27 +156,28 @@ async def test_refused_input_is_told_to_the_model():
     assert "refused: xdotool key Bogus" in observation["content"][1]["text"]
 
 
-async def test_a_request_carries_the_last_two_screenshots():
-    _, _, _, requests = await episode(*["Action: wait(1)"] * 4, "Action: done()")
-    messages, _ = requests[-1]
-    images = [
-        p["image_url"]["url"]
+def _parts(messages, kind):
+    return [
+        p.get("image_url", {}).get("url") if kind == "image_url" else p.get("text")
         for m in messages
         if isinstance(m["content"], list)
         for p in m["content"]
-        if p["type"] == "image_url"
+        if p["type"] == kind
     ]
-    assert len(images) == 2
-    assert (
-        sum(
-            1
-            for m in messages
-            if isinstance(m["content"], list)
-            for p in m["content"]
-            if p.get("text") == "(earlier screenshot omitted)"
-        )
-        == 3
-    )
+
+
+@pytest.mark.parametrize(
+    ("window", "carried"),
+    [(None, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 6, 7, 8]), ((2, 1), [1] + [2] * 12)],
+)
+async def test_a_request_carries_the_screenshot_windows_images(window, carried):
+    marks = {} if window is None else {"images": agent.ImageWindow(*window)}
+    _, _, _, requests = await episode(*["Action: wait(1)"] * 12, "Action: done()", **marks)
+    assert [len(_parts(messages, "image_url")) for messages, _ in requests] == carried
+    final = requests[-1][0]
+    newest = [image_part(f"png{n}".encode())["image_url"]["url"] for n in range(14 - carried[-1], 14)]
+    assert _parts(final, "image_url") == newest
+    assert _parts(final, "text").count("(earlier screenshot omitted)") == 13 - carried[-1]
 
 
 @pytest.mark.parametrize(("family", "reward"), [("desktop", 0.0), ("webharbor", 0.6)])
@@ -250,6 +252,15 @@ async def test_reward_func_reads_the_episodes_reward():
 def test_the_coordinate_space_and_sandbox_cap_come_from_the_environment(monkeypatch):
     monkeypatch.setenv("PILLAR1_COORDINATES", "grid1000")
     assert agent.Config.from_env().coordinates == "grid1000"
+    assert agent.Config.from_env().images == agent.ImageWindow(high=10, low=5)
+    monkeypatch.setenv("PILLAR1_IMAGES_HIGH", "2")
+    monkeypatch.setenv("PILLAR1_IMAGES_LOW", "1")
+    assert agent.Config.from_env().images == agent.ImageWindow(high=2, low=1)
+    monkeypatch.setenv("PILLAR1_IMAGES_LOW", "2")
+    with pytest.raises(ValueError, match="1 <= low < high"):
+        agent.Config.from_env()
+    monkeypatch.delenv("PILLAR1_IMAGES_LOW")
+    monkeypatch.delenv("PILLAR1_IMAGES_HIGH")
     monkeypatch.setenv("PILLAR1_COORDINATES", "normalized")
     with pytest.raises(ValueError):
         agent.Config.from_env()
