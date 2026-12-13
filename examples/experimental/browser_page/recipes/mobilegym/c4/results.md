@@ -1,6 +1,6 @@
 # C4: MobileGym reward through the browser-page backend vs MobileGym's own runner
 
-Template `mobilegym-6b58e9422c`, MobileGym `5fbd3f34be`. 53 cases: 24 known-good and 29 known-bad by the reference's own verdict, 0 failed. Equal rewards: 53/53; equal signals: 53/53; same task instance and step limit: 53/53.
+Template `mobilegym-f2e917c531`, MobileGym `5fbd3f34be`. 53 cases: 24 known-good and 29 known-bad by the reference's own verdict, 0 failed. Equal rewards: 53/53; equal signals: 53/53; same task instance and step limit: 53/53.
 
 MobileGymEnv's context args equal the adapter's DEVICE: True. WebGL in the page server's Chromium: True.
 

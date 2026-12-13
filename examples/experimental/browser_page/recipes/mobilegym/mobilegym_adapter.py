@@ -4,7 +4,8 @@ Runs inside the ``mobilegym`` template (``template.py``), which installs MobileG
 under ``$MOBILEGYM_ROOT``. ``reset_task`` runs bench_env's ``Controller.setup`` on the server's page;
 ``reward`` judges the final state with bench_env's ``Evaluator`` and scores it with the RL cookbook's
 ``mobilegym_evaluator``, under the cookbook's default ``RuntimeConfig``. A task is one record of
-``tasks/*.jsonl``; the reward request adds the episode's ``{"stop_reason", "steps", "answer"}``.
+``tasks/*.jsonl``, or a synthesized record with the fields ``mobilegym_synth`` reads; the reward request adds the
+episode's ``{"stop_reason", "steps", "answer"}``.
 """
 
 import json
@@ -14,6 +15,11 @@ import types
 from dataclasses import dataclass, field
 from dataclasses import replace as dc_replace
 from typing import Any
+
+try:
+    from . import mobilegym_synth
+except ImportError:  # the sandbox imports this module by bare name from the adapters directory
+    import mobilegym_synth
 
 MOBILEGYM_ROOT = os.environ.get("MOBILEGYM_ROOT", "/opt/mobilegym")
 APP_URL = os.environ.get("MOBILEGYM_APP_URL", "http://localhost/")
@@ -57,6 +63,8 @@ def task_record(task: Any) -> dict:
     seed = task.get("task_seed")
     if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
         raise ValueError(f"task_seed must be an integer or null, not {seed!r}")
+    if mobilegym_synth.has_fields(task):
+        mobilegym_synth.check_record(task)
     return task
 
 
@@ -190,17 +198,28 @@ async def reset_task(page, task) -> dict:
     _episode = None
     await page.context.grant_permissions(["clipboard-read", "clipboard-write"])
     env = _env_on(page)
-    bench_task = flow.load_task_by_id(record)
+    synth = mobilegym_synth.has_fields(record)
+    bench_task = mobilegym_synth.load_task(flow, record) if synth else flow.load_task_by_id(record)
     init_obs, params = await Controller.setup(env, bench_task, eval_mode=flow.get_config().eval_mode)
+    extra = {}
+    if synth:
+        init_obs, extra = await mobilegym_synth.after_setup(env, bench_task, record, init_obs)
     max_steps = flow._resolve_max_steps(bench_task)
     _episode = _Episode(page, env, bench_task, record, init_obs, max_steps)
-    return {
-        "task_id": bench_task.id,
-        "instruction": bench_task.description,
-        "max_steps": max_steps,
-        "apps": list(bench_task.apps),
-        "params": json.loads(json.dumps(params, ensure_ascii=False, default=str)),
-    }
+    return json.loads(
+        json.dumps(
+            {
+                "task_id": bench_task.id,
+                "instruction": bench_task.description,
+                "max_steps": max_steps,
+                "apps": list(bench_task.apps),
+                "params": params,
+                **extra,
+            },
+            ensure_ascii=False,
+            default=str,
+        )
+    )
 
 
 async def reward(page, task) -> dict:
@@ -234,8 +253,9 @@ async def reward(page, task) -> dict:
     cfg = flow.get_config()
     judge = None
     try:
+        judged = mobilegym_synth.judge_task(bench_task, episode.record)
         judge = await Evaluator(judge_mode=cfg.judge_mode, eval_mode=cfg.eval_mode).evaluate(
-            bench_task, episode.init_obs, last_obs, exec_result
+            judged, episode.init_obs, last_obs, exec_result
         )
     except Exception as e:  # BaseRunner.run_episode scores a judge crash as an errored episode
         exec_result = dc_replace(exec_result, error=f"judge_error: {type(e).__name__}: {e}")

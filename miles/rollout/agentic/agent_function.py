@@ -420,3 +420,17 @@ def _dump_outcome(outcome: tuple) -> bytes:
         return data
     except Exception:
         return pickle.dumps(("error", RuntimeError(f"{type(error).__qualname__}: {error}"), child_traceback))
+
+
+def only_worker_mode(args) -> bool:
+    """Whether every generate hook of the run sends its agent calls to an agent worker, so no agent call runs here."""
+    # --custom-agent-function-mode lands in the config of each generate hook declaring it, run-wide or per dataset
+    hooks = (args.custom_generate_function_path, *args.rollout_dataset_functions.values())
+    modes = {
+        hook.config.custom_agent_function_mode
+        for hook in hooks
+        if hook is not None
+        and hook.config is not None
+        and "custom_agent_function_mode" in type(hook.config).model_fields
+    }
+    return modes == {"worker"}

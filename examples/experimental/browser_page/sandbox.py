@@ -29,13 +29,16 @@ import tempfile
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from examples.experimental.browser_page.page_client import PageClient
 from examples.experimental.browser_page.template import build_template
 
 from miles.rollout.agentic.errors import InfraAbort
 from miles.rollout.agentic.rollout_limits import rollout_semaphore
+
+if TYPE_CHECKING:
+    from e2b import AsyncSandbox
 
 logger = logging.getLogger(__name__)
 
@@ -88,11 +91,18 @@ def sandbox_metadata(spec: SandboxSpec) -> dict[str, str]:
 
 
 @contextlib.asynccontextmanager
-async def _open_e2b(spec: SandboxSpec) -> AsyncIterator[PageClient]:
+async def open_e2b(spec: SandboxSpec) -> AsyncIterator["AsyncSandbox"]:
+    """The raw sandbox of ``spec.template`` under the spec's limits, labels and keepalive, killed on exit."""
     if not spec.template:
         raise ValueError("an e2b browser-page sandbox needs spec.template")
-    async with _live_slot(spec.max_live), _e2b_page(spec) as client:
-        yield client
+    async with _live_slot(spec.max_live):
+        sandbox = await _create_e2b(spec)
+        keepalive = asyncio.create_task(_keepalive(sandbox, spec.ttl_s))
+        try:
+            yield sandbox
+        finally:
+            keepalive.cancel()
+            await _kill_e2b(sandbox)
 
 
 @contextlib.asynccontextmanager
@@ -105,10 +115,8 @@ async def _live_slot(max_live: int | None) -> AsyncIterator[None]:
 
 
 @contextlib.asynccontextmanager
-async def _e2b_page(spec: SandboxSpec) -> AsyncIterator[PageClient]:
-    sandbox = await _create_e2b(spec)
-    keepalive = asyncio.create_task(_keepalive(sandbox, spec.ttl_s))
-    try:
+async def _open_e2b(spec: SandboxSpec) -> AsyncIterator[PageClient]:
+    async with open_e2b(spec) as sandbox:
         client = PageClient(
             f"{spec.scheme}://{sandbox.get_host(build_template.PORT)}",
             traffic_token=sandbox.traffic_access_token,
@@ -119,9 +127,6 @@ async def _e2b_page(spec: SandboxSpec) -> AsyncIterator[PageClient]:
             yield client
         finally:
             await client.aclose()
-    finally:
-        keepalive.cancel()
-        await _kill_e2b(sandbox)
 
 
 async def _create_e2b(spec: SandboxSpec):

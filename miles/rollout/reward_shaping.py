@@ -9,6 +9,10 @@ from miles.utils.types import Sample
 
 logger = logging.getLogger(__name__)
 
+# A rollout function that already computed a trajectory's advantage, e.g. over attempts it did not keep,
+# stores it here on every row; reward normalization then uses it as is.
+PRECOMPUTED_ADVANTAGE_KEY = "precomputed_advantage"
+
 
 def is_correct_reward(reward: float) -> bool:
     """Only an exact raw reward of one denotes a correct trajectory."""

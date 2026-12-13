@@ -79,8 +79,8 @@ def test_template_pins_mobilegym_and_its_data_and_installs_the_adapter(tmp_path)
     joined = "\n".join(commands)
     assert mobilegym_template.MOBILEGYM_COMMIT in joined and len(mobilegym_template.MOBILEGYM_COMMIT) == 40
     assert f"echo '{mobilegym_template.DATA_SHA256}  " in joined and "sha256sum -c -" in joined
-    payload = commands[-1].split("echo ")[1].split(" ")[0]
-    assert base64.b64decode(payload) == (RECIPE_DIR / "mobilegym_adapter.py").read_bytes()
+    payloads = [base64.b64decode(c.split("echo ")[1].split(" ")[0]) for c in commands[-2:]]
+    assert payloads == [(RECIPE_DIR / name).read_bytes() for name in ("mobilegym_adapter.py", "mobilegym_synth.py")]
     # AgentENV refuses an env var holding "<...>" as cross-site scripting
     assert not any("<" in value for value in mobilegym_template.ENVS.values())
     assert mobilegym_template.ENVS["BROWSER_PAGE_ADAPTER"] == "mobilegym_adapter"

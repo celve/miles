@@ -17,72 +17,10 @@ import sys
 from pathlib import Path
 
 import mobilegym_adapter
+from mobilegym_synth import answer_patch, criteria_patch, oracle_kind, side_effect_patch
 
 SCENARIOS = ("none", "good", "partial", "wrong_answer", "side_effect")
 ENDINGS = ("COMPLETE", "ABORT", "LOOP", "MAX_STEPS")
-
-
-def _kind(task) -> str | None:
-    """``answer`` when the oracle can fill the answer sheet, ``criteria`` when it can write every criterion."""
-    from bench_env.task.base import BaseTask
-    from bench_env.task.common_tasks import AnswerTask, CriteriaTask
-
-    # the class that defines check_goals decides the judge's path, as in bench_env's Evaluator
-    definer = next((c for c in type(task).__mro__ if "check_goals" in c.__dict__), BaseTask)
-    if isinstance(task, AnswerTask) and task.answer_fields and definer in (BaseTask, AnswerTask):
-        return "answer"
-    if (
-        isinstance(task, CriteriaTask)
-        and definer is CriteriaTask
-        and task.criteria
-        and task.answer is None
-        and type(task).get_answer is CriteriaTask.get_answer
-        and not task.answer_fields
-    ):
-        for key, value in task.criteria.items():
-            if key == "route" or callable(value) or "[" in key or (":" not in key and len(task.apps) != 1):
-                return None
-        return "criteria"
-    return None
-
-
-def _criteria_patch(task, keys) -> dict:
-    from bench_env.task.common_tasks import _resolve_path_template, _set_nested
-
-    patch: dict = {}
-    for raw_key in keys:
-        resolved = _resolve_path_template(raw_key, task.params)
-        app_id, path = resolved.split(":", 1) if ":" in resolved else (task.apps[0], resolved)
-        _set_nested(patch.setdefault(app_id, {}), path, task._format_value(task.criteria[raw_key]))
-    return {"apps": patch}
-
-
-def _answer_patch(task, expected: list, right: list[bool]) -> dict:
-    fields = task._resolve_answer_fields()
-    answers = {}
-    for i, (field, value, ok) in enumerate(zip(fields, expected, right, strict=True)):
-        if field.get("repeatable"):
-            value = value if isinstance(value, list) else [value]
-            answers[str(i)] = value if ok else ["zzz-wrong"]
-        elif ok:
-            answers[str(i)] = value
-        else:
-            options = [o for o in field.get("options") or [] if str(o) != str(value)]
-            answers[str(i)] = (
-                options[0] if options else (value + 7 if isinstance(value, (int, float)) else "zzz-wrong")
-            )
-    return {"apps": {"answer_sheet": {"answers": answers, "submitted": True}}}
-
-
-def _side_effect_patch(task, state: dict) -> dict | None:
-    """Change the first top-level scalar of the task's first app that nothing in the task expects to change."""
-    app_id = task.apps[0]
-    for key, value in sorted(state.get("apps", {}).get(app_id, {}).items()):
-        if isinstance(value, bool):
-            return {"apps": {app_id: {key: not value}}}
-        if isinstance(value, str) and value:
-            return {"apps": {app_id: {key: value + " (edited)"}}}
-    return None
 
 
 class ScriptedAgent:
@@ -111,7 +49,7 @@ class ScriptedAgent:
         from bench_env.task.judge import JudgeInput
 
         task, env = self.task, self.env
-        kind = _kind(task)
+        kind = oracle_kind(task)
         patches = []
         if self.scenario in ("good", "partial", "wrong_answer", "side_effect"):
             if kind == "answer":
@@ -122,16 +60,16 @@ class ScriptedAgent:
                     "wrong_answer": [False] * len(expected),
                     "partial": [i == 0 for i in range(len(expected))],
                 }.get(self.scenario, [True] * len(expected))
-                patches.append(_answer_patch(task, list(expected), right))
+                patches.append(answer_patch(task, list(expected), right))
             elif kind == "criteria":
                 keys = list(task.criteria)
-                patches.append(_criteria_patch(task, keys[:1] if self.scenario == "partial" else keys))
+                patches.append(criteria_patch(task, keys[:1] if self.scenario == "partial" else keys))
             else:
                 raise ValueError(f"{task.id}: no oracle for scenario {self.scenario}")
         for patch in patches:
             await env.set_state(patch, deep=True, reload=False)
         if self.scenario == "side_effect":
-            patch = _side_effect_patch(task, await env.get_state(required_apps=list(task.apps) or None))
+            patch = side_effect_patch(task, await env.get_state(required_apps=list(task.apps) or None))
             if patch is None:
                 raise ValueError(f"{task.id}: no scalar to change for a side effect")
             await env.set_state(patch, deep=True, reload=False)
@@ -211,7 +149,7 @@ def eligible(records_dir: Path) -> dict:
         for line in path.read_text().splitlines():
             record = json.loads(line)
             task = flow.load_task_by_id(record)
-            kind = _kind(task)
+            kind = oracle_kind(task)
             if kind:
                 n = len(task._parse_answer_fields_raw()[1]) if kind == "answer" else len(task.criteria)
                 kinds[kind].append({"record": record, "n": n})
