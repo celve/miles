@@ -109,7 +109,6 @@ SCALECUA = {
             probe("referrers", "wrong_entity", _CHROME_PREF.format(edit="d.setdefault('enable_referrers', False)"))
         ],
     },
-    # VeriGen's get_active_url_from_accessTree never matches Chrome's frame names; LIN-3736's VM scores this oracle 0 too.
     "0d8b7de3-e8de-4d86-b9fd-dd2dce58a217_traj_verify_4": {
         "oracle": bash(_CDP_TAB.format(url="https://www.wikipedia.org/")),
         "probes": [probe("wikimedia", "wrong_entity", _CDP_TAB.format(url="https://www.wikimedia.org/"))],

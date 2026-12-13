@@ -6,6 +6,8 @@ from collections.abc import Callable
 from tqdm import tqdm
 
 from miles.rollout.base_types import RolloutFnTrainOutput, stamp_kv_cache_namespace
+from miles.rollout.feedback_sampling.adaptive_group import generate_and_rm_adaptive_group
+from miles.rollout.feedback_sampling.group_outcome import read_plan
 from miles.rollout.filter_hub.base_types import MetricGatherer
 from miles.rollout.filter_hub.common_filters import apply_preput_filters
 from miles.rollout.generate_utils.prefill_logprobs import recompute_samples_rollout_logprobs_via_prefill
@@ -16,7 +18,7 @@ from miles.utils import dumper_utils
 from miles.utils.audit_utils.sample_ownership.recorder import SampleOwnershipRecorder
 from miles.utils.function_registry import load_function
 from miles.utils.http_utils import get, post, router_worker_base_urls
-from miles.utils.misc import as_completed_async, call_agent_abort_hook
+from miles.utils.misc import call_agent_abort_hook
 from miles.utils.output_store.dropped import record_dropped_samples
 from miles.utils.retry_utils import NonRetryableError
 from miles.utils.types import Sample
@@ -24,7 +26,13 @@ from miles.utils.types import Sample
 logger = logging.getLogger(__name__)
 
 
-async def abort(state: GenerateState, pendings: set, rollout_id: int) -> list[list[Sample]]:
+async def abort(
+    state: GenerateState,
+    pendings: set,
+    rollout_id: int,
+    *,
+    record_group: Callable[[list[Sample]], None] | None = None,
+) -> list[list[Sample]]:
     args = state.args
 
     assert not state.aborted
@@ -45,7 +53,17 @@ async def abort(state: GenerateState, pendings: set, rollout_id: int) -> list[li
 
     # make sure all the pending tasks are finished
     aborted_samples = []
-    async for group in as_completed_async(pendings):
+    first_error: Exception | None = None
+    for settled in asyncio.as_completed(pendings):
+        try:
+            group = await settled
+        except Exception as error:
+            # finish the drain first, so groups settling after a failed one still reach record_group
+            first_error = first_error or error
+            continue
+        # a group can finish scoring while the abort is in flight; its outcome is as real as a kept group's
+        if record_group is not None:
+            record_group(group)
         if not args.partial_rollout:
             record_dropped_samples(group)
             SampleOwnershipRecorder.log_dropped_samples(
@@ -61,6 +79,8 @@ async def abort(state: GenerateState, pendings: set, rollout_id: int) -> list[li
                 sample.metadata["start_rollout_id"] = rollout_id
         aborted_samples.append(group)
 
+    if first_error is not None:
+        raise first_error
     if args.partial_rollout:
         logger.info(f"Collected {sum(len(x) for x in aborted_samples)} partial samples into the data buffer")
 
@@ -76,11 +96,20 @@ def submit_generate_tasks(
     state: GenerateState,
     samples: list[list[Sample]],
     sample_done_callback: Callable[[], None] | None = None,
+    extra_samples_callback: Callable[[int], None] | None = None,
 ):
+    # submit a group of samples as a single task.
     return [
         asyncio.create_task(
-            # submit a group of samples as a single task.
-            generate_and_rm_group(
+            generate_and_rm_adaptive_group(
+                state,
+                group,
+                sampling_params=state.sampling_params.copy(),
+                sample_done_callback=sample_done_callback,
+                extra_samples_callback=extra_samples_callback,
+            )
+            if read_plan(group) is not None
+            else generate_and_rm_group(
                 state,
                 group,
                 sampling_params=state.sampling_params.copy(),
@@ -98,6 +127,7 @@ async def generate_rollout_async(
     data_source: Callable[[int], list[list[Sample]]],
     *,
     kv_cache_namespace: str | None = None,
+    record_group: Callable[[list[Sample]], None] | None = None,
 ) -> tuple[RolloutFnTrainOutput, list[list[Sample]]]:
     args = state.args
     assert args.rollout_global_dataset
@@ -121,16 +151,36 @@ async def generate_rollout_async(
     do_print = True
     pbar = tqdm(total=target_data_size * args.n_samples_per_prompt, desc="Rollout generation")
     while len(data) < target_data_size:
+        drew_nothing = False
         while scheduler.has_capacity(pending_groups=len(pendings), group_budget=target_data_size - len(data)):
             # get samples from the buffer and submit the generation requests.
             samples = data_source(args.over_sampling_batch_size)
+            if not samples:
+                # the source has nothing to offer for now; what is in flight may still fill the batch
+                drew_nothing = True
+                break
             stamp_kv_cache_namespace(samples, namespace=kv_cache_namespace)
             scheduler.on_submit(samples)
-            pendings.update(submit_generate_tasks(state, samples, scheduler.sample_done_callback))
+            pendings.update(
+                submit_generate_tasks(
+                    state,
+                    samples,
+                    scheduler.sample_done_callback,
+                    extra_samples_callback=scheduler.extra_samples_callback,
+                )
+            )
 
+        if not pendings:
+            raise RuntimeError(
+                f"the data source drew no more groups with {len(data)} of {target_data_size} kept and none in flight"
+            )
         # wait for the generation to finish
         logger.debug(f"[rollout] Waiting on {len(pendings)} pending tasks, data={len(data)}/{target_data_size}")
-        done, pendings = await scheduler.wait_for_progress(pendings)
+        # after an empty draw only a finished group can change the source's answer, not a freed sample slot
+        if drew_nothing:
+            done, pendings = await asyncio.wait(pendings, return_when=asyncio.FIRST_COMPLETED)
+        else:
+            done, pendings = await scheduler.wait_for_progress(pendings)
         logger.debug(f"[rollout] asyncio.wait returned: {len(done)} done, {len(pendings)} pending")
         for task in done:
             try:
@@ -154,6 +204,8 @@ async def generate_rollout_async(
 
             assert len(group) == args.n_samples_per_prompt
             all_data.append(group)
+            if record_group is not None:
+                record_group(group)
             filter_output = apply_preput_filters(args, dynamic_filter, group, metric_gatherer=metric_gatherer)
             if not filter_output.keep:
                 metric_gatherer.on_dynamic_filter_drop(reason=filter_output.reason)
@@ -180,7 +232,7 @@ async def generate_rollout_async(
     )
 
     # there are still some unfinished requests, abort them
-    aborted_samples = await abort(state, pendings, rollout_id)
+    aborted_samples = await abort(state, pendings, rollout_id, record_group=record_group)
 
     assert len(data) == args.rollout_batch_size, f"Got {len(data)} samples, expected {args.rollout_batch_size}"
     data = sorted(data, key=lambda group: group[0][0].index if isinstance(group[0], list) else group[0].index)

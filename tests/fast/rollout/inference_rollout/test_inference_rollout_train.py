@@ -72,12 +72,13 @@ class TestGroupErrors:
         async def failing_group() -> list:
             raise StorePlanError("the request asked for routed_experts, but the response's output store ref has none")
 
-        def fake_submit(state, samples, callback) -> list[asyncio.Task]:
+        def fake_submit(state, samples, callback, extra_samples_callback=None) -> list[asyncio.Task]:
             submitted.append(asyncio.ensure_future(failing_group()))
             return submitted[-1:]
 
         class Scheduler:
             sample_done_callback = None
+            extra_samples_callback = None
 
             def has_capacity(self, *, pending_groups: int, group_budget: int) -> bool:
                 # Bounded, so a loop that swallows the error ends instead of resubmitting forever.

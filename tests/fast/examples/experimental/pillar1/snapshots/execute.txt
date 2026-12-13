@@ -1,0 +1,129 @@
+### 0
+pkill -9 sglang; sleep 3; ray stop
+  --force; pkill -9 ray; pkill -9 miles; sleep 3; pkill -9 ray; pkill -9 miles; pkill -9 redis; true; 
+
+### 1
+export PYTHONUNBUFFERED=1 && ray start
+  --head
+  --node-ip-address 127.0.0.1
+  --num-gpus 8
+  --disable-usage-stats
+
+### 2
+nvidia-smi topo -m 2>/dev/null | grep -o 'NV[0-9][0-9]*' | wc -l
+
+### 3
+export no_proxy=127.0.0.1 && export PYTHONUNBUFFERED=1 && ray job submit
+  --address="http://127.0.0.1:8265"
+  --runtime-env-json='{"env_vars": {"PYTHONUNBUFFERED": "1", "CUDA_DEVICE_MAX_CONNECTIONS": "1", "NCCL_NVLS_ENABLE": "0", "no_proxy": "127.0.0.1,127.0.0.1", "MASTER_ADDR": "127.0.0.1", "PYTHONPATH": "<REPO_ROOT>:/root/Megatron-LM:/frozen/pythonpath", "PILLAR1_SCALECUA_DIR": "/root/SCALE-CUA", "PILLAR1_SCALECUA_DATA": "/root/datasets/scalecua", "PILLAR1_WEBHARBOR_TASKS": "/root/WebHarbor-Tasks/tasks", "PILLAR1_WEBHARBOR_REVISION": "3b1da40d1f52426706aab38ae7cbd1a6dc12e030", "PILLAR1_COORDINATES": "pixel", "PILLAR1_MAX_SANDBOXES": "64", "BROWSER_PAGE_RUN_ID": "260101-000000-000"}}'
+  -- python3 <REPO_ROOT>/train.py
+  --spec miles_plugins.models.qwen3_5 get_qwen3_5_spec
+  --disable-bias-linear
+  --qk-layernorm
+  --group-query-attention
+  --num-attention-heads 24
+  --num-query-groups 4
+  --kv-channels 256
+  --num-layers 64
+  --hidden-size 5120
+  --ffn-hidden-size 17408
+  --normalization RMSNorm
+  --apply-layernorm-1p
+  --position-embedding-type rope
+  --norm-epsilon 1e-6
+  --rotary-percent 0.25
+  --swiglu
+  --untie-embeddings-and-output-weights
+  --vocab-size 248320
+  --rotary-base 10000000
+  --attention-output-gate
+  --hf-checkpoint <SANDBOX>/models/Qwen3.8-27B
+  --ref-load <SANDBOX>/models/Qwen3.8-27B_torch_dist
+  --load /root/shared_data/260101-000000-000/checkpoints
+  --save /root/shared_data/260101-000000-000/checkpoints
+  --save-interval 5
+  --save-hf /root/shared_data/260101-000000-000/hf/iter_{rollout_id}
+  --megatron-to-hf-mode raw
+  --custom-model-provider-path miles_plugins.models.qwen3_5.qwen3_5_mm_model_provider 
+  --prompt-data /root/datasets/pillar1/train.jsonl
+  --input-key prompt
+  --metadata-key metadata
+  --num-rollout 40
+  --rollout-batch-size 32
+  --n-samples-per-prompt 8
+  --num-steps-per-rollout 2
+  --rollout-temperature 1.0
+  --rollout-max-response-len 1024
+  --max-seq-len 32768
+  --apply-chat-template-kwargs '{"enable_thinking": false}'
+  --dynamic-sampling-filter-path miles.rollout.filter_hub.dynamic_sampling_filters.check_reward_nonzero_std 
+  --data-source-path miles.rollout.feedback_sampling.data_source.FeedbackDataSource
+  --feedback-task-id-key id
+  --feedback-task-selector gaussian
+  --feedback-source-quotas scalecua=7 hybridcua=7 webharbor=12 mobilegym=6
+  --feedback-resample-seed-sources mobilegym 
+  --custom-generate-function-path miles.rollout.generate_hub.agentic_tool_call.generate
+  --custom-agent-function-path examples.experimental.pillar1.agent.run
+  --custom-rm-path examples.experimental.pillar1.agent.reward_func
+  --use-session-server v2
+  --tito-model qwen38small
+  --session-server-workers 16
+  --use-miles-router
+  --multimodal-token-space-processing
+  --sglang-enable-token-space-processor
+  --shared-media-dir /root/shared_data/260101-000000-000/media 
+  --advantage-estimator grpo
+  --kl-loss-coef 0.00
+  --kl-loss-type low_var_kl
+  --kl-coef 0.00
+  --entropy-coef 0.00
+  --eps-clip 0.2
+  --eps-clip-high 0.28
+  --use-tis 
+  --optimizer adam
+  --lr 1e-6
+  --lr-decay-style constant
+  --weight-decay 0.1
+  --adam-beta1 0.9
+  --adam-beta2 0.98
+  --optimizer-cpu-offload
+  --overlap-cpu-optimizer-d2h-h2d
+  --use-precision-aware-optimizer 
+  --use-wandb
+  --wandb-project miles-run_pillar1_qwen3_8_27b
+  --wandb-group 260101-000000-000
+  --wandb-key 'frozen-wandb-api-key'
+  --disable-wandb-random-suffix 
+  --tensor-model-parallel-size 4
+  --sequence-parallel
+  --pipeline-model-parallel-size 1
+  --context-parallel-size 1
+  --recompute-granularity full
+  --recompute-method uniform
+  --recompute-num-layers 1
+  --use-dynamic-batch-size
+  --max-tokens-per-gpu 8192 
+  --rollout-num-gpus-per-engine 1
+  --sglang-mem-fraction-static 0.6
+  --sglang-mm-processor-worker-num 16 
+  --attention-dropout 0.0
+  --hidden-dropout 0.0
+  --accumulate-allreduce-grads-in-fp32
+  --attention-softmax-in-fp32
+  --attention-backend flash
+  --actor-num-nodes 1
+  --actor-num-gpus-per-node 8
+  --colocate
+  --log-multi-turn    
+  --deploy-component all
+### agent env
+{
+ "BROWSER_PAGE_RUN_ID": "260101-000000-000",
+ "PILLAR1_COORDINATES": "pixel",
+ "PILLAR1_MAX_SANDBOXES": "64",
+ "PILLAR1_SCALECUA_DATA": "/root/datasets/scalecua",
+ "PILLAR1_SCALECUA_DIR": "/root/SCALE-CUA",
+ "PILLAR1_WEBHARBOR_REVISION": "3b1da40d1f52426706aab38ae7cbd1a6dc12e030",
+ "PILLAR1_WEBHARBOR_TASKS": "/root/WebHarbor-Tasks/tasks",
+ "PYTHONPATH": "/root/Megatron-LM"
+}

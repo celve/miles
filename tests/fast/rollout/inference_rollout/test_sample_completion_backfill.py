@@ -85,7 +85,7 @@ class Harness:
         self._next_group_index = 0
         self._blockers: list[asyncio.Event] = []
 
-        def fake_submit_generate_tasks(_state, samples, sample_done_callback=None):
+        def fake_submit_generate_tasks(_state, samples, sample_done_callback=None, extra_samples_callback=None):
             tasks = []
             for group in samples:
                 self.submitted_group_indices.append(group[0].group_index)
@@ -96,7 +96,7 @@ class Harness:
                 tasks.append(asyncio.create_task(self._run_group(group, blocker)))
             return tasks
 
-        async def fake_abort(_state, pendings, _rollout_id):
+        async def fake_abort(_state, pendings, _rollout_id, record_group=None):
             _state.aborted = True
             for task in pendings:
                 task.cancel()
