@@ -1,7 +1,7 @@
 """Pillar 1 GRPO for Qwen3.8-27B on the mixed Tier-1 catalog: ScaleCUA, HybridCUA, WebHarbor and MobileGym over X11.
 
 Every sample is one episode of ``pillar1.agent.run``: the task's X11 sandbox on AgentENV, the seven Pillar 1 actions,
-the last two screenshots in each request, and the reward from the task's own verifier. The training side is LIN-2761's
+the agent's screenshot window in each request, and the reward from the task's own verifier. The training side is LIN-2761's
 desktop recipe on one 8-GPU node (TP 4, lr 1e-6 constant, 32 tasks x 8 a round, 2 optimizer steps, TIS, groups with
 equal rewards dropped, temperature 1, thinking off) on this branch's Qwen3.8 multimodal model, whose vision tower is
 frozen. Each round draws its 32 tasks by source quota with the feedback sampler, and MobileGym tasks get a fresh seed
@@ -20,6 +20,9 @@ Args:
     --source-quotas: tasks per round from each source, adding up to --rollout-batch-size.
     --coordinates: ``pixel`` (the plan's) or ``grid1000``, the 0-999 grid Qwen3-VL models tend to emit.
     --max-sandboxes: sandboxes alive at once, every family (AgentENV's shared limit is 64 unless announced).
+    --images-high, --images-low: the agent's screenshot window (``agent.ImageWindow``, 10 and 5 when unset); 2 and 1
+        keep the last two screenshots on every turn, which makes each turn its own sample.
+    --max-tokens-per-gpu: the trainer's micro-batch token cap; a chunk of 10 desktop screenshots is about 22K tokens.
     --mode: ``debug_rollout_only`` runs the rollouts without training.
 
 Example:
@@ -65,7 +68,9 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     max_sandboxes: int = 64
     session_server_workers: int = 16
     save_interval: int = 5
-    max_tokens_per_gpu: int = 8192
+    images_high: int | None = None
+    images_low: int | None = None
+    max_tokens_per_gpu: int = 24576
     e2b_api_key_file: str = field(default_factory=lambda: os.environ.get("E2B_API_KEY_FILE", ""))
     extra_args: str = ""
 
@@ -75,8 +80,11 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
 
     @property
     def agent_env(self) -> dict[str, str]:
-        """What the agent processes read: the verifiers' checkouts, the point space, the sandbox cap, the run label."""
+        """What the agent processes read: the verifiers' checkouts, the point space, the sandbox cap, the screenshot
+        window, the run label."""
+        window = {"PILLAR1_IMAGES_HIGH": self.images_high, "PILLAR1_IMAGES_LOW": self.images_low}
         return {
+            **{name: str(value) for name, value in window.items() if value is not None},
             "PILLAR1_SCALECUA_DIR": self.scalecua_dir,
             "PILLAR1_SCALECUA_DATA": self.scalecua_data,
             "PILLAR1_WEBHARBOR_TASKS": self.webharbor_tasks,
@@ -123,8 +131,8 @@ def execute(args: ScriptArgs):
         "--custom-model-provider-path miles_plugins.models.qwen3_5.qwen3_5_mm_model_provider "
     )
 
-    # A round is 32 episodes x 8 in two optimizer steps, counted in episodes: each turn of an episode is its own
-    # sample, since the request drops all but the last two screenshots.
+    # A round is 32 episodes x 8 in two optimizer steps, counted in episodes: an episode is one sample per stretch of
+    # turns between two screenshot drops, each with its own carried-over context untrained.
     rollout_args = (
         f"--prompt-data {args.prompt_file} "
         "--input-key prompt "

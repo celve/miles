@@ -7,7 +7,9 @@
 A sample's metadata is one ``RuntimeTaskRecord`` (``records.prompt_row``). The episode materializes it, opens its
 family's X11 sandbox and loops: screenshot → chat request on the session → one of the seven actions → X11 input, until
 ``done``, the family's turn cap (desktop 30, WebHarbor 20, MobileGym 20 or its own lower limit) or a format failure.
-Each request carries the last two screenshots. The verifier then judges the sandbox's state:
+Each request carries every screenshot until there are more than ``PILLAR1_IMAGES_HIGH``; then the oldest become
+placeholders, ``HIGH - LOW`` at a time, whenever the count passes the high mark (``ImageWindow``). The requests between
+two drops extend each other, so Session v2 trains them as one sample. The verifier then judges the sandbox's state:
 
 | how the episode ended | reward |
 | --- | --- |
@@ -24,6 +26,8 @@ Env vars, read where the agent runs:
                                                  a ChilleD/WebHarbor-Tasks checkout's tasks/ and its commit (WebHarbor)
   PILLAR1_COORDINATES                            ``pixel`` (default) or ``grid1000``, the space of the model's points
   PILLAR1_MAX_SANDBOXES                          sandboxes alive at once over the rollout, every family (default 64)
+  PILLAR1_IMAGES_HIGH, PILLAR1_IMAGES_LOW        the screenshot window's high and low marks (default 10 and 5);
+                                                 2 and 1 keep the last two on every turn, as LIN-3923 ran
   BROWSER_PAGE_RUN_ID                            labels the run's sandboxes for ``browser_page.sandbox --kill-run``
   E2B_API_URL, E2B_SANDBOX_URL, E2B_API_KEY_FILE AgentENV
 """
@@ -31,6 +35,7 @@ Env vars, read where the agent runs:
 import argparse
 import asyncio
 import json
+import math
 import os
 import tempfile
 import time
@@ -75,13 +80,46 @@ from miles.rollout.agentic.errors import InfraAbort
 
 WORKER_ENV = ("PILLAR1_*", "BROWSER_PAGE_*")
 FORMAT_FAILURE_REWARD = -1.0
-KEEP_SCREENSHOTS = 2
 DEFAULT_MAX_SANDBOXES = 64
 GATE = "typed shell or code text"
 _TERMINAL_KEYS = ({"ctrl", "alt", "t"}, {"alt", "F2"})
 _DETAILS_CHARS = 4000
 
 Chat = Callable[[list[dict], bool], Awaitable[dict | None]]
+
+
+@dataclass(frozen=True)
+class ImageWindow:
+    """Which screenshots a request carries: all of them up to ``high``; past it the oldest become placeholders,
+    ``high - low`` at a time, so a request carries ``low + 1`` to ``high``. The dropped set only grows, so every request
+    until the next drop extends the one before it; ``high=k, low=k-1`` keeps the last k on every turn."""
+
+    high: int = 10
+    low: int = 5
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.low < self.high:
+            raise ValueError(f"the screenshot window needs 1 <= low < high, not high={self.high} low={self.low}")
+
+    def dropped(self, images: int) -> int:
+        if images <= self.high:
+            return 0
+        step = self.high - self.low
+        return step * math.ceil((images - self.high) / step)
+
+    def apply(self, messages: list[dict]) -> list[dict]:
+        """The messages with the dropped screenshots replaced by ``trim_images``' placeholder; the input is not changed."""
+        images = sum(
+            isinstance(part, dict) and part.get("type") == "image_url"
+            for message in messages
+            if isinstance(message.get("content"), list)
+            for part in message["content"]
+        )
+        dropped = self.dropped(images)
+        return trim_images(messages, images - dropped) if dropped else messages
+
+
+DEFAULT_IMAGES = ImageWindow()
 
 
 @dataclass(frozen=True)
@@ -92,6 +130,7 @@ class Config:
     webharbor_revision: str | None = None
     coordinates: Coordinates = "pixel"
     max_sandboxes: int = DEFAULT_MAX_SANDBOXES
+    images: ImageWindow = DEFAULT_IMAGES
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -102,7 +141,12 @@ class Config:
         max_sandboxes = int(env.pop("max_sandboxes") or DEFAULT_MAX_SANDBOXES)
         if max_sandboxes < 1:
             raise ValueError(f"PILLAR1_MAX_SANDBOXES must be at least 1, not {max_sandboxes}")
-        return cls(**env, coordinates=coordinates, max_sandboxes=max_sandboxes)
+        env.pop("images")
+        images = ImageWindow(
+            high=int(os.environ.get("PILLAR1_IMAGES_HIGH") or DEFAULT_IMAGES.high),
+            low=int(os.environ.get("PILLAR1_IMAGES_LOW") or DEFAULT_IMAGES.low),
+        )
+        return cls(**env, coordinates=coordinates, max_sandboxes=max_sandboxes, images=images)
 
     def verifier(self, record: RuntimeTaskRecord) -> Verifier:
         """A verifier that can judge ``record``, else ``RecordError``; only OSWorld's judge loads desktop_env."""
@@ -162,11 +206,19 @@ async def run(
             async def chat(messages: list[dict], first: bool) -> dict | None:
                 return await _chat(policy, messages, request_kwargs or {}, first=first)
 
-            return await run_episode(screen, record, verifier, chat, coordinates=config.coordinates)
+            return await run_episode(
+                screen, record, verifier, chat, coordinates=config.coordinates, images=config.images
+            )
 
 
 async def run_episode(
-    screen: Screen, record: RuntimeTaskRecord, verifier: Verifier, chat: Chat, *, coordinates: Coordinates
+    screen: Screen,
+    record: RuntimeTaskRecord,
+    verifier: Verifier,
+    chat: Chat,
+    *,
+    coordinates: Coordinates,
+    images: ImageWindow = DEFAULT_IMAGES,
 ) -> dict:
     """The loop on an open screen, then its verdict; ``chat`` answers a request with the assistant message, or None
     when the session refused it as too long."""
@@ -176,7 +228,7 @@ async def run_episode(
     answer, end = None, "max_turns"
     for turn in range(1, screen.max_turns + 1):
         asked = time.monotonic()
-        reply = await chat(trim_images(messages, KEEP_SCREENSHOTS), turn == 1)
+        reply = await chat(images.apply(messages), turn == 1)
         log.model_s += time.monotonic() - asked
         if reply is None:
             return _result(0.0, "model_refused", log, started)

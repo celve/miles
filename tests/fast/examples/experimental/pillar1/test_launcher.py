@@ -75,6 +75,13 @@ def test_the_run_trains_pillar1_episodes_with_lin2761s_recipe(monkeypatch, tmp_p
     assert env["BROWSER_PAGE_RUN_ID"] and env["PILLAR1_WEBHARBOR_REVISION"]
 
 
+def test_the_screenshot_window_reaches_the_agent_only_when_set(monkeypatch, tmp_path):
+    _, (env,) = _launch(monkeypatch, tmp_path, "execute")
+    assert not any(name.startswith("PILLAR1_IMAGES_") for name in env)
+    _, (env,) = _launch(monkeypatch, tmp_path, "execute", images_high=2, images_low=1)
+    assert (env["PILLAR1_IMAGES_HIGH"], env["PILLAR1_IMAGES_LOW"]) == ("2", "1")
+
+
 def test_prepare_writes_the_train_prompts_from_the_catalog(monkeypatch, tmp_path):
     recording, _ = _launch(monkeypatch, tmp_path, "prepare", catalog_dir="/data/catalog", model_dir=str(tmp_path))
     (write,) = [c for c in recording.commands if "--write-prompts" in c]
