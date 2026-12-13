@@ -17,6 +17,8 @@ Substrate-neutral core for synthesizing computer-use tasks on existing frozen wo
 | `strategies/` | the generation strategies on existing worlds, below, and the `Trajectory` format with its converters |
 | `fake.py` | in-memory key-value substrate whose scripts and verifiers are JSON data (no code runs), so live-model output is safe on it |
 | `runner.py` | `run()` and the CLI |
+| `runtime_catalog.py` | Tier-1 pools (ScaleCUA with ScienceBoard, HybridCUA, WebHarbor, MobileGym) and admitted records as 9-field RL runtime records (`template`, `instruction`, `reset`, `verify`, `split`, `family`, `tools`), with per-source JSONL, a skip log and a summary; a train task using a held-out app or site is left out |
+| `mobilegym_prompts.py` | renders each MobileGym train task's prompt at its seed on the recipe's template (live), into `adapters/mobilegym_train_prompts.jsonl` for `runtime_catalog` |
 | `adapters/browser_page*.py` | the browser-page (MobileGym) substrate, its catalog builder and its live checks |
 | `adapters/harbor_worlds*.py` | the Harbor-worlds (WildAWM, WebHarbor) substrate, its world index, its tools (catalog, import, corrupt, gate, emit, replay) and the WebHarbor oracle and verifier kits |
 | `adapters/desktop*.py` | the no-KVM desktop (ScaleCUA, HybridCUA) substrate, its in-guest replayer, OSWorld judge, Harbor emit, upstream loader and hand oracles |
