@@ -5,14 +5,15 @@ its checks appended (``reward_source``): the checks are data the compiler wrote,
 ``walk`` in ``diff.Change``, so the author, the judge, the masks and the verifier read one diff.
 
 A desktop bundle's ``files`` are read through ``document``: a text file as its lines, a Word, Writer, PowerPoint or
-Impress file as its paragraphs (each whitespace run one space, blank ones dropped), other bytes as ``sha256:<hex>``; a
-file the capture could not keep stays as captured. A diff of paragraph lists has no row identity, so a document's
+Impress file as its paragraphs (each whitespace run one space, blank ones dropped), a presentation's each led by where it
+sits (``slide 1 title: Roadmap``), other bytes as ``sha256:<hex>``; a file the capture could not keep stays as captured. A diff of paragraph lists has no row identity, so a document's
 change is one change with the paragraphs it ``added`` and ``removed``, counted as a multiset.
 
 ``evaluate(checks, start, end)`` lists why an end fails the checks, which hold:
 
 - ``assertions``: ``{"source", "keys", "op", "expected"}`` with op ``eq`` (same value, same kind), ``absent`` or
-  ``sequence`` (the list at keys is exactly ``expected``, in order), or ``{"op": "any_of", "options": [...]}``;
+  ``sequence`` (the list at keys is exactly ``expected``, in order, and gained exactly ``added`` and lost exactly
+  ``removed`` from the start's), or ``{"op": "any_of", "options": [...]}``;
 - ``allowed``: ``[source, keys]`` under which any change is allowed;
 - ``members``: ``{"source", "keys", "added": n, "removed": [values]}``: the list at keys may gain at most n values and
   lose only these (an absent list is empty);
@@ -45,7 +46,13 @@ _FILE_SHAPES = ({"base64": str}, {"size": int, "sha256": str, "omitted": str}, {
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 _TEXT = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
+_P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+_DRAW = "{urn:oasis:names:tc:opendocument:xmlns:drawing:1.0}"
+_PRES = "{urn:oasis:names:tc:opendocument:xmlns:presentation:1.0}"
 _SLIDE = re.compile(r"ppt/slides/slide(\d+)\.xml")
+# a placeholder's role by its PowerPoint ``type`` or Impress ``class``; a shape that is no placeholder is ``text``
+_ROLES = {"ctrTitle": "title", "subTitle": "subtitle", "obj": "body", "outline": "body"}
+LOCATED = re.compile(r"slide \d+ [a-zA-Z]+(?: \d+)?: ")
 
 
 # ---- the diff ------------------------------------------------------------------------------------------------
@@ -143,14 +150,66 @@ def _office(data: bytes):
                 return _xml_paragraphs([z.read("word/document.xml")], _W + "p", {_W + "t"}, {_W + "tab", _W + "br"})
             slides = sorted((int(m.group(1)), n) for n in names if (m := _SLIDE.fullmatch(n)))
             if slides:
-                return _xml_paragraphs([z.read(n) for _, n in slides], _A + "p", {_A + "t"}, {_A + "br"})
+                return _located([_pptx_shapes(ET.fromstring(z.read(n))) for _, n in slides])
             mimetype = z.read("mimetype").decode("ascii", "replace") if "mimetype" in names else ""
             if mimetype.startswith("application/vnd.oasis.opendocument.") and "content.xml" in names:
-                if mimetype.rsplit(".", 1)[-1] in ("text", "presentation"):
-                    return _odf_paragraphs(z.read("content.xml"))
+                kind = mimetype.rsplit(".", 1)[-1]
+                if kind == "text":
+                    return _odf_paragraphs(ET.fromstring(z.read("content.xml")))
+                if kind == "presentation":
+                    pages = ET.fromstring(z.read("content.xml")).iter(_DRAW + "page")
+                    return _located([_odp_shapes(page) for page in pages])
     except (zipfile.BadZipFile, KeyError, ET.ParseError, ValueError, OSError, EOFError):
         return None
     return None
+
+
+def _located(slides: list) -> list:
+    """Each slide's ``(role, paragraphs)`` shapes as ``slide <n> <role>[ <k>]: <paragraph>``, k counting a role's
+    repeats on the slide, so a paragraph's place is part of what it is."""
+    out = []
+    for number, shapes in enumerate(slides, 1):
+        seen: dict = {}
+        for role, paragraphs in shapes:
+            seen[role] = seen.get(role, 0) + 1
+            where = f"slide {number} {role}" + (f" {seen[role]}" if seen[role] > 1 else "")
+            out += [f"{where}: {p}" for p in _paragraphs(paragraphs)]
+    return out
+
+
+def _pptx_shapes(slide) -> list:
+    """A PowerPoint slide's text shapes and tables in order, a placeholder named by its type."""
+    out = []
+    for shape in slide.iter():
+        if shape.tag not in (_P + "sp", _P + "graphicFrame"):
+            continue
+        ph = shape.find(f"./{_P}nvSpPr/{_P}nvPr/{_P}ph")
+        if shape.tag == _P + "graphicFrame":
+            kind = "table" if shape.find(f".//{_A}tbl") is not None else "frame"
+        else:
+            kind = "text" if ph is None else ph.get("type", "body")
+        out.append((_ROLES.get(kind, kind), _xml_paragraphs([shape], _A + "p", {_A + "t"}, {_A + "br"})))
+    return out
+
+
+def _odp_shapes(page) -> list:
+    """An Impress page's frames and shapes in order, a placeholder named by its class, its notes as ``notes``."""
+    out = []
+
+    def visit(node, notes):
+        for child in node:
+            if child.tag == _PRES + "notes":
+                visit(child, True)
+            elif child.tag == _DRAW + "page-thumbnail":
+                continue
+            elif child.tag.startswith(_DRAW) and child.tag != _DRAW + "g":
+                kind = "notes" if notes else child.get(_PRES + "class", "text")
+                out.append((_ROLES.get(kind, kind), _odf_paragraphs(child)))
+            else:
+                visit(child, notes)
+
+    visit(page, False)
+    return out
 
 
 def _xml_paragraphs(parts: list, paragraph: str, texts: set, spaces: set) -> list:
@@ -158,7 +217,9 @@ def _xml_paragraphs(parts: list, paragraph: str, texts: set, spaces: set) -> lis
     left out because they are other elements."""
     out: list = []
     for part in parts:
-        _ooxml_visit(ET.fromstring(part), (paragraph, texts, spaces), [], out)
+        _ooxml_visit(
+            part if isinstance(part, ET.Element) else ET.fromstring(part), (paragraph, texts, spaces), [], out
+        )
     return _paragraphs(out)
 
 
@@ -176,7 +237,7 @@ def _ooxml_visit(node, tags: tuple, stack: list, out: list) -> None:
         out.append("".join(stack.pop()))
 
 
-def _odf_paragraphs(content: bytes) -> list:
+def _odf_paragraphs(root) -> list:
     """ODF paragraphs and headings: all their character data, nested paragraphs (a frame's) each their own."""
     out = []
     marks = {_TEXT + "p", _TEXT + "h"}
@@ -193,7 +254,7 @@ def _odf_paragraphs(content: bytes) -> list:
         if node.tag in marks:
             out.append("".join(own))
 
-    visit(ET.fromstring(content), None)
+    visit(root, None)
     return _paragraphs(out)
 
 
@@ -238,16 +299,27 @@ def resolve(root, keys):
     return root
 
 
-def holds(assertion: dict, sources: dict) -> bool:
+def holds(assertion: dict, sources: dict, start: dict) -> bool:
     if assertion["op"] == "any_of":
-        return any(holds(option, sources) for option in assertion["options"])
+        return any(holds(option, sources, start) for option in assertion["options"])
     value = resolve(sources.get(assertion["source"]), assertion["keys"])
     op, expected = assertion["op"], assertion.get("expected")
     if op == "absent":
         return value is None
     if op == "eq":
         return type(value) is type(expected) and value == expected
-    return isinstance(value, list) and canonical(value) == canonical(expected)
+    if not isinstance(value, list) or canonical(value) != canonical(expected):
+        return False
+    old = resolve(start.get(assertion["source"]), assertion["keys"])
+    old = [] if old is None else old
+    return isinstance(old, list) and all(
+        _same_multiset(multiset_difference(a, b), assertion[name])
+        for name, a, b in (("added", value, old), ("removed", old, value))
+    )
+
+
+def _same_multiset(a: list, b: list) -> bool:
+    return sorted(map(canonical, a)) == sorted(map(canonical, b))
 
 
 def changes(start: dict, end: dict) -> list:
@@ -288,17 +360,52 @@ def checked(bundle, kind: str) -> dict:
     sources = bundle.get("sources")
     if not isinstance(sources, dict) or set(sources) != {*DESKTOP_SOURCES, "gate"}:
         raise Malformed(f"a desktop bundle's sources are {DESKTOP_SOURCES} and gate")
+    if why := envelope_fault(bundle.get("step"), bundle.get("frame")) or episode_fault(bundle.get("episode")):
+        raise Malformed(why)
     files, config, gsettings, gate = (sources[s] for s in (*DESKTOP_SOURCES, "gate"))
     if not (isinstance(gate, str) or gate is None) or not all(isinstance(s, dict) for s in (files, config, gsettings)):
         raise Malformed("files, config and gsettings are objects and gate a reason or null")
     for path, value in files.items():
         if not isinstance(value, str) and not any(_shaped(value, shape) for shape in _FILE_SHAPES):
             raise Malformed(f"{path} is no file the capture writes")
+        if isinstance(value, dict) and "base64" in value and not _decodes(value["base64"]):
+            raise Malformed(f"{path} is not base64")
     if not all(isinstance(v, dict) for v in config.values()):
         raise Malformed("each config file is an object")
     if not all(isinstance(v, dict) and all(isinstance(x, str) for x in v.values()) for v in gsettings.values()):
         raise Malformed("each gsettings schema maps keys to text")
     return sources
+
+
+def envelope_fault(step, frame) -> str | None:
+    """Why a bundle's step or frame is not what ``bundle.Bundle`` holds, or None."""
+    if isinstance(step, bool) or not isinstance(step, int) or step < 0:
+        return f"step must be a non-negative integer, not {step!r}"
+    if frame is not None and (isinstance(frame, bool) or not isinstance(frame, int)):
+        return f"frame must be an integer or null, not {frame!r}"
+    return None
+
+
+def episode_fault(body) -> str | None:
+    """Why a bundle's episode is not what ``bundle.Episode`` holds, or None; a missing one is None."""
+    if body is None:
+        return None
+    stop_reason, steps, answer = (
+        body.get(k) if isinstance(body, dict) else None for k in ("stop_reason", "steps", "answer")
+    )
+    if not isinstance(stop_reason, str) or isinstance(steps, bool) or not isinstance(steps, int) or steps < 0:
+        return f"an episode is a stop reason and a step count, not {body!r:.200}"
+    if answer is not None and not isinstance(answer, str):
+        return f"an episode's answer is a string or null, not {answer!r:.200}"
+    return None
+
+
+def _decodes(text: str) -> bool:
+    try:
+        base64.b64decode(text, validate=True)
+    except (binascii.Error, ValueError):
+        return False
+    return True
 
 
 def _shaped(value, shape: dict) -> bool:
@@ -312,7 +419,7 @@ def _shaped(value, shape: dict) -> bool:
 def evaluate(checks: dict, start: dict, end: dict) -> list:
     """Why the ``end`` bundle fails ``checks`` from ``start`` (each a bundle's ``to_dict()``); empty when it passes."""
     before, after = state(checked(start, "start")), state(checked(end, "end"))
-    fails = [f"assertion {a} does not hold" for a in checks["assertions"] if not holds(a, after)]
+    fails = [f"assertion {a} does not hold" for a in checks["assertions"] if not holds(a, after, before)]
     for source, keys, _kind, old, new, _added, _removed in changes(before, after):
         if why := unexpected(checks, source, keys, old, new):
             fails.append(why)

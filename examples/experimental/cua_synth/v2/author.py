@@ -70,7 +70,9 @@ Rules:
   ("change": "added") or removes ("removed"), its text as {"target": ...}; a new document's paragraphs are all added. A
   config or gsettings value is entity "field" with {"target": <the new value exactly as shown, quotes included>}. A file
   deleted is entity "field" with {"target": null}. A document with a required paragraph is checked whole, in the order
-  the explorer left it: require each paragraph it added or removed, and say where each added one goes.
+  the explorer left it: require each paragraph it added or removed, and say where each added one goes. A presentation's
+  paragraph is led by its slide and placeholder ("slide 1 title: Roadmap"): the target keeps that lead, the instruction
+  names the place and quotes only the text after it.
 - match: "exact", or "any_of" with "options" when the instruction itself names each option.
 - Values are targets, never "discovered".
 Reply with one JSON object only."""

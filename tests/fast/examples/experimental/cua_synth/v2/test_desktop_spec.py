@@ -8,6 +8,8 @@ import base64
 import dataclasses
 import io
 import json
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
@@ -49,15 +51,12 @@ SPECS = {
     "gedit-grid-pref": {
         "app": "text_editor",
         "instruction": "Make gedit show a grid pattern behind the text.",
-        "entries": [{"class": "required", "source": "gsettings", "value": {"target": "'grid'"},
-                     "path": '["org.gnome.gedit.preferences.editor"].background-pattern'}],  # fmt: skip
+        "entries": [{"class": "required", "source": "gsettings", "value": {"target": "'grid'"}, "path": '["org.gnome.gedit.preferences.editor"].background-pattern'}],  # fmt: skip
     },
     "writer-append-docx": {
         "app": "writer",
-        "instruction": 'Replace the report\'s paragraph "Draft report." with "Draft report. Approved." and save it '
-        "in its format.",
-        "entries": [member(f"{D}/report.docx", "Draft report. Approved."),
-                    member(f"{D}/report.docx", "Draft report.", "removed")],  # fmt: skip
+        "instruction": 'Replace the report\'s paragraph "Draft report." with "Draft report. Approved." and save it in its format.',
+        "entries": [member(f"{D}/report.docx", "Draft report. Approved."), member(f"{D}/report.docx", "Draft report.", "removed")],  # fmt: skip
         "literals": [{"text": "Draft report. Approved.", "entry": 0}, {"text": "Draft report.", "entry": 1}],
     },
     "writer-new-docx": {
@@ -69,7 +68,7 @@ SPECS = {
     "impress-title-pptx": {
         "app": "impress",
         "instruction": 'Title the first slide "Roadmap" and save the presentation as deck.pptx in Documents.',
-        "entries": [member(f"{D}/deck.pptx", "Roadmap")],
+        "entries": [member(f"{D}/deck.pptx", "slide 1 title: Roadmap")],
         "literals": [{"text": "Roadmap", "entry": 0}],
     },
     "vlc-one-instance": {
@@ -82,8 +81,7 @@ SPECS = {
     "chrome-home-button": {
         "app": "chrome",
         "instruction": "Show the home button in Chrome's toolbar.",
-        "entries": [{"class": "required", "source": "config", "path": f"{PREFS}.browser.show_home_button",
-                     "value": {"target": True}}],  # fmt: skip
+        "entries": [{"class": "required", "source": "config", "path": f"{PREFS}.browser.show_home_button", "value": {"target": True}}],  # fmt: skip
     },
 }
 
@@ -153,9 +151,36 @@ def test_a_required_paragraph_is_checked_in_the_explorers_place_and_as_the_chang
     trace, _, record = compiled("gedit-append-save")
     for text, want in (("eggs\nmilk\n", 1.0), ("milk\neggs\n", 0.0), ("eggs\nmilk\nmilk\n", 0.0)):
         assert scored(record, trace.start, with_file(trace.last, f"{D}/list.txt", text)) == want, text
+    for drifted in ("eggs\nmilk\n", "milk\neggs\n"):
+        start = with_file(trace.start, f"{D}/list.txt", drifted)
+        assert scored(record, start, with_file(trace.last, f"{D}/list.txt", "eggs\nmilk\n")) == 0.0, drifted
     stale = with_file(trace.start, f"{D}/list.txt", "eggs\nmilk\n")
     with pytest.raises(SpecError, match="the explorer added"):
         compile_spec(Spec.model_validate(SPECS["gedit-append-save"]), stale, trace.last)
+
+
+def test_a_presentations_text_counts_only_in_the_placeholder_the_task_names():
+    trace, _, record = compiled("impress-title-pptx")
+    deck = trace.last.sources["files"][f"{D}/deck.pptx"]["base64"]
+    with zipfile.ZipFile(io.BytesIO(base64.b64decode(deck))) as z:
+        parts = {n: z.read(n) for n in z.namelist()}
+    slide = parts["ppt/slides/slide1.xml"].decode()
+    swapped = (
+        slide.replace('type="title"', "TITLE")
+        .replace('type="subTitle"', 'type="title"')
+        .replace("TITLE", 'type="subTitle"')
+    )
+    moved = zipped({**parts, "ppt/slides/slide1.xml": swapped})
+    assert snapshot_diff.document(moved)[0] == "slide 1 subtitle: Roadmap"
+    assert scored(record, trace.start, trace.last) == 1.0
+    assert scored(record, trace.start, with_file(trace.last, f"{D}/deck.pptx", moved)) == 0.0
+
+
+def test_the_reordered_probe_swaps_two_unequal_paragraphs():
+    sources = {"files": {f"{D}/a.txt": "A\nB\nA\n"}}
+    assert desktop_spec._reordered(["files", [f"{D}/a.txt"]], sources) is None
+    assert sources["files"][f"{D}/a.txt"] == "B\nA\nA\n"
+    assert desktop_spec._reordered(["files", [f"{D}/b.txt"]], {"files": {f"{D}/b.txt": "A\nA\n"}}).startswith("n/a")
 
 
 def files_with(b, path, value):
@@ -174,16 +199,28 @@ def files_with(b, path, value):
         lambda b: files_with(b, f"{D}/x.txt", ["milk"]),
         lambda b: {**b, "sources": {**b["sources"], "gsettings": {"org.x": {"k": 1}}}},
         lambda b: {**b, "sources": {**b["sources"], "config": {"/x": "y"}}},
+        lambda b: {**b, "step": -1},
+        lambda b: {**b, "frame": "5"},
+        lambda b: {**b, "episode": {"stop_reason": "done", "steps": "five"}},
+        lambda b: {**b, "episode": "done"},
+        lambda b: files_with(b, f"{D}/x.bin", {"base64": "not base64!"}),
     ],
 )
-def test_a_bundle_that_is_not_a_desktop_capture_scores_zero_even_at_both_ends(broken):
+def test_a_bundle_that_is_not_a_desktop_capture_scores_zero_even_at_both_ends(broken, tmp_path):
     trace, spec = loaded("gedit-append-save")
     checks = compile_spec(spec, trace.start, trace.last)["checks"]
     start, end = (json.loads(json.dumps({**b.to_dict(), "meta": {}})) for b in (trace.start, trace.last))
     assert snapshot_diff.evaluate(checks, start, end) == []
+    (tmp_path / "reward.py").write_text(snapshot_diff.reward_source(checks))
     for pair in ((start, broken(end)), (broken(start), broken(end))):
         with pytest.raises(snapshot_diff.Malformed):
             snapshot_diff.evaluate(checks, *pair)
+        for name, bundle in zip(("start.json", "end.json"), pair, strict=True):
+            (tmp_path / name).write_text(json.dumps(bundle))
+        run = subprocess.run(
+            [sys.executable, "reward.py", "start.json", "end.json"], cwd=tmp_path, capture_output=True, text=True
+        )
+        assert run.stdout.strip() == "REWARD: 0.0", run.stderr
 
 
 # ---- the document readers -----------------------------------------------------------------------------------
@@ -200,20 +237,26 @@ def zipped(parts: dict) -> dict:
 W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 A = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
 T = 'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"'
+P = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
+DRAW = ('xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" '
+        'xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0"')  # fmt: skip
+
+
+def shape(kind, text):
+    ph = "" if kind is None else f'<p:nvSpPr><p:nvPr><p:ph type="{kind}"/></p:nvPr></p:nvSpPr>'
+    return f"<p:sp>{ph}<p:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp>"
 
 
 def test_documents_read_as_their_paragraphs_without_deleted_text_or_field_codes():
     docx = zipped(
         {
-            "word/document.xml": f"<w:document {W}><w:body><w:p><w:r><w:t>Draft  </w:t></w:r><w:r><w:t>report."
-            "</w:t></w:r><w:del><w:r><w:delText>gone</w:delText></w:r></w:del><w:r><w:instrText>PAGE"
-            "</w:instrText></w:r></w:p><w:p/><w:p><w:r><w:t>Approved.</w:t></w:r></w:p></w:body></w:document>"
+            "word/document.xml": f"<w:document {W}><w:body><w:p><w:r><w:t>Draft  </w:t></w:r><w:r><w:t>report.</w:t></w:r><w:del><w:r><w:delText>gone</w:delText></w:r></w:del><w:r><w:instrText>PAGE</w:instrText></w:r></w:p><w:p/><w:p><w:r><w:t>Approved.</w:t></w:r></w:p></w:body></w:document>"
         }
     )
     pptx = zipped(
         {
-            "ppt/slides/slide10.xml": f"<p {A}><a:p><a:r><a:t>Ten</a:t></a:r></a:p></p>",
-            "ppt/slides/slide2.xml": f"<p {A}><a:p><a:r><a:t>Road</a:t></a:r><a:r><a:t>map</a:t></a:r></a:p></p>",
+            "ppt/slides/slide10.xml": f"<p:sld {A} {P}><p:sp><a:p><a:r><a:t>Ten</a:t></a:r></a:p></p:sp></p:sld>",
+            "ppt/slides/slide2.xml": f"<p:sld {A} {P}>{shape('title', 'Road</a:t></a:r><a:r><a:t>map')}{shape('body', 'One')}{shape(None, 'Two')}{shape(None, 'Three')}</p:sld>",
         }
     )
     odt = zipped(
@@ -222,9 +265,21 @@ def test_documents_read_as_their_paragraphs_without_deleted_text_or_field_codes(
             "content.xml": f"<d {T}><text:h>Title</text:h><text:p>a<text:s/>b<text:span>c</text:span></text:p></d>",
         }
     )
+    odp = zipped(
+        {
+            "mimetype": "application/vnd.oasis.opendocument.presentation",
+            "content.xml": f"<d {T} {DRAW}><draw:page><draw:frame presentation:class='title'><text:p>Plan</text:p>"
+            "</draw:frame><draw:frame presentation:class='outline'><text:p>Ship</text:p></draw:frame>"
+            "<presentation:notes><draw:page-thumbnail/><draw:frame presentation:class='notes'><text:p>Say hi</text:p>"
+            "</draw:frame></presentation:notes></draw:page></d>",
+        }
+    )
     xlsx = zipped({"xl/workbook.xml": "<w/>"})  # fmt: skip
     assert snapshot_diff.document(docx) == ["Draft report.", "Approved."]
-    assert snapshot_diff.document(pptx) == ["Roadmap", "Ten"]
+    assert snapshot_diff.document(pptx) == [
+        "slide 1 title: Roadmap", "slide 1 body: One", "slide 1 text: Two", "slide 1 text 2: Three", "slide 2 text: Ten"
+    ]  # fmt: skip
+    assert snapshot_diff.document(odp) == ["slide 1 title: Plan", "slide 1 body: Ship", "slide 1 notes: Say hi"]
     assert snapshot_diff.document(odt) == ["Title", "a bc"]
     assert snapshot_diff.document(xlsx).startswith("sha256:")
     assert snapshot_diff.document("eggs\n\n  milk \n") == ["eggs", "milk"]

@@ -232,6 +232,8 @@ def _displays(value: Any) -> list[str]:
     out = displays(value)
     if isinstance(value, str) and len(value) > 1 and value[0] == value[-1] == "'":
         out.append(value[1:-1])
+    if isinstance(value, str) and (where := snapshot_diff.LOCATED.match(value)):
+        out.append(value[where.end() :])
     return out
 
 
@@ -244,8 +246,8 @@ def _scalar(value: Any) -> bool:
 
 def compile(spec: Spec, start: Bundle, end: Bundle) -> dict:  # noqa: A001 - spec.compile_spec's desktop half
     """The desktop verifier's checks for ``spec``; ``record`` turns them into a ``python-reward`` source. A list with
-    a required member is checked whole: it must hold the explorer's end sequence, which ``check`` showed differs from
-    the start by exactly the members the spec names."""
+    a required member is checked whole: it must hold the explorer's end sequence and differ from the rollout's start by
+    exactly the members the spec names, which ``check`` showed the explorer's change to be."""
     check(spec, start, end)
     after = snapshot_diff.state(end.sources)
     assertions, allowed, members = [], [], {}
@@ -253,7 +255,8 @@ def compile(spec: Spec, start: Bundle, end: Bundle) -> dict:  # noqa: A001 - spe
         source, path = json.loads(keys)
         if any(e.cls == "required" for e in group):
             expected = snapshot_diff.resolve(after.get(source), path)
-            assertions.append({"source": source, "keys": path, "op": "sequence", "expected": expected})
+            delta = {change: [_target(e) for e in group if e.change == change] for change in ("added", "removed")}
+            assertions.append({"source": source, "keys": path, "op": "sequence", "expected": expected, **delta})
             allowed.append([source, path])
             continue
         added = sum(e.change == "added" for e in group if e.cls == "incidental")
@@ -462,12 +465,18 @@ def _partial(entry: Entry, ctx: _Context, sources: dict) -> str | None:
 
 
 def _reordered(location: list, sources: dict) -> str | None:
-    """A required list's members in another order: an added paragraph in the wrong place."""
+    """A required list's members in another order: its first two unequal members swapped."""
     source, keys = location
     members = _view(sources, source, tuple(keys))
-    if not isinstance(members, list) or members[::-1] == members:
+    other = (
+        next((j for j in range(1, len(members)) if not same(members[j], members[0])), None)
+        if isinstance(members, list)
+        else None
+    )
+    if other is None:
         return NA + "a list of one value has no other order"
-    _put(sources, source, tuple(keys), members[::-1])
+    members[0], members[other] = members[other], members[0]
+    _put(sources, source, tuple(keys), members)
     return None
 
 
