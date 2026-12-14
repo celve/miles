@@ -7,23 +7,24 @@ the layout agreed with S4):
 1. The judge labels the explorer's end, every valid rollout's end (with key frames) and every compiled probe (diff
    only). An instruction it calls ambiguous or not visible drops the candidate; it is never rewritten.
    Any judgement, however late, that flags the instruction drops it.
-2. Held-out evidence, reserved before any comparison: with two or more decided, eligible, reward-1, judge-completed S4
-   rollouts, the first is the blind positive; the independent negative, a wrong record with the same value or a
-   forbidden edit, is built on the frozen spec over a success's or the explorer's end, distinct from every explorer
-   probe where a base allows. Held-out evidence is withheld by identity (start and end state), so a probe or rollout
-   holding the same states is withheld with it. With no negative at all the candidate is held.
+2. Held-out evidence, reserved before any verifier score: with two or more decided, eligible, judge-completed S4
+   rollouts, the first whose evidence is not the explorer's is the blind positive; the negative, a wrong record with
+   the same value or a forbidden edit, is built on the frozen spec over an S4-accepted success's or the explorer's end,
+   independent of every state repair sees where a base allows (else it shares an S3.4 probe, logged). Evidence is what
+   repair sees, the material diff as rendered and the final answer: any state showing held-out evidence is withheld
+   from the incidental step, the loop and repair, and scored once, after the last repair. With no negative at all the
+   candidate is held.
 3. ``incidental.incidental_step`` over the other judge-completed rollouts, every probe's and the negative's targets
    protected.
 4. Verifier and judge are compared on state alone over every decided state but the held-out ones; while they disagree,
    at most ``rounds`` (0–2) repairs. A change, incidental or repaired, stands only when it compiles, passes the gate
-   (S3.4) and leaves every original probe of the frozen spec at 0; then every state is re-scored. Disagreement after
-   the cap drops the candidate.
+   (S3.4) and leaves every original probe of the frozen spec at 0; then every visible state is re-scored. Disagreement
+   after the cap drops the candidate.
 5. Admission: no verifier error; the held-out positive scores 1 and the negative 0; verifier and judge agree on every
    decided state; at most one can't-tell, and only when neither answer, checked for agreement too, could change
-   admission or the label; at least one decided failure with a material change besides the held-out negative; at least
-   one eligible, reward-1,
-   judge-completed S4 success; when the sole success shaped the verifier, a fresh confirming rollout; the solver when
-   the policy has no success and none ran.
+   admission or the label; at least one decided failure with a material change besides held-out evidence; at least one
+   eligible, reward-1, judge-completed S4 success; with no blind positive and every success having shaped the verifier, a fresh confirming
+   rollout; the solver when the policy has no success and none ran.
 
 A result that needs rollouts is ``pending`` with ``needs`` (``confirm``, ``solver``); the driver runs them with S4 on the
 final record and calls ``resume``, which takes only new episodes run on the final verifier, judges and scores them, and
@@ -38,7 +39,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import functools
 import json
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any
 
 from examples.experimental.cua_synth.v2 import gate
+from examples.experimental.cua_synth.v2.author import describe
 from examples.experimental.cua_synth.v2.bundle import Bundle, Trace
 from examples.experimental.cua_synth.v2.diff import Masks, diff, material
 from examples.experimental.cua_synth.v2.incidental import incidental_step
@@ -56,6 +57,7 @@ from examples.experimental.cua_synth.v2.spec import Spec, SpecError, compile_spe
 SCHEMA = "cua_synth.v2.s5/1"
 ROLLOUT_SCHEMA = "cua_synth.v2.rollout/1"
 REPAIR_ROUNDS = 2
+SOLVER_ATTEMPTS = 2
 SCORED_EXITS = ("done", "max_turns")  # exits the training reward takes from the verifier (pillar1/agent.py)
 NEGATIVE_KINDS = ("wrong_record", "collateral", "collateral_new_row", "forbidden")
 Label = Callable[[int, int | None], str]
@@ -125,11 +127,7 @@ class State:
     judgement: Judgement | None = None
     score: float | None = None
     error: str | None = None
-
-    @functools.cached_property
-    def key(self) -> str:
-        """The evidence's identity: the states it starts and ends in."""
-        return _canonical([self.start.sources, self.end.sources])
+    evidence: str | None = field(default=None, repr=False)
 
     @property
     def verdict(self) -> str:
@@ -210,6 +208,7 @@ class S5:
         self.held: list[State] = []
         self.controls: list[State] = []
         self.shaped: set[str] = set()
+        self.asked: tuple[str, ...] = ()
         self.log: dict[str, Any] = {"schema": SCHEMA, "candidate": candidate, "rounds_cap": rounds, "repairs": []}
 
     # ---- run ------------------------------------------------------------------------------------------------
@@ -240,7 +239,7 @@ class S5:
         self.controls = [s for s in self.states if s.kind == "probe" and not self._withheld(s)]
 
         await self._incidental()
-        await self._score(self.states)
+        await self._score(self._visible())
         disagreeing = self._disagreeing(withhold=True)
         used = 0
         while disagreeing and used < self.rounds:
@@ -251,11 +250,17 @@ class S5:
         if disagreeing:
             ids = [s.id for s in disagreeing]
             return Outcome("dropped", f"verifier and judge still disagree after {used} repairs: {ids}")
+        await self._score([s for s in self.states if self._withheld(s)])
         return self._decide()
 
     async def resume(self, *, confirm: Iterable[Rollout] = (), solver: Iterable[Rollout] = ()) -> Outcome:
-        """Judge and score new episodes run on the final verifier, then decide again; no repair follows."""
+        """Judge and score new episodes run on the final verifier, then decide again; no repair follows. A batch short of
+        what the last outcome asked for holds the candidate."""
         confirm, solver = [r for r in confirm if r.valid], [r for r in solver if r.valid]
+        if "solver" in self.asked and len(solver) < SOLVER_ATTEMPTS:
+            return self._finish(Outcome("held", f"the solver gave {len(solver)} of {SOLVER_ATTEMPTS} valid attempts"))
+        if "confirm" in self.asked and not confirm:
+            return self._finish(Outcome("held", "no fresh confirming rollout could be collected"))
         seen = {s.rollout.rollout_id for s in self.states if s.rollout is not None}
         for r in [*confirm, *solver]:
             if r.rollout_id in seen:
@@ -316,7 +321,8 @@ class S5:
         if clash:
             return outcome("held", f"verifier and judge disagree on {clash}")
         needs = ["solver"] if policy == 0 and solver is None else []
-        if len(wins) == 1 and wins[0].rollout.rollout_id in self.shaped:
+        blind = any(h.kind == "rollout" for h in self.held)
+        if wins and not blind and all(w.rollout.rollout_id in self.shaped for w in wins):
             confirms = [s for s in self.states if s.kind == "confirm"]
             if not confirms:
                 needs.append("confirm")
@@ -327,7 +333,7 @@ class S5:
         label = self.label_of(policy, solver)
         if label == "held" or not wins:
             return outcome("held", "no eligible, reward-1, judge-completed S4 success", label)
-        failures = [s for s in self.states if verdict(s) == "failed" and s.score == 0.0 and s not in self.held]
+        failures = [s for s in self.states if verdict(s) == "failed" and s.score == 0.0 and not self._withheld(s)]
         if not any(self._changed(s) for s in failures):
             return outcome("dropped", "no decided failure with a material change", label)
         return outcome("admitted", label=label)
@@ -339,24 +345,39 @@ class S5:
         ]  # fmt: skip
 
     def _withheld(self, state: State) -> bool:
-        return any(state.key == h.key for h in self.held)
+        return self._ev(state) in {self._ev(h) for h in self.held}
+
+    def _visible(self) -> list[State]:
+        return [s for s in self.states if not self._withheld(s)]
+
+    def _ev(self, state: State) -> str:
+        """What repair and a diff-only judge see of a state: its material change as rendered, and the final answer."""
+        if state.evidence is None:
+            changes = [describe(c) for c in material(diff(state.start, state.end), self.masks)]
+            answer = state.end.episode.answer if state.end.episode else None
+            state.evidence = _canonical([changes, answer])
+        return state.evidence
 
     # ---- held-out evidence ----------------------------------------------------------------------------------
 
     def _held_out_positive(self) -> State | None:
-        wins = [s for s in self.states if s.kind == "rollout" and s.rollout.eligible and s.rollout.reward == 1.0
-                and s.verdict == "completed"]  # fmt: skip
-        return wins[0] if len(wins) >= 2 else None
+        """With two or more decided, eligible, judge-completed attempts, the first whose evidence is not the explorer's,
+        chosen before any verifier score."""
+        pool = [s for s in self.states if s.kind == "rollout" and s.rollout.eligible and s.verdict == "completed"]
+        distinct = [s for s in pool if self._ev(s) != self._ev(self.states[0])]
+        return distinct[0] if len(pool) >= 2 and distinct else None
 
     def _negative(self, positive: State | None) -> tuple[State | None, str | None, bool]:
-        """A wrong record with the same value or a forbidden edit from the frozen spec, its base, and whether it
-        differs from every explorer probe; the first that differs, else the first built."""
-        probes = {s.key for s in self.states if s.kind == "probe"}
-        # a base the frozen verifier accepts, so its mutation is a failure and not an undone side effect
-        accepted = [s for s in self.states if s.kind == "rollout" and s.verdict == "completed"
-                    and s.rollout.reward == 1.0 and s is not positive]  # fmt: skip
+        """A wrong record with the same value or a forbidden edit from the frozen spec, its base, and whether its
+        evidence differs from every state repair may see; the first that differs, else the first built."""
+        hidden = self._ev(positive) if positive else None
+        visible = {self._ev(s) for s in self.states if self._ev(s) != hidden}
+        # a base the frozen verifier accepted in S4, so its mutation is a failure and not an undone side effect
+        accepted = [
+            s for s in self.states if s.kind == "rollout" and s.verdict == "completed" and s.rollout.reward == 1.0
+        ]
         fallback = None
-        for base in [*([positive] if positive else []), *accepted, self.states[0]]:
+        for base in [*sorted(accepted, key=lambda s: s is not positive), self.states[0]]:
             try:
                 built = gate.probes(self.frozen, base.start, base.end, mobilegym_root=self.mobilegym_root)
             except SpecError:
@@ -368,7 +389,7 @@ class S5:
                     state = State(
                         f"negative:{probe.name}", "negative", base.start, probe.bundle, targets=probe.targets
                     )
-                    if state.key not in probes:
+                    if self._ev(state) not in visible:
                         return state, base.id, True
                     fallback = fallback or (state, base.id)
         return (*fallback, False) if fallback else (None, None, False)
@@ -416,7 +437,7 @@ class S5:
             return
         self.spec, self.record = spec, record
         await self._add_probes(spec)
-        await self._score(self.states)
+        await self._score(self._visible())
 
     async def _check_change(self, spec: Spec) -> tuple[dict, dict]:
         """The record of a changed spec, and why the change is refused: a failed gate, or an original probe that now
@@ -448,22 +469,21 @@ class S5:
         return frame_paths(trace, trace_dir, self.masks)
 
     async def _add_probes(self, spec: Spec) -> None:
-        """Each probe of ``spec`` not already held, judged and scored."""
-        seen = {s.key for s in self.states if s.kind in ("probe", "negative")}
+        """Each probe of ``spec`` whose evidence no probe already shows, judged; scoring is the caller's."""
+        seen = {self._ev(s) for s in self.states if s.kind in ("probe", "negative")}
         new = []
         for probe in gate.probes(spec, self.start, self.explorer_end, mobilegym_root=self.mobilegym_root):
             if probe.bundle is None:
                 continue
             state = State(f"probe:{probe.name}", "probe", self.start, probe.bundle, targets=probe.targets)
-            if state.key in seen:
+            if self._ev(state) in seen:
                 continue
-            seen.add(state.key)
+            seen.add(self._ev(state))
             if any(s.id == state.id for s in self.states):
                 state.id = f"{state.id}@{len(self.log['repairs'])}"
             new.append(state)
         self.states += new
         await self._judge(new)
-        await self._score(new)
 
     async def _judge(self, states: Iterable[State]) -> None:
         """Label each state not yet labelled; a flag on the instruction drops the candidate at once."""
@@ -492,6 +512,7 @@ class S5:
 
     def _finish(self, outcome: Outcome) -> Outcome:
         outcome.spec, outcome.record = outcome.spec or self.spec, outcome.record or self.record
+        self.asked = outcome.needs
         self.log |= {
             "outcome": outcome.to_dict(),
             "shaped": sorted(self.shaped),

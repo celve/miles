@@ -5,11 +5,12 @@ The manifest is JSONL, one rollout per line: ``{"rollout": <dir>, "label": "comp
 "actor": <policy|solver|...>, "workflow": <id>}``, with an optional ``instruction`` (else the trace record's). A rollout
 dir is S4's ``rollouts/<n>`` (holding ``trace/``) or a trace dir itself. Items split into development and evaluation
 halves by a fixed hash of their workflow. Running the development half freezes the judge (``--freeze`` writes the
-prompt digest, model, endpoint and the development workflows), and the evaluation half refuses any other judge or any
-workflow the development half held. Every rollout with an end bundle and key frames is judged twice, with its frames
+prompt digest, model, endpoint, the masks' content and the development workflows), and the evaluation half refuses any
+other judge, masks or workflow the development half held. Every rollout with an end bundle and key frames is judged twice, with its frames
 and diff-only, since probe states have no screens; the rest are reported apart as incomplete. The report gives, per
 arm, overall and by family and by actor: correct ÷ all labelled, false completed ÷ independently labelled failures, and
-abstentions apart; the bar is ≥90% correct and ≤5% false completed, over at least one failure, on the evaluation half.
+abstentions apart; the bar is ≥90% correct and ≤5% false completed, over at least one failure, on the evaluation half,
+and the half as a whole meets it only when no labelled rollout was incomplete.
 
     python -m examples.experimental.cua_synth.v2.calibrate --manifest m.jsonl --split dev --freeze frozen.json \
         --base-url http://judge:30000/v1 --model <judge> --family glm --author-family qwen --masks <out>/masks --out cal/
@@ -74,24 +75,33 @@ def split(items: Sequence[Item]) -> dict[str, list[Item]]:
     return halves
 
 
-def judge_identity(model: str, base_url: str) -> dict:
-    return {"prompt": prompt_digest(), "model": model, "base_url": base_url.rstrip("/"), "dev_share": DEV_SHARE}
+def masks_digest(folder: Path | None) -> str:
+    """The masks' content, file by file, or ``none``."""
+    if folder is None:
+        return "none"
+    files = sorted(Path(folder).glob("*.json"))
+    return "sha256:" + hashlib.sha256(b"".join(p.name.encode() + b"\0" + p.read_bytes() for p in files)).hexdigest()
 
 
-def freeze(path: Path, model: str, base_url: str, dev: Sequence[Item]) -> dict:
-    frozen = judge_identity(model, base_url) | {"dev_workflows": sorted({i.workflow for i in dev})}
+def judge_identity(model: str, base_url: str, masks: str) -> dict:
+    return {"prompt": prompt_digest(), "model": model, "base_url": base_url.rstrip("/"), "masks": masks,
+            "dev_share": DEV_SHARE}  # fmt: skip
+
+
+def freeze(path: Path, model: str, base_url: str, masks: str, dev: Sequence[Item]) -> dict:
+    frozen = judge_identity(model, base_url, masks) | {"dev_workflows": sorted({i.workflow for i in dev})}
     Path(path).write_text(json.dumps(frozen, indent=1))
     return frozen
 
 
-def check_frozen(path: Path, model: str, base_url: str, evaluation: Sequence[Item]) -> None:
+def check_frozen(path: Path, model: str, base_url: str, masks: str, evaluation: Sequence[Item]) -> None:
     """Refuse an evaluation by a judge other than the one frozen on the development half, or on its workflows."""
     if not Path(path).exists():
         raise ValueError(f"no frozen judge at {path}: freeze it on the development half first")
-    frozen = json.loads(Path(path).read_text())
-    seen = {k: frozen.get(k) for k in judge_identity(model, base_url)}
-    if seen != judge_identity(model, base_url):
-        raise ValueError(f"the judge changed since it was frozen: {seen} is now {judge_identity(model, base_url)}")
+    frozen, now = json.loads(Path(path).read_text()), judge_identity(model, base_url, masks)
+    seen = {k: frozen.get(k) for k in now}
+    if seen != now:
+        raise ValueError(f"the judge changed since it was frozen: {seen} is now {now}")
     shared = sorted({i.workflow for i in evaluation} & set(frozen.get("dev_workflows") or ()))
     if shared:
         raise ValueError(f"workflows {shared} were in the development half")
@@ -152,6 +162,7 @@ def calibrate(judge: Judge, items: Sequence[Item], masks_for: Callable[[Trace], 
     paired = [i for i in items if complete(i, masks_for)]
     rows = {arm: judge_items(judge, paired, masks_for, frames=arm == "frames") for arm in ARMS}
     result = report(rows) | {"incomplete": [i.rollout for i in items if i not in paired]}
+    result["meets_bar"] = not result["incomplete"] and all(result[arm]["overall"]["meets_bar"] for arm in ARMS)
     return result, rows
 
 
@@ -169,6 +180,7 @@ def render(result: dict) -> str:
                 f"  {'met' if m['meets_bar'] else 'not met'}"
             )
     lines.append(f"incomplete (no end bundle or no key frames), left out of both arms: {len(result['incomplete'])}")
+    lines.append(f"bar over the whole half, both arms: {'met' if result['meets_bar'] else 'not met'}")
     return "\n".join(lines)
 
 
@@ -198,14 +210,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     items = split(load_manifest(args.manifest))[args.split]
     if args.split == "eval":
-        check_frozen(args.freeze, args.model, args.base_url, items)
+        check_frozen(args.freeze, args.model, args.base_url, masks_digest(args.masks), items)
     args.out.mkdir(parents=True, exist_ok=True)
     generator = Generator(ChatClient.from_env(base_url=args.base_url, model=args.model, temperature=0.0), CostLedger())
     with bound_log([generator], args.out / "calls.jsonl"):
         judge = Judge(generator, family=args.family, author_family=args.author_family)
         result, rows = calibrate(judge, items, masks_from(args.masks))
     if args.split == "dev":
-        freeze(args.freeze, args.model, args.base_url, items)
+        freeze(args.freeze, args.model, args.base_url, masks_digest(args.masks), items)
     body = {"split": args.split, "prompt": prompt_digest(), "model": args.model, "report": result, "rows": rows}
     (args.out / f"report-{args.split}.json").write_text(json.dumps(body, ensure_ascii=False, indent=1))
     print(render(result))

@@ -16,6 +16,7 @@ import base64
 import hashlib
 import inspect
 import json
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -141,10 +142,9 @@ def messages(evidence: Evidence, masks: Masks) -> list[dict]:
 
 
 def prompt_digest() -> str:
-    """What freezing the judge's prompt pins: its instructions, reply schema and the code that builds what it sees."""
-    schema = json.dumps(JudgeReply.model_json_schema(), sort_keys=True)
-    code = "".join(inspect.getsource(f) for f in (messages, frame_paths, key_frames, describe, material, diff))
-    return "sha256:" + hashlib.sha256(f"{SYSTEM}\n{schema}\n{code}".encode()).hexdigest()
+    """What freezing the judge's prompt pins: the modules that build what it sees, constants included."""
+    code = "".join(inspect.getsource(sys.modules[f.__module__]) for f in (messages, describe, diff))
+    return "sha256:" + hashlib.sha256(code.encode()).hexdigest()
 
 
 def _data_url(path: Path) -> str:

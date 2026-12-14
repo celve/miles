@@ -32,7 +32,7 @@ def todo_spec(*extra):
 INCIDENTAL_COUNT = {"class": "incidental", "path": fx.WORD_COUNT}
 
 
-def make(tmp_path, rollouts, judge_answer, *, spec=None, repairs=(), rounds=2, trace_id="notes.todo_done"):
+def make(tmp_path, rollouts, judge_answer, *, spec=None, repairs=(), rounds=2, trace_id="notes.todo_done", masks=None):
     """An S5 over ``rollouts`` (``(edit, reward, actor)``), with the fixture judge and the repair replies in order."""
     explorer = cases.write_trace(trace_id, tmp_path / "explorer")
     folder = tmp_path / "cand" / "rollouts"
@@ -47,7 +47,7 @@ def make(tmp_path, rollouts, judge_answer, *, spec=None, repairs=(), rounds=2, t
         load_rollouts(folder),
         Judge(judge_gen, family="glm", author_family="qwen"),
         Repairer(repair_gen, family="glm"),
-        cases.masks(trace_id.split(".")[0]),
+        masks or cases.masks(trace_id.split(".")[0]),
         label=fx.label,
         rounds=rounds,
         mobilegym_root=ROOT,
@@ -216,33 +216,35 @@ def test_held_out_evidence_is_reserved_and_kept_out_of_the_incidental_step(tmp_p
 
     held = log(tmp_path)["held_out"]
     assert (held["positive"], held["negative"], held["negative_base"]) == (
-        "policy:0",
+        "policy:1",
         "negative:wrong_record:0",
         "policy:1",
     )
-    assert seen["completed"] == {"1"}
+    assert seen["completed"] == {"0"}
     negative = next(s for s in s5.states if s.id == held["negative"])
     assert set(negative.targets) <= seen["protected"]
     assert outcome.status == "admitted"
 
 
-def test_a_held_out_positive_the_repair_breaks_holds_the_candidate(tmp_path):
-    # the author allowed the word count; the judge objects to it on rollout 1 only, so repair forbids it everywhere
+def positive_broken_by_repair(tmp_path):
+    """The author allowed the word count; the judge objects to it on rollout 1 only, so repair forbids it everywhere."""
     spec = todo_spec(INCIDENTAL_COUNT)
     hidden = fx.edited(settings={"showWordCount": False})
     hidden_again = fx.edited(settings={"showWordCount": False}, stamp=9)
     rollouts = [(hidden, 1.0), (hidden_again, 1.0), (None, 1.0), (fx.wrong_record, 0.0)]
 
     def objects(body):
-        seen = fx.changes(body)
-        if seen.get("notes.todos[id=xt_1].updatedAt") == 9:
+        if fx.changes(body).get("notes.todos[id=xt_1].updatedAt") == 9:
             return {"verdict": "failed", "reason": "the word count was hidden"}
         return None
 
     forbid = entries_with(todo_spec(), {"class": "forbidden", "path": fx.WORD_COUNT})
-    s5, _, repair = make(
-        tmp_path, rollouts, fx.todo_judge(tolerate=(fx.WORD_COUNT,), overrides=objects), spec=spec, repairs=[forbid]
-    )
+    judge = fx.todo_judge(tolerate=(fx.WORD_COUNT,), overrides=objects)
+    return make(tmp_path, rollouts, judge, spec=spec, repairs=[forbid])
+
+
+def test_a_held_out_positive_the_repair_breaks_holds_the_candidate(tmp_path):
+    s5, _, repair = positive_broken_by_repair(tmp_path)
 
     outcome = run(s5)
 
@@ -501,3 +503,86 @@ def test_a_verifier_error_holds_the_candidate_and_is_not_a_failure(tmp_path, mon
     assert outcome.status == "held" and "KeyError" in outcome.reason
     states = {s["id"]: s for s in log(tmp_path)["states"]}
     assert states["policy:2"]["score"] is None and states["policy:2"]["eligible"] is True
+
+
+# ---- round 2 regressions ------------------------------------------------------------------------------------------
+
+
+def stamps_masked():
+    body = cases.masks("notes").to_dict()
+    body["patterns"].append(["apps", ["notes", "todos", ["id", "*"], "updatedAt"]])
+    return admit_mod.Masks.from_dict(body)
+
+
+def test_held_out_evidence_is_what_repair_sees_not_the_raw_state(tmp_path):
+    # with stamps masked, every success shows the explorer's diff, and every negative an explorer probe's
+    def wrong_record_looks_fine(body):
+        seen = fx.changes(body)
+        if seen.get(fx.OTHER) is True and fx.DONE not in seen:
+            return {"verdict": "completed", "reason": "a to-do is ticked"}
+        return None
+
+    rollouts = [(None, 1.0), (SUCCESS, 1.0), (fx.untouched, 0.0), (fx.untouched, 0.0)]
+    s5, _, repair = make(tmp_path, rollouts, fx.todo_judge(overrides=wrong_record_looks_fine), repairs=[KEEP] * 2,
+                         masks=stamps_masked())  # fmt: skip
+
+    outcome = run(s5)
+
+    assert repair.requests == []
+    held = log(tmp_path)["held_out"]
+    assert (held["positive"], held["independent"]) == (None, False)
+    assert outcome.status == "held"
+
+
+def test_a_blind_positive_is_reserved_among_initial_false_negatives(tmp_path):
+    hidden = fx.edited(settings={"showWordCount": False})
+    rollouts = [(hidden, 0.0), (fx.edited(settings={"showWordCount": False}, stamp=9), 0.0), (fx.wrong_record, 0.0),
+                (fx.untouched, 0.0)]  # fmt: skip
+    s5, *_ = make(tmp_path, rollouts, fx.todo_judge(tolerate=(fx.WORD_COUNT,)))
+
+    outcome = run(s5)
+
+    record = log(tmp_path)
+    assert record["held_out"]["positive"] == "policy:0"
+    assert record["incidental"]["completed"] == ["1"] and f"apps.{fx.WORD_COUNT}" in record["incidental"]["added"]
+    assert (outcome.status, outcome.successes["policy"]) == ("admitted", 2)
+
+
+def test_held_out_evidence_is_scored_once_against_the_final_verifier(tmp_path, monkeypatch):
+    scored = []
+    real = admit_mod.gate.state_score
+
+    async def spy(record, start, end, **kw):
+        scored.append((end, json.dumps(record["verifier"], sort_keys=True)))
+        return await real(record, start, end, **kw)
+
+    monkeypatch.setattr(admit_mod.gate, "state_score", spy)
+    s5, _, repair = positive_broken_by_repair(tmp_path)
+
+    run(s5)
+
+    [held] = [s for s in s5.states if s.id == "policy:0"]
+    assert len(repair.requests) == 1
+    assert [verifier for end, verifier in scored if end is held.end] == [
+        json.dumps(s5.record["verifier"], sort_keys=True)
+    ]
+
+
+def test_a_short_solver_batch_holds_the_candidate(tmp_path):
+    s5, *_ = loose_word_count(tmp_path, [FORBID])
+    assert run(s5).needs == ("solver",)
+
+    outcome = asyncio.run(
+        s5.resume(solver=[fx.write_rollout(tmp_path / "more", 4, None, actor="solver", record=s5.record)])
+    )
+
+    assert outcome.status == "held" and "1 of 2 valid attempts" in outcome.reason
+
+
+def test_a_missing_confirmation_holds_the_candidate(tmp_path):
+    s5, *_ = sole_success(tmp_path, fx.edited(settings={"showWordCount": False}))
+    assert run(s5).needs == ("confirm",)
+
+    outcome = asyncio.run(s5.resume(confirm=[]))
+
+    assert outcome.status == "held" and "confirming" in outcome.reason

@@ -175,28 +175,49 @@ def test_calibration_splits_by_workflow():
 
 
 def test_evaluation_refuses_a_judge_not_frozen_on_the_development_half(tmp_path, monkeypatch):
-    frozen, url = tmp_path / "frozen.json", "http://judge:30000/v1"
+    frozen, url, masks = tmp_path / "frozen.json", "http://judge:30000/v1", "none"
     dev = [calibrate.Item("r0", "failed", "notes", "policy", "w-dev")]
     evaluation = [calibrate.Item("r1", "failed", "notes", "policy", "w-eval")]
     with pytest.raises(ValueError, match="freeze it"):
-        calibrate.check_frozen(frozen, "glm-judge", url, evaluation)
-    calibrate.freeze(frozen, "glm-judge", url, dev)
-    calibrate.check_frozen(frozen, "glm-judge", url, evaluation)
-    for model, endpoint in (("glm-judge-2", url), ("glm-judge", "http://other:30000/v1")):
+        calibrate.check_frozen(frozen, "glm-judge", url, masks, evaluation)
+    calibrate.freeze(frozen, "glm-judge", url, masks, dev)
+    calibrate.check_frozen(frozen, "glm-judge", url, masks, evaluation)
+    for model, endpoint, mask in (("glm-judge-2", url, masks), ("glm-judge", "http://other/v1", masks),
+                                  ("glm-judge", url, "sha256:other")):  # fmt: skip
         with pytest.raises(ValueError, match="changed since it was frozen"):
-            calibrate.check_frozen(frozen, model, endpoint, evaluation)
+            calibrate.check_frozen(frozen, model, endpoint, mask, evaluation)
     with pytest.raises(ValueError, match="development half"):
-        calibrate.check_frozen(frozen, "glm-judge", url, dev)
+        calibrate.check_frozen(frozen, "glm-judge", url, masks, dev)
     monkeypatch.setattr(calibrate, "prompt_digest", lambda: "sha256:edited")
     with pytest.raises(ValueError, match="changed since it was frozen"):
-        calibrate.check_frozen(frozen, "glm-judge", url, evaluation)
+        calibrate.check_frozen(frozen, "glm-judge", url, masks, evaluation)
 
 
-def test_the_frozen_prompt_covers_how_the_judges_input_is_built(monkeypatch):
+def test_the_masks_digest_follows_their_content(tmp_path):
+    folder = tmp_path / "masks"
+    folder.mkdir()
+    (folder / "notes.json").write_text(json.dumps(MASKS.to_dict()))
+    first = calibrate.masks_digest(folder)
+
+    (folder / "notes.json").write_text(json.dumps({**MASKS.to_dict(), "patterns": []}))
+
+    assert calibrate.masks_digest(None) == "none"
+    assert calibrate.masks_digest(folder) != first
+
+
+@pytest.mark.parametrize("module", ["judge", "author", "diff"])
+def test_the_frozen_prompt_covers_how_the_judges_input_is_built(module, monkeypatch):
+    import inspect
+
     from examples.experimental.cua_synth.v2 import judge as judge_mod
 
     before = judge_mod.prompt_digest()
-    monkeypatch.setattr(judge_mod.inspect, "getsource", lambda f: "edited" if f is judge_mod.messages else "")
+    real = inspect.getsource
+    monkeypatch.setattr(
+        judge_mod.inspect,
+        "getsource",
+        lambda m: real(m) + "# edited" if m.__name__.endswith(f".{module}") else real(m),
+    )
 
     assert judge_mod.prompt_digest() != before
 
@@ -214,6 +235,7 @@ def test_a_rollout_without_key_frames_is_reported_apart_from_both_arms(tmp_path)
     assert result["frames"]["overall"]["labelled"] == result["diff_only"]["overall"]["labelled"] == 7
     assert len({r["call_id"] for r in rows["frames"]} & {r["call_id"] for r in rows["diff_only"]}) == 0
     assert "incomplete (no end bundle or no key frames), left out of both arms: 1" in calibrate.render(result)
+    assert result["meets_bar"] is False
 
 
 def test_the_bar_is_never_met_without_a_labelled_failure():
