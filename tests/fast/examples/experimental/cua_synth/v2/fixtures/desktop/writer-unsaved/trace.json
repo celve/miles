@@ -1,0 +1,58 @@
+{
+ "bundles": [
+  "start.json.gz",
+  "end.json.gz"
+ ],
+ "errors": [],
+ "family": "desktop",
+ "record": {
+  "family": "writer",
+  "id": "cua_synth:v2parity-writer-unsaved",
+  "instruction": "Add Rejected. at the end of the report and save it.",
+  "reset": {
+   "config": [
+    {
+     "parameters": {
+      "files": [
+       {
+        "path": "/home/user/Documents/report.docx",
+        "url": "./report.docx"
+       }
+      ]
+     },
+     "type": "download"
+    },
+    {
+     "parameters": {
+      "command": [
+       "soffice",
+       "--writer",
+       "/home/user/Documents/report.docx"
+      ]
+     },
+     "type": "launch"
+    },
+    {
+     "parameters": {
+      "seconds": 8
+     },
+     "type": "sleep"
+    }
+   ],
+   "files": {
+    "report.docx": "UEsDBBQAAAAAAAAAIVjMVIwQnAEAAJwBAAATAAAAW0NvbnRlbnRfVHlwZXNdLnhtbDw/eG1sIHZlcnNpb249IjEuMCIgZW5jb2Rpbmc9IlVURi04Ij8+PFR5cGVzIHhtbG5zPSJodHRwOi8vc2NoZW1hcy5vcGVueG1sZm9ybWF0cy5vcmcvcGFja2FnZS8yMDA2L2NvbnRlbnQtdHlwZXMiPjxEZWZhdWx0IEV4dGVuc2lvbj0icmVscyIgQ29udGVudFR5cGU9ImFwcGxpY2F0aW9uL3ZuZC5vcGVueG1sZm9ybWF0cy1wYWNrYWdlLnJlbGF0aW9uc2hpcHMreG1sIi8+PERlZmF1bHQgRXh0ZW5zaW9uPSJ4bWwiIENvbnRlbnRUeXBlPSJhcHBsaWNhdGlvbi94bWwiLz48T3ZlcnJpZGUgUGFydE5hbWU9Ii93b3JkL2RvY3VtZW50LnhtbCIgQ29udGVudFR5cGU9ImFwcGxpY2F0aW9uL3ZuZC5vcGVueG1sZm9ybWF0cy1vZmZpY2Vkb2N1bWVudC53b3JkcHJvY2Vzc2luZ21sLmRvY3VtZW50Lm1haW4reG1sIi8+PC9UeXBlcz5QSwMEFAAAAAAAAAAhWDZX3twYAQAAGAEAAAsAAABfcmVscy8ucmVsczw/eG1sIHZlcnNpb249IjEuMCIgZW5jb2Rpbmc9IlVURi04Ij8+PFJlbGF0aW9uc2hpcHMgeG1sbnM9Imh0dHA6Ly9zY2hlbWFzLm9wZW54bWxmb3JtYXRzLm9yZy9wYWNrYWdlLzIwMDYvcmVsYXRpb25zaGlwcyI+PFJlbGF0aW9uc2hpcCBJZD0icklkMSIgVHlwZT0iaHR0cDovL3NjaGVtYXMub3BlbnhtbGZvcm1hdHMub3JnL29mZmljZURvY3VtZW50LzIwMDYvcmVsYXRpb25zaGlwcy9vZmZpY2VEb2N1bWVudCIgVGFyZ2V0PSJ3b3JkL2RvY3VtZW50LnhtbCIvPjwvUmVsYXRpb25zaGlwcz5QSwMEFAAAAAAAAAAhWFxpnD/FAAAAxQAAABEAAAB3b3JkL2RvY3VtZW50LnhtbDw/eG1sIHZlcnNpb249IjEuMCIgZW5jb2Rpbmc9IlVURi04Ij8+PHc6ZG9jdW1lbnQgeG1sbnM6dz0iaHR0cDovL3NjaGVtYXMub3BlbnhtbGZvcm1hdHMub3JnL3dvcmRwcm9jZXNzaW5nbWwvMjAwNi9tYWluIj48dzpib2R5Pjx3OnA+PHc6cj48dzp0PkRyYWZ0IHJlcG9ydC48L3c6dD48L3c6cj48L3c6cD48L3c6Ym9keT48L3c6ZG9jdW1lbnQ+UEsBAhQDFAAAAAAAAAAhWMxUjBCcAQAAnAEAABMAAAAAAAAAAAAAAIABAAAAAFtDb250ZW50X1R5cGVzXS54bWxQSwECFAMUAAAAAAAAACFYNlfe3BgBAAAYAQAACwAAAAAAAAAAAAAAgAHNAQAAX3JlbHMvLnJlbHNQSwECFAMUAAAAAAAAACFYXGmcP8UAAADFAAAAEQAAAAAAAAAAAAAAgAEOAwAAd29yZC9kb2N1bWVudC54bWxQSwUGAAAAAAMAAwC5AAAAAgQAAAAA"
+   }
+  },
+  "schema_version": 1,
+  "split": "train",
+  "template": "scalecua-desktop-home-d6345b87a8",
+  "tools": [],
+  "verify": {
+   "lang": "python-reward",
+   "reward": "success",
+   "source": "import io, json, sys, zipfile, base64\nstart, end = (json.load(open(p)) for p in sys.argv[1:3])\nfiles, config, gsettings = (end[\"sources\"][s] for s in (\"files\", \"config\", \"gsettings\"))\nbefore = start[\"sources\"]\ndef text(path):\n    value = files.get(path)\n    return value if isinstance(value, str) else None\ndef member(path, name):\n    value = files.get(path)\n    if not isinstance(value, dict) or \"base64\" not in value:\n        return None\n    try:\n        return zipfile.ZipFile(io.BytesIO(base64.b64decode(value[\"base64\"]))).read(name).decode()\n    except (KeyError, zipfile.BadZipFile):\n        return None\ndef reward(value):\n    print(\"REWARD:\", float(value))\nreward('Rejected.' in (member('/home/user/Documents/report.docx', 'word/document.xml') or ''))\n"
+  }
+ },
+ "schema": "cua_synth.v2.trace/1",
+ "template": "scalecua-desktop-home-d6345b87a8"
+}

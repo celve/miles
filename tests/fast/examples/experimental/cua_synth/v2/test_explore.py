@@ -61,10 +61,7 @@ def test_a_try_runs_its_prompt_on_the_pinned_template_with_its_seed_frozen_in_th
     task = explore.explore_task(record, t)
     assert record.instruction == explore_prompt(brief) and record.template == explore.records.mobilegym_pin()
     assert task.task["task_seed"] == t.seed and task.task["patches"] == [SEEDED.patch]
-    assert (
-        task.task["apps"] == ["notes"]
-        and "patches" not in explore.explore_task(explore.explore_record(NOTES, brief), t).task
-    )
+    assert task.task["apps"] == ["notes"] and "patches" not in explore.explore_task(explore.explore_record(NOTES, brief), t).task
 
 
 @pytest.mark.parametrize(
@@ -308,9 +305,7 @@ def test_a_seed_is_witnessed_only_on_the_start_screen_and_only_where_the_unseede
     assert assess(later, Masks(), "notes", SEEDED, tmp_path / "later" / "frames", stock_screen()).drop == "seed_unseen"
 
 
-def test_no_op_runs_book_their_seconds_even_when_they_fail_and_a_mask_without_its_stock_is_relearned(
-    tmp_path, monkeypatch
-):
+def test_no_op_runs_book_their_seconds_even_when_they_fail_and_a_mask_without_its_stock_is_relearned(tmp_path, monkeypatch):
     opened = []
 
     class Broken:
@@ -360,9 +355,7 @@ NOTE = {"id": "xn_9", "title": "周末聚餐", "content": "王小明"}
 TODO = {"id": "xt_9", "text": "王小明"}
 
 
-def seeded_explorer(
-    tmp_path, monkeypatch, start: dict, shown: tuple[str, ...], frame0: list[str], drift=False, patch=None
-):
+def seeded_explorer(tmp_path, monkeypatch, start: dict, shown: tuple[str, ...], frame0: list[str], drift=False, patch=None):
     """An explorer over a cached Notes setup (three no-op resets a clock apart, each to-do's text drifting with it
     when ``drift``) whose one try starts at ``start`` with ``frame0`` on screen and adds a note; the seed's patch
     writes ``start``'s lists that differ from the stock ones unless ``patch`` is given."""
@@ -416,9 +409,7 @@ def test_a_seed_that_edits_one_stock_row_shown_on_the_start_screen_is_kept(tmp_p
         ([NOTE, *STOCK], STOCK_TODOS, ("王",), "'王' is no value the seed writes in its row"),
     ],
 )
-def test_a_seed_that_writes_other_than_one_row_or_shows_text_outside_it_is_dropped_invalid(
-    tmp_path, monkeypatch, notes, todos, shown, why
-):
+def test_a_seed_that_writes_other_than_one_row_or_shows_text_outside_it_is_dropped_invalid(tmp_path, monkeypatch, notes, todos, shown, why):
     start = snapshot(notes, todos=todos, now=7)
     p, ex = seeded_explorer(tmp_path, monkeypatch, start, shown, ["周末聚餐", "王小明", "购物清单", "王"])
     row = asyncio.run(ex.run_try())
@@ -496,17 +487,13 @@ def test_the_trimmed_trace_ends_on_the_trimmed_step_with_its_frames(tmp_path):
     assert cut.end.sources == trace.steps[1].sources and cut.end.frame == 2
     assert (cut.end.episode.stop_reason, cut.end.episode.steps, cut.end.meta["trimmed_from"]) == ("COMPLETE", 2, 3)
     assert "action" not in cut.end.meta and cut.end.meta["raw_episode"]["stop_reason"] == "MAX_STEPS"
-    assert sorted(p.name for p in (tmp_path / "trace" / "frames").iterdir()) == [
-        f"{n}{s}" for n in range(3) for s in (".json", ".png")
-    ]
+    assert sorted(p.name for p in (tmp_path / "trace" / "frames").iterdir()) == [f"{n}{s}" for n in range(3) for s in (".json", ".png")]
     whole = write_trimmed(trace, None, tmp_path / "raw", tmp_path / "whole")
     assert len(whole.steps) == 3 and whole.end.sources == trace.end.sources
     assert whole.end.episode == trace.end.episode and whole.end.episode.stop_reason == "MAX_STEPS"
 
 
-@pytest.mark.skipif(
-    not (Path(os.environ.get("MOBILEGYM_ROOT", "")) / "bench_env").is_dir(), reason="needs a MobileGym checkout"
-)
+@pytest.mark.skipif(not (Path(os.environ.get("MOBILEGYM_ROOT", "")) / "bench_env").is_dir(), reason="needs a MobileGym checkout")
 def test_a_trimmed_trace_scores_offline(tmp_path):
     record = {
         "task_id": "v2.explore",
@@ -544,10 +531,7 @@ def test_the_call_log_names_each_screenshot_by_its_frame():
         {"role": "user", "content": [image]},
     ]
     refs = explore._image_refs(messages)
-    assert (
-        refs[1]["content"][1]["text"] == "<image frames/0.png>"
-        and refs[3]["content"][0]["text"] == "<image frames/1.png>"
-    )
+    assert refs[1]["content"][1]["text"] == "<image frames/0.png>" and refs[3]["content"][0]["text"] == "<image frames/1.png>"
     assert explore._usage('{"usage": {"prompt_tokens": 9}}') == {"prompt_tokens": 9} and explore._usage("oops") == {}
 
 
@@ -606,9 +590,14 @@ def test_the_report_counts_scope_over_episodes_that_ran(tmp_path):
     assert explore.report(tmp_path)["mask_setup_s"] == {"notes": 99.0}
 
 
-def test_a_desktop_cell_is_refused_until_its_bundles_exist():
-    with pytest.raises(ValueError, match="only MobileGym"):
-        explore.explore_record(NOTES.model_copy(update={"substrate": "desktop"}), BRIEF)
+def test_a_webharbor_cell_is_not_explored_and_a_desktop_app_with_no_reset_is_a_setup_gap(tmp_path):
+    with pytest.raises(ValueError, match="not explored"):
+        explore.explore_record(NOTES.model_copy(update={"substrate": "webharbor"}), BRIEF)
+    mail = NOTES.model_copy(update={"substrate": "desktop", "family": "thunderbird", "app": "thunderbird"})
+    p = Planner.open(tmp_path / "planner.json", [Inventory(substrate="desktop", version=1, cells=(mail,))],
+                     {"thunderbird": "train"}, run_seed="r")  # fmt: skip
+    row = asyncio.run(Explorer(tmp_path, p, base_url="http://unused").run_try())
+    assert row["drop"] == "setup:app_launch" and "no reset launches thunderbird" in row["error"]
 
 
 def trigger(id, y, x=100, params=None):

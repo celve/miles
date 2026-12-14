@@ -98,7 +98,7 @@ def test_calc_and_vscode_are_skipped_when_the_split_holds_them_out(tmp_path):
     splits = {c.family: "held_out" if c.family in ("calc", "vscode") else "train" for c in desktop.cells}
     p = Planner.open(tmp_path / "s.json", [desktop], splits, run_seed="r", allow_provisional=True)
     families = {p.next_try()[0].cell_id.split("/")[1] for _ in range(len(desktop.cells))}
-    assert families == {"chrome", "gimp", "impress", "writer", "thunderbird", "vlc", "os"}
+    assert families == {"chrome", "gimp", "impress", "writer", "thunderbird", "vlc", "os", "text_editor"}
 
 
 def test_a_policy_that_trains_on_calc_or_vscode_is_refused(tmp_path):

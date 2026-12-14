@@ -99,6 +99,7 @@ class DesktopScreen(Screen):
     async def observe(self, action: Action | None) -> bytes:
         if action is not None:
             self.session.steps += 1
+            self.session.actions.append({"name": type(action).__name__.lower(), "args": _evidence(action)})
         if action is not None and not isinstance(action, Wait):
             await asyncio.sleep(DESKTOP_SETTLE_S)
         shot = f"DISPLAY={DISPLAY} import -silent -window root {DESKTOP_SHOT}"
