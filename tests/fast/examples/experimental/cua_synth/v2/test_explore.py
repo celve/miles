@@ -190,28 +190,28 @@ NEW = [*OLD, {"id": "n2", "title": "milk"}]
 
 def test_a_note_made_in_two_of_three_steps_is_kept_with_depth_two(tmp_path):
     trace = record_trace(tmp_path, [snapshot(OLD, step=1), snapshot(NEW), snapshot(NEW)])
-    a = assess(trace, Masks(), "notes", (), tmp_path / "frames")
+    a = assess(trace, Masks(), "notes", None, tmp_path / "frames")
     assert (a.drop, a.scope, a.cut, a.depth, a.changes) == (None, None, 2, 2, ("apps:notes.notes[id=n2]",))
 
 
 def test_a_trace_that_only_navigated_is_dropped_empty(tmp_path):
     trace = record_trace(tmp_path, [snapshot(OLD, app="settings"), snapshot(OLD)])
-    assert assess(trace, Masks(), "notes", (), tmp_path / "frames").drop == "empty"
+    assert assess(trace, Masks(), "notes", None, tmp_path / "frames").drop == "empty"
 
 
 def test_a_change_made_in_another_app_is_dropped_second_app(tmp_path):
     other = snapshot(OLD, app="clock")
     other["state"]["apps"]["clock"]["alarms"] = [{"id": "a1", "enabled": True}]
     trace = record_trace(tmp_path, [snapshot(NEW), snapshot(OLD, app="clock") | {}, other])
-    assert assess(trace, Masks(), "notes", (), tmp_path / "frames").drop == "second_app"
+    assert assess(trace, Masks(), "notes", None, tmp_path / "frames").drop == "second_app"
 
 
 def test_a_change_first_reached_past_seventy_percent_of_the_cap_is_too_deep(tmp_path):
     cap = explore.max_depth("mobilegym")
     deep = record_trace(tmp_path / "deep", [snapshot(OLD)] * cap + [snapshot(NEW)])
-    assert (assess(deep, Masks(), "notes", (), tmp_path / "deep" / "frames").drop, cap) == ("too_deep", 14)
+    assert (assess(deep, Masks(), "notes", None, tmp_path / "deep" / "frames").drop, cap) == ("too_deep", 14)
     edge = record_trace(tmp_path / "edge", [snapshot(OLD)] * (cap - 1) + [snapshot(NEW)])
-    a = assess(edge, Masks(), "notes", (), tmp_path / "edge" / "frames")
+    a = assess(edge, Masks(), "notes", None, tmp_path / "edge" / "frames")
     assert (a.drop, a.depth) == (None, cap)
 
 
