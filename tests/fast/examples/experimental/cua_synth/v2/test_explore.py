@@ -609,3 +609,143 @@ def test_the_report_counts_scope_over_episodes_that_ran(tmp_path):
 def test_a_desktop_cell_is_refused_until_its_bundles_exist():
     with pytest.raises(ValueError, match="only MobileGym"):
         explore.explore_record(NOTES.model_copy(update={"substrate": "desktop"}), BRIEF)
+
+
+def trigger(id, y, x=100, params=None):
+    box = [x - 20, y - 10, x + 20, y + 10]
+    return {"id": id, "params": json.dumps(params) if params else None, "box": box, "point": [x, y]}
+
+
+class Phone:
+    """A two-tab app: a trigger opens its route, pushed unless it is a tab; back pops, and leaves the app from a tab."""
+
+    TABS = {"tab.home": "/", "tab.chats": "/chats"}
+    SCREENS = {
+        "/": [
+            trigger("tab.home", 1240),
+            trigger("tab.chats", 1240, 300),
+            trigger("search.open", 100),
+            trigger("topic.open", 400, params={"id": "t1"}),
+            trigger("system.back", 60, 30),
+        ],
+        "/chats": [
+            trigger("tab.home", 1240),
+            trigger("tab.chats", 1240, 300),
+            trigger("chat.open", 300, params={"id": "c1"}),
+            trigger("chat.open", 400, params={"id": "c2"}),
+        ],
+    }
+
+    def __init__(self):
+        self.front, self.stack, self.tapped = "notes", ["/"], []
+
+    def triggers(self):
+        return self.SCREENS.get(self.stack[-1], [trigger("system.back", 60, 30)])
+
+    async def act(self, _session, name, args):
+        if name == "click":
+            hit = next(t for t in self.triggers() if t["point"] == [args["x"], args["y"]])
+            self.tapped.append(hit["id"])
+            route = self.TABS.get(hit["id"]) or f"/{hit['id']}"
+            self.stack = [route] if hit["id"] in self.TABS else [*self.stack, route]
+
+    async def back(self, _session):
+        if len(self.stack) > 1:
+            self.stack.pop()
+        else:
+            self.front = "launcher"
+
+
+def browse(phone, monkeypatch) -> None:
+    async def reopen(_session, _cell):
+        phone.front = "notes"
+
+    async def where(_session):
+        return phone.front, phone.stack[-1]
+
+    async def read(_session):
+        return phone.triggers()
+
+    monkeypatch.setattr(explore, "reopen", reopen)
+    monkeypatch.setattr(explore, "_where", where)
+    monkeypatch.setattr(explore, "read_triggers", read)
+    monkeypatch.setattr(explore.parity, "act", phone.act)
+    monkeypatch.setattr(explore, "_back", phone.back)
+    asyncio.run(explore.browse(None, NOTES))
+
+
+def test_browsing_taps_each_tab_and_from_each_its_first_list_item_and_other_trigger_then_comes_back(monkeypatch):
+    phone = Phone()
+    browse(phone, monkeypatch)
+    assert phone.tapped == ["tab.home", "topic.open", "search.open", "tab.chats", "chat.open"]
+    assert (phone.front, phone.stack) == ("notes", ["/chats"])
+
+
+def test_browsing_stops_where_it_cannot_get_back_rather_than_tap_an_unknown_screen(monkeypatch):
+    class Trapped(Phone):
+        TABS = {**Phone.TABS, "search.open": "/search"}
+
+    phone = Trapped()
+    browse(phone, monkeypatch)
+    assert phone.tapped == ["tab.home", "topic.open", "search.open"]
+
+
+def test_browsing_finds_each_opening_again_after_coming_back_rather_than_tap_where_it_was(monkeypatch):
+    class Shifting(Phone):
+        """Back home, Search moves down and an action takes the point it was at."""
+
+        async def back(self, session):
+            await super().back(session)
+            if self.stack == ["/"]:
+                moved = [trigger("search.open", 200) if t["id"] == "search.open" else t for t in Phone.SCREENS["/"]]
+                self.SCREENS = {**Phone.SCREENS, "/": moved}
+
+        async def act(self, session, name, args):
+            if name == "click" and self.SCREENS is not Phone.SCREENS and [args["x"], args["y"]] == [100, 100]:
+                self.tapped.append("edit")
+            else:
+                await super().act(session, name, args)
+
+    phone = Shifting()
+    browse(phone, monkeypatch)
+    assert phone.tapped == ["tab.home", "topic.open", "search.open", "tab.chats", "chat.open"]
+
+
+def noop_runs(monkeypatch, field):
+    def bundle(kind, value):
+        body = {"state": {"apps": {"notes": {"notes": [], field: value}}, "os": {}}, "route": {}}
+        return Bundle.from_snapshot("mobilegym", kind, body)
+
+    async def noop(_self, _cell, _task, kind, screen):
+        screen["texts"] = []
+        return explore.NoopRun(bundle("start", 0), bundle("end", int(kind == "browse")), kind != "still")
+
+    monkeypatch.setattr(explore.MaskStore, "_noop", noop)
+
+
+def test_what_browsing_alone_changed_is_listed_as_a_navigation_candidate_and_never_masked(tmp_path, monkeypatch):
+    noop_runs(monkeypatch, "viewedAt")
+    (tmp_path / "masks").mkdir()
+    masks = asyncio.run(explore.MaskStore(tmp_path, explore.SandboxSpec()).get(NOTES, SimpleNamespace(template="t")))
+    assert masks.patterns == frozenset()
+    assert masks.meta["navigation_candidates"] == ["apps:notes.viewedAt"]
+    assert explore.report(tmp_path)["navigation_candidates"] == {"notes": ["apps:notes.viewedAt"]}
+
+
+def test_masks_a_browse_run_fed_are_relearned_on_resume(tmp_path, monkeypatch):
+    cached_masks(tmp_path)
+    fed = Masks(frozenset({("apps", ("notes", "progress"))}), {"kinds": ["still", "wait", "reopen", "browse"]})
+    (tmp_path / "masks" / "notes.json").write_text(json.dumps(fed.to_dict()))
+    noop_runs(monkeypatch, "progress")
+    masks = asyncio.run(explore.MaskStore(tmp_path, explore.SandboxSpec()).get(NOTES, SimpleNamespace(template="t")))
+    assert masks.patterns == frozenset()
+    assert masks.meta["navigation_candidates"] == ["apps:notes.progress"]
+
+
+def test_the_report_lists_every_candidate_any_run_found_for_an_app(tmp_path, monkeypatch):
+    for out, field in (("a", "viewedAt"), ("b", "openedAt")):
+        noop_runs(monkeypatch, field)
+        (tmp_path / out / "masks").mkdir(parents=True)
+        asyncio.run(explore.MaskStore(tmp_path / out, explore.SandboxSpec()).get(NOTES, SimpleNamespace(template="t")))
+    candidates = ["apps:notes.openedAt", "apps:notes.viewedAt"]
+    assert explore.report(tmp_path / "b", tmp_path / "a")["navigation_candidates"] == {"notes": candidates}

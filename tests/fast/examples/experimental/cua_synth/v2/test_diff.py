@@ -10,6 +10,7 @@ from examples.experimental.cua_synth.v2.diff import (
     drop_reason,
     learn_masks,
     learn_reset_masks,
+    material,
     run_signature,
     trim,
 )
@@ -157,8 +158,8 @@ def test_an_os_edit_only_a_second_app_writes_is_dropped_and_its_own_app_keeps_it
     both = episode(start, state(os={"providers": starred, "activeAppId": "gallery"}))
     assert drop_reason(both, NONE, ["gallery"]) == "second_app"
     assert drop_reason(both, NONE, ["gallery", "contacts"]) is None
-    ticked = state(os={"providers": providers, "activeAppId": "gallery", "time": {"timestamp": 1}})
-    assert drop_reason(episode(start, ticked), NONE, ["gallery"]) is None
+    notified = state(os={"providers": providers, "activeAppId": "gallery", "services": {"notifications": [1]}})
+    assert drop_reason(episode(start, notified), NONE, ["gallery"]) is None
 
 
 def test_a_shared_os_write_made_in_a_second_app_is_dropped_and_the_same_write_in_the_target_app_is_kept():
@@ -239,3 +240,53 @@ def test_a_scheduled_time_is_compared_as_it_is_not_as_a_clock_stamp():
 
     masks = Masks(frozenset({("os", ("time",))}))
     assert run_signature(*run(1_797_300_000_000), masks) != run_signature(*run(1_797_300_060_000), masks)
+
+
+BROWSED = {
+    "calendar": {"selectedDateTs": 1, "events": []},
+    "browser": {"activeTabId": "1", "tabs": [{"id": "1", "url": "", "title": "主页"}], "visitedUrls": []},
+    "alipay": {"conversations": [{"id": "p1", "lastReadAt": 1, "lastContent": "hi"}]},
+    "spotify": {"_temp": {"likedToast": False}, "likedSongs": []},
+    "tencent_meeting": {"currentScheduledMeeting": None, "activeMeeting": None},
+    "weather": {"bundlesByCityId": {"located": {"daily": [1]}}},
+}
+
+
+def browsed(**apps):
+    return state({**BROWSED, **apps}, {"activeAppId": "alipay", "time": {"timestamp": len(apps)}})
+
+
+def test_navigation_alone_is_no_change_in_any_app_the_probe_caught_it_in():
+    looked = browsed(
+        calendar={"selectedDateTs": 2, "events": []},
+        browser={
+            "activeTabId": "2",
+            "tabs": [{"id": "1", "url": "https://a", "title": "A"}],
+            "visitedUrls": ["https://a"],
+        },
+        alipay={"conversations": [{"id": "p1", "lastReadAt": 9, "lastContent": "hi"}]},
+        spotify={"_temp": {"likedToast": True, "unlikedTracks": {"x||y": 1}}, "likedSongs": []},
+        tencent_meeting={"currentScheduledMeeting": {"id": "m1"}, "activeMeeting": None},
+        weather={"bundlesByCityId": {"located": {"daily": [1], "historicalYesterday": {"high": 3}}}},
+    )
+    assert material(diff(browsed(), looked), NONE) == []
+    assert drop_reason(episode(browsed(), looked), NONE, ["alipay"]) == "empty"
+
+
+def test_what_navigation_never_writes_stays_a_change_beside_it():
+    edited = browsed(
+        calendar={"selectedDateTs": 2, "events": [{"id": "e1"}]},
+        browser={
+            "activeTabId": "2",
+            "tabs": [{"id": "1", "url": "", "title": "主页"}, {"id": "2", "url": "", "title": "主页"}],
+            "visitedUrls": [],
+        },
+        alipay={"conversations": [{"id": "p1", "lastReadAt": 9, "lastContent": "bye"}]},
+        tencent_meeting={"currentScheduledMeeting": None, "activeMeeting": {"id": "m9"}},
+    )
+    assert sorted(c.path for c in material(diff(browsed(), edited), NONE)) == [
+        "alipay.conversations[id=p1].lastContent",
+        "browser.tabs[id=2]",
+        "calendar.events[id=e1]",
+        "tencent_meeting.activeMeeting",
+    ]

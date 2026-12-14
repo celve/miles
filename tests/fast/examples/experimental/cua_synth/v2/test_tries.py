@@ -1,6 +1,7 @@
 """S4 real tries offline: labels, valid-attempt reruns, the solver on 0/4, the on-disk layout, the utility sample, and
 the live check's scripted endpoint; ``agent.run`` is faked by one writing a trace as the X11 session does."""
 
+import argparse
 import contextlib
 import json
 import threading
@@ -18,6 +19,7 @@ from examples.experimental.cua_synth.v2.export_manifest import record_digest
 from examples.experimental.cua_synth.v2.spec import Spec
 from examples.experimental.cua_synth.v2.tries import Actor, Candidate, Tries
 from examples.experimental.pillar1 import agent, records
+from examples.experimental.pillar1.actions import Click
 
 from tests.fast.examples.experimental.pillar1.test_agent import FakeScreen, FakeVerifier
 
@@ -278,19 +280,37 @@ async def test_the_utility_pick_leaves_out_labels_of_another_checkpoint_or_a_cha
 
 
 @pytest.mark.parametrize(
-    "kwargs,error", [({"request_kwargs": {"messages": []}}, "messages"), ({"timeout_s": 0}, "timeout")]
+    "kwargs,error",
+    [
+        ({"request_kwargs": {"messages": []}}, "messages"),
+        ({"timeout_s": 0}, "timeout"),
+        ({"coordinates": "grid"}, "are one of"),
+    ],
 )
-def test_an_actor_refuses_to_replace_the_episodes_messages_or_wait_without_a_deadline(kwargs, error):
+def test_an_actor_refuses_to_replace_the_episodes_messages_wait_without_a_deadline_or_point_nowhere(kwargs, error):
     with pytest.raises(ValueError, match=error):
         Actor("policy", POLICY, "ck", **kwargs)
 
 
-async def test_the_actors_request_options_and_deadline_reach_the_agent(monkeypatch, tmp_path):
+async def test_the_actors_request_options_deadline_and_coordinates_reach_the_agent(monkeypatch, tmp_path):
+    monkeypatch.delenv("PILLAR1_COORDINATES", raising=False)
     run = FakeRun(monkeypatch, policy=["success"])
     t = Tries(tmp_path, Actor("policy", POLICY, "ck", {"temperature": 1.0}, timeout_s=42.0))
     await t.rollouts(candidate(), "policy", 1)
     assert run.kwargs.pop("on_call") is not None
-    assert run.kwargs == {"request_kwargs": {"temperature": 1.0}, "request_timeout_s": 42.0}
+    assert run.kwargs == {"request_kwargs": {"temperature": 1.0}, "request_timeout_s": 42.0, "coordinates": "pixel"}
+
+
+def test_an_actor_waits_120_s_per_request_and_points_as_training_does_unless_told():
+    parser = argparse.ArgumentParser()
+    tries.actor_args(parser, "policy")
+    tries.actor_args(parser, "solver")
+    given = f"--policy-url {POLICY} --policy-checkpoint iter_39 --solver-url {SOLVER} --solver-checkpoint m3"
+    args = parser.parse_args([*given.split(), "--solver-coordinates", "pixel"])
+    policy, solver = tries.actor_from(args, "policy"), tries.actor_from(args, "solver")
+    assert (policy.timeout_s, policy.coordinates) == (120.0, None)
+    assert (solver.timeout_s, solver.coordinates) == (120.0, "pixel")
+    assert Actor("policy", POLICY, "ck").timeout_s == 120.0
 
 
 @pytest.fixture
@@ -303,6 +323,37 @@ def fake_sandbox(monkeypatch):
 
     monkeypatch.setattr(agent, "open_screen", screen)
     monkeypatch.setattr(agent.Config, "verifier", lambda self, record: FakeVerifier(Verdict(score=0.0, success=False)))
+
+
+async def test_a_pixel_solver_and_a_grid_policy_on_one_candidate_each_point_and_record_in_their_own_space(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("PILLAR1_COORDINATES", "grid1000")
+    screens = []
+
+    @contextlib.asynccontextmanager
+    async def screen(task, spec, evidence):
+        screens.append(FakeScreen())
+        yield screens[-1]
+        writer, state = TraceWriter(evidence, family="mobilegym", record={"task_id": "t"}), {"state": {}, "route": {}}
+        writer.add(Bundle.from_snapshot("mobilegym", "start", state))
+        facts = {"stop_reason": "COMPLETE", "steps": 2}
+        writer.add(Bundle.from_snapshot("mobilegym", "end", {**state, "step": 2, "episode": facts}))
+
+    monkeypatch.setattr(agent, "open_screen", screen)
+    monkeypatch.setattr(agent.Config, "verifier", lambda self, record: FakeVerifier(Verdict(score=0.0, success=False)))
+    episode = ["Action: click(x=500, y=900)", 'Action: done(answer="ok")']
+    with smoke.ScriptedPolicy(episode * 4) as policy, smoke.ScriptedPolicy(episode * 2) as solver:
+        policy_actor = Actor("policy", policy.base_url, "iter_39")
+        solver_actor = Actor("solver", solver.base_url, "minimax", coordinates="pixel")
+        summary = await Tries(tmp_path, policy_actor, solver_actor, concurrency=1).run(candidate())
+    assert (summary["label"], summary["reason"], summary["reruns"]) == ("held", "unsolved", 0)
+    rows = tries.load_rollouts(tmp_path / "candidates" / "c1")
+    assert [(r["actor"], r["coordinates"], r["valid"]) for r in rows] == (
+        [("policy", "grid1000", True)] * 4 + [("solver", "pixel", True)] * 2
+    )
+    # the 576x1280 screen: grid1000 (500, 900) is pixel (288, 1152)
+    assert [s.acted[0] for s in screens] == [Click(288, 1152)] * 4 + [Click(500, 900)] * 2
 
 
 async def test_each_chat_request_of_a_rollout_is_logged_with_its_screens_named_by_frame(fake_sandbox, tmp_path):
