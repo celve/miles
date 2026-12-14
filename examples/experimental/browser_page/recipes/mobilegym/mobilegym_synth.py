@@ -16,7 +16,8 @@ Runs in the sandbox beside ``mobilegym_adapter.py``, which calls it only for a r
 Assertions follow OpenMobile-2's RL task format (MobileGym++ ``bench_env/task/workflows/verifier_v1.py``,
 Apache-2.0): ``{"source": "apps"|"os"|"route"|"answer", "path": "wechat.chats[id=c1].messages", "op": ..., "expected": ...}``.
 On the answer, ``eq`` matches the whole answer (a number alone, with at most a count word and a ``UNITS`` unit) and
-``contains`` a whole number or token that ends a clause holding no negation (``answer_eq``, ``answer_contains``);
+``contains`` a whole number or token that ends a clause, or a token named by a plain possessive predicate
+(``wxid_test 是你的微信号``), holding no negation (``answer_eq``, ``answer_contains``);
 ``new_*`` ops count a row as new only by an identity absent at the start.
 
 A record sets up and judges only its task's apps (``check_scope``): its patches, assertions and expected changes name
@@ -55,6 +56,12 @@ _WORD = re.compile(r"[A-Za-z0-9_]")
 _NUMBER = re.compile(r"(?<![A-Za-z0-9_.])-?\d+(?:,\d{3})*(?:\.\d+)?(?![A-Za-z0-9_]|\.\d)")
 _CLAUSE = re.compile(r"[,，。;；!！?？:：\n]|(?<!\d)\.|\.(?!\d)")
 _NEGATION = re.compile(r"不|没|未|非|无(?!论)|别|\bnot\b|\bno\b|n't|\bnever\b")
+# The one copula form taken, filling the rest of the answer: "wxid_test 是你的微信号", "wxid_test is your WeChat ID".
+_IDENTITY = re.compile(
+    r"(?:\s*是\s*|\s+is\s+)(?:你的|您的|我的|他的|她的|它的|你们的|我们的|他们的|对方的|(?:your|my|his|her|their|our|its)\s+)"
+    r"\s*(?:微信|wechat\s+|支付宝|alipay\s+|qq\s*)?"
+    r"(?:号|账号|帐号|用户名|手机号|电话号码|号码|邮箱|id|username|account|phone\s+number|number|email)"
+)
 _QUOTES = "\"'“”‘’「」『』《》()（）[]【】"
 _END_PUNCT = ".,，。;；:：!！?？"
 # what may follow a number in an answer: a count or measure unit, never a qualifier such as 以下 or 左右
@@ -381,7 +388,10 @@ def answer_eq(answer: str, expected: Any) -> bool:
 
 
 def answer_contains(answer: str, expected: Any) -> bool:
-    """A clause of the answer ends in *expected* (a whole token; a number may take a unit) and holds no negation."""
+    """A clause of the answer ends in *expected* (a whole token; a number may take a unit), or names a non-numeric
+    *expected* followed by nothing but ``是``/``is``, a possessive and an identifier noun in an answer asking nothing
+    (``wxid_test 是你的微信号``), and holds no negation."""
+    question = "?" in str(answer) or "？" in str(answer)
     text, number = _norm(answer), _numeric(expected)
     if number is not None:
         spans = [m.span() for m in _NUMBER.finditer(text) if _number(m.group()) == number]
@@ -389,7 +399,7 @@ def answer_contains(answer: str, expected: Any) -> bool:
         needle = _norm(expected)
         spans = [(m.start(), m.start() + len(needle)) for m in re.finditer(f"(?={re.escape(needle)})", text)]
         spans = [(a, b) for a, b in spans if needle and _whole(text, a, b)]
-    return any(_asserted(text, a, b, number is not None) for a, b in spans)
+    return any(_asserted(text, a, b, number is not None, question) for a, b in spans)
 
 
 def _whole(text: str, start: int, end: int) -> bool:
@@ -399,13 +409,16 @@ def _whole(text: str, start: int, end: int) -> bool:
     return left and right
 
 
-def _asserted(text: str, start: int, end: int, number: bool) -> bool:
-    """``text[start:end]`` ends its clause, past a unit for a number (超出预算是错误判断 and 1以下 do not), and nothing
-    earlier in the clause negates it (没有超出预算)."""
+def _asserted(text: str, start: int, end: int, number: bool, question: bool = False) -> bool:
+    """``text[start:end]`` ends its clause, past a unit for a number (超出预算是错误判断 and 1以下 do not), or, not a
+    number in an answer that asks nothing, is followed by nothing but ``是``/``is``, a possessive and an identifier
+    noun (wxid_test 是你的微信号, not wxid_test 是你的昵称，不是微信号); and nothing earlier in the clause negates it
+    (没有超出预算)."""
     rest = text[end:]
     tail = _UNIT_TAIL.match(rest).end() if number else len(rest) - len(rest.lstrip())
     if tail < len(rest) and not _CLAUSE.match(rest, tail):
-        return False
+        if number or question or not _IDENTITY.fullmatch(rest):
+            return False
     return not _NEGATION.search(_CLAUSE.split(text[:start])[-1])
 
 

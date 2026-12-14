@@ -20,6 +20,7 @@ from examples.experimental.cua_synth.adapters.desktop import (
     guest_files,
     parse_reward,
 )
+from examples.experimental.cua_synth.adapters.desktop_guest import replay
 from examples.experimental.cua_synth.adapters.desktop_guest import settings as guest_settings
 from examples.experimental.cua_synth.adapters.desktop_harbor import _PARSE, harbor_task, write_task_dir
 from examples.experimental.cua_synth.adapters.desktop_osworld import (
@@ -34,7 +35,7 @@ from examples.experimental.cua_synth.adapters.desktop_osworld import (
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.record import Probe, Provenance, Script, TaskRecord, Verdict
 from examples.experimental.cua_synth.runner import SUBSTRATES, load
-from examples.experimental.cua_synth.substrate import InfraError
+from examples.experimental.cua_synth.substrate import CandidateError, InfraError
 
 
 class _Result:
@@ -63,7 +64,7 @@ class FakeSandbox:
         self.log.append(("run", command))
         if f"{GUEST_DIR}/reset.sh" in command:
             config = json.loads(self.written[f"{GUEST_DIR}/reset.json"])["config"]
-            if any(s["type"] == "fail" for s in config):
+            if any(s.get("parameters", {}).get("command") == "fail" for s in config):
                 raise CommandExitException(_Result(1, "", "step failed"))
             self.state = {}
             return _Result()
@@ -201,7 +202,9 @@ def test_gate_causes_from_the_guest():
     assert run_gate(sub, _record(verifier="raise RuntimeError('boom')")).reason == "verifier_error:untouched"
     blind = _record(verifier="print('REWARD:', 1.0 if state.get('x') else 0.0)")
     assert run_gate(sub, blind).reason == "probe_not_zero:two"
-    broken = run_gate(sub, _record(reset={"config": [{"type": "fail"}]}), attempts=2)
+    broken = run_gate(
+        sub, _record(reset={"config": [{"type": "execute", "parameters": {"command": "fail"}}]}), attempts=2
+    )
     assert broken.status == "aborted" and broken.reason.startswith("infra:untouched:InfraError: reset failed")
 
 
@@ -258,6 +261,7 @@ _GIMP_DUMP = """# GIMP gimprc
         ("vlcrc", "#qt-max-volume=125\n", "audio-volume-max=200\n", "audio-volume-max is not a setting"),
         ("vlcrc", "#qt-max-volume=125\n", "qt-max-volume=200\nqt-minimal-view=1\n", None),
         ("vlcrc", "[core]\nintf=dummy\n", "[core]\nintf=dummy\n", None),
+        ("vlcrc", "", ":qt-max-volume=200\nqt-minimal-view=1\n", ":qt-max-volume is a colon-prefixed pseudo-key"),
         ("gimprc", '(icon-theme "Symbolic")\n', '(icon-theme "hicolor")\n', 'icon-theme "hicolor" is not one of'),
         ("gimprc", '(icon-theme "Symbolic")\n', '# (x)\n(icon-theme "Legacy")\n', None),
         ("gimprc", "", "(default-width 1440)\n", "default-width is not a setting"),
@@ -274,6 +278,24 @@ def test_settings_are_grounded_in_the_app_itself(name, before, after, problem):
     assert found == [] if problem is None else len(found) == 1 and problem in found[0]
 
 
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"command": ["/usr/bin/printf", "%s", ""]},
+        {"command": '/usr/bin/printf %s ""'},
+        {"command": "echo 'a b' > out.txt", "shell": True},
+        {"command": "ls", "until": {"returncode": 0, "stdout": "ready"}},
+    ],
+)
+def test_a_runnable_command_passes_the_reset_check(params):
+    assert replay.step_problem({"type": "execute", "parameters": params}) is None
+
+
+def test_a_colon_prefixed_vlc_line_is_parsed_apart_from_the_real_key():
+    parsed = guest_settings.vlcrc_settings(":sub-language=fr\nsub-language=en\n")
+    assert parsed == {":sub-language": "fr", "sub-language": "en"}
+
+
 def test_verdicts_carry_the_reset_log():
     gate = run_gate(_substrate([]), _record())
     assert gate.checks[0].details["reset"] == [{"ok": True, "index": 0, "type": "download", "sha256": {"./a": "00"}}]
@@ -285,6 +307,51 @@ def test_sandbox_create_failure_is_infra():
 
     gate = run_gate(DesktopSubstrate(sandbox_factory=refuse), _record(), attempts=2)
     assert gate.status == "aborted" and "no capacity" in gate.reason
+
+
+@pytest.mark.parametrize(
+    "reset, error",
+    [
+        ({"config": [], "files": {"../a": "AA=="}}, "bare file name"),
+        ({"config": [], "files": {"a": "not base64!"}}, "not base64"),
+        ({"files": ["a"]}, "object of base64 strings"),
+        ({"config": "launch vlc"}, "list of setup step objects"),
+        ({"config": ["launch vlc"]}, "step 0: type None"),
+        ({"config": [{"type": "googledrive"}]}, "type 'googledrive' is not one of"),
+        ({"config": [{"type": []}]}, "type [] is not one of"),
+        ({"config": [{"type": "launch", "parameters": ["vlc"]}]}, "parameters are not an object"),
+        ({"config": [{"type": "execute", "parameters": {}}]}, "execute needs a command with an executable"),
+        (
+            {"config": [{"type": "execute", "parameters": {"command": []}}]},
+            "execute needs a command with an executable",
+        ),
+        (
+            {"config": [{"type": "execute", "parameters": {"command": "echo 'x"}}]},
+            "execute needs a command with an executable",
+        ),
+        (
+            {"config": [{"type": "launch", "parameters": {"command": ["vlc", 1]}}]},
+            "launch needs a command with an executable",
+        ),
+        ({"config": [{"type": "execute", "parameters": {"command": "ls", "until": "ok"}}]}, "until, an object"),
+        ({"config": [{"type": "execute", "parameters": {"command": "ls", "until": {"stdout": 1}}}]}, "are strings"),
+        ({"config": [{"type": "execute", "parameters": {"command": '""'}}]}, "with an executable"),
+        ({"config": [{"type": "launch", "parameters": {"command": ["", "x"]}}]}, "with an executable"),
+        ({"config": [{"type": "download", "parameters": {"files": [{"path": "a"}]}}]}, "with a path and a url"),
+        ({"config": [{"type": "download", "parameters": {"files": [{"path": "a", "url": "./b"}]}}]}, "shipped"),
+        ({"config": [{"type": "sleep", "parameters": {"seconds": "soon"}}]}, "finite non-negative"),
+        ({"config": [{"type": "sleep", "parameters": {"seconds": -1}}]}, "finite non-negative"),
+        ({"config": [{"type": "sleep", "parameters": {"seconds": "nan"}}]}, "finite non-negative"),
+        ({"config": [{"type": "open", "parameters": {"path": 3}}]}, "open needs a non-empty path"),
+        ({"config": [{"type": "close_window", "parameters": {"window_name": ""}}]}, "non-empty window_name"),
+        ({"setup": []}, "only config and files"),
+    ],
+)
+def test_a_broken_reset_is_rejected_before_any_sandbox_not_retried_as_infra(reset, error):
+    log = []
+    gate = run_gate(_substrate(log), _record(reset=reset), attempts=3)
+    assert gate.status == "rejected" and gate.reason.startswith("candidate_error:untouched") and error in gate.reason
+    assert gate.checks[0].attempts == 1 and log == []
 
 
 def test_osworld_evaluator_needs_a_scalecua_world_and_trusts_only_upstream():
@@ -672,7 +739,7 @@ def test_parse_reward_takes_the_last_line_and_errors_without_one():
 
 def test_reset_files_must_be_bare_names():
     record = _record(reset={"config": [], "files": {"../x": base64.b64encode(b"a").decode()}})
-    with pytest.raises(ValueError, match="bare file name"):
+    with pytest.raises(CandidateError, match="bare file name"):
         guest_files(record, "hybridcua")
 
 
@@ -697,6 +764,7 @@ def test_replay_runs_steps_in_direct_mode(tmp_path):
     )
     lines = [json.loads(line) for line in out.stdout.splitlines()]
     assert out.returncode == 1 and [line["ok"] for line in lines] == [True, True, True, False]
+    assert "type 'teleport' is not one of" in lines[3]["error"]
     assert lines[0]["sha256"] == {"./seed.txt": hashlib.sha256(b"seed").hexdigest()}
     assert (home / "out-1920.txt").read_text() == "seed"
 

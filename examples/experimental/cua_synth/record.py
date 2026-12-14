@@ -47,6 +47,7 @@ class Provenance(BaseModel):
     binding: str | None = None
     generator_model: str | None = None
     prompt_hash: str | None = None
+    call_id: str | None = None  # the generating call's row in the run's calls.jsonl
 
 
 class Verdict(BaseModel):
