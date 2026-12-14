@@ -74,7 +74,7 @@ from examples.experimental.pillar1.records import (
 from examples.experimental.pillar1.terminal_block import typed_code
 from examples.experimental.pillar1.verify import Verifier
 from examples.experimental.pillar1.x11 import Screen, open_screen
-from examples.experimental.pillar1.x11_chrome.session import InputError
+from examples.experimental.pillar1.x11_chrome.session import STOP_REASONS, InputError
 
 from miles.rollout.agentic.agent_function import only_worker_mode
 from miles.rollout.agentic.errors import InfraAbort
@@ -144,9 +144,17 @@ async def run(
     prompt: Any,
     request_kwargs: dict | None = None,
     metadata: dict | None = None,
+    *,
+    evidence: Path | None = None,
+    request_timeout_s: float | None = None,
+    on_call: Callable[["ChatCall"], None] | None = None,
     **kwargs,
 ) -> dict:
-    """One episode; ``prompt`` is the record's instruction, which the episode shows as its family resets it."""
+    """One episode; ``prompt`` is the record's instruction, which the episode shows as its family resets it.
+
+    cua_synth S4 alone passes the rest (training never does): ``evidence``, a directory for the session's bundle trace
+    and each screenshot the model was shown, as ``frames/<n>.png``; ``request_timeout_s``, the wall-clock deadline of each
+    chat request, past which it fails as ``ModelCallFailed``; ``on_call``, told of each chat request as it ends."""
     config = Config.from_env()
     record = record_of(metadata or {})
     try:
@@ -161,14 +169,68 @@ async def run(
         except (RecordError, OSError, KeyError, ValueError) as e:
             raise InfraAbort("Pillar1RecordError", f"{record.id}: {type(e).__name__}: {e}") from e
         async with (
-            open_screen(task, spec) as screen,
+            # only an S4 call names evidence, so a screen opener that takes none still serves training
+            open_screen(task, spec, **({} if evidence is None else {"evidence": evidence})) as screen,
             httpx.AsyncClient(base_url=base_url, timeout=None) as policy,
         ):
+            if evidence is not None:
+                screen = FramedScreen(screen, Path(evidence) / "frames")
 
             async def chat(messages: list[dict], first: bool) -> dict | None:
-                return await _chat(policy, messages, request_kwargs or {}, first=first)
+                try:
+                    # the whole request, a response that keeps trickling included
+                    async with asyncio.timeout(request_timeout_s):
+                        return await _chat(policy, messages, request_kwargs or {}, first=first)
+                except TimeoutError as e:
+                    raise InfraAbort("ModelCallFailed", f"chat request: no reply within {request_timeout_s} s") from e
 
+            if on_call is not None:
+                chat = _told(chat, policy, on_call)
             return await run_episode(screen, record, verifier, chat, coordinates=config.coordinates)
+
+
+@dataclass(frozen=True)
+class ChatCall:
+    """One chat request as it ended: the messages sent, the reply message (None when refused or failed), the HTTP
+    status and body the server sent (None when nothing came back), and ``error``, why there is no reply."""
+
+    messages: list[dict]
+    reply: dict | None
+    status: int | None
+    response: str | None
+    error: str | None
+    wall_s: float
+
+
+def _told(chat: Chat, client: httpx.AsyncClient, on_call: Callable[[ChatCall], None]) -> Chat:
+    """``chat``, telling ``on_call`` of each request however it ends; a reply whose content is not text fails as
+    ``ModelCallFailed`` first."""
+    answered: dict = {}
+
+    async def keep(response: httpx.Response) -> None:
+        await response.aread()
+        answered.update(status=response.status_code, body=response.text)
+
+    client.event_hooks = {**client.event_hooks, "response": [*client.event_hooks["response"], keep]}
+
+    async def told(messages: list[dict], first: bool) -> dict | None:
+        answered.clear()
+        asked, reply, error = time.monotonic(), None, None
+        try:
+            reply = await chat(messages, first)
+            if reply is not None and not isinstance(reply.get("content"), str | None):
+                kind, reply = type(reply.get("content")).__name__, None
+                raise InfraAbort("ModelCallFailed", f"chat request: the reply's content is a {kind}, not text")
+            error = None if reply is not None else "context-length refusal"
+            return reply
+        except InfraAbort as e:
+            error = f"{e.exit_status}: {e}"
+            raise
+        finally:
+            wall_s = round(time.monotonic() - asked, 3)
+            on_call(ChatCall(messages, reply, answered.get("status"), answered.get("body"), error, wall_s))
+
+    return told
 
 
 async def run_episode(
@@ -182,6 +244,7 @@ async def run_episode(
     answer, end, v2 = None, "max_turns", source_of(record) == CUA_SYNTH
 
     async def early(reward: float, end: str) -> dict:
+        screen.end_episode(STOP_REASONS[end], None)
         # a v2 row's state is judged on every exit, so S4 can compare it with the judge's
         verdict = await _judge(record, verifier, screen, None, end) if v2 else None
         return _result(reward, end, log, started, verdict, whole=v2)
@@ -213,6 +276,23 @@ async def run_episode(
         messages.append(observation_turn(await screen.observe(action), turn=turn, refused=refused))
     verdict = await _judge(record, verifier, screen, answer, end)
     return _result(0.0 if log.gate else verdict.score, end, log, started, verdict, whole=v2)
+
+
+class FramedScreen:
+    """``screen``, saving each screenshot it shows the model as ``frames/<n>.png``, n counting from 0 at the start."""
+
+    def __init__(self, screen: Screen, frames: Path):
+        self._screen, self._frames, self._next = screen, frames, 0
+        frames.mkdir(parents=True, exist_ok=True)
+
+    def __getattr__(self, name: str):
+        return getattr(self._screen, name)  # config-access-exempt: a proxy serves the wrapped screen's attributes
+
+    async def observe(self, action) -> bytes:
+        png = await self._screen.observe(action)
+        (self._frames / f"{self._next}.png").write_bytes(png)
+        self._next += 1
+        return png
 
 
 async def _judge(record: RuntimeTaskRecord, verifier: Verifier, screen: Screen, answer: str | None, end: str):

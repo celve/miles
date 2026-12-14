@@ -93,7 +93,7 @@ def messages(trace: Trace, trace_dir: Path, masks: Masks, brief: CellBrief) -> l
     body = {
         "cell": {"id": brief.cell_id, "operation": brief.wording},
         "actions": [_action(i + 1, a) for i, a in enumerate(trace.actions)],
-        "changes": [_change(c) for c in changes],
+        "changes": [describe(c) for c in changes],
         "reply_schema": AuthorReply.model_json_schema(),
     }
     content: list[dict[str, Any]] = [{"type": "text", "text": json.dumps(body, ensure_ascii=False, indent=1)}]
@@ -124,7 +124,8 @@ def _action(step: int, action: Any) -> dict:
     return {"step": step, **(action or {})}
 
 
-def _change(change: Change) -> dict:
+def describe(change: Change) -> dict:
+    """A change as the author and the judge read it, long values cut short."""
     out = {"source": change.source, "path": change.path, "kind": change.kind}
     out |= {"before": _short(change.before), "after": _short(change.after)}
     if change.added or change.removed:
