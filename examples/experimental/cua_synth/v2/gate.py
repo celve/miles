@@ -1,0 +1,498 @@
+"""S3.4: the offline gate a compiled verifier passes on saved bundles before any rollout, and the static rules.
+
+Every score here is state success (D3): the verifier's ``is_correct`` under a completed episode, so the stop reason
+never decides it. The gate needs no sandbox:
+
+- ``verify(start, start) = 0`` and ``verify(start, explorer_end) = 1``;
+- each probe, a mutated copy of the explorer's end bundle, scores 0: per required entry a value no match admits, the
+  same value on another record, and the entry undone with the rest kept (partial); then one forbidden edit beside the
+  change (inside a changed list where there is one), one to each new row's pinned fields and one setting a field it lacks, and one to a field the spec
+  forbids. A probe that does not apply is reported with its reason; one that applies but cannot be built fails;
+- each malformed copy of the end bundle scores 0 without raising.
+
+What counts as forbidden comes from the spec's own compilation, never from the verifier under test. The static rules
+read the trace and its frame texts: every discovered value is shown whole on a screenshot, every seeded item is shown,
+and the trimmed trajectory takes at most 70% of the family's turn cap.
+
+    report = await offline_gate(spec, record, trace.start, trace.last)
+    checks = static_rules(spec, trace, load_frames(trace_dir), seeded=texts)
+"""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import itertools
+import json
+import math
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from typing import Any
+
+from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import path_steps, resolve
+from examples.experimental.cua_synth.v2 import verify as offline
+from examples.experimental.cua_synth.v2.bundle import Bundle, Episode, Trace
+from examples.experimental.cua_synth.v2.diff import Masks, diff, render, trim
+from examples.experimental.cua_synth.v2.frames import Frame, shown_on
+from examples.experimental.cua_synth.v2.spec import (
+    BOOKKEEPING,
+    Entry,
+    Spec,
+    admitted,
+    bench_path,
+    compile_spec,
+    discovered_texts,
+    frozen_fields,
+    group_of,
+    identity,
+    new_row_groups,
+    new_rows_in,
+    row_fields,
+    row_of,
+    unset_fields,
+    value_of,
+)
+from examples.experimental.pillar1.x11 import TURN_CAPS
+
+MAX_TRAJECTORY_SHARE = 0.7
+NA = "n/a: "
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    ok: bool
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class GateReport:
+    checks: tuple[Check, ...]
+
+    @property
+    def passed(self) -> bool:
+        return all(c.ok for c in self.checks)
+
+    def failed(self) -> list[Check]:
+        return [c for c in self.checks if not c.ok]
+
+    def to_dict(self) -> dict:
+        return {"passed": self.passed, "checks": [dataclasses.asdict(c) for c in self.checks]}
+
+
+@dataclass(frozen=True)
+class Probe:
+    """A mutated end bundle, or None with why: ``n/a: ...`` when the probe does not apply, else why it was not built."""
+
+    name: str
+    bundle: Bundle | None
+    targets: tuple[str, ...] = ()  # the bench_env change paths it mutated, which the incidental step leaves alone
+    missing: str = ""
+
+    @property
+    def applies(self) -> bool:
+        return not self.missing.startswith(NA)
+
+
+@dataclass(frozen=True)
+class _Context:
+    spec: Spec
+    start: Bundle
+    end: Bundle
+    forbidden: Callable[[str, Any], bool]
+
+
+# ---- the offline gate -----------------------------------------------------------------------------------------
+
+
+async def state_score(record: dict, start: Bundle, end: Bundle, *, mobilegym_root=None) -> float:
+    """1.0 when ``end`` satisfies ``record`` from ``start``, whatever stop reason the episode had."""
+    report = await offline.verify(record, start, end, Episode("COMPLETE", end.step), mobilegym_root=mobilegym_root)
+    return 1.0 if report["is_correct"] else 0.0
+
+
+async def offline_gate(spec: Spec, record: dict, start: Bundle, end: Bundle, *, mobilegym_root=None) -> GateReport:
+    built = probes(spec, start, end, mobilegym_root=mobilegym_root)
+    cases = [("start_start", start, 0.0, ""), ("start_end", end, 1.0, "")]
+    cases += [(f"probe:{p.name}", p.bundle, 0.0, p.missing) for p in built]
+    cases += [(f"malformed:{p.name}", p.bundle, 0.0, "") for p in malformed(spec, start, end)]
+    checks = []
+    for name, bundle, want, missing in cases:
+        if bundle is None:
+            checks.append(Check(name, missing.startswith(NA), missing))
+            continue
+        try:
+            got = await state_score(record, start, bundle, mobilegym_root=mobilegym_root)
+            checks.append(Check(name, got == want, f"scored {got}, wants {want}"))
+        except Exception as e:  # a verifier that raises on a saved state fails the gate, it does not stop it
+            checks.append(Check(name, False, f"raised {type(e).__name__}: {e}"[:500]))
+    return GateReport(tuple(checks))
+
+
+# ---- probes -------------------------------------------------------------------------------------------------
+
+
+def probes(spec: Spec, start: Bundle, end: Bundle, *, mobilegym_root=None) -> list[Probe]:
+    """Every probe of the spec, built on ``end`` or reported missing."""
+    expected = compile_spec(spec, start, end)["expected_changes"]
+    ctx = _Context(spec, start, end, _unexpected_filter(expected, mobilegym_root))
+    out = []
+    for i, entry in enumerate(spec.required()):
+        for kind, mutate in (("wrong_value", _wrong_value), ("wrong_record", _wrong_record), ("partial", _partial)):
+            out.append(_probe(f"{kind}:{i}", end, lambda s, e=entry, m=mutate: m(e, ctx, s)))
+    out.append(_probe("collateral", end, lambda s: _collateral(ctx, s)))
+    for i, group in enumerate(new_row_groups(spec)):
+        out.append(_probe(f"collateral_new_row:{i}", end, lambda s, g=group: _new_row_field(g, ctx, s)))
+        out.append(_probe(f"unset_new_row:{i}", end, lambda s, g=group: _unset_field(g, ctx, s)))
+    out.append(_probe("forbidden", end, lambda s: _forbidden(ctx, s)))
+    return out
+
+
+def _probe(name: str, end: Bundle, mutate: Callable[[dict], str | None]) -> Probe:
+    sources = copy.deepcopy(dict(end.sources))
+    missing = mutate(sources)
+    if missing is None and _canonical(sources) == _canonical(end.sources):
+        missing = "the mutation left the end unchanged"
+    if missing is not None:
+        return Probe(name, None, missing=missing)
+    bundle = dataclasses.replace(end, sources=sources, meta={**end.meta, "probe": name})
+    return Probe(name, bundle, tuple(bench_path(c.source, c.path) for c in diff(end, bundle) if c.resolvable))
+
+
+def _wrong_value(entry: Entry, ctx: _Context, sources: dict) -> str | None:
+    values = admitted(entry, ctx.start)
+    if entry.entity == "member":
+        if entry.change == "removed":
+            return NA + "a removed member has no value to get wrong"
+        members = resolve(sources[entry.source], entry.path)
+        if not isinstance(members, list) or values[0] not in members:
+            return "the end lacks the added member"
+        members[members.index(values[0])] = _outside(values, values[0])
+        return None
+    holder, key = _slot(entry, ctx, sources)
+    if holder is None:
+        return "the end lacks the entry's record"
+    wrong = _outside(values, holder.get(key))
+    if wrong is None:
+        return NA + "a boolean whose both values are admitted"
+    holder[key] = wrong
+    return None
+
+
+def _wrong_record(entry: Entry, ctx: _Context, sources: dict) -> str | None:
+    """The entry's value written to another row of the same list, its own row as it started (or never added)."""
+    if entry.entity not in ("row", "new_row"):
+        return NA + "a field or member names no record"
+    rows = resolve(sources[entry.source], entry.path)
+    holder, key = _slot(entry, ctx, sources)
+    if holder is None or not isinstance(rows, list):
+        return "the end lacks the entry's record"
+    others = [r for r in rows if isinstance(r, dict) and r is not holder and identity(r) is not None]
+    if not others:
+        return NA + "the list holds no other record"
+    value = copy.deepcopy(holder.get(key))
+    if entry.entity == "new_row":
+        rows.remove(holder)
+    else:
+        _restore(holder, key, row_of(entry, ctx.start, ctx.spec.actor)[0])
+    others[0][key] = value
+    return None
+
+
+def _partial(entry: Entry, ctx: _Context, sources: dict) -> str | None:
+    """This entry undone, every other change kept."""
+    if entry.entity == "member":
+        members = resolve(sources[entry.source], entry.path)
+        value = value_of(entry, ctx.start)
+        if not isinstance(members, list):
+            return "the end lacks the member list"
+        if entry.change == "added":
+            members[:] = [m for m in members if m != value]
+        else:
+            members.append(value)
+        return None
+    holder, key = _slot(entry, ctx, sources)
+    if holder is None:
+        return "the end lacks the entry's record"
+    if entry.entity == "new_row":
+        holder.pop(key, None)
+    elif entry.entity == "row":
+        _restore(holder, key, row_of(entry, ctx.start, ctx.spec.actor)[0])
+    else:
+        parent = resolve(ctx.start.sources[entry.source], _parent_path(entry.path))
+        _restore(holder, key, parent if isinstance(parent, dict) else {})
+    return None
+
+
+def _collateral(ctx: _Context, sources: dict) -> str | None:
+    """One forbidden edit beside the change: another member, a field of another row of a changed list, or a sibling
+    field."""
+    for entry in ctx.spec.required():
+        path = entry.path if entry.entity != "field" else _parent_path(entry.path)
+        container = resolve(sources[entry.source], path)
+        if entry.entity == "member" and isinstance(container, list):
+            container.append(_outside(container, container[0] if container else "collateral"))
+            return None
+        if entry.entity in ("row", "new_row") and isinstance(container, list):
+            holder, _ = _slot(entry, ctx, sources)
+            base = bench_path(entry.source, path)
+            rows = [r for r in container if isinstance(r, dict) and r is not holder and identity(r) is not None]
+            leaves = (leaf for r in rows for leaf in _leaves(r, f"{base}[{identity(r)}]"))
+        elif entry.entity == "field" and isinstance(container, dict):
+            leaves = _leaves(container, bench_path(entry.source, path))
+        else:
+            continue
+        if _mutate_first(leaves, ctx.forbidden):
+            return None
+    return NA + "no forbidden field beside the change"
+
+
+def _new_row_field(group: list[Entry], ctx: _Context, sources: dict) -> str | None:
+    """A new row's unlisted field changed: the row is added with content the instruction never asked for."""
+    rows = resolve(sources[group[0].source], group[0].path)
+    found = new_rows_in(group, ctx.start, rows)
+    if len(found) != 1:
+        return "the end lacks the new row"
+    frozen = frozen_fields(group, ctx.start, ctx.end)
+    free = [k for k in sorted(frozen) if k in found[0] and _is_scalar(found[0][k])]
+    if not free:
+        return NA + "the new row has no unlisted field"
+    found[0][free[0]] = _outside([found[0][free[0]]], found[0][free[0]])
+    return None
+
+
+def _unset_field(group: list[Entry], ctx: _Context, sources: dict) -> str | None:
+    """A field the explorer's new row lacks set on the row, as the app's UI may (Notes pins a note by adding it)."""
+    found = new_rows_in(group, ctx.start, resolve(sources[group[0].source], group[0].path))
+    if len(found) != 1:
+        return "the end lacks the new row"
+    unset = unset_fields(group, ctx.start, ctx.end)
+    if not unset:
+        return NA + "the new row holds every field its list declares"
+    kind = row_fields(group)[unset[0]]
+    found[0][unset[0]] = True if kind == "boolean" else 1 if kind == "number" else "x"
+    return None
+
+
+def _forbidden(ctx: _Context, sources: dict) -> str | None:
+    """A change to the first field of the task's own state that the spec does not allow."""
+    entry = ctx.spec.required()[0]
+    head = path_steps(entry.path)[0]
+    head = head[0] if isinstance(head, tuple) else head
+    if _mutate_first(_leaves(sources[entry.source].get(head), f"{entry.source}.{head}"), ctx.forbidden):
+        return None
+    return "no field of the task's state is forbidden"
+
+
+def _mutate_first(leaves: Iterator[tuple[str, Any, Any]], forbidden: Callable[[str, Any], bool]) -> bool:
+    for path, holder, key in leaves:
+        if forbidden(path, holder[key]):
+            holder[key] = _outside([holder[key]], holder[key])
+            return True
+    return False
+
+
+# ---- malformed end bundles -----------------------------------------------------------------------------------
+
+
+def malformed(spec: Spec, start: Bundle, end: Bundle) -> list[Probe]:
+    """About ten broken copies of the end state, each of which a verifier scores 0 without raising."""
+    entry = spec.required()[0]
+    container = entry.path if entry.entity != "field" else _parent_path(entry.path)
+
+    def at(path: str, make: Callable[[Any], Any]) -> Callable[[dict], str | None]:
+        return lambda sources: None if _replace(sources[entry.source], path, make) else "no such container"
+
+    def top(key: str, value: Any) -> Callable[[dict], None]:
+        return lambda sources: _put(sources, key, value)
+
+    def app(value: Any) -> Callable[[dict], None]:
+        return lambda sources: _put(sources["apps"], spec.app, value)
+
+    nest: Any = "x"
+    for _ in range(64):
+        nest = [nest]
+    cases = {
+        "no_apps": top("apps", {}),
+        "no_os": top("os", {}),
+        "apps_a_list": top("apps", []),
+        "os_a_list": top("os", []),
+        "app_missing": lambda s: _put(s, "apps", {k: v for k, v in s["apps"].items() if k != spec.app}),
+        "app_null": app(None),
+        "app_a_string": app("corrupt"),
+        "app_deep_junk": app({"junk": nest}),
+        "container_null": at(container, lambda v: None),
+        "container_retyped": at(container, lambda v: {"0": v} if isinstance(v, list) else [v]),
+        "values_wrapped": at(container, _wrap_values),
+    }
+    return [p for name, mutate in cases.items() if (p := _probe(name, end, mutate)).bundle is not None]
+
+
+def _put(holder: dict, key: str, value: Any) -> None:
+    holder[key] = value
+
+
+def _wrap_values(value: Any) -> Any:
+    if isinstance(value, list):
+        return [[v] for v in value]
+    if isinstance(value, dict):
+        return {k: [v] for k, v in value.items()}
+    return [value]
+
+
+# ---- static rules ---------------------------------------------------------------------------------------------
+
+
+def visibility(spec: Spec, start: Bundle, frames: list[Frame]) -> Check:
+    """Each discovered value, and each literal naming an existing record, is shown whole on some screenshot."""
+    missing = [t for t in discovered_texts(spec, start) if all(shown_on(frames, d) is None for d in t)]
+    return Check("rule:visibility", not missing, f"not shown on any frame: {missing}" if missing else "")
+
+
+def seeded_shown(texts: list[str], frames: list[Frame]) -> Check:
+    missing = [t for t in texts if shown_on(frames, t) is None]
+    return Check("rule:seeded_shown", not missing, f"seeded items never shown: {missing}" if missing else "")
+
+
+def trajectory(steps: int, family: str = "mobilegym") -> Check:
+    cap = TURN_CAPS[family]
+    limit = math.floor(cap * MAX_TRAJECTORY_SHARE)
+    return Check("rule:trajectory", steps <= limit, f"{steps} steps, at most {limit} of the {family} cap {cap}")
+
+
+def seed_texts(patches: list) -> list[str]:
+    """What a seeded patch must show: each seeded row's first string value of two characters or more, and each
+    seeded string field."""
+    texts = []
+    for patch in patches or []:
+        for app_state in (patch.get("apps") or {}).values():
+            texts += _seed_strings(app_state)
+    return list(dict.fromkeys(texts))
+
+
+def static_rules(
+    spec: Spec, trace: Trace, frames: list[Frame], *, masks: Masks | None = None, seeded: list[str] | None = None
+) -> list[Check]:
+    steps = trim(trace, masks) if masks is not None else len(trace.steps)
+    steps = len(trace.steps) if steps is None else steps
+    texts = seed_texts(trace.record.get("patches") or []) if seeded is None else seeded
+    return [visibility(spec, trace.start, frames), seeded_shown(texts, frames), trajectory(steps, trace.family)]
+
+
+def _seed_strings(value: Any) -> list[str]:
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _seed_strings(v)]
+    if isinstance(value, list):
+        out = []
+        for row in value:
+            if isinstance(row, dict):
+                named = [v for k, v in row.items() if isinstance(v, str) and len(v) >= 2 and k not in BOOKKEEPING]
+                out += named[:1]
+            else:
+                out += _seed_strings(row)
+        return out
+    return [value] if isinstance(value, str) and len(value) >= 2 else []
+
+
+# ---- state paths ---------------------------------------------------------------------------------------------
+
+
+def _slot(entry: Entry, ctx: _Context, sources: dict) -> tuple[Any, Any]:
+    """The container in ``sources`` holding the entry's value and its key there, found as the compiled verifier finds
+    it: a row by its identity at the start, a new row by the values its match admits; (None, None) when it is gone."""
+    root = sources[entry.source]
+    if entry.entity == "field":
+        parent, last = resolve(root, _parent_path(entry.path)), path_steps(entry.path)[-1]
+        return (parent, last) if isinstance(parent, dict) and isinstance(last, str) else (None, None)
+    rows = resolve(root, entry.path)
+    if not isinstance(rows, list):
+        return None, None
+    if entry.entity == "row":
+        want = identity(row_of(entry, ctx.start, ctx.spec.actor)[0])
+        hit = [r for r in rows if isinstance(r, dict) and identity(r) == want]
+    else:
+        hit = new_rows_in(group_of(ctx.spec, entry), ctx.start, rows)
+    return (hit[0], entry.field) if len(hit) == 1 else (None, None)
+
+
+def _restore(holder: dict, key: str, original: dict) -> None:
+    if key in original:
+        holder[key] = copy.deepcopy(original[key])
+    else:
+        holder.pop(key, None)
+
+
+def _parent_path(path: str) -> str:
+    keys = []
+    for step in path_steps(path)[:-1]:
+        keys += [step[0], (step[1], step[2])] if isinstance(step, tuple) else [step]
+    return render(keys)
+
+
+def _replace(root: Any, path: str, make: Callable[[Any], Any]) -> bool:
+    steps = path_steps(path)
+    if not steps or not isinstance(root, dict):
+        return False
+    parent = resolve(root, _parent_path(path)) if len(steps) > 1 else root
+    last = steps[-1]
+    if not isinstance(parent, dict) or not isinstance(last, str) or last not in parent:
+        return False
+    parent[last] = make(parent[last])
+    return True
+
+
+def _leaves(value: Any, path: str) -> Iterator[tuple[str, Any, Any]]:
+    """Each scalar under ``value``: its bench_env change path, rows named by their identity, and its holder and key."""
+    if isinstance(value, dict):
+        for key in sorted(value, key=str):
+            child = value[key]
+            if str(key).startswith("_"):
+                continue
+            if _is_scalar(child):
+                yield f"{path}.{key}", value, key
+            else:
+                yield from _leaves(child, f"{path}.{key}")
+    elif isinstance(value, list):
+        for i, row in enumerate(value):
+            if isinstance(row, dict):
+                yield from _leaves(row, f"{path}[{identity(row) or i}]")
+
+
+def _unexpected_filter(expected_changes: list[str], mobilegym_root) -> Callable[[str, Any], bool]:
+    """Whether bench_env's side-effect diff would flag an edit at a path, given the spec's expected changes."""
+    offline.load_adapter(mobilegym_root)._mobilegym()  # puts bench_env on the path
+    from bench_env.task.base import BaseTask
+    from bench_env.task.judge import StateComparator
+
+    expected = list(expected_changes) + list(BaseTask.always_ignore)
+
+    def unexpected(path: str, value: Any) -> bool:
+        edit = {"path": path, "init": value, "curr": _outside([value], value)}
+        return bool(StateComparator.filter_unexpected_changes([edit], expected))
+
+    return unexpected
+
+
+def _is_scalar(value: Any) -> bool:
+    return isinstance(value, (bool, int, float, str))
+
+
+def _outside(admitted_values: list, current: Any) -> Any:
+    """A value of ``current``'s kind that no admitted value equals; None only for a boolean that admits both."""
+    if isinstance(current, bool):
+        return next((c for c in (not current, current) if c not in admitted_values), None)
+    if isinstance(current, (int, float)):
+        candidates = (current + n for n in itertools.count(1))
+    elif isinstance(current, str):
+        candidates = (f"{current} x{n}" for n in itertools.count())
+    elif isinstance(current, list):
+        candidates = ([*current, f"x{n}"] for n in itertools.count())
+    elif isinstance(current, dict):
+        candidates = ({**current, "_probe": n} for n in itertools.count())
+    else:
+        candidates = (f"x{n}" for n in itertools.count())
+    return next(c for c in candidates if c not in admitted_values)
+
+
+def _canonical(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
