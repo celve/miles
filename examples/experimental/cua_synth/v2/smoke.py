@@ -11,10 +11,11 @@ stand-in answers ``/v1/chat/completions`` with fixed replies (``None`` is the se
 ``filler`` answers every turn after them), and the case checks the episode's ``reward``, ``pillar1.state_success`` and
 ``pillar1.eligible``, or the ``InfraAbort`` that discards the sample. A pending record, beside an admitted one in a file
 whose manifest does not bind it, runs in S4 yet fails training import. Every MobileGym episode saves its evidence
-trace under ``<out>/bundles/<case>``, whose end bundle must record how it exited and score offline as it did live.
-Prints one JSON line per check and exits 1 on any mismatch. Needs the AgentENV variables (``E2B_API_URL``,
+trace under a new ``<out>/bundles/run-*/<case>``, whose end bundle must record how it exited and score offline as it
+did live. Prints one JSON line per check and exits 1 on any mismatch. Needs the AgentENV variables (``E2B_API_URL``,
 ``E2B_SANDBOX_URL``, ``E2B_API_KEY_FILE``), ``MOBILEGYM_ROOT`` (a MobileGym checkout at the template's commit, for the
-offline scores) and the MobileGym template this checkout builds (``python -m examples.experimental.pillar1.x11_chrome.templates mobilegym``).
+offline scores) and the MobileGym template this checkout builds
+(``python -m examples.experimental.pillar1.x11_chrome.templates mobilegym``).
 """
 
 import argparse
@@ -24,6 +25,7 @@ import contextlib
 import dataclasses
 import json
 import sys
+import tempfile
 import threading
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -372,6 +374,10 @@ async def run_case(case: Case, loaded: Loaded, bundles: Path | None = None) -> d
     start: dict = {}
     _START.set(start)
     evidence = bundles / case.name if bundles is not None and case.substrate == "mobilegym" else None
+    if evidence is not None and evidence.exists():
+        # an earlier run's trace there would pass for this episode's capture
+        problems = [f"{evidence} already exists; each episode saves its evidence into a new directory"]
+        return {"check": f"{case.substrate}/{case.name}", "row": source, "ok": False, "problems": problems}
     _EVIDENCE.set(evidence)
     with ScriptedPolicy(case.replies, case.filler) as policy:
         try:
@@ -438,6 +444,8 @@ async def check_trace(path: Path, result: dict | None, aborted: str | None) -> t
     stop_reason = STOP_REASONS[result["exit_status"]]
     if episode is None or (episode.stop_reason, episode.steps) != (stop_reason, len(trace.steps)):
         problems.append(f"the end bundle's episode is {episode}, not {stop_reason} after {len(trace.steps)} steps")
+    if episode is None:
+        return facts, problems
     live = json.loads(result["pillar1"]["details"])
     offline = await verify_trace(trace)
     facts["offline"] = {k: offline[k] for k in ("reward", "is_correct", "signals")}
@@ -496,6 +504,8 @@ def _observed():
 
 async def _smoke(out: Path, names: list[str], concurrency: int) -> list[dict]:
     loaded = load(export(out), out)
+    (out / "bundles").mkdir(exist_ok=True)
+    bundles = Path(tempfile.mkdtemp(dir=out / "bundles", prefix="run-"))
     checks = list(loaded.checks)
     for check in checks:
         print(json.dumps(check, ensure_ascii=False), flush=True)
@@ -503,11 +513,11 @@ async def _smoke(out: Path, names: list[str], concurrency: int) -> list[dict]:
 
     async def one(name: str) -> dict:
         async with gate:
-            outcome = await run_case(CASES[name], loaded, bundles=out / "bundles")
+            outcome = await run_case(CASES[name], loaded, bundles=bundles)
         print(json.dumps({k: v for k, v in outcome.items() if k != "details"}, ensure_ascii=False), flush=True)
         return outcome
 
-    outcomes = {o["check"]: o for o in await asyncio.gather(*(one(n) for n in names))}
+    outcomes = {o["check"]: o for o in await asyncio.gather(*(one(n) for n in dict.fromkeys(names)))}
     checks += list(outcomes.values())
     for check in start_state(outcomes):
         print(json.dumps(check, ensure_ascii=False), flush=True)
