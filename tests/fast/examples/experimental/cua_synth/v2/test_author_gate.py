@@ -551,3 +551,27 @@ def test_a_new_rows_clock_stamp_is_not_pinned_so_a_later_run_passes(tmp_path):
         "userAvatar": "/@app-assets/Wechat/avatars/avatar_64.jpg",
         "userName": "小明",
     }
+
+
+def test_an_explicitly_forbidden_stamp_is_pinned(tmp_path):
+    explorer = cases.load("wechat.moment_a", tmp_path, fixture=cases.WECHAT)
+    later = cases.load("wechat.moment_b", tmp_path, fixture=cases.WECHAT)
+    forbid = {"class": "forbidden", "path": "wechat.moments", "entity": "new_row", "field": "timestamp"}
+    reply = MOMENT.model_copy(update={"entries": [*MOMENT.entries, type(MOMENT.entries[0]).model_validate(forbid)]})
+    spec = Spec.from_reply(reply, "wechat")
+    record = task_record(spec, compile_spec(spec, explorer.start, explorer.last), explorer.record)
+
+    assert run_gate(spec, record, explorer.start, explorer.last).passed
+    assert asyncio.run(gate.state_score(record, later.start, later.last, mobilegym_root=ROOT)) == 0.0
+
+
+def test_a_user_set_time_near_the_clock_stays_pinned(tmp_path):
+    # Notes sets alarmAt from the reminder the user picks; a wrong reminder must fail even if the right one was "now"
+    trace = cases.load("notes.create", tmp_path)
+    now = trace.last.sources["os"]["time"]["timestamp"]
+    explorer = edited_new_note(trace, alarmAt=now + 30_000)
+    spec = Spec.from_reply(cases.CASES["notes.create"][1], "notes")
+    record = task_record(spec, compile_spec(spec, trace.start, explorer), trace.record)
+
+    assert run_gate(spec, record, trace.start, explorer).passed
+    assert score(record, trace, edited_new_note(trace, alarmAt=now + 7_200_000)) == 0.0

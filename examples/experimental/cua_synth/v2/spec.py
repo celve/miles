@@ -9,9 +9,10 @@ required one, the value the end state must hold and how to match it:
   adds, rows told apart by ``row``) or ``member`` (a value ``added`` to or ``removed`` from a flat list).
 - ``class``: ``required`` (the instruction asks for it), ``incidental`` (allowed, not asked) or ``forbidden``. Every change
   the spec does not allow is forbidden: bench_env's side-effect diff fails it, a new row's other fields are pinned to
-  the explorer's values (a clock stamp the app wrote during the episode excepted), and each field its app's store
-  type declares that the explorer's row lacks must stay unset (read through a required value no start row holds). Entries never overlap, an incidental field is a leaf or a
-  subtree added or removed whole, and a field the app stamps is never forbidden.
+  the explorer's values (an app clock stamp ``CLOCK_STAMPS`` declares and no entry names excepted), and each field its
+  app's store type declares that the explorer's row lacks must stay unset (read through a required value no start row
+  holds). Entries never overlap, an incidental field is a leaf or a subtree added or removed whole, and a field the app
+  stamps is never forbidden.
 - ``value``: ``target`` (a value the instruction sets, frozen here) or ``discovered`` (``<source>:<path>``, read from the
   start bundle at compile time, matched exactly).
 - ``match``: ``exact`` or ``any_of`` (``options``). ``normalized`` is refused: mobilegym-assert has no case-insensitive
@@ -58,6 +59,12 @@ OWNER_FIELDS = ("owner", "ownerId", "userId", "authorId", "senderId", "sender", 
 MAX_ANY_OF = 16
 # how far outside the episode's own clock readings a new row's stamp may fall: a write lands between two snapshots
 CLOCK_SLACK_MS = 60_000
+# new-row fields an app fills from its own clock, never from the user (list path, field), with the source line
+CLOCK_STAMPS = frozenset(
+    {
+        ("apps.wechat.moments", "timestamp"),  # MobileGym apps/Wechat/state.ts postMoment: TimeService.now()
+    }
+)
 _SELECTOR_VALUE = re.compile(r"[^\]]+")
 _BARE = re.compile(r'[^.\[\]"=]+')
 _QUOTED = re.compile(r'"([^"]+)"|“([^”]+)”|「([^」]+)」|『([^』]+)』|《([^》]+)》|\'([^\']+)\'')
@@ -413,7 +420,11 @@ def frozen_fields(group: list[Entry], start: Bundle, end: Bundle) -> dict:
     if unknown:
         raise SpecError(f"{group[0].path}: {unknown} are not fields of this list's rows")
     listed = {e.field for e in group if e.cls != "forbidden"}
-    stamped = {k for k, v in row.items() if k not in listed and clock_stamp(v, start, end)}
+    named = {e.field for e in group}
+    target = bench_path(group[0].source, group[0].path)
+    stamped = {
+        k for k, v in row.items() if k not in named and (target, k) in CLOCK_STAMPS and clock_stamp(v, start, end)
+    }
     frozen = {k: v for k, v in row.items() if k not in listed and k not in BOOKKEEPING and k not in stamped}
     nested = [k for k, v in frozen.items() if isinstance(v, (dict, list))]
     if nested:
@@ -423,8 +434,9 @@ def frozen_fields(group: list[Entry], start: Bundle, end: Bundle) -> dict:
 
 
 def clock_stamp(value: Any, start: Bundle, end: Bundle) -> bool:
-    """Whether ``value`` is the clock read during the episode, in epoch milliseconds or seconds: an app stamps a new row
-    with it (WeChat's ``moments[].timestamp``), so another run holds another value."""
+    """Whether ``value`` is the clock read during the episode, in epoch milliseconds or seconds; ``frozen_fields`` asks
+    only for a field ``CLOCK_STAMPS`` declares, since a user-set time (a Notes reminder) can fall in the same window.
+    """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
     first, last = (((b.sources.get("os") or {}).get("time") or {}).get("timestamp") for b in (start, end))

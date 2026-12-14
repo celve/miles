@@ -170,7 +170,9 @@ def test_a_boolean_is_never_an_any_of_option_by_way_of_one():
     [(1_000_030_000, False), (1_000_030, False), (1_000_000_000 - 120_000, True), (1_000_200_000, True), (7, True)],
     ids=["stamp in ms", "stamp in s", "before the episode", "after it", "a count"],
 )
-def test_a_new_rows_value_is_left_unpinned_only_when_it_is_the_episodes_clock(value, pinned):
+def test_a_declared_stamp_is_left_unpinned_only_when_it_is_the_episodes_clock(value, pinned, monkeypatch):
+    monkeypatch.setattr(spec_module, "CLOCK_STAMPS", frozenset({("apps.todo.items", "color")}))
+
     def clocked(state, ms):
         return {**state, "os": {**state["os"], "time": {"timestamp": ms}}}
 
@@ -184,6 +186,19 @@ def test_a_new_rows_value_is_left_unpinned_only_when_it_is_the_episodes_clock(va
 
     (row,) = [a["expected"] for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once"]
     assert ("color" in row) is pinned
+
+
+def test_an_undeclared_field_on_the_clock_stays_pinned():
+    rows = ROWS + [{"id": "n1", "text": "Swim", "list": "home", "color": 1_000_030_000}]
+    end = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": rows}}}
+    end = {**end, "os": {**end["os"], "time": {"timestamp": 1_000_060_000}}}
+    start = {**START, "os": {**START["os"], "time": {"timestamp": 1_000_000_000}}}
+
+    verifier = compile_spec(spec([entry("todo.items", "Swim", entity="new_row", field="text")], actor=ME),
+                            bundle(start), bundle(end))  # fmt: skip
+
+    (row,) = [a["expected"] for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once"]
+    assert row["color"] == 1_000_030_000
 
 
 def test_a_required_clock_value_stays_pinned():
