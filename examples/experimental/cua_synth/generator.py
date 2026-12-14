@@ -7,6 +7,7 @@ import os
 import re
 import threading
 import time
+from collections.abc import Callable
 from typing import TypeVar
 
 import httpx
@@ -21,6 +22,16 @@ class Completion(BaseModel):
     text: str
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    raw: str | None = None  # the HTTP body as received
+    status: int | None = None
+
+
+class ReplyError(RuntimeError):
+    """The server answered, but with an error status or a body that holds no reply; `raw` keeps that body."""
+
+    def __init__(self, error: str, raw: str, status: int):
+        super().__init__(error)
+        self.raw, self.status = raw, status
 
 
 class InvalidCandidate(ValueError):
@@ -64,20 +75,30 @@ class ChatClient:
             "max_tokens": self.max_tokens,
         }
         resp = httpx.post(f"{self.base_url}/chat/completions", json=body, headers=headers, timeout=self.timeout_s)
-        resp.raise_for_status()
-        data = resp.json()
-        usage = data.get("usage") or {}
-        return Completion(
-            text=data["choices"][0]["message"]["content"] or "",
-            prompt_tokens=usage.get("prompt_tokens", 0),
-            completion_tokens=usage.get("completion_tokens", 0),
-        )
+        if resp.is_error:
+            raise ReplyError(f"HTTP {resp.status_code}", resp.text, resp.status_code)
+        try:
+            data = resp.json()
+            usage = data.get("usage") or {}
+            return Completion(
+                text=data["choices"][0]["message"]["content"] or "",
+                prompt_tokens=usage.get("prompt_tokens", 0),
+                completion_tokens=usage.get("completion_tokens", 0),
+                raw=resp.text,
+                status=resp.status_code,
+            )
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
+            raise ReplyError(f"no reply in the body: {type(e).__name__}: {e}", resp.text, resp.status_code) from e
 
 
 class ModelCost(BaseModel):
-    """`gpu_hours` is None for a model with neither a price nor a GPU count: its cost is unknown, not zero."""
+    """`gpu_hours` is None for a model with neither a price nor a GPU count: its cost is unknown, not zero. `calls`
+    counts every attempt; `failed` those with no usable reply, of which `unknown_usage` may or may not have reached
+    the engine and so are not booked."""
 
     calls: int = 0
+    failed: int = 0
+    unknown_usage: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
     wall_s: float = 0.0
@@ -94,6 +115,7 @@ class CostLedger:
         self.prices, self.gpus = prices or {}, gpus or {}
         self.models: dict[str, ModelCost] = {}
         self._spans: list[tuple[str, str, float, float]] = []  # (model, key, start, end) on the monotonic clock
+        self._model_of: dict[str, str] = {}  # booking key -> model
         self._lock = threading.Lock()
 
     def add(
@@ -110,12 +132,30 @@ class CostLedger:
             cost.completion_tokens += completion.completion_tokens
             cost.wall_s += wall_s
             cost.usd += (completion.prompt_tokens * p_in + completion.completion_tokens * p_out) / 1e6
+            self._model_of[key or model] = model
             self._spans.append((model, key or model, start, start + wall_s))
+
+    def add_failed(
+        self, model: str, wall_s: float, *, reached: bool | None, key: str | None = None, start: float | None = None
+    ) -> None:
+        """A call with no usable reply: one that `reached` the server books its time, one that never did books none,
+        and one that may have (`reached=None`, a dropped or timed-out connection) is counted as unknown usage."""
+        start = time.monotonic() - wall_s if start is None else start
+        with self._lock:
+            cost = self.models.setdefault(key or model, ModelCost())
+            cost.calls += 1
+            cost.failed += 1
+            self._model_of[key or model] = model
+            if reached is None:
+                cost.unknown_usage += 1
+            elif reached:
+                cost.wall_s += wall_s
+                self._spans.append((model, key or model, start, start + wall_s))
 
     def _gpu_hours(self) -> dict[str, float]:
         booked: dict[str, float] = {}
         with self._lock:
-            spans = [s for s in self._spans if s[0] in self.gpus]
+            spans = [s for s in self._spans if s[0] in self.gpus and s[3] > s[2]]
         for model in {s[0] for s in spans}:
             events = sorted(
                 (t, opens, i) for i, (m, _, a, b) in enumerate(spans) if m == model for t, opens in ((a, 1), (b, 0))
@@ -137,12 +177,9 @@ class CostLedger:
     def _booked(self) -> dict[str, ModelCost]:
         hours = self._gpu_hours()
         with self._lock:
-            keys = {key: model for model, key, _, _ in self._spans}
             return {
                 key: cost.model_copy(
-                    update={
-                        "gpu_hours": hours.get(key, 0.0) if keys.get(key) in self.gpus else None,
-                    }
+                    update={"gpu_hours": hours.get(key, 0.0) if self._model_of[key] in self.gpus else None}
                 )
                 for key, cost in self.models.items()
             }
@@ -159,7 +196,7 @@ class CostLedger:
     def unbooked(self) -> list[str]:
         """Models called with neither a price nor a GPU count, whose cost the ledger cannot state."""
         with self._lock:
-            called = {model for model, _, _, _ in self._spans}
+            called = set(self._model_of.values())
         return sorted(m for m in called if m not in self.prices and m not in self.gpus)
 
     def to_dict(self) -> dict:
@@ -248,26 +285,36 @@ class Generator:
         stage: str | None = None,
         call_id: str | None = None,
         context: dict | None = None,
+        check: Callable[[T], T] | None = None,
     ) -> T:
+        """One call, its reply parsed to `schema` and passed through `check`; a failure at any step is logged with
+        the call before it is raised. `stage` books the call apart in the ledger; the log names an unstaged call
+        `generate`."""
         call = ModelCall(
-            call_id=call_id or new_call_id(), stage=stage, model=self.client.model, messages=messages,
+            call_id=call_id or new_call_id(), stage=stage or "generate", model=self.client.model, messages=messages,
             context=context or {},
         )  # fmt: skip
+        key = None if stage is None else f"{self.client.model} {stage}"
         start = time.monotonic()
         try:
             completion = self.client.complete(messages)
         except Exception as e:
-            self._write(call.model_copy(update={"wall_s": time.monotonic() - start, "error": _cause(e)}))
+            wall_s = time.monotonic() - start
+            self.ledger.add_failed(self.client.model, wall_s, reached=_reached(e), key=key, start=start)
+            received = {"response": e.raw, "status": e.status} if isinstance(e, ReplyError) else {}
+            self._write(call.model_copy(update={"wall_s": wall_s, "error": _cause(e), **received}))
             raise
         wall_s = time.monotonic() - start
-        key = None if stage is None else f"{self.client.model} {stage}"
         self.ledger.add(self.client.model, completion, wall_s, key=key, start=start)
         call = call.model_copy(
-            update={"reply": completion.text, "prompt_tokens": completion.prompt_tokens,
-                    "completion_tokens": completion.completion_tokens, "wall_s": wall_s}
+            update={"reply": completion.text, "response": completion.raw, "status": completion.status,
+                    "prompt_tokens": completion.prompt_tokens, "completion_tokens": completion.completion_tokens,
+                    "wall_s": wall_s}
         )  # fmt: skip
         try:
             reply = parse_reply(completion.text, schema)
+            if check is not None:
+                reply = check(reply)
         except Exception as e:
             self._write(call.model_copy(update={"error": _cause(e)}))
             raise
@@ -281,3 +328,12 @@ class Generator:
 
 def _cause(e: BaseException) -> str:
     return f"{type(e).__name__}: {e}"
+
+
+def _reached(e: BaseException) -> bool | None:
+    """Whether a failed call reached the server: yes with a reply, no when it never connected, else unknown."""
+    if isinstance(e, ReplyError):
+        return True
+    if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.UnsupportedProtocol)):
+        return False
+    return None

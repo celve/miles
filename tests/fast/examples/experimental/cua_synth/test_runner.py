@@ -16,7 +16,7 @@ from examples.experimental.cua_synth.record import Candidate
 from examples.experimental.cua_synth.runner import _Pool, main, run
 from examples.experimental.cua_synth.splits import SplitError, SplitFile, assign_splits
 from examples.experimental.cua_synth.strategy import Request, ZeroShot
-from examples.experimental.cua_synth.substrate import InfraError, World
+from examples.experimental.cua_synth.substrate import CandidateError, InfraError, World
 
 GOOD_ORACLE = set_ops((["flag"], 1))
 GOOD_VERIFIER = checks({"path": ["flag"], "equals": 1}, {"only_changed": [["flag"]]})
@@ -55,7 +55,7 @@ def endpoint():
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.append((self.path, self.headers.get("Authorization"), body))
             reply = {
-                "choices": [{"message": {"content": REPLIES[len(seen) - 1]}}],
+                "choices": [{"message": {"content": REPLIES[len(seen) - 1], "reasoning_content": "thinking"}}],
                 "usage": {"prompt_tokens": 1000, "completion_tokens": 100},
             }
             data = json.dumps(reply).encode()
@@ -131,6 +131,7 @@ def test_cli_logs_every_calls_full_prompt_and_reply_and_books_gpu_hours(tmp_path
     assert all(
         c.model == "m" and (c.prompt_tokens, c.completion_tokens) == (1000, 100) and c.wall_s > 0 for c in calls
     )
+    assert all(json.loads(c.response)["choices"][0]["message"]["reasoning_content"] == "thinking" for c in calls)
     invalid = next(c for c in calls if c.reply == "I cannot do that.")
     assert invalid.error.startswith("InvalidCandidate") and invalid.context["world_id"]
     by_id = {c.call_id: c for c in calls}
@@ -211,6 +212,13 @@ def test_run_refuses_a_pool_its_split_file_does_not_cover_before_generating(tmp_
     assert client.calls == 0
 
 
+def test_run_writes_its_own_call_log_when_the_generator_has_none(tmp_path):
+    summary, client = _run(tmp_path, FakeSubstrate({"w1": ("f1", {})}), [_candidate(GOOD_VERIFIER)])
+    [call] = read_calls(tmp_path / "run" / "calls.jsonl")
+    [record] = _jsonl(tmp_path / "run" / "admitted.jsonl")
+    assert record["provenance"]["call_id"] == call.call_id and call.reply == _candidate(GOOD_VERIFIER)
+
+
 def test_a_rejected_candidate_does_not_block_its_corrected_retry(tmp_path):
     wrong_oracle = _candidate(GOOD_VERIFIER, oracle=set_ops((["flag"], 3)))
     replies = [wrong_oracle, wrong_oracle, _candidate(GOOD_VERIFIER), _candidate(GOOD_VERIFIER)]
@@ -236,6 +244,17 @@ def test_a_failed_native_conversion_is_aborted_and_the_run_finishes(tmp_path):
     (row,) = _jsonl(tmp_path / "run" / "aborted.jsonl")
     assert row["gate"]["reason"].startswith("infra:to_native:InfraError") and row["native"] is None
     assert (tmp_path / "run" / "admitted.jsonl").read_text() == ""
+
+
+def test_a_native_conversion_the_candidate_breaks_is_rejected_not_aborted(tmp_path):
+    class BadRecord(FakeSubstrate):
+        def to_native(self, record):
+            raise CandidateError("reset step 0 has type 'googledrive'")
+
+    summary, _ = _run(tmp_path, BadRecord({"w1": ("f1", {})}), [_candidate(GOOD_VERIFIER)])
+    assert (summary["admitted"], summary["rejected"], summary["aborted"]) == (0, 1, 0)
+    (row,) = _jsonl(tmp_path / "run" / "rejected.jsonl")
+    assert row["gate"]["reason"] == "candidate_error:to_native: reset step 0 has type 'googledrive'"
 
 
 def test_cli_makes_no_generator_call_on_a_split_file_with_an_unassigned_family(tmp_path, endpoint):

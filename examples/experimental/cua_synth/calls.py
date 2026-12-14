@@ -15,14 +15,17 @@ def new_call_id() -> str:
 
 
 class ModelCall(BaseModel):
-    """One call: `reply` is None when no reply came back (`error` then says why); a reply that came back but did not
-    parse keeps its text and names the parse failure in `error`."""
+    """One call. `reply` is the assistant message's content and `response` the whole HTTP body the server sent
+    (reasoning fields included), with its `status`; both are None when nothing came back, and `error` says why. A
+    reply that came back but failed to parse or check keeps its text and names that failure in `error`."""
 
     call_id: str = Field(default_factory=new_call_id)
     stage: str | None = None
     model: str
     messages: list[dict[str, Any]]
     reply: str | None = None
+    response: str | None = None
+    status: int | None = None
     prompt_tokens: int = 0
     completion_tokens: int = 0
     started_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())

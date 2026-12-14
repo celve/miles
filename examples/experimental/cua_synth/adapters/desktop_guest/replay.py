@@ -23,6 +23,20 @@ SERVER = "http://127.0.0.1:5000"
 CHROMIUM = "http://127.0.0.1:9222"
 SCREEN = {"SCREEN_WIDTH": 1920, "SCREEN_HEIGHT": 1080}
 LOG = "/tmp/cua_synth-launched.log"
+# The step types both modes replay; the host refuses any other before a sandbox is made.
+STEP_TYPES = frozenset(
+    {
+        "download",
+        "chrome_open_tabs",
+        "sleep",
+        "execute",
+        "command",
+        "launch",
+        "open",
+        "activate_window",
+        "close_window",
+    }
+)
 
 
 def placeholders(command):

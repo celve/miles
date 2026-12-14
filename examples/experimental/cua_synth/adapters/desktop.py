@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from examples.experimental.cua_synth.adapters.desktop_guest.replay import STEP_TYPES
 from examples.experimental.cua_synth.adapters.desktop_osworld import GUARD, GUEST_GUARD, VOCABULARY, VOCABULARY_RULES
 from examples.experimental.cua_synth.record import Script, TaskRecord, Verdict
 from examples.experimental.cua_synth.substrate import CandidateError, InfraError, ScriptResult, World, WorldContext
@@ -161,8 +162,11 @@ def split_world(world: str) -> tuple[str, str]:
 
 
 def guest_files(record: TaskRecord, source: str) -> dict[str, bytes]:
-    """The files the reset uploads to GUEST_DIR, keyed by path under it; to_native ships the same set."""
+    """The files the reset uploads to GUEST_DIR, keyed by path under it; to_native ships the same set. A reset that
+    is not `{"config": [steps], "files": {name: base64}}`, or names a step replay.py does not run, is a
+    `CandidateError`."""
     reset = record.reset or {}
+    _check_reset(reset)
     files = {
         "replay.py": REPLAY.read_bytes(),
         "reset.json": json.dumps({"config": reset.get("config", [])}).encode(),
@@ -176,6 +180,21 @@ def guest_files(record: TaskRecord, source: str) -> dict[str, bytes]:
         except (TypeError, ValueError) as e:
             raise CandidateError(f"reset file {name!r} is not base64: {e}") from e
     return files
+
+
+def _check_reset(reset: dict) -> None:
+    if unknown := sorted(set(reset) - {"config", "files"}):
+        raise CandidateError(f"a desktop reset holds only config and files, not {unknown}")
+    config, files = reset.get("config", []), reset.get("files") or {}
+    if not isinstance(config, list) or not all(isinstance(s, dict) for s in config):
+        raise CandidateError("reset config is a list of setup step objects")
+    for i, step in enumerate(config):
+        if step.get("type") not in STEP_TYPES:
+            raise CandidateError(f"reset step {i} has type {step.get('type')!r}, not one of {sorted(STEP_TYPES)}")
+        if not isinstance(step.get("parameters", {}), dict):
+            raise CandidateError(f"reset step {i}'s parameters are not an object")
+    if not isinstance(files, dict) or not all(isinstance(v, str) for v in files.values()):
+        raise CandidateError("reset files is an object of base64 strings by file name")
 
 
 def reset_script(source: Source) -> str:
@@ -353,8 +372,9 @@ class DesktopSubstrate:
     def reset(self, session: dict, record: TaskRecord) -> None:
         self._drop(session)
         source = SOURCES[session["source"]]
+        files = guest_files(record, session["source"])
         session["guest"] = guest = _Guest(self.sandbox_factory(source.template))
-        guest.write(guest_files(record, session["source"]), GUEST_DIR)
+        guest.write(files, GUEST_DIR)
         code, out, err = guest.run(f"sh {GUEST_DIR}/reset.sh", timeout=1200)
         if code != 0:
             raise InfraError(f"reset failed (exit {code}): {(out + err)[-1500:]}")

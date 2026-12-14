@@ -10,6 +10,7 @@ import argparse
 import importlib
 import json
 import logging
+import math
 import os
 import queue
 import random
@@ -27,7 +28,7 @@ from examples.experimental.cua_synth.generator import ChatClient, CostLedger, Ge
 from examples.experimental.cua_synth.record import GateResult, Provenance, TaskRecord
 from examples.experimental.cua_synth.splits import SplitError, SplitFile, load_or_create
 from examples.experimental.cua_synth.strategy import Request, Strategy
-from examples.experimental.cua_synth.substrate import Substrate
+from examples.experimental.cua_synth.substrate import CandidateError, Substrate
 
 logger = logging.getLogger(__name__)
 
@@ -69,12 +70,17 @@ def emit(record: TaskRecord, split_file: SplitFile, substrate: Substrate, out: I
 
 
 def _emit_or_abort(record: TaskRecord, split_file: SplitFile, substrate: Substrate, out: IO[str]) -> str:
-    """Emit an admitted record; a failed native conversion is infra, so the record becomes aborted."""
+    """Emit an admitted record; a failed native conversion is infra, so the record becomes aborted, unless the
+    substrate raised `CandidateError`, which rejects it."""
     try:
         emit(record, split_file, substrate, out)
     except NativeConversionError as e:
         logger.warning("to_native failed for %s", record.id, exc_info=True)
-        record.gate = record.gate.model_copy(update={"status": "aborted", "reason": f"infra:to_native:{e}"})
+        if isinstance(e.__cause__, CandidateError):
+            update = {"status": "rejected", "reason": f"candidate_error:to_native: {e.__cause__}"}
+        else:
+            update = {"status": "aborted", "reason": f"infra:to_native:{e}"}
+        record.gate = record.gate.model_copy(update=update)
     return record.gate.status
 
 
@@ -251,6 +257,10 @@ def run(
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     books = _Books(out_dir, split_file, substrate)
+    unlogged = [g for g in (generator, fidelity and fidelity.generator) if g is not None and g.log is None]
+    log = CallLog(out_dir / "calls.jsonl")
+    for g in unlogged:  # the run's own calls.jsonl unless the caller gave a log; unbound again at the end
+        g.log = log
     workers = _Pool(concurrency, books.take)
     start, failure, drain_failure = time.monotonic(), None, None
     try:
@@ -288,6 +298,9 @@ def run(
             drain_failure = e
             logger.error("recording submitted work after %r also failed", failure, exc_info=True)
     books.close()
+    log.close()
+    for g in unlogged:
+        g.log = None
     ledger = generator.ledger if generator is not None else CostLedger()
     summary = _summary(
         substrate.name, strategy.name, count, books.counts, books.causes, ledger, time.monotonic() - start
@@ -331,6 +344,8 @@ def _parse_gpus(items: list[str]) -> dict[str, float]:
     for item in items:
         model, _, count = item.rpartition("=")
         gpus[model] = float(count)
+        if not model or not math.isfinite(gpus[model]) or gpus[model] <= 0:
+            raise ValueError(f"--gpus takes MODEL=N with N a positive number of GPUs, not {item!r}")
     return gpus
 
 
@@ -420,7 +435,7 @@ def main(argv: list[str] | None = None) -> dict:
             timeout_s=args.timeout_s,
         )
         ledger = CostLedger(_parse_prices(args.price), _parse_gpus(args.gpus))
-        generator = Generator(client, ledger, CallLog(args.out / "calls.jsonl"))
+        generator = Generator(client, ledger)
     summary = run(
         fidelity=fidelity_from_args(args, generator),
         substrate=substrate,

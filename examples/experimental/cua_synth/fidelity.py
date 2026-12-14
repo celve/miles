@@ -157,8 +157,7 @@ class Fidelity:
         for attempt in range(1, self.attempts + 1):
             try:
                 context = {"record_id": record_id, "attempt": attempt}
-                reply = self.generator.ask(messages, schema, stage=stage, context=context)
-                return check(reply) if check is not None else reply
+                return self.generator.ask(messages, schema, stage=stage, context=context, check=check)
             except Exception:
                 logger.warning("fidelity call for %s failed (attempt %d)", schema.__name__, attempt, exc_info=True)
                 if attempt == self.attempts:

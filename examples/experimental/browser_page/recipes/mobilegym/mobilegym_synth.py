@@ -16,8 +16,8 @@ Runs in the sandbox beside ``mobilegym_adapter.py``, which calls it only for a r
 Assertions follow OpenMobile-2's RL task format (MobileGym++ ``bench_env/task/workflows/verifier_v1.py``,
 Apache-2.0): ``{"source": "apps"|"os"|"route"|"answer", "path": "wechat.chats[id=c1].messages", "op": ..., "expected": ...}``.
 On the answer, ``eq`` matches the whole answer (a number alone, with at most a count word and a ``UNITS`` unit) and
-``contains`` a whole number or token that ends a clause, or is the subject of an undenied ``是``/``is``, holding no negation
-(``answer_eq``, ``answer_contains``);
+``contains`` a whole number or token that ends a clause, or a token named by a plain possessive predicate
+(``wxid_test 是你的微信号``), holding no negation (``answer_eq``, ``answer_contains``);
 ``new_*`` ops count a row as new only by an identity absent at the start.
 
 A record sets up and judges only its task's apps (``check_scope``): its patches, assertions and expected changes name
@@ -56,8 +56,12 @@ _WORD = re.compile(r"[A-Za-z0-9_]")
 _NUMBER = re.compile(r"(?<![A-Za-z0-9_.])-?\d+(?:,\d{3})*(?:\.\d+)?(?![A-Za-z0-9_]|\.\d)")
 _CLAUSE = re.compile(r"[,，。;；!！?？:：\n]|(?<!\d)\.|\.(?!\d)")
 _NEGATION = re.compile(r"不|没|未|非|无(?!论)|别|\bnot\b|\bno\b|n't|\bnever\b")
-_COPULA = re.compile(r"\s*(?:是|为|\bis\b|\bwas\b)")
-_DENIAL = re.compile(r"错|假|误|吗|\bwrong\b|\bfalse\b|\bincorrect\b|\buntrue\b|\bmistaken\b")
+# An identifier named as the subject of a possessive predicate ("wxid_test 是你的微信号"), the only copula form taken.
+_IDENTITY = re.compile(
+    r"\s*(?:是|\bis\b)\s*(?:你的|您的|我的|他的|她的|它的|你们的|我们的|他们的|对方的|\byour\b|\bmy\b|\bhis\b|\bher\b"
+    r"|\btheir\b|\bour\b|\bits\b)"
+)
+_UNSURE = re.compile(r"[或还而但吗呢吧错假误]|\b(?:or|nor|but|and|wrong|false|incorrect|untrue|mistaken)\b")
 _QUOTES = "\"'“”‘’「」『』《》()（）[]【】"
 _END_PUNCT = ".,，。;；:：!！?？"
 # what may follow a number in an answer: a count or measure unit, never a qualifier such as 以下 or 左右
@@ -384,7 +388,9 @@ def answer_eq(answer: str, expected: Any) -> bool:
 
 
 def answer_contains(answer: str, expected: Any) -> bool:
-    """A clause of the answer ends in *expected* (a whole token; a number may take a unit) and holds no negation."""
+    """A clause of the answer ends in *expected* (a whole token; a number may take a unit), or names a non-numeric
+    *expected* as the subject of a plain possessive predicate (``wxid_test 是你的微信号``), and holds no negation."""
+    question = str(answer).rstrip().endswith(("?", "？"))
     text, number = _norm(answer), _numeric(expected)
     if number is not None:
         spans = [m.span() for m in _NUMBER.finditer(text) if _number(m.group()) == number]
@@ -392,7 +398,7 @@ def answer_contains(answer: str, expected: Any) -> bool:
         needle = _norm(expected)
         spans = [(m.start(), m.start() + len(needle)) for m in re.finditer(f"(?={re.escape(needle)})", text)]
         spans = [(a, b) for a, b in spans if needle and _whole(text, a, b)]
-    return any(_asserted(text, a, b, number is not None) for a, b in spans)
+    return any(_asserted(text, a, b, number is not None, question) for a, b in spans)
 
 
 def _whole(text: str, start: int, end: int) -> bool:
@@ -402,16 +408,20 @@ def _whole(text: str, start: int, end: int) -> bool:
     return left and right
 
 
-def _asserted(text: str, start: int, end: int, number: bool) -> bool:
-    """``text[start:end]`` ends its clause, past a unit for a number (1以下 does not), or is the subject of a copula
-    whose predicate neither negates nor denies it (wxid_test 是你的微信号, not 超出预算是错误判断); and nothing earlier
-    in the clause negates it (没有超出预算)."""
+def _asserted(text: str, start: int, end: int, number: bool, question: bool = False) -> bool:
+    """``text[start:end]`` ends its clause, past a unit for a number (超出预算是错误判断 and 1以下 do not), or, not a
+    number, is the subject of a possessive predicate holding no negation, conjunction or doubt and not asked as a
+    question (wxid_test 是你的微信号); and nothing earlier in the clause negates it (没有超出预算)."""
     rest = text[end:]
     tail = _UNIT_TAIL.match(rest).end() if number else len(rest) - len(rest.lstrip())
     if tail < len(rest) and not _CLAUSE.match(rest, tail):
-        copula = _COPULA.match(rest, tail)
-        predicate = _CLAUSE.split(rest[copula.end() :])[0] if copula else ""
-        if not predicate.strip() or _NEGATION.search(predicate) or _DENIAL.search(predicate):
+        identity = None if number else _IDENTITY.match(rest, tail)
+        if identity is None:
+            return False
+        stop = _CLAUSE.search(rest, identity.end())
+        predicate = rest[identity.end() : stop.start() if stop else len(rest)]
+        asked = stop.group() in "?？" if stop else question
+        if not predicate.strip() or _NEGATION.search(predicate) or _UNSURE.search(predicate) or asked:
             return False
     return not _NEGATION.search(_CLAUSE.split(text[:start])[-1])
 

@@ -63,7 +63,7 @@ class FakeSandbox:
         self.log.append(("run", command))
         if f"{GUEST_DIR}/reset.sh" in command:
             config = json.loads(self.written[f"{GUEST_DIR}/reset.json"])["config"]
-            if any(s["type"] == "fail" for s in config):
+            if any(s.get("parameters", {}).get("command") == "fail" for s in config):
                 raise CommandExitException(_Result(1, "", "step failed"))
             self.state = {}
             return _Result()
@@ -201,7 +201,9 @@ def test_gate_causes_from_the_guest():
     assert run_gate(sub, _record(verifier="raise RuntimeError('boom')")).reason == "verifier_error:untouched"
     blind = _record(verifier="print('REWARD:', 1.0 if state.get('x') else 0.0)")
     assert run_gate(sub, blind).reason == "probe_not_zero:two"
-    broken = run_gate(sub, _record(reset={"config": [{"type": "fail"}]}), attempts=2)
+    broken = run_gate(
+        sub, _record(reset={"config": [{"type": "execute", "parameters": {"command": "fail"}}]}), attempts=2
+    )
     assert broken.status == "aborted" and broken.reason.startswith("infra:untouched:InfraError: reset failed")
 
 
@@ -293,12 +295,23 @@ def test_sandbox_create_failure_is_infra():
     assert gate.status == "aborted" and "no capacity" in gate.reason
 
 
-@pytest.mark.parametrize("files, error", [({"../a": "AA=="}, "bare file name"), ({"a": "not base64!"}, "not base64")])
-def test_a_broken_reset_bundle_is_rejected_once_not_retried_as_infra(files, error):
+@pytest.mark.parametrize(
+    "reset, error",
+    [
+        ({"config": [], "files": {"../a": "AA=="}}, "bare file name"),
+        ({"config": [], "files": {"a": "not base64!"}}, "not base64"),
+        ({"files": ["a"]}, "object of base64 strings"),
+        ({"config": "launch vlc"}, "list of setup step objects"),
+        ({"config": [{"type": "googledrive"}]}, "has type 'googledrive'"),
+        ({"config": [{"type": "launch", "parameters": ["vlc"]}]}, "parameters are not an object"),
+        ({"setup": []}, "only config and files"),
+    ],
+)
+def test_a_broken_reset_is_rejected_before_any_sandbox_not_retried_as_infra(reset, error):
     log = []
-    gate = run_gate(_substrate(log), _record(reset={"config": [], "files": files}), attempts=3)
+    gate = run_gate(_substrate(log), _record(reset=reset), attempts=3)
     assert gate.status == "rejected" and gate.reason.startswith("candidate_error:untouched") and error in gate.reason
-    assert gate.checks[0].attempts == 1 and [e for e in log if e[0] == "create"] == [("create", log[0][1])]
+    assert gate.checks[0].attempts == 1 and log == []
 
 
 def test_osworld_evaluator_needs_a_scalecua_world_and_trusts_only_upstream():
