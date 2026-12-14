@@ -36,6 +36,7 @@ from examples.experimental.cua_synth.v2.diff import (
     drop_reason,
     learn_masks,
     learn_reset_masks,
+    material,
     run_signature,
     trim,
 )
@@ -421,7 +422,7 @@ def _report(out: Path) -> dict:
     for trace_id in recorded:
         trace, app = Trace.load(out / "traces" / trace_id), TRACES[trace_id][0]["synth"]["apps"][0]
         masks = _masks(out, app) or Masks()
-        masked = masks.apply(diff(trace.start, trace.last))
+        masked = material(diff(trace.start, trace.last), masks)
         traces[trace_id] = {
             "masks": app if _masks(out, app) else None,
             "masked": [c.source + ":" + c.path for c in masked],

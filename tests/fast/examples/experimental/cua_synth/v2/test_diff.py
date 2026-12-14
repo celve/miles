@@ -215,6 +215,7 @@ def test_visiting_another_app_without_writing_is_navigation_not_a_second_app():
     assert drop_reason(visited, NONE, ["gallery"]) is None
     only_visited = episode(start, state(os={**start.sources["os"], **files([PHOTO], "gallery", "file_manager")}))
     assert drop_reason(only_visited, NONE, ["gallery"]) == "empty"
+    assert trim(visited, NONE) == 1 and trim(only_visited, NONE) == 0
 
 
 def test_two_runs_of_the_same_actions_match_up_to_generated_ids_and_clock_stamps():

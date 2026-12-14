@@ -10,7 +10,7 @@ Only the state sources are diffed (``STATE_SOURCES``): the route says where the 
 
     masks = learn_masks([NoopRun(start, end, opened_app=False), ...])  # at least three, one that opens the app
     reset_masks = learn_reset_masks(runs)                              # what differs between resets, for replays
-    changes = masks.apply(diff(trace.start, trace.last))
+    changes = material(diff(trace.start, trace.last), masks)           # less volatile fields and navigation
     drop_reason(trace, masks, apps=["gallery"])                        # None, "empty" or "second_app"
     trim(trace, masks)                                                 # the shortest step prefix reaching them
 """
@@ -230,14 +230,14 @@ def _check_runs(runs: Sequence[NoopRun]) -> None:
 
 
 def trim(trace: Trace, masks: Masks) -> int | None:
-    """The fewest actions after which the masked state already shows the episode's whole masked change.
+    """The fewest actions after which the state already shows the episode's whole ``material`` change.
 
     0 for an episode that changed nothing; None when only the end bundle shows it, as when no step was captured."""
-    target = _signatures(masks.apply(diff(trace.start, trace.last)))
+    target = _signatures(material(diff(trace.start, trace.last), masks))
     if not target:
         return 0
     for bundle in trace.steps:
-        if _signatures(masks.apply(diff(trace.start, bundle))) == target:
+        if _signatures(material(diff(trace.start, bundle), masks)) == target:
             return bundle.step
     return None
 
@@ -298,16 +298,17 @@ def writers(trace: Trace, masks: Masks) -> dict[tuple[str, tuple[Key, ...]], fro
     touched = []
     for before, after in zip(bundles, bundles[1:], strict=False):
         apps = frozenset(a for b in (before, after) if (a := _foreground(b)) is not None)
-        touched += [(c.source, c.keys, apps) for c in _material(diff(before, after), masks)]
+        touched += [(c.source, c.keys, apps) for c in material(diff(before, after), masks)]
     return {
         (c.source, c.keys): frozenset().union(
             *(apps for source, keys, apps in touched if source == c.source and _overlap(keys, c.keys))
         )
-        for c in _material(diff(trace.start, trace.last), masks)
+        for c in material(diff(trace.start, trace.last), masks)
     }
 
 
-def _material(changes: list[Change], masks: Masks) -> list[Change]:
+def material(changes: list[Change], masks: Masks) -> list[Change]:
+    """``changes`` less the volatile fields and navigation: what trimming, the drops and a task's change are about."""
     return NAVIGATION.apply(masks.apply(changes))
 
 
@@ -326,7 +327,7 @@ def drop_reason(trace: Trace, masks: Masks, apps: Collection[str]) -> str | None
     written = writers(trace, masks)
     if not written:
         return "empty"
-    for change in _material(diff(trace.start, trace.last), masks):
+    for change in material(diff(trace.start, trace.last), masks):
         written_by = owners(change)
         if written[(change.source, change.keys)] - set(apps) or (
             written_by is not None and not written_by & set(apps)
