@@ -216,6 +216,36 @@ async def test_offline_verify_refuses_an_end_the_live_episode_would_have_been_he
         await verify(record(), bundle(), end)
 
 
+BIG = {"size": 18 << 20, "sha256": "a" * 64, "omitted": "size"}
+UNREADABLE = {"unreadable": "[Errno 13] Permission denied"}
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "held"),
+    [
+        ("eggs\n", "milk\n", False),
+        (BIG, BIG, False),
+        (BIG, {**BIG, "sha256": "b" * 64}, True),
+        (BIG, "a 12 MiB file the verifier could read", True),
+        ("small", BIG, True),
+        (BIG, None, True),
+        (UNREADABLE, UNREADABLE, True),
+    ],
+)
+async def test_a_file_the_capture_could_not_keep_holds_unless_both_ends_are_the_same_digest(before, after, held):
+    start, end = bundle(), bundle("end", doc="eggs\nmilk\n")
+    big = f"{HOME}/Pictures/scan.tiff"
+    start = dataclasses.replace(start, sources={**start.sources, "files": {**start.sources["files"], big: before}})
+    files = {**end.sources["files"], **({} if after is None else {big: after})}
+    end = dataclasses.replace(end, sources={**end.sources, "files": files})
+    assert (de.unscorable(start, end) is not None) is held
+    if held:
+        with pytest.raises(ValueError, match="DesktopFileNotCaptured"):
+            await verify(record(), start, end)
+    else:
+        assert (await verify(record(), start, end))["score"] == 1.0
+
+
 async def test_a_trace_without_an_end_bundle_is_refused_not_scored_from_its_start(tmp_path):
     writer = TraceWriter(tmp_path, family="desktop", record=record(), template=None)
     writer.add(bundle())
@@ -284,13 +314,20 @@ def test_an_office_document_sets_aside_only_its_save_dates_and_its_layouts_field
         assert view({DOC: changed}) != saved
 
 
+def tiff_exif(saved: bytes, original: bytes) -> bytes:
+    """EXIF as GIMP writes it: IFD0 with DateTime (the save time) and a pointer to the Exif IFD's DateTimeOriginal."""
+    ifd0 = struct.pack("<H", 2) + struct.pack("<HHII", 0x0132, 2, 20, 38) + struct.pack("<HHII", 0x8769, 4, 1, 58)
+    sub = struct.pack("<H", 1) + struct.pack("<HHII", 0x9003, 2, 20, 76) + struct.pack("<I", 0)
+    return b"Exif\0\0" + b"II*\0" + struct.pack("<I", 8) + ifd0 + struct.pack("<I", 0) + saved + sub + original
+
+
 def png_file(pixel=b"\xff\x00\x00", stamp=(2026, 12, 15, 3, 58, 31), **chunks) -> dict:
     def chunk(kind, body):
         return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
 
     year, month, day, hour, minute, second = stamp
     when = f"{year}:{month:02}:{day:02} {hour:02}:{minute:02}:{second:02}".encode()
-    exif = b"Exif\x00\x00II*\x00" + chunks.get("exif", b"GIMP 2.10") + when
+    exif = tiff_exif(when + b"\0", chunks.get("original", b"2026:01:02 03:04:05\0"))
     hexed = exif.hex()
     raw = f"\nexif\n    {len(exif)}\n" + "\n".join(hexed[i : i + 72] for i in range(0, len(hexed), 72)) + "\n"
     profile = bytearray(chunks.get("profile", bytes(128)))
@@ -309,12 +346,12 @@ def png_file(pixel=b"\xff\x00\x00", stamp=(2026, 12, 15, 3, 58, 31), **chunks) -
     return {"base64": base64.b64encode(data).decode()}
 
 
-def test_a_png_sets_aside_only_gimps_save_time_and_xmp_ids():
+def test_a_png_sets_aside_only_gimps_save_time_and_xmp_ids_not_a_photos_capture_date():
     saved = view({DOC: png_file()})
     assert view({DOC: png_file(stamp=(2026, 12, 15, 4, 3, 35))}) == saved
     for changed in (
         png_file(b"\x00\xff\xff"),
-        png_file(exif=b"GIMP 2.99"),
+        png_file(original=b"2025:06:07 08:09:10\0"),
         png_file(profile=bytes(127) + b"\x01"),
         png_file(xmp='dc:creator="someone"'),
         png_file(phys=b"\x00" * 8 + b"\x01"),

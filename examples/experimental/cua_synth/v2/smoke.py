@@ -448,6 +448,10 @@ async def check_trace(path: Path, result: dict | None, aborted: str | None) -> t
     if aborted is not None:
         if not str(end.meta.get("exit", "")).startswith("raised InfraAbort"):
             problems.append(f"the end bundle does not record the abort: {end.meta.get('exit')!r}")
+        if desktop and held is None and aborted.startswith("VerifierError:"):
+            facts["offline"] = await verify_trace(trace)
+            if facts["offline"]["error"] is None:
+                problems.append("the verifier the live judge saw fail scores the saved trace offline")
         return facts, problems
     stop_reason = STOP_REASONS[result["exit_status"]]
     # a desktop trace keeps no per-step state, so its steps are the actions the episode took

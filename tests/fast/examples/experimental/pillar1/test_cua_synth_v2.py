@@ -351,13 +351,18 @@ async def test_an_app_signalled_after_the_close_deadline_holds_the_episode(tmp_p
     assert not any("evidence/end.json" in c and "python3 -c" in c for c in desktop_box.ran)
 
 
-@pytest.mark.parametrize(("after", "held"), [("a" * 64, False), ("b" * 64, True)])
-async def test_a_file_past_the_capture_limit_holds_the_episode_only_when_it_changed(desktop_box, after, held):
+BIG = {"size": 20 << 20, "sha256": "a" * 64, "omitted": "size"}
+
+
+@pytest.mark.parametrize(
+    ("after", "held"), [(BIG, False), ({**BIG, "sha256": "b" * 64}, True), ("now 12 MiB of text", True)]
+)
+async def test_a_file_past_the_capture_limit_holds_the_episode_unless_it_is_the_same_digest(desktop_box, after, held):
     big = "/home/user/Videos/talk.mp4"
     record = desktop_v2()
-    desktop_box.guest["files"][big] = {"size": 20 << 20, "sha256": "a" * 64, "omitted": "size"}
+    desktop_box.guest["files"][big] = BIG
     async with desktop.open_desktop_session(pr.materialize(record)) as session:
-        desktop_box.guest["files"] = {big: {"size": 20 << 20, "sha256": after, "omitted": "size"}, SAVED: "saved"}
+        desktop_box.guest["files"] = {big: after, SAVED: "saved"}
         if held:
             with pytest.raises(InfraAbort, match="talk.mp4") as e:
                 await pv.Verifier().verify(record, session, "ok", end="done")

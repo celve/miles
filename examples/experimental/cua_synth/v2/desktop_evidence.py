@@ -6,8 +6,8 @@ and config key:
 
 - ``files``: ``{path: content}`` for every non-hidden file under the document roots and directly in the home
   directory: the text, ``{"base64": ...}`` for bytes that are not UTF-8, and past the capture limit (``capture.py``'s
-  ``MAX_FILE_BYTES``, 16 MiB) only ``{"size": n, "sha256": ..., "omitted": "size"}``; an episode that changed such a
-  file is held (``unscorable``).
+  ``MAX_FILE_BYTES``, 16 MiB) only ``{"size": n, "sha256": ..., "omitted": "size"}``; an episode with such a file at
+  either end, unless it is the same digest at both, is held (``unscorable``).
 - ``config``: ``{path: {key: value}}`` for each allow-listed config file present: LibreOffice's
   ``registrymodifications.xcu`` by ``oor:path/name``, ``vlcrc``, ``gimprc``, Thunderbird's ``prefs.js`` by pref, and
   Chrome's ``Preferences`` as its own JSON; a file that does not parse is ``{"<raw>": text}``.
@@ -163,7 +163,8 @@ def bundle_json(bundle: Bundle, episode: Episode | None = None) -> bytes:
 def unscorable(start: Bundle, end: Bundle) -> tuple[str, str] | None:
     """Why an end bundle cannot be scored, as an ``InfraAbort`` exit status and its detail, or None: it was not taken
     by the settle step, config files never held still, an app missed the close deadline and was signalled, or a file
-    whose content the capture could not keep (past its limit, or unreadable) is not as it was at the start."""
+    whose content the capture could not keep (past its limit, or unreadable) at either end is not the same digest at
+    both."""
     settle = end.meta.get("settle") if end.kind == "end" else None
     if not settle:
         return "DesktopNotSettled", f"a {end.kind} bundle without a settle report"
@@ -173,11 +174,21 @@ def unscorable(start: Bundle, end: Bundle) -> tuple[str, str] | None:
     if forced:
         return "DesktopCloseForced", f"apps signalled after the close deadline: {forced}"[:1500]
     before, after = start.sources.get("files") or {}, end.sources.get("files") or {}
-    uncaptured = [p for p, v in after.items() if isinstance(v, dict) and {"omitted", "unreadable"} & set(v)]
-    changed = [p for p in uncaptured if before.get(p) != after[p]]
-    if changed:
-        return "DesktopFileNotCaptured", f"files whose content the capture could not keep changed: {changed}"[:1500]
+    unknown = [p for p in sorted(set(before) | set(after)) if not _known_alike(before.get(p), after.get(p))]
+    if unknown:
+        return "DesktopFileNotCaptured", f"files the capture could not keep, not shown unchanged: {unknown}"[:1500]
     return None
+
+
+def _known_alike(before: Any, after: Any) -> bool:
+    """Whether a file's two entries are content a verifier can read, or the same digest of content it cannot."""
+    if not _incomplete(before) and not _incomplete(after):
+        return True
+    return before == after and "sha256" in before
+
+
+def _incomplete(entry: Any) -> bool:
+    return isinstance(entry, dict) and bool({"omitted", "unreadable"} & set(entry))
 
 
 def score(record: Mapping, start: Bundle, end: Bundle, episode: Episode | None = None) -> Verdict:
@@ -211,7 +222,7 @@ _FIELD_ID = re.compile(r'(<a:fld id=")\{[0-9A-Fa-f-]{36}\}(")')
 _XMP_IDS = re.compile(
     r"\b((?:xmpMM:(?:DocumentID|InstanceID|OriginalDocumentID)|GIMP:TimeStamp|stEvt:(?:instanceID|when)))=\"[^\"]*\""
 )
-_EXIF_DATE = re.compile(rb"\d{4}:\d{2}:\d{2} \d{2}:\d{2}:\d{2}")
+_TIFF_DATETIME = 0x0132  # IFD0 DateTime, the file's save time; DateTimeOriginal and DateTimeDigitized are kept
 _ICC_DATE = slice(24, 36)
 CHROME_PREFERENCES = "/.config/google-chrome/Default/Preferences"
 # ``*`` is any site; zerosuggest's cached results are suggestions fetched from the network
@@ -228,7 +239,8 @@ CHROME_REGENERATED = (
 def replay_view(bundle: Bundle) -> Bundle:
     """``bundle`` as two runs of the same actions are compared: an office document as its zip members, with
     ``docProps/core.xml``'s created and modified dates and a pptx master's or layout's ``a:fld`` ids set aside; a PNG
-    as its chunks, with GIMP's save time (tIME, the ICC profile's date, EXIF dates) and XMP ids and times set aside;
+    as its chunks, with GIMP's save time (tIME, the ICC profile's date, EXIF's IFD0 DateTime) and XMP ids and times
+    set aside;
     Chrome's ``Preferences`` with the ``CHROME_REGENERATED`` fields set aside. A set-aside value reads ``REGENERATED``.
     """
     sources = dict(bundle.sources)
@@ -294,11 +306,29 @@ def _chunk_view(kind: str, body: bytes) -> Any:
         return [name.decode("latin-1"), hashlib.sha256(profile).hexdigest()]
     if kind == "zTXt" and body.startswith(b"Raw profile type exif\0"):
         lines = zlib.decompress(body.split(b"\0", 1)[1][1:]).decode("ascii").split("\n")
-        exif = _EXIF_DATE.sub(b"0000:00:00 00:00:00", bytes.fromhex("".join(lines[3:])))
+        exif = _without_save_time(bytes.fromhex("".join(lines[3:])))
         return ["Raw profile type exif", hashlib.sha256(exif).hexdigest()]
     if kind == "iTXt" and body.startswith(b"XML:com.adobe.xmp\0"):
         return _XMP_IDS.sub(rf'\1="{REGENERATED}"', body.decode("utf-8"))
     return body.hex()
+
+
+def _without_save_time(exif: bytes) -> bytes:
+    """``exif`` with IFD0's DateTime blanked; anything that does not parse as TIFF is compared as it is."""
+    if not exif.startswith(b"Exif\0\0") or exif[6:8] not in (b"II", b"MM"):
+        return exif
+    tiff, order = bytearray(exif[6:]), "<" if exif[6:8] == b"II" else ">"
+    try:
+        (ifd,) = struct.unpack_from(order + "I", tiff, 4)
+        (entries,) = struct.unpack_from(order + "H", tiff, ifd)
+        for at in range(ifd + 2, ifd + 2 + 12 * entries, 12):
+            tag, kind, count = struct.unpack_from(order + "HHI", tiff, at)
+            if tag == _TIFF_DATETIME and kind == 2:
+                (where,) = struct.unpack_from(order + "I", tiff, at + 8) if count > 4 else (at + 8,)
+                tiff[where : where + count] = bytes(len(tiff[where : where + count]))
+    except struct.error:
+        return exif
+    return exif[:6] + bytes(tiff)
 
 
 def _chrome_view(value: Any) -> Any:

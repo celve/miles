@@ -267,8 +267,8 @@ async def test_each_smoke_run_saves_evidence_in_a_new_directory_once_per_case(mo
     assert first == second == "refusal" and a != b and a.parent == b.parent == tmp_path / "bundles"
 
 
-def _desktop_trace(path, saved, *, episode=("MAX_STEPS", 2), stable=True, end="returned"):
-    record = smoke.desktop_record()
+def _desktop_trace(path, saved, *, episode=("MAX_STEPS", 2), stable=True, end="returned", record=None):
+    record = record or smoke.desktop_record()
     writer = TraceWriter(path, family="desktop", record=record.model_dump(mode="json"), template=record.template)
 
     def bundle(kind, text, **extra):
@@ -302,16 +302,24 @@ def _desktop_result(exit_status="max_turns", raw=1.0, success=True, actions=("wa
         ),
         ({"stable": False}, _desktop_result(), None, "cannot be scored: DesktopSettleTimeout"),
         ({"saved": "eggs\n"}, _desktop_result(), None, "scores differently offline"),
-        ({"end": "raised InfraAbort: VerifierError"}, None, "VerifierError: x", None),
-        ({}, None, "VerifierError: x", "does not record the abort"),
+        ({"record": "verifier_error"}, None, "VerifierError: x", "does not record the abort"),
         ({"stable": False, "end": "raised InfraAbort: VerifierError"}, None, "VerifierError: x", "cannot be scored"),
         ({"stable": False, "end": "raised InfraAbort: DesktopSettleTimeout"}, None, "DesktopSettleTimeout: x", None),
+        (
+            {"end": "raised InfraAbort: VerifierError", "record": "verifier_error"},
+            None,
+            "VerifierError: x",
+            None,
+        ),
+        ({"end": "raised InfraAbort: VerifierError"}, None, "VerifierError: x", "scores the saved trace offline"),
     ],
 )
 async def test_a_desktop_trace_must_end_settled_as_the_episode_did_and_score_offline_as_live(
     tmp_path, trace, result, aborted, problem
 ):
     saved = trace.pop("saved", "eggs\nmilk\nbread\n")
+    if trace.get("record") == "verifier_error":
+        trace["record"] = smoke.verifier_error(smoke.desktop_record())
     facts, problems = await smoke.check_trace(_desktop_trace(tmp_path / "t", saved, **trace), result, aborted)
     assert [p for p in problems if problem is None or problem not in p] == [] and bool(problems) == bool(problem)
     if problem is None and aborted is None:
