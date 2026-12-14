@@ -11,9 +11,10 @@ against its cell with ``Planner.fail``:
 
 | drop | when |
 | --- | --- |
-| ``seed_invalid`` | a seeded start patch fails ``check_record`` or the scope check; or, after the episode, the seeded
-start differs from the unseeded one by other than one added or edited row, or a text it must show is no value written
-in that row or is already in the unseeded start (``seed_row``, ``Seed.problem``) |
+| ``seed_invalid`` | a seeded start patch fails ``check_record`` or the scope check, or replaces other than whole lists
+that stay the same across unseeded resets (``comparable``); or, after the episode, the seeded start differs from the
+unseeded one by other than one added or edited row, or a text it must show is no value written in that row or is
+already in the unseeded start (``seed_row``, ``Seed.problem``) |
 | ``seed_unseen`` | a seed's text is not a whole, untruncated, uncovered text on the start screen, or the app's unseeded
 start screen shows it (``witnessed``); a seed shown only later is deferred |
 | ``empty`` | the masked change is navigation only (``diff.drop_reason``) |
@@ -42,6 +43,7 @@ import asyncio
 import contextlib
 import dataclasses
 import json
+import re
 import shlex
 import shutil
 import statistics
@@ -61,7 +63,6 @@ from examples.experimental.cua_synth.runtime_catalog import RuntimeTaskRecord
 from examples.experimental.cua_synth.v2 import parity, split_policy
 from examples.experimental.cua_synth.v2.bundle import Bundle, BundleError, Episode, Trace, TraceWriter
 from examples.experimental.cua_synth.v2.diff import (
-    NAVIGATION,
     Key,
     Masks,
     NoopRun,
@@ -88,6 +89,7 @@ STAGE = "explore"
 INFRA_RERUNS = 2
 SANDBOX_TTL_S = 1200
 APP_LAUNCH = "setup:app_launch"
+_FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 DROPS = ("seed_invalid", "seed_unseen", "empty", "second_app", "too_deep", "infra", APP_LAUNCH)
 
 # Every text node and filled field on the page, with its box in X11 screen pixels (the page is the whole --app
@@ -194,11 +196,11 @@ class Seed:
         """Why a sighting of ``shown`` would not show the seeded row: a text that is not one of the values ``written``
         in it (or a whole line of one), or that the unseeded start state (its sources) already holds."""
         values = {_words(line) for v in written for line in (v, *v.splitlines())}
-        stock = json.dumps(unseeded, ensure_ascii=False)
+        stock = [_words(v) for v in _strings(unseeded)]
         for text in self.shown:
             if _words(text) not in values:
                 return f"{text!r} is no value the seed writes in its row"
-            if text in stock:
+            if any(_words(text) in v for v in stock):
                 return f"{text!r} is already in the unseeded start state"
         return None
 
@@ -215,19 +217,29 @@ def _strings(value) -> list[str]:
     return [s for v in value for s in _strings(v)] if isinstance(value, list) else []
 
 
-def seed_row(
-    patch: dict, seeded: Bundle, unseeded: Bundle, reset: Masks
-) -> tuple[tuple[str, tuple[Key, ...]], list[str]]:
-    """The one list row ``patch`` added or edited, as ``(source, keys)``, and the strings it wrote there: the seeded
-    start against the unseeded one, where every difference under a path the patch writes is the patch's and only the
-    rest may be reset drift. ``ValueError`` when the patch changed anything else, since a second record it writes
-    could stand in for this one on screen."""
-    writes = _written(patch)
-    changes = [
-        c
-        for c in NAVIGATION.apply(diff(unseeded, seeded))
-        if not reset.covers(c) or any(c.source == src and c.keys[: len(k)] == k for src, k in writes)
-    ]
+def comparable(patch: dict, reset: Masks) -> str | None:
+    """Why the seeded start could not be compared soundly with the unseeded one, or None: a seed patch replaces whole
+    lists of one app by plain field name (``{"apps": {app: {field: [rows]}}}``), none of which differs between
+    unseeded resets, so every difference in them is the patch's; other patch syntax is refused, not modelled."""
+    apps = patch.get("apps")
+    if set(patch) != {"apps"} or not isinstance(apps, dict) or len(apps) != 1:
+        return f'a seed patch is {{"apps": {{app: {{field: [rows]}}}}}}, not {list(patch)}'
+    ((app, fields),) = apps.items()
+    if not isinstance(fields, dict) or not fields:
+        return f"a seed patch replaces at least one list of {app}"
+    for name, rows in fields.items():
+        if not _FIELD.fullmatch(name) or not isinstance(rows, list):
+            return f"a seed patch replaces whole lists by plain field name, not {app}.{name} = {type(rows).__name__}"
+        if any(source == "apps" and keys[:2] == (app, name)[: len(keys)] for source, keys in reset.patterns):
+            return f"apps:{app}.{name} differs between unseeded resets, so the seeded start cannot be compared there"
+    return None
+
+
+def seed_row(seeded: Bundle, unseeded: Bundle, reset: Masks) -> tuple[tuple[str, tuple[Key, ...]], list[str]]:
+    """The one list row a ``comparable`` seed patch added or edited, as ``(source, keys)``, and the strings it wrote
+    there: the seeded start against the unseeded one, less what differs between resets. ``ValueError`` when the patch
+    changed anything else, since a second record it writes could stand in for this one on screen."""
+    changes = material(diff(unseeded, seeded), reset)
     rows = {_row(c.source, c.keys) for c in changes}
     where = [f"{c.source}:{c.path} ({c.kind})" for c in changes][:6]
     if len(rows) != 1 or None in rows:
@@ -236,14 +248,6 @@ def seed_row(
     if any(c.kind == "removed" and c.keys == row[1] for c in changes):
         raise ValueError(f"the seed removes the row {where}")
     return row, [s for c in changes for s in _strings(c.after)]
-
-
-def _written(patch: dict, path: tuple[str, ...] = ()) -> list[tuple[str, tuple[str, ...]]]:
-    """Each ``(source, keys)`` a patch replaces whole: a list or a value; a dict merges key by key."""
-    out = []
-    for k, v in patch.items():
-        out += _written(v, (*path, k)) if isinstance(v, dict) else [(path[0], (*path[1:], k)) if path else (k, ())]
-    return out
 
 
 def _row(source: str, keys: tuple[Key, ...]) -> tuple[str, tuple[Key, ...]] | None:
@@ -350,7 +354,7 @@ def witnessed(frames: Path, stock_frame: dict, text: str) -> bool:
         return False
     texts = json.loads(start.read_text())["texts"]
     shown = any(_words(t["text"]) == _words(text) and not t["truncated"] for t in texts)
-    return shown and not any(text in t["text"] for t in stock_frame["texts"])
+    return shown and not any(_words(text) in _words(t["text"]) for t in stock_frame["texts"])
 
 
 # ---- judging and trimming a trace ------------------------------------------------------------------------------
@@ -609,6 +613,10 @@ class Explorer:
             try:
                 masks = await self.masks.get(cell, bare)
                 stock = self.masks.stock(cell.app)
+                if seed is not None:
+                    unseeded, reset = self.masks.unseeded(cell.app)
+                    if why := comparable(seed.patch, reset):
+                        return self._close(t, home, {**row, "drop": "seed_invalid", "error": why})
                 episode = await self._episode(t, record, task, verifier, home, row, attempt)
                 trace = complete(home / "raw")
                 break
@@ -628,9 +636,8 @@ class Explorer:
         a = assess(trace, masks, cell.app, seed, home / "raw" / "frames", stock["frame"])
         row |= {"depth": a.depth, "changes": list(a.changes), "seen": a.seen, "scope": a.scope, "drop": a.drop}
         if seed is not None:
-            unseeded, reset = self.masks.unseeded(cell.app)
             try:
-                (source, keys), written = seed_row(seed.patch, trace.start, unseeded, reset)
+                (source, keys), written = seed_row(trace.start, unseeded, reset)
                 row["seed_row"] = f"{source}:{render(keys)}"
                 if why := seed.problem(written, unseeded.sources):
                     raise ValueError(why)

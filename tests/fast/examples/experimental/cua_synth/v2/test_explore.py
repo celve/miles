@@ -431,9 +431,36 @@ def test_a_seed_that_writes_other_than_one_row_or_shows_text_outside_it_is_dropp
 def test_a_second_record_written_where_resets_drift_still_counts(tmp_path, monkeypatch):
     hidden = [{**STOCK_TODOS[0], "text": "周末聚餐"}]
     start = snapshot([NOTE, *STOCK], todos=hidden)
-    _, ex = seeded_explorer(tmp_path, monkeypatch, start, ("周末聚餐",), ["周末聚餐"], drift=True)
+    p, ex = seeded_explorer(tmp_path, monkeypatch, start, ("周末聚餐",), ["周末聚餐"], drift=True)
     row = asyncio.run(ex.run_try())
-    assert row["drop"] == "seed_invalid" and "apps:notes.todos[id=xt_1].text" in row["error"]
+    assert row["drop"] == "seed_invalid" and "apps:notes.todos differs between unseeded resets" in row["error"]
+    assert "exit_status" not in row and p.state.tries[0].reason == "seed_invalid"
+
+
+@pytest.mark.parametrize(
+    "patch, why",
+    [
+        # selector syntax the simulator applies but the comparison does not model
+        ({"apps": {"notes": {"notes[id=xn_1]": {"title": "周末聚餐"}}}}, "by plain field name"),
+        ({"apps": {"notes": {"settings": {"sort": "title"}}}}, "by plain field name"),
+        ({"apps": {"notes": {}}}, "at least one list"),
+    ],
+)
+def test_a_seed_patch_the_comparison_does_not_model_is_refused_before_its_episode(tmp_path, monkeypatch, patch, why):
+    start = snapshot([NOTE, *STOCK], todos=STOCK_TODOS)
+    p, ex = seeded_explorer(tmp_path, monkeypatch, start, ("周末聚餐",), ["周末聚餐"], patch=patch)
+    row = asyncio.run(ex.run_try())
+    assert row["drop"] == "seed_invalid" and why in row["error"] and "exit_status" not in row
+
+
+def test_stock_text_padded_with_whitespace_is_no_witness(tmp_path, monkeypatch):
+    start = snapshot([*STOCK], todos=[{"id": "xt_9", "text": "购物清单 "}, *STOCK_TODOS])
+    _, ex = seeded_explorer(tmp_path, monkeypatch, start, ("购物清单 ",), ["购物清单", "明天去车站"])
+    row = asyncio.run(ex.run_try())
+    assert row["drop"] == "seed_invalid" and "already in the unseeded start state" in row["error"]
+    frames = tmp_path / "w"
+    record_trace(frames, [snapshot(STOCK)], frames={0: ["购物清单"]})
+    assert not explore.witnessed(frames / "frames", stock_screen("购物清单"), "购物清单 ")
 
 
 def test_reset_drift_outside_what_the_seed_writes_is_not_its_record(tmp_path, monkeypatch):
