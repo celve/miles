@@ -198,6 +198,12 @@ def test_a_presentation_is_read_in_its_shown_slide_order_with_its_blank_slides_a
     as_text = "slide 1 title: Roadmap\n"
     for wrong in (first, last, as_text):
         assert scored(record, trace.start, with_file(trace.last, f"{D}/deck.pptx", wrong)) == 0.0, wrong
+    with pytest.raises(SpecError, match="no paragraph the spec names needs"):
+        compile_spec(
+            Spec.model_validate(SPECS["impress-title-pptx"]),
+            trace.start,
+            with_file(trace.last, f"{D}/deck.pptx", last),
+        )
 
 
 def test_the_reordered_probe_swaps_two_unequal_paragraphs():

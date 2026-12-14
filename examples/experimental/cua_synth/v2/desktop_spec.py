@@ -292,11 +292,16 @@ def _member_lists(spec: Spec) -> dict[str, list[Entry]]:
 
 
 def _check_deltas(spec: Spec, before: dict, after: dict) -> None:
-    """A list with a required member: every member is required, and they name exactly the explorer's change there."""
+    """A document's structure change is one its named paragraphs need; a list with a required member: every member is
+    required, and they name exactly the explorer's change there."""
     for keys, group in _member_lists(spec).items():
+        source, path = json.loads(keys)
+        if unneeded := _unneeded_structure(group, before, after, source, path):
+            raise SpecError(
+                f"{source}:{path}: the explorer also changed {unneeded}, which no paragraph the spec names needs"
+            )
         if not any(e.cls == "required" for e in group):
             continue
-        source, path = json.loads(keys)
         if any(e.cls != "required" for e in group):
             raise SpecError(f"{source}:{path}: a list with a required member is checked whole; require its others")
         if not isinstance(snapshot_diff.resolve(after.get(source), path), list):
@@ -308,6 +313,26 @@ def _check_deltas(spec: Spec, before: dict, after: dict) -> None:
                 sorted(map(snapshot_diff.canonical, values))
             ):
                 raise SpecError(f"{source}:{path}: the explorer {change} {values}, but the spec names {named}")
+
+
+def _unneeded_structure(group: list[Entry], before: dict, after: dict, source: str, path: list) -> list:
+    """The structure items the explorer added or removed that the spec's paragraphs do not need: a format only with the
+    document made or emptied, a slide only with a named paragraph on it."""
+    old, new = (snapshot_diff.resolve(state.get(source), path) for state in (before, after))
+    out = []
+    for change, items in _delta(before, after, source, path).items():
+        named = [_target(e) for e in group if e.change == change]
+        on = {m.group(1) for p in named if isinstance(p, str) and (m := snapshot_diff.LOCATED.match(p))}
+        for item in items:
+            if _paragraph(item):
+                continue
+            if "format" in item:
+                needed = not (new if change == "removed" else old)
+            else:
+                needed = str(item.get("slide")) in on
+            if not needed:
+                out.append(item)
+    return out
 
 
 def _delta(before: dict, after: dict, source: str, path: list) -> dict:
