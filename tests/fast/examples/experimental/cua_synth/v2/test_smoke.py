@@ -135,6 +135,9 @@ class _Screen:
     async def observe(self, action):
         return b"png"
 
+    def end_episode(self, stop_reason, answer):
+        pass
+
 
 def _fake_sandboxes(monkeypatch, verdict, start=None):
     @contextlib.asynccontextmanager
