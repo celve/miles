@@ -180,6 +180,43 @@ def test_a_shared_os_write_made_in_a_second_app_is_dropped_and_the_same_write_in
     assert drop_reason(episode(launched, favorited), NONE, ["gallery"]) is None
 
 
+PHOTO = {"id": "f1", "name": "a.jpg"}
+
+
+def files(nodes, app, *running):
+    """The os store with ``nodes`` in its file system, ``app`` in the foreground and ``running`` open."""
+    return {"fileSystem": {"nodes": nodes}, "activeAppId": app, "runningApps": [app, *running]}
+
+
+def test_a_row_another_app_created_stays_its_write_after_the_target_app_edits_it():
+    start = state(os=files([PHOTO], "gallery"), kind="start")
+    copy = {"id": "f9", "name": "a (1).jpg"}
+    copied = episode(
+        start,
+        state(os=files([PHOTO], "file_manager", "gallery")),
+        state(os=files([PHOTO, copy], "file_manager", "gallery")),
+        state(os=files([PHOTO, copy], "gallery")),
+        state(os=files([PHOTO, {**copy, "name": "b.jpg"}], "gallery")),
+    )
+    assert drop_reason(copied, NONE, ["gallery"]) == "second_app"
+    renamed = episode(start, state(os=files([{**PHOTO, "name": "b.jpg"}], "gallery")))
+    assert drop_reason(renamed, NONE, ["gallery"]) is None
+
+
+def test_visiting_another_app_without_writing_is_navigation_not_a_second_app():
+    start = state(os={**files([PHOTO], "gallery"), "providers": {"media": {"favorites": []}}}, kind="start")
+    favorite = {"providers": {"media": {"favorites": ["/a.jpg"]}}}
+    visited = episode(
+        start,
+        state(os={**files([PHOTO], "gallery"), **favorite}),
+        state(os={**files([PHOTO], "file_manager", "gallery"), **favorite}),
+        state(os={**files([PHOTO], "gallery", "file_manager"), **favorite}),
+    )
+    assert drop_reason(visited, NONE, ["gallery"]) is None
+    only_visited = episode(start, state(os={**start.sources["os"], **files([PHOTO], "gallery", "file_manager")}))
+    assert drop_reason(only_visited, NONE, ["gallery"]) == "empty"
+
+
 def test_two_runs_of_the_same_actions_match_up_to_generated_ids_and_clock_stamps():
     def run(note_id, now, title="Groceries"):
         start = state({"notes": {"notes": NOTE}}, {"time": {"timestamp": now - 60_000}}, kind="start")

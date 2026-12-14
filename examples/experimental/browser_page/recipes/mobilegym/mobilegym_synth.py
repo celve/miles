@@ -172,7 +172,7 @@ def _head(path: str) -> str:
 def bench_change_path(path: str) -> str:
     """An expected change in bench_env's own grammar (dotted, ``[]``, ``*``, ``field[key=value]``), where a key with dots
     is spelled bare: an assertion path's ``["a.b"]`` literal step becomes ``.a.b``."""
-    return re.sub(_LITERAL, lambda m: "." + json.loads(m.group(0)[1:-1]), path).removeprefix(".")
+    return re.sub(rf"\.?({_LITERAL})", lambda m: "." + json.loads(m.group(1)[1:-1]), path).removeprefix(".")
 
 
 def _check_verifier(verifier: Any) -> None:

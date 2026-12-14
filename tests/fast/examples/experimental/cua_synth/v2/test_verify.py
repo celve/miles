@@ -158,8 +158,8 @@ async def test_the_end_bundle_is_the_state_the_live_judge_scored_not_a_later_rea
     assert live["is_correct"] and await verify(rec, start, end) == live
 
 
-async def test_an_expected_change_may_name_a_dotted_key_as_the_assertion_path_does():
-    path = 'preferences["wifi.password"]'
+@pytest.mark.parametrize("path", ['preferences["wifi.password"]', 'preferences.["wifi.password"]'])
+async def test_an_expected_change_may_name_a_dotted_key_as_the_assertion_path_does(path):
     changed = {"source": "os", "path": path, "op": "eq", "expected": "x"}
     rec = record(["notes"], [changed], expected_changes=[f"os.{path}"])
     end = copy.deepcopy(START)

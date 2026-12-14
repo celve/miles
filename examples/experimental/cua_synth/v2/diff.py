@@ -271,17 +271,48 @@ def owners(change: Change) -> frozenset[str] | None:
     return None
 
 
+# os state bench_env's side-effect check ignores as navigation (``BaseTask.always_ignore``): which app is open, not
+# what any app wrote
+NAVIGATION = Masks(
+    frozenset(
+        ("os", keys)
+        for keys in (
+            ("runningApps",),
+            ("activeAppId",),
+            ("activeTaskId",),
+            ("isLauncherVisible",),
+            ("isRecentsVisible",),
+            ("tasks",),
+            ("services", "taskManager"),
+            ("services", "keyboard"),
+        )
+    )
+)
+
+
 def writers(trace: Trace, masks: Masks) -> dict[tuple[str, tuple[Key, ...]], frozenset[str]]:
-    """Each masked change's possible writers: the foreground apps (``os.activeAppId``) before and after the action whose
-    captured bundle first shows it; empty for a change made on the home screen."""
+    """Each masked, non-navigation change's possible writers: the foreground apps (``os.activeAppId``) around every
+    captured step that changed it, an ancestor or a descendant of it, so a row keeps the app that created it after
+    another edits it. A step made on the home screen names no app."""
     bundles = [trace.start, *trace.steps, *([trace.end] if trace.end is not None else [])]
-    shown = [_signatures(masks.apply(diff(trace.start, b))) for b in bundles]
-    out = {}
-    for change in masks.apply(diff(trace.start, trace.last)):
-        first = next((i for i in range(1, len(bundles)) if change.signature() in shown[i]), 0)
-        around = (bundles[max(first - 1, 0)], bundles[first])
-        out[(change.source, change.keys)] = frozenset(a for b in around if (a := _foreground(b)) is not None)
-    return out
+    touched = []
+    for before, after in zip(bundles, bundles[1:], strict=False):
+        apps = frozenset(a for b in (before, after) if (a := _foreground(b)) is not None)
+        touched += [(c.source, c.keys, apps) for c in _material(diff(before, after), masks)]
+    return {
+        (c.source, c.keys): frozenset().union(
+            *(apps for source, keys, apps in touched if source == c.source and _overlap(keys, c.keys))
+        )
+        for c in _material(diff(trace.start, trace.last), masks)
+    }
+
+
+def _material(changes: list[Change], masks: Masks) -> list[Change]:
+    return NAVIGATION.apply(masks.apply(changes))
+
+
+def _overlap(a: tuple[Key, ...], b: tuple[Key, ...]) -> bool:
+    return a[: len(b)] == b[: len(a)]
 
 
 def _foreground(bundle: Bundle) -> str | None:
@@ -289,13 +320,13 @@ def _foreground(bundle: Bundle) -> str | None:
 
 
 def drop_reason(trace: Trace, masks: Masks, apps: Collection[str]) -> str | None:
-    """Why a trace's masked change yields no single-app task: ``empty``, or ``second_app`` when an app outside ``apps``
-    may have made any of it (``writers``), or it touches state only such an app writes, in its own store or its part of
-    the os store (``OS_OWNERS``)."""
+    """Why a trace's masked change yields no single-app task: ``empty`` when it changed nothing but navigation, or
+    ``second_app`` when an app outside ``apps`` may have written any of it (``writers``), or it touches state only such
+    an app writes, in its own store or its part of the os store (``OS_OWNERS``)."""
     written = writers(trace, masks)
     if not written:
         return "empty"
-    for change in masks.apply(diff(trace.start, trace.last)):
+    for change in _material(diff(trace.start, trace.last), masks):
         written_by = owners(change)
         if written[(change.source, change.keys)] - set(apps) or (
             written_by is not None and not written_by & set(apps)
