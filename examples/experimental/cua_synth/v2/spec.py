@@ -35,7 +35,6 @@ import itertools
 import json
 import re
 import unicodedata
-from collections.abc import Collection
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
@@ -62,7 +61,7 @@ OWNER_FIELDS = ("owner", "ownerId", "userId", "authorId", "senderId", "sender", 
 MAX_ANY_OF = 16
 # how far outside the episode's own clock readings a new row's stamp may fall: a write lands between two snapshots
 CLOCK_SLACK_MS = 60_000
-# new-row fields an app fills from its own clock, never from the user: (list path, field) -> the formats it writes
+# new-row fields an app fills from its own clock, never from the user: (list path, field) -> how the app writes them
 CLOCK_STAMPS = clock_audit.stamps(clock_audit.load_audit())
 _SELECTOR_VALUE = re.compile(r"[^\]]+")
 _BARE = re.compile(r'[^.\[\]"=]+')
@@ -419,9 +418,7 @@ def frozen_fields(group: list[Entry], start: Bundle, end: Bundle) -> dict:
     if unknown:
         raise SpecError(f"{group[0].path}: {unknown} are not fields of this list's rows")
     listed = {e.field for e in group if e.cls != "forbidden"}
-    named = {e.field for e in group}
-    target = bench_path(group[0].source, group[0].path)
-    stamped = {k for k, v in row.items() if k not in named and clock_stamp(v, start, end, clock_formats(target, k))}
+    stamped = stamped_fields(group, start, end)
     frozen = {k: v for k, v in row.items() if k not in listed and k not in BOOKKEEPING and k not in stamped}
     nested = [k for k, v in frozen.items() if isinstance(v, (dict, list))]
     if nested:
@@ -430,10 +427,42 @@ def frozen_fields(group: list[Entry], start: Bundle, end: Bundle) -> dict:
     return frozen
 
 
-def clock_formats(target: str, field: str) -> frozenset[str]:
-    """The formats ``CLOCK_STAMPS`` declares for ``field`` of rows of the list at bench path ``target``."""
-    found = [f for (path, name), f in CLOCK_STAMPS.items() if name == field and _stamp_path(path).fullmatch(target)]
-    return frozenset().union(*found)
+def stamped_fields(group: list[Entry], start: Bundle, end: Bundle) -> dict[str, bool]:
+    """The explorer's new row's fields no entry names that hold this episode's clock as ``CLOCK_STAMPS`` declares, each
+    with whether the app sets it by a later edit, so its presence is still checked (Notes ``trashedAt``).
+
+    An edited stamp stays pinned when no required value tells the new row apart, since its presence could not be read.
+    """
+    row = explorer_new_row(group, start, end)
+    named = {e.field for e in group}
+    target = bench_path(group[0].source, group[0].path)
+    found = {}
+    for field, value in row.items():
+        hits = [
+            stamp
+            for stamp in declared_stamps(target, field)
+            if field not in named
+            and all(row.get(k) == v for k, v in stamp.when)
+            and clock_stamp(value, start, end, stamp)
+        ]
+        if hits:
+            found[field] = all(stamp.edit for stamp in hits)
+    if any(found.values()):
+        try:
+            anchor(group, start)
+        except SpecError:
+            found = {k: edit for k, edit in found.items() if not edit}
+    return found
+
+
+def declared_stamps(target: str, field: str) -> list[clock_audit.ClockStamp]:
+    """How ``CLOCK_STAMPS`` declares the app writes ``field`` of rows of the list at bench path ``target``."""
+    return [
+        stamp
+        for (path, name), stamps in CLOCK_STAMPS.items()
+        if name == field and _stamp_path(path).fullmatch(target)
+        for stamp in stamps
+    ]
 
 
 @functools.cache
@@ -442,9 +471,9 @@ def _stamp_path(path: str) -> re.Pattern:
     return re.compile(re.escape(path).replace(r"\[\]", r"\[[^\]]*\]").replace(r"\{\}", r"\.[^.\[]+"))
 
 
-def clock_stamp(value: Any, start: Bundle, end: Bundle, formats: Collection[str] = ("ms", "s")) -> bool:
-    """Whether ``value``, written in one of ``formats``, is the clock read during the episode; ``frozen_fields`` asks
-    only for a field ``CLOCK_STAMPS`` declares, since a user-set time (a Notes reminder) can fall in the same window.
+def clock_stamp(value: Any, start: Bundle, end: Bundle, stamp: clock_audit.ClockStamp) -> bool:
+    """Whether ``value``, written as ``stamp`` says, is the clock read during the episode; ``frozen_fields`` asks only
+    for a field ``CLOCK_STAMPS`` declares, since a user-set time (a Notes reminder) can fall in the same window.
 
     Local-time formats are read in the phone's zone, from ``os.time``'s local ``formatted`` beside its ``timestamp``.
     """
@@ -454,8 +483,7 @@ def clock_stamp(value: Any, start: Bundle, end: Bundle, formats: Collection[str]
     ):
         return False
     lo, hi = int(first) - CLOCK_SLACK_MS, int(last) + CLOCK_SLACK_MS
-    offset = _zone_offset(_clock(end)) if isinstance(value, str) else None
-    return any(_reads(value, fmt, lo, hi, offset) for fmt in formats)
+    return _reads(value, stamp, lo, hi, _zone_offset(_clock(end)) if isinstance(value, str) else None)
 
 
 def _clock(b: Bundle) -> dict:
@@ -473,7 +501,8 @@ def _zone_offset(clock: dict) -> timedelta | None:
     return timedelta(minutes=round(minutes / 15) * 15)
 
 
-def _reads(value: Any, fmt: str, lo: int, hi: int, offset: timedelta | None) -> bool:
+def _reads(value: Any, stamp: clock_audit.ClockStamp, lo: int, hi: int, offset: timedelta | None) -> bool:
+    fmt = stamp.format
     if fmt in ("ms", "s", "elapsed"):
         if not isinstance(value, (int, float)):
             return False
@@ -483,13 +512,7 @@ def _reads(value: Any, fmt: str, lo: int, hi: int, offset: timedelta | None) -> 
     if not isinstance(value, str):
         return False
     if fmt == "id":
-        # an id opens a digit run with the clock's milliseconds or seconds, or only their last digits (12306's EK<8>01)
-        return any(
-            (int(run[:n]) - lo // scale) % 10**n <= (hi - lo) // scale
-            for run in re.findall(r"\d{8,}", value)
-            for n in range(8, len(run) + 1)
-            for scale in (1, 1000)
-        )
+        return _reads_id(value, stamp.pattern, lo, hi)
     if fmt == "iso":
         try:
             moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -505,6 +528,17 @@ def _reads(value: Any, fmt: str, lo: int, hi: int, offset: timedelta | None) -> 
     pattern = "%Y-%m-%d" if fmt == "date" else "%H:%M"
     zone, step = timezone(offset), 60_000
     return any(datetime.fromtimestamp(t / 1000, zone).strftime(pattern) == value for t in [*range(lo, hi, step), hi])
+
+
+def _reads_id(value: str, pattern: str | None, lo: int, hi: int) -> bool:
+    """Whether the id, matched whole by its producer's ``pattern``, carries the clock in its one named group."""
+    match = re.fullmatch(pattern, value) if pattern else None
+    if not match:
+        return False
+    ((name, digits),) = ((k, v) for k, v in match.groupdict().items() if v is not None)
+    if name == "tail":
+        return (int(digits) - lo) % 10 ** len(digits) <= hi - lo
+    return lo <= int(digits) * (1000 if name == "s" else 1) <= hi
 
 
 def row_fields(group: list[Entry]) -> dict:
@@ -602,11 +636,15 @@ def _new_row_assertions(group: list[Entry], start: Bundle, end: Bundle) -> list[
                for combo in combos]  # fmt: skip
     out = [options[0] if len(options) == 1 else {"op": "any_of", "expected": options}]
     unset = unset_fields(group, start, end)
-    if unset:
+    present = sorted(k for k, edit in stamped_fields(group, start, end).items() if edit)
+    if unset or present:
         # the row has no known id, so its unset fields are read through a value only it holds
         key = anchor(group, start)
         out += [{"source": first.source, "path": f"{first.path}[{key.field}={v}].{_step(f)}", "op": "absent"}
                 for v in admitted(key, start) for f in unset]  # fmt: skip
+        # a new row has no start value, so "changed" holds exactly when the edited stamp is set
+        out += [{"source": first.source, "path": f"{first.path}[{key.field}={v}].{_step(f)}", "op": "changed"}
+                for v in admitted(key, start) for f in present]  # fmt: skip
     return out
 
 

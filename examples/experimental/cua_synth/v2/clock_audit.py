@@ -1,11 +1,13 @@
-"""Every place MobileGym's app and OS code reads the clock, and the audit that says which of them stamp a new row.
+"""Every place MobileGym's app and OS code reads the clock or writes what it read, and the audit that judges them.
 
-``spec.CLOCK_STAMPS`` is read from ``inventory/mobilegym_clock_audit.json``: one verdict per clock read ``clock_sites``
-finds in the MobileGym source at ``MOBILEGYM_COMMIT``, ``stamp`` (with each list path, field and format it lands in),
-``user_set``, ``derived`` or ``other``, as the file's ``verdicts`` define them. The test checks the audit names exactly
-the sites a scan finds, so a clock read nobody judged fails it.
+``inventory/mobilegym_clock_audit.json`` judges each clock read ``clock_sites`` finds, and each sink
+``clock_sinks.mjs`` finds (a line writing a clock-derived value into a field, key or slot, written to
+``inventory/mobilegym_clock_sinks.json``), all at ``MOBILEGYM_COMMIT``. A sink is ``stamp`` (with each row path and
+field it lands in and how), ``user_set``, ``derived`` or ``other``, as the file's ``verdicts`` define them, unless its
+whole file is listed quiet with a reason. ``spec.CLOCK_STAMPS`` is read from the stamps, so a sink dropped from the
+audit leaves its line unjudged and fails the test.
 
-    python -m examples.experimental.cua_synth.v2.clock_audit --mobilegym-src <dir>   # sites the audit lacks or names wrongly
+    python -m examples.experimental.cua_synth.v2.clock_audit --mobilegym-src <dir>   # what the audit lacks or names wrongly
 """
 
 from __future__ import annotations
@@ -15,9 +17,12 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 INVENTORY_DIR = Path(__file__).parent / "inventory"
 AUDIT = INVENTORY_DIR / "mobilegym_clock_audit.json"
+# written by clock_sinks.mjs from the MobileGym source at MOBILEGYM_COMMIT
+SINKS = INVENTORY_DIR / "mobilegym_clock_sinks.json"
 ROOTS = ("apps", "os", "system")
 CLOCK_FUNCTIONS = (
     "now",
@@ -63,6 +68,7 @@ def _local_names(text: str) -> set[str]:
 
 def _pattern(names: set[str]) -> re.Pattern:
     calls = [rf"\bTimeService\.(?:{'|'.join(CLOCK_FUNCTIONS)})\(\)", r"\bDate\.now\(\)", r"\bnew Date\(\)"]
+    calls += [r"\bperformance\.now\(\)", r"(?<![\w.])useClockDate\(\)"]
     calls += [rf"(?<![\w.]){re.escape(n)}\(\)" for n in sorted(names)]
     return re.compile("|".join(calls))
 
@@ -88,17 +94,52 @@ def load_audit(path: Path = AUDIT) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def stamps(audit: dict) -> dict[tuple[str, str], frozenset[str]]:
-    """The (list path, field) pairs the audit finds stamped from the app's clock, with the formats each is written in."""
-    found: dict[tuple[str, str], set[str]] = {}
-    for verdict in audit["sites"]:
+@dataclass(frozen=True)
+class ClockStamp:
+    """How an app writes its clock into a field: ``format``, the id's ``pattern`` (one named group ``ms``, ``s`` or
+    ``tail``), the row values (``when``) that mark rows holding it, and whether a later edit sets it (``edit``)."""
+
+    format: str
+    pattern: str | None = None
+    when: tuple[tuple[str, Any], ...] = ()
+    edit: bool = False
+
+    @classmethod
+    def from_dict(cls, d: dict) -> ClockStamp:
+        return cls(d["format"], d.get("pattern"), tuple(sorted((d.get("when") or {}).items())), bool(d.get("edit")))
+
+
+def stamps(audit: dict) -> dict[tuple[str, str], frozenset[ClockStamp]]:
+    """The (list path, field) pairs the audit's sinks stamp from the app's clock, with how each is written."""
+    found: dict[tuple[str, str], set[ClockStamp]] = {}
+    for verdict in audit["sinks"]:
         for stamp in verdict["stamps"]:
-            found.setdefault((stamp["path"], stamp["field"]), set()).add(stamp["format"])
+            found.setdefault((stamp["path"], stamp["field"]), set()).add(ClockStamp.from_dict(stamp))
     return {k: frozenset(v) for k, v in found.items()}
 
 
+def load_sinks(path: Path = SINKS) -> list[dict]:
+    return json.loads(path.read_text(encoding="utf-8"))["sinks"]
+
+
+def sink_mismatches(audit: dict, scanned: list[dict]) -> dict[str, list[str]]:
+    """Sinks the scan finds outside the audit's quiet files that it has not judged, judged sinks the scan no longer
+    finds or reads differently, and quiet files the scan finds nothing in."""
+    quiet = audit["quiet_files"]
+    found = {s["sink"]: s["text"] for s in scanned}
+    judged = {v["sink"]: v["text"] for v in audit["sinks"]}
+    files = {ref.rsplit(":", 1)[0] for ref in found}
+    return {
+        "unjudged": sorted(r for r in found if r not in judged and r.rsplit(":", 1)[0] not in quiet),
+        "gone": sorted(r for r in judged if r not in found),
+        "changed": sorted(r for r in judged if r in found and found[r] != judged[r]),
+        "judged_in_quiet": sorted(r for r in judged if r.rsplit(":", 1)[0] in quiet),
+        "quiet_without_sinks": sorted(f for f in quiet if f not in files),
+    }
+
+
 def mismatches(audit: dict, src: Path) -> dict[str, list[str]]:
-    """Sites a scan finds that the audit lacks, and audited sites whose line no longer reads as recorded."""
+    """Clock reads a scan finds that the audit lacks, and audited reads whose line no longer reads as recorded."""
     found = {s.ref: s.text for s in clock_sites(src)}
     judged = {v["site"]: v["text"] for v in audit["sites"]}
     return {
@@ -117,7 +158,9 @@ def main() -> None:
         for site in clock_sites(args.mobilegym_src):
             print(json.dumps({"site": site.ref, "text": site.text}, ensure_ascii=False))
         return
-    print(json.dumps(mismatches(load_audit(), args.mobilegym_src), indent=1, ensure_ascii=False))
+    audit = load_audit()
+    report = {"reads": mismatches(audit, args.mobilegym_src), "sinks": sink_mismatches(audit, load_sinks())}
+    print(json.dumps(report, indent=1, ensure_ascii=False))
 
 
 if __name__ == "__main__":
