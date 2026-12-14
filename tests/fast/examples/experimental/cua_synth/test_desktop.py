@@ -20,6 +20,7 @@ from examples.experimental.cua_synth.adapters.desktop import (
     guest_files,
     parse_reward,
 )
+from examples.experimental.cua_synth.adapters.desktop_guest import replay
 from examples.experimental.cua_synth.adapters.desktop_guest import settings as guest_settings
 from examples.experimental.cua_synth.adapters.desktop_harbor import _PARSE, harbor_task, write_task_dir
 from examples.experimental.cua_synth.adapters.desktop_osworld import (
@@ -277,6 +278,19 @@ def test_settings_are_grounded_in_the_app_itself(name, before, after, problem):
     assert found == [] if problem is None else len(found) == 1 and problem in found[0]
 
 
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"command": ["/usr/bin/printf", "%s", ""]},
+        {"command": '/usr/bin/printf %s ""'},
+        {"command": "echo 'a b' > out.txt", "shell": True},
+        {"command": "ls", "until": {"returncode": 0, "stdout": "ready"}},
+    ],
+)
+def test_a_runnable_command_passes_the_reset_check(params):
+    assert replay.step_problem({"type": "execute", "parameters": params}) is None
+
+
 def test_a_colon_prefixed_vlc_line_is_parsed_apart_from_the_real_key():
     parsed = guest_settings.vlcrc_settings(":sub-language=fr\nsub-language=en\n")
     assert parsed == {":sub-language": "fr", "sub-language": "en"}
@@ -306,11 +320,23 @@ def test_sandbox_create_failure_is_infra():
         ({"config": [{"type": "googledrive"}]}, "type 'googledrive' is not one of"),
         ({"config": [{"type": []}]}, "type [] is not one of"),
         ({"config": [{"type": "launch", "parameters": ["vlc"]}]}, "parameters are not an object"),
-        ({"config": [{"type": "execute", "parameters": {}}]}, "execute needs a non-empty command"),
-        ({"config": [{"type": "execute", "parameters": {"command": []}}]}, "execute needs a non-empty command"),
-        ({"config": [{"type": "execute", "parameters": {"command": "echo 'x"}}]}, "execute needs a non-empty command"),
-        ({"config": [{"type": "launch", "parameters": {"command": ["vlc", 1]}}]}, "launch needs a non-empty command"),
+        ({"config": [{"type": "execute", "parameters": {}}]}, "execute needs a command with an executable"),
+        (
+            {"config": [{"type": "execute", "parameters": {"command": []}}]},
+            "execute needs a command with an executable",
+        ),
+        (
+            {"config": [{"type": "execute", "parameters": {"command": "echo 'x"}}]},
+            "execute needs a command with an executable",
+        ),
+        (
+            {"config": [{"type": "launch", "parameters": {"command": ["vlc", 1]}}]},
+            "launch needs a command with an executable",
+        ),
         ({"config": [{"type": "execute", "parameters": {"command": "ls", "until": "ok"}}]}, "until, an object"),
+        ({"config": [{"type": "execute", "parameters": {"command": "ls", "until": {"stdout": 1}}}]}, "are strings"),
+        ({"config": [{"type": "execute", "parameters": {"command": '""'}}]}, "with an executable"),
+        ({"config": [{"type": "launch", "parameters": {"command": ["", "x"]}}]}, "with an executable"),
         ({"config": [{"type": "download", "parameters": {"files": [{"path": "a"}]}}]}, "with a path and a url"),
         ({"config": [{"type": "download", "parameters": {"files": [{"path": "a", "url": "./b"}]}}]}, "shipped"),
         ({"config": [{"type": "sleep", "parameters": {"seconds": "soon"}}]}, "finite non-negative"),

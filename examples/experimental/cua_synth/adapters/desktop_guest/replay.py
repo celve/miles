@@ -30,15 +30,18 @@ def _text(value):
 
 
 def _argv(params, shipped):
-    command, shell = params.get("command"), params.get("shell", False)
-    if isinstance(command, list):
-        return bool(command) and all(_text(a) for a in command)
-    if not _text(command):
-        return False
-    try:
-        return shell or shlex.split(command) != []
-    except ValueError:
-        return False
+    """A command whose executable is a non-blank string; the arguments after it may be any strings, empty ones too."""
+    command = params.get("command")
+    if isinstance(command, str) and params.get("shell", False):
+        return _text(command)
+    if isinstance(command, str):
+        try:
+            command = shlex.split(command)
+        except ValueError:
+            return False
+    return (
+        isinstance(command, list) and command != [] and _text(command[0]) and all(isinstance(a, str) for a in command)
+    )
 
 
 def _seconds(params, shipped):
@@ -63,7 +66,8 @@ def _local(url):
 
 
 def _until(params, shipped):
-    return isinstance(params.get("until", {}), dict)
+    until = params.get("until", {})
+    return isinstance(until, dict) and all(isinstance(until[k], str) for k in ("stdout", "stderr") if k in until)
 
 
 # What each step type needs of its parameters for either mode to run it, whatever the guest holds.
@@ -74,9 +78,9 @@ STEP_CHECKS = {
         and all(isinstance(u, str) for u in p["urls_to_open"])
     },
     "sleep": {"seconds, a finite non-negative number": _seconds},
-    "execute": {"a non-empty command": _argv, "until, an object": _until},
-    "command": {"a non-empty command": _argv, "until, an object": _until},
-    "launch": {"a non-empty command": _argv},
+    "execute": {"a command with an executable": _argv, "until, an object whose stdout and stderr are strings": _until},
+    "command": {"a command with an executable": _argv, "until, an object whose stdout and stderr are strings": _until},
+    "launch": {"a command with an executable": _argv},
     "open": {"a non-empty path": lambda p, _: _text(p.get("path"))},
     "activate_window": {"a non-empty window_name": lambda p, _: _text(p.get("window_name"))},
     "close_window": {"a non-empty window_name": lambda p, _: _text(p.get("window_name"))},
