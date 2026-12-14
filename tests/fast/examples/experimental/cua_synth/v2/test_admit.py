@@ -32,12 +32,15 @@ def todo_spec(*extra):
 INCIDENTAL_COUNT = {"class": "incidental", "path": fx.WORD_COUNT}
 
 
-def make(tmp_path, rollouts, judge_answer, *, spec=None, repairs=(), rounds=2, trace_id="notes.todo_done", masks=None):
-    """An S5 over ``rollouts`` (``(edit, reward, actor)``), with the fixture judge and the repair replies in order."""
+def make(tmp_path, rollouts, judge_answer, *, spec=None, repairs=(), rounds=2, trace_id="notes.todo_done", masks=None,
+         other_reset=()):  # fmt: skip
+    """An S5 over ``rollouts`` (``(edit, reward, actor)``), the ones in ``other_reset`` run from a later reset, with the
+    fixture judge and the repair replies in order."""
     explorer = cases.write_trace(trace_id, tmp_path / "explorer")
     folder = tmp_path / "cand" / "rollouts"
     for n, (edit, reward, *actor) in enumerate(rollouts):
-        fx.write_rollout(folder, n, edit, trace_id=trace_id, reward=reward, actor=actor[0] if actor else "policy")
+        fx.write_rollout(folder, n, edit, trace_id=trace_id, reward=reward, actor=actor[0] if actor else "policy",
+                         reset=fx.other_reset if n in other_reset else None)  # fmt: skip
     replies = iter(repairs)
     judge_gen, judge_chat = fx.generator(judge_answer, tmp_path / "calls.jsonl", "glm-judge")
     repair_gen, repair_chat = fx.generator(lambda body, images: next(replies), tmp_path / "calls.jsonl", "glm-judge")
@@ -194,6 +197,17 @@ def test_two_cant_tells_hold_the_candidate(tmp_path):
     outcome = run(s5)
 
     assert outcome.status == "held" and "2 can't-tell" in outcome.reason
+
+
+def test_successes_from_other_resets_add_no_incidental_field(tmp_path):
+    rollouts = [(None, 1.0), (fx.wrong_record, 0.0), (fx.untouched, 0.0), (SUCCESS, 1.0), (None, 1.0)]
+    s5, *_ = make(tmp_path, rollouts, fx.todo_judge(), other_reset={0, 1, 2, 3, 4})
+
+    outcome = run(s5)
+
+    assert outcome.status == "admitted"
+    assert log(tmp_path)["incidental"]["completed"] and log(tmp_path)["incidental"]["added"] == []
+    assert outcome.spec.entries == todo_spec().entries
 
 
 # ---- held-out evidence ------------------------------------------------------------------------------------------
@@ -363,7 +377,7 @@ def test_a_sole_positive_that_shaped_the_verifier_needs_a_fresh_confirming_rollo
     outcome = run(s5)
 
     assert log(tmp_path)["incidental"] == {"completed": ["0"], "added": ["apps.notes.settings.showWordCount"],
-                                           "contributors": ["0"]}  # fmt: skip
+                                           "contributors": ["0"], "reset_noise": []}  # fmt: skip
     assert (outcome.status, outcome.needs) == ("pending", ("confirm",))
     confirmed = asyncio.run(s5.resume(confirm=[fx.write_rollout(tmp_path / "more", 4, SUCCESS, record=s5.record)]))
     assert (confirmed.status, confirmed.label) == ("admitted", "trainable")

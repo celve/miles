@@ -1,14 +1,17 @@
 """The incidental-field step: fields the judge's completed successes change differently, allowed after S4 (design §3 S3,
 Manager's pick A5).
 
-A pure function, no model call, run by S5 before any repair. It compares the explorer's end with every rollout end the
-judge called completed, leaving out the reserved held-out positive and negative, and allows a field only where such a
-success changed it to something the explorer's end does not hold, no entry of the spec speaks for it already (so a
-required field stays exact and an explicitly forbidden one stays forbidden), and no probe or the negative targets it.
-A row a rollout added and a container changed in place are never allowed this way: the first's identity is generated
-afresh each run, and the second would allow every field beneath it.
+A pure function, no model call, run by S5 before any repair. It diffs every rollout the judge called completed against
+its own start, since each episode ran from its own reset, leaving out the reserved held-out positive and negative, and
+allows a field only where such an episode changed it to something the explorer's own change does not hold, no entry of
+the spec speaks for it already (so a required field stays exact and an explicitly forbidden one stays forbidden), no
+probe or the negative targets it, and its reset did not seed it differently from the explorer's. A field that varies
+between resets, such as a directory id stamped from the clock, is reset noise: it is logged, never allowed. A row a
+rollout added and a container changed in place are never allowed this way: the first's identity is generated afresh
+each run, and the second would allow every field beneath it.
 
-    spec, added = incidental_step(spec, start, explorer_end, {"r1": end1, ...}, held_out={"r3"}, masks=masks)
+    spec, added, noise = incidental_step(spec, start, explorer_end, {"r1": (start1, end1), ...}, held_out={"r3"},
+                                         masks=masks)
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ from collections.abc import Collection, Mapping
 from typing import Any
 
 from examples.experimental.cua_synth.v2.bundle import Bundle
-from examples.experimental.cua_synth.v2.diff import Change, Masks, diff, material
+from examples.experimental.cua_synth.v2.diff import Change, Key, Masks, diff, material
 from examples.experimental.cua_synth.v2.spec import (
     Entry,
     Spec,
@@ -34,25 +37,31 @@ def incidental_step(
     spec: Spec,
     start: Bundle,
     explorer_end: Bundle,
-    completed: Mapping[str, Bundle],
+    completed: Mapping[str, tuple[Bundle, Bundle]],
     *,
     held_out: Collection[str],
     masks: Masks,
     protected: Collection[str] = (),
-) -> tuple[Spec, list[str]]:
-    """``spec`` with an incidental entry per field the step allows, and those fields' bench_env change paths.
+) -> tuple[Spec, list[str], list[str]]:
+    """``spec`` with an incidental entry per field the step allows, those fields' bench_env change paths, and the paths
+    refused as reset noise.
 
-    ``completed`` maps rollout ids to the end bundles the judge called completed; ``protected`` holds the change paths
-    the probes (``gate.Probe.targets``) and the independent negative target."""
+    ``completed`` maps rollout ids to the ``(start, end)`` bundles of the episodes the judge called completed;
+    ``protected`` holds the change paths the probes (``gate.Probe.targets``) and the independent negative target."""
     compile_spec(spec, start, explorer_end)
     spoken = [entry_scope(e, start, spec.actor) for e in spec.entries]
     explorer = {(c.source, c.keys): _canonical(c.after) for c in material(diff(start, explorer_end), masks)}
     added: dict[str, Entry] = {}
-    for rollout_id, end in sorted(completed.items()):
+    noise: set[str] = set()
+    for rollout_id, (own_start, end) in sorted(completed.items()):
         if rollout_id in held_out:
             continue
-        for change in material(diff(start, end), masks):
+        seeded = [(c.source, c.keys) for c in diff(start, own_start)]
+        for change in material(diff(own_start, end), masks):
             path = bench_path(change.source, change.path) if change.resolvable else None
+            if any(source == change.source and _overlap(keys, change.keys) for source, keys in seeded):
+                noise.add(path or f"{change.source}:{change.path}")
+                continue
             if (
                 path is None
                 or _new_row(change)
@@ -66,8 +75,8 @@ def incidental_step(
             if _compiles(spec, [*added.values(), entry], start, explorer_end):
                 added[path] = entry
     if not added:
-        return spec, []
-    return _with(spec, list(added.values())), list(added)
+        return spec, [], sorted(noise)
+    return _with(spec, list(added.values())), list(added), sorted(noise)
 
 
 def _with(spec: Spec, entries: list[Entry]) -> Spec:
@@ -82,6 +91,10 @@ def _compiles(spec: Spec, entries: list[Entry], start: Bundle, explorer_end: Bun
     except SpecError:
         return False
     return True
+
+
+def _overlap(a: tuple[Key, ...], b: tuple[Key, ...]) -> bool:
+    return a[: len(b)] == b[: len(a)]
 
 
 def _new_row(change: Change) -> bool:

@@ -16,6 +16,7 @@ from examples.experimental.cua_synth.v2.incidental import incidental_step
 from examples.experimental.cua_synth.v2.spec import Spec, SpecError, compile_spec, task_record
 
 from tests.fast.examples.experimental.cua_synth.v2 import author_cases as cases
+from tests.fast.examples.experimental.cua_synth.v2 import s5_cases
 
 ROOT = os.environ.get("MOBILEGYM_ROOT", "")
 pytestmark = pytest.mark.skipif(not (Path(ROOT) / "bench_env").is_dir(), reason="needs a MobileGym checkout")
@@ -188,6 +189,11 @@ def test_the_trimmed_trajectory_takes_at_most_seventy_percent_of_the_turn_cap(tm
 # ---- the incidental-field step ----------------------------------------------------------------------------------
 
 
+def ran(trace, ends):
+    """Episodes that ran from the explorer's own reset."""
+    return {rid: (trace.start, end) for rid, end in ends.items()}
+
+
 def edited(bundle, **settings):
     sources = copy.deepcopy(dict(bundle.sources))
     sources["apps"]["notes"]["settings"].update(settings)
@@ -199,11 +205,26 @@ def test_incidental_fields_come_only_from_completed_successes_that_differ(tmp_pa
     masks, end = cases.masks("notes"), trace.last
     completed = {"r1": edited(end, showWordCount=False), "r2": end, "held": edited(end, fontSize="large")}
 
-    new, added = incidental_step(spec, trace.start, end, completed, held_out={"held"}, masks=masks)
+    new, added, _ = incidental_step(spec, trace.start, end, ran(trace, completed), held_out={"held"}, masks=masks)
 
     assert added == ["apps.notes.settings.showWordCount"]
     assert [e.cls for e in new.entries] == ["required", "incidental"]
     assert new.required() == spec.required()
+
+
+def test_a_field_its_reset_seeded_differently_is_reset_noise_never_incidental(tmp_path):
+    trace, spec, _ = candidate("notes.list_view", tmp_path)
+    start = s5_cases.other_reset(trace.start)
+    end = s5_cases.other_reset(edited(trace.last, showWordCount=False))
+    root = next(r for r in end.sources["os"]["fileSystem"]["nodes"] if r["id"] == "root")
+    root["modifiedAt"] += 1000
+
+    new, added, noise = incidental_step(spec, trace.start, trace.last, {"r1": (start, end)}, held_out=(),
+                                        masks=cases.masks("notes"))  # fmt: skip
+
+    assert added == ["apps.notes.settings.showWordCount"]
+    assert noise == ["os.fileSystem.nodes[id=root].modifiedAt"]
+    assert [e.cls for e in new.entries] == ["required", "incidental"]
 
 
 def test_the_incidental_step_never_loosens_a_required_or_probed_field(tmp_path):
@@ -214,17 +235,23 @@ def test_the_incidental_step_never_loosens_a_required_or_probed_field(tmp_path):
     collateral = next(p for p in probed if p.name == "collateral")
     completed = {"r1": edited(end, notesViewMode="grid"), "r2": collateral.bundle}
 
-    _, added = incidental_step(spec, trace.start, end, completed, held_out=(), masks=masks, protected=protected)
+    _, added, _ = incidental_step(
+        spec, trace.start, end, ran(trace, completed), held_out=(), masks=masks, protected=protected
+    )
 
     assert added == []
-    _, unprotected = incidental_step(spec, trace.start, end, {"r2": collateral.bundle}, held_out=(), masks=masks)
+    _, unprotected, _ = incidental_step(
+        spec, trace.start, end, ran(trace, {"r2": collateral.bundle}), held_out=(), masks=masks
+    )
     assert unprotected == list(collateral.targets)
 
 
 def test_an_incidental_field_lets_the_success_that_differs_pass_and_the_probes_still_fail(tmp_path):
     trace, spec, _ = candidate("notes.list_view", tmp_path)
     other = edited(trace.last, showWordCount=False)
-    new, _ = incidental_step(spec, trace.start, trace.last, {"r1": other}, held_out=(), masks=cases.masks("notes"))
+    new, *_ = incidental_step(
+        spec, trace.start, trace.last, ran(trace, {"r1": other}), held_out=(), masks=cases.masks("notes")
+    )
     record = task_record(new, compile_spec(new, trace.start, trace.last), trace.record)
 
     assert asyncio.run(gate.state_score(record, trace.start, other, mobilegym_root=ROOT)) == 1.0
@@ -460,8 +487,8 @@ def test_the_incidental_step_runs_on_a_create_task_and_keeps_its_rows_and_probes
         "held": edited(end, notesViewMode="list"),
     }
 
-    new, added = incidental_step(
-        spec, trace.start, end, completed, held_out={"held"}, masks=masks, protected=protected
+    new, added, _ = incidental_step(
+        spec, trace.start, end, ran(trace, completed), held_out={"held"}, masks=masks, protected=protected
     )
 
     assert added == ["apps.notes.settings.showWordCount"]
@@ -478,7 +505,9 @@ def test_an_incidental_field_inside_an_existing_row_round_trips(tmp_path):
     todo["completed"] = True
     other = dataclasses.replace(trace.last, sources=sources)
 
-    new, added = incidental_step(spec, trace.start, trace.last, {"r1": other}, held_out=(), masks=cases.masks("notes"))
+    new, added, _ = incidental_step(
+        spec, trace.start, trace.last, ran(trace, {"r1": other}), held_out=(), masks=cases.masks("notes")
+    )
 
     assert added == ["apps.notes.todos[id=xt_1].completed"]
     record = task_record(new, compile_spec(new, trace.start, trace.last), trace.record)
@@ -493,7 +522,9 @@ def test_a_completed_rollout_that_removes_a_subtree_leaves_the_incidental_spec_c
     del sources["apps"]["notes"][removed]
     other = edited(dataclasses.replace(trace.last, sources=sources), showWordCount=False)
 
-    new, added = incidental_step(spec, trace.start, trace.last, {"r1": other}, held_out=(), masks=cases.masks("notes"))
+    new, added, _ = incidental_step(
+        spec, trace.start, trace.last, ran(trace, {"r1": other}), held_out=(), masks=cases.masks("notes")
+    )
 
     assert added == ["apps.notes.settings.showWordCount"]
     record = task_record(new, compile_spec(new, trace.start, trace.last), trace.record)
@@ -507,8 +538,8 @@ def test_the_incidental_step_never_loosens_an_explicitly_forbidden_field(tmp_pat
         "notes.list_view", tmp_path, reply=cases.reply("Show the notes as a single list", [view, count])
     )
 
-    _, added = incidental_step(spec, trace.start, trace.last, {"r1": edited(trace.last, showWordCount=False)},
-                               held_out=(), masks=cases.masks("notes"))  # fmt: skip
+    completed = ran(trace, {"r1": edited(trace.last, showWordCount=False)})
+    _, added, _ = incidental_step(spec, trace.start, trace.last, completed, held_out=(), masks=cases.masks("notes"))
 
     assert added == []
 
