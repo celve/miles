@@ -17,7 +17,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 from examples.experimental.browser_page.sandbox import SandboxSpec, open_e2b
-from examples.experimental.pillar1.records import DesktopTask
+from examples.experimental.pillar1.records import CUA_SYNTH, DesktopTask, kind_of, source_of
 
 from miles.rollout.agentic.errors import InfraAbort
 
@@ -70,7 +70,10 @@ class DesktopSession:
 
 @contextlib.asynccontextmanager
 async def open_desktop_session(task: DesktopTask, spec: SandboxSpec | None = None) -> AsyncIterator[DesktopSession]:
-    """Boot ``task``'s template and reset it; the sandbox is killed on exit. ``spec``'s own template is ignored."""
+    """Boot ``task``'s template and reset it; the sandbox is killed on exit. ``spec``'s own template is ignored, and a
+    v2 task's must still be a pinned one (``records.kind_of``)."""
+    if source_of(task.record) == CUA_SYNTH:
+        kind_of(task.record)
     spec = dataclasses.replace(spec or SandboxSpec(ttl_s=TTL_S), template=task.record.template)
     async with open_e2b(spec) as sandbox:
         session = DesktopSession(sandbox, task)

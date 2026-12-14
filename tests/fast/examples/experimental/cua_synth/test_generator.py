@@ -2,17 +2,25 @@
 
 import json
 
+import httpx
 import pytest
-
+from examples.experimental.cua_synth import generator as generator_module
+from examples.experimental.cua_synth.calls import CallLog, read_calls
 from examples.experimental.cua_synth.fidelity import FidelityVerdict
 from examples.experimental.cua_synth.generator import (
+    ChatClient,
     Completion,
     CostLedger,
+    Generator,
     InvalidCandidate,
+    ReplyError,
+    book,
     parse_candidate,
     parse_reply,
 )
 from examples.experimental.cua_synth.record import Candidate
+from examples.experimental.cua_synth.runner import _parse_gpus
+from pydantic import BaseModel
 
 ECHO = json.dumps(Candidate.model_json_schema()) + "\n"
 CANDIDATE = {
@@ -92,12 +100,122 @@ def test_ledger_prices_paid_models_and_records_tokens_for_self_hosted():
     assert ledger.models["paid"].usd == pytest.approx(3.0)
     assert ledger.models["local"].model_dump() == {
         "calls": 1,
+        "failed": 0,
+        "unknown_usage": 0,
         "prompt_tokens": 500,
         "completion_tokens": 50,
         "wall_s": 0.5,
         "usd": 0.0,
+        "gpu_hours": None,
     }
     assert ledger.total_usd == pytest.approx(3.0)
+
+
+def test_self_hosted_calls_are_booked_in_engine_busy_gpu_hours_shared_while_concurrent():
+    ledger = CostLedger({"paid": (2.0, 10.0)}, gpus={"local": 8})
+    ledger.add("local", Completion(text=""), wall_s=3600, key="local author", start=0.0)
+    ledger.add("local", Completion(text=""), wall_s=3600, key="local judge", start=1800.0)
+    ledger.add("paid", Completion(text=""), wall_s=1, start=0.0)
+    ledger.add("other", Completion(text=""), wall_s=1, start=0.0)
+    booked = ledger.to_dict()
+    assert booked["local author"]["gpu_hours"] == pytest.approx(6.0)
+    assert booked["local judge"]["gpu_hours"] == pytest.approx(6.0)
+    assert ledger.total_gpu_hours == pytest.approx(12.0)
+    assert booked["other"]["gpu_hours"] is None and ledger.unbooked == ["other"]
+
+
+def test_a_run_sums_gpu_hours_across_engine_pools_serving_one_model_name():
+    big, small = CostLedger(gpus={"m": 8}), CostLedger(gpus={"m": 2})
+    big.add("m", Completion(text="", prompt_tokens=10), wall_s=3600, start=0.0)
+    small.add("m", Completion(text="", prompt_tokens=5), wall_s=3600, start=0.0)
+    for order in ([big, small], [small, big, big]):
+        cost = book(order)
+        assert cost["total_gpu_hours"] == pytest.approx(10.0) and cost["cost"]["m"]["gpu_hours"] == pytest.approx(10.0)
+        assert (cost["cost"]["m"]["calls"], cost["cost"]["m"]["prompt_tokens"]) == (2, 15)
+
+
+def test_an_empty_interval_books_nothing():
+    ledger = CostLedger(gpus={"local": 8})
+    ledger.add("local", Completion(text=""), wall_s=0, start=5.0)
+    assert ledger.total_gpu_hours == 0 and ledger.to_dict()["local"]["gpu_hours"] == 0
+
+
+@pytest.mark.parametrize("item", ["m=-1", "m=0", "m=nan", "m=inf", "=8"])
+def test_gpus_must_be_a_positive_count(item):
+    with pytest.raises(ValueError, match="positive number of GPUs"):
+        _parse_gpus([item])
+
+
+class _Answer(BaseModel):
+    failed: bool
+
+
+def _post_answering(monkeypatch, answer):
+    def post(url, **kwargs):
+        if isinstance(answer, Exception):
+            raise answer
+        return httpx.Response(answer[0], **answer[1], request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", post)
+
+
+_ENGINE_ERROR = {"error": {"message": "out of KV cache"}, "usage": {"prompt_tokens": 7, "completion_tokens": 0}}
+
+
+@pytest.mark.parametrize(
+    "answer, reached, response, tokens",
+    [
+        ((500, {"text": json.dumps(_ENGINE_ERROR)}), True, json.dumps(_ENGINE_ERROR), 7),
+        ((200, {"text": '{"usage": {"prompt_tokens": 7}}'}), True, '{"usage": {"prompt_tokens": 7}}', 7),
+        ((500, {"text": "engine overloaded"}), None, "engine overloaded", 0),
+        ((502, {"text": '{"error": "bad gateway"}'}), None, '{"error": "bad gateway"}', 0),
+        ((200, {"text": "<html>proxy</html>"}), None, "<html>proxy</html>", 0),
+        (httpx.ConnectError("refused"), False, None, 0),
+        (httpx.ReadTimeout("slow"), None, None, 0),
+    ],
+)
+def test_a_failed_call_is_logged_with_what_came_back_and_booked_by_whether_it_reached_the_engine(
+    tmp_path, monkeypatch, answer, reached, response, tokens
+):
+    _post_answering(monkeypatch, answer)
+    clock = iter([0.0, 3600.0])
+    monkeypatch.setattr(generator_module.time, "monotonic", lambda: next(clock))
+    ledger, log = CostLedger(gpus={"m": 8}), CallLog(tmp_path / "calls.jsonl")
+    with pytest.raises((ReplyError, httpx.TransportError)):
+        Generator(ChatClient(base_url="http://x/v1", model="m"), ledger, log).ask(
+            [{"role": "user", "content": "q"}], _Answer
+        )
+    [call] = read_calls(tmp_path / "calls.jsonl")
+    assert call.reply is None and call.response == response
+    assert call.error and call.stage == "generate" and call.prompt_tokens == tokens
+    cost = ledger.to_dict()["m"]
+    assert (cost["calls"], cost["failed"], cost["unknown_usage"], cost["prompt_tokens"]) == (
+        1, 1, int(reached is None), tokens)  # fmt: skip
+    assert ledger.total_gpu_hours == pytest.approx(8.0 if reached else 0.0)
+
+
+def test_the_logged_response_keeps_fields_beside_the_content(tmp_path, monkeypatch):
+    body = {"choices": [{"message": {"content": '{"failed": false}', "reasoning_content": "first I check"}}]}
+    _post_answering(monkeypatch, (200, {"json": body}))
+    log = CallLog(tmp_path / "calls.jsonl")
+    Generator(ChatClient(base_url="http://x/v1", model="m"), CostLedger(), log).ask([], _Answer)
+    [call] = read_calls(tmp_path / "calls.jsonl")
+    assert call.reply == '{"failed": false}' and "first I check" in call.response and call.status == 200
+
+
+def test_a_reply_its_check_refuses_is_logged_with_the_refusal(tmp_path, monkeypatch):
+    _post_answering(monkeypatch, (200, {"json": {"choices": [{"message": {"content": '{"failed": true}'}}]}}))
+    log = CallLog(tmp_path / "calls.jsonl")
+
+    def refuse(reply):
+        raise ValueError("no requirement quotes the instruction")
+
+    with pytest.raises(ValueError):
+        Generator(ChatClient(base_url="http://x/v1", model="m"), CostLedger(), log).ask(
+            [], _Answer, stage="near_misses", check=refuse
+        )
+    [call] = read_calls(tmp_path / "calls.jsonl")
+    assert call.stage == "near_misses" and call.error == "ValueError: no requirement quotes the instruction"
 
 
 def test_a_stage_key_books_calls_apart_at_the_models_price():

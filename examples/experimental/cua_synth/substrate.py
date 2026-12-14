@@ -11,6 +11,11 @@ class InfraError(Exception):
     """The world, sandbox or transport failed; the gate retries it and never counts it against the candidate."""
 
 
+class CandidateError(Exception):
+    """The candidate's own record (its reset, script or verifier) cannot be set up or run; the gate rejects it at once
+    and never retries it."""
+
+
 class World(BaseModel):
     id: str
     family: str
@@ -55,7 +60,8 @@ class ScriptResult(BaseModel):
 
 
 class Substrate(Protocol):
-    """Every method may raise `InfraError`; anything else a method raises is also treated as infra by the gate.
+    """Every method may raise `InfraError`, and `CandidateError` for a fault in the record itself; anything else a
+    method raises is treated as infra by the gate.
     With `--concurrency N` the runner calls these from up to N threads at once, each gate on its own session.
 
     Optional, for structural variants: `slots(record) -> list[Slot]` and `fill(record, values, phrases) -> Candidate |

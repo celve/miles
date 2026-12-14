@@ -231,7 +231,7 @@ def test_load_filters_by_split_source_and_family_and_leaves_out_pilot_and_scienc
 def test_a_pilot_or_mismatched_row_does_not_materialize_even_when_parsed_directly():
     pilot = _record(id="cua_synth:desktop-hybridcua-writer-1", template="cuagym-desktop", family="writer")
     pilot = pilot.model_copy(update={"verify": {"lang": "python-reward", "source": "print('REWARD: 1')"}})
-    with pytest.raises(pr.RecordError, match="source 'cua_synth' is not one Pillar 1 runs"):
+    with pytest.raises(pr.RecordError, match="is a v1 pilot row, which Pillar 1 does not run"):
         pr.materialize(pilot)
     with pytest.raises(pr.RecordError, match="a scalecua record does not run on template 'cuagym-desktop'"):
         pr.materialize(_record(template="cuagym-desktop"))
