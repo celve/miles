@@ -75,15 +75,48 @@ def test_a_try_runs_its_prompt_on_the_pinned_template_with_its_seed_frozen_in_th
         ({"os": {"providers": {"contacts": {}}}}, "outside the task's apps"),
     ],
 )
-def test_a_seed_that_fails_the_record_checks_is_refused_as_training_would(tmp_path, patch, why):
-    t, brief = planner(tmp_path).next_try()
-    with pytest.raises(explore.RecordError, match=why):
-        explore.explore_task(explore.explore_record(NOTES, brief, Seed(patch, ("x",))), t)
+def test_a_seed_that_fails_the_record_checks_is_dropped_before_any_sandbox(tmp_path, monkeypatch, patch, why):
+    monkeypatch.setattr(explore, "open_screen", None)
+    p = planner(tmp_path)
+    ex = Explorer(tmp_path, p, base_url="http://unused", seeds={NOTES.id: Seed(patch, ("x",))})
+    row = asyncio.run(ex.run_try())
+    assert row["drop"] == "seed_invalid" and why in row["error"]
+    assert p.state.tries[0].status == "failed" and p.state.tries[0].reason == "seed_invalid"
+    assert json.loads((tmp_path / "tries" / explore._slug(row["try_id"]) / "explore.json").read_text()) == row
 
 
-def test_seeded_tries_are_refused_until_a_seed_is_checked_per_record(tmp_path):
-    with pytest.raises(ValueError, match="exactly one record"):
-        Explorer(tmp_path, planner(tmp_path), base_url="http://unused", seeds={NOTES.id: SEEDED})
+def test_the_explorer_seeds_are_read_only_and_loaded_one_per_cell(tmp_path):
+    ex = Explorer(tmp_path, planner(tmp_path), base_url="http://unused")
+    with pytest.raises(TypeError):
+        ex.seeds[NOTES.id] = SEEDED
+    path = tmp_path / "seeds.json"
+    path.write_text(json.dumps({NOTES.id: {"patch": SEEDED.patch, "shown": list(SEEDED.shown)}}))
+    assert explore.load_seeds(path) == {NOTES.id: SEEDED}
+    path.write_text(json.dumps({NOTES.id: [{"patch": SEEDED.patch, "shown": list(SEEDED.shown)}] * 2}))
+    with pytest.raises(ValueError, match="one seed per cell"):
+        explore.load_seeds(path)
+
+
+@pytest.mark.parametrize("shown", [(), ("",), (" ",), "王小明的笔记", ("王小明的笔记", None)])
+def test_a_seed_without_a_text_to_show_is_refused_however_it_is_made(shown):
+    with pytest.raises(ValueError):
+        Seed(SEEDED.patch, shown)
+    with pytest.raises(ValueError):
+        Seed.from_dict({"patch": SEEDED.patch, "shown": list(shown) if isinstance(shown, tuple) else shown})
+
+
+def test_the_probe_cli_hands_its_seeds_file_to_the_explorer(tmp_path, monkeypatch):
+    handed = []
+
+    async def probe(explorer, tries, concurrency):
+        handed.append(dict(explorer.seeds))
+        return []
+
+    monkeypatch.setattr(explore, "probe", probe)
+    seeds = tmp_path / "seeds.json"
+    seeds.write_text(json.dumps({NOTES.id: {"patch": SEEDED.patch, "shown": list(SEEDED.shown)}}))
+    explore.main(["probe", str(tmp_path / "out"), "--base-url", "http://unused", "--seeds", str(seeds)])
+    assert handed == [{NOTES.id: SEEDED}]
 
 
 def test_an_infra_failure_reruns_the_try_then_books_it(tmp_path, monkeypatch):
@@ -199,18 +232,23 @@ def test_the_framed_screen_hands_run_episode_everything_it_calls_on_a_screen(tmp
 # ---- assessing a trace -----------------------------------------------------------------------------------------
 
 
-def snapshot(notes, app="notes", step=0, frame=None, todos=()):
+def snapshot(notes, app="notes", step=0, frame=None, todos=(), now=0):
     state = {"apps": {"notes": {"notes": notes, "todos": list(todos)}, "clock": {"alarms": []}}, "os": {}}
-    state["os"]["activeAppId"] = app
+    state["os"] |= {"activeAppId": app, "time": {"timestamp": now}}
     return {"state": state, "route": {}, "step": step, "frame": frame}
 
 
 def record_trace(
-    path: Path, steps: list[dict], frames: dict[int, list[str]] | None = None, stop="COMPLETE", actions=()
+    path: Path,
+    steps: list[dict],
+    frames: dict[int, list[str]] | None = None,
+    stop="COMPLETE",
+    actions=(),
+    start: dict | None = None,
 ) -> Trace:
-    """A trace whose step ``i`` reaches ``steps[i-1]``; ``frames`` gives each frame's on-screen texts."""
+    """A trace from ``start`` whose step ``i`` reaches ``steps[i-1]``; ``frames`` gives each frame's on-screen texts."""
     writer = TraceWriter(path, family="mobilegym", record={"task_id": "t"}, template="mobilegym-x11-x")
-    writer.add(Bundle.from_snapshot("mobilegym", "start", snapshot([{"id": "n1", "title": "old"}])))
+    writer.add(Bundle.from_snapshot("mobilegym", "start", start or snapshot([{"id": "n1", "title": "old"}])))
     for i, snap in enumerate(steps, 1):
         meta = {"action": {"name": dict(enumerate(actions, 1)).get(i, "click"), "args": {}}}
         writer.add(Bundle.from_snapshot("mobilegym", "step", {**snap, "step": i, "frame": i}, meta))
@@ -299,13 +337,146 @@ def test_an_unseen_seed_drops_a_try_that_also_changed_nothing_as_seed_unseen(tmp
     assert (a.drop, a.scope) == ("seed_unseen", "empty")
 
 
-def test_a_seed_shows_only_text_it_writes_and_the_stock_state_lacks():
-    stock = {"app": {"notes": [{"id": "xn_1", "title": "购物清单"}]}, "os": {}}
-    assert SEEDED.problem(stock) is None
-    stock_title = Seed(SEEDED.patch, ("购物清单",))
-    assert stock_title.problem(stock) == "'购物清单' is in no value the seed writes"
-    also_stock = Seed({"apps": {"notes": {"notes": [{"id": "s1", "title": "购物清单"}]}}}, ("购物清单",))
-    assert also_stock.problem(stock) == "'购物清单' is already in the unseeded start state"
+def test_a_seed_shows_only_a_whole_value_or_line_it_writes_in_its_row_and_the_stock_state_lacks():
+    stock = {"apps": {"notes": {"notes": [{"id": "xn_1", "title": "购物清单"}]}}, "os": {}}
+    assert SEEDED.problem(["s1", "王小明的笔记"], stock) is None
+    assert Seed({}, ("鸡蛋",)).problem(["牛奶\n鸡蛋"], stock) is None
+    assert Seed({}, ("王小明",)).problem(["王小明的笔记"], stock) == "'王小明' is no value the seed writes in its row"
+    also_stock = Seed({}, ("购物清单",))
+    assert also_stock.problem(["购物清单"], stock) == "'购物清单' is already in the unseeded start state"
+
+
+def test_a_seed_is_witnessed_only_by_a_whole_text_on_the_start_screen(tmp_path):
+    trace = record_trace(tmp_path, [snapshot(NEW)], frames={0: ["王小明的笔记 · 3 条"]})
+    a = assess(trace, Masks(), "notes", SEEDED, tmp_path / "frames", stock_screen())
+    assert (a.drop, a.seen) == ("seed_unseen", {"王小明的笔记": None})
+
+
+# ---- a seeded try, end to end through the explorer ---------------------------------------------------------------
+
+STOCK = [{"id": "xn_1", "title": "购物清单", "content": "牛奶"}]
+STOCK_TODOS = [{"id": "xt_1", "text": "明天去车站"}]
+NOTE = {"id": "xn_9", "title": "周末聚餐", "content": "王小明"}
+TODO = {"id": "xt_9", "text": "王小明"}
+
+
+def seeded_explorer(
+    tmp_path, monkeypatch, start: dict, shown: tuple[str, ...], frame0: list[str], drift=False, patch=None
+):
+    """An explorer over a cached Notes setup (three no-op resets a clock apart, each to-do's text drifting with it
+    when ``drift``) whose one try starts at ``start`` with ``frame0`` on screen and adds a note; the seed's patch
+    writes ``start``'s lists that differ from the stock ones unless ``patch`` is given."""
+    cached_masks(tmp_path)
+    for n, kind in enumerate(("still", "wait", "reopen")):
+        todos = [{**t, "text": f"{t['text']} {n}"} for t in STOCK_TODOS] if drift else STOCK_TODOS
+        bare = snapshot(STOCK, todos=todos, now=n)
+        record_trace(tmp_path / "masks" / "noop" / "notes" / kind, [bare], start=bare)
+    lists = start["state"]["apps"]["notes"]
+    if patch is None:
+        written = {k: lists[k] for k, stock in (("notes", STOCK), ("todos", STOCK_TODOS)) if lists[k] != stock}
+        patch = {"apps": {"notes": written or {"notes": lists["notes"]}}}
+
+    async def episode(self, t, record, task, verifier, home, row, attempt):
+        added = {**start, "state": json.loads(json.dumps(start["state"]))}
+        added["state"]["apps"]["notes"]["notes"].append({"id": "n2", "title": "milk"})
+        record_trace(home / "raw", [added], frames={0: frame0}, start=start)
+        return {"exit_status": "done", "pillar1": {"turns": 2, "actions": []}}
+
+    monkeypatch.setattr(Explorer, "_episode", episode)
+    p = planner(tmp_path)
+    return p, Explorer(tmp_path, p, base_url="http://unused", seeds={NOTES.id: Seed(patch, shown)})
+
+
+def test_a_seed_that_adds_one_row_shown_on_the_start_screen_is_kept(tmp_path, monkeypatch):
+    start = snapshot([NOTE, *STOCK], todos=STOCK_TODOS, now=7)
+    p, ex = seeded_explorer(tmp_path, monkeypatch, start, ("周末聚餐",), ["周末聚餐", "购物清单"])
+    row = asyncio.run(ex.run_try())
+    assert (row["drop"], row["seen"], row["seed_row"]) == (None, {"周末聚餐": 0}, "apps:notes.notes[id=xn_9]")
+    assert row["changes"] == ["apps:notes.notes[id=n2]"] and p.state.tries[0].status == "pending"
+
+
+def test_a_seed_that_edits_one_stock_row_shown_on_the_start_screen_is_kept(tmp_path, monkeypatch):
+    start = snapshot([{**STOCK[0], "title": "周末聚餐"}], todos=STOCK_TODOS)
+    _, ex = seeded_explorer(tmp_path, monkeypatch, start, ("周末聚餐",), ["周末聚餐"])
+    row = asyncio.run(ex.run_try())
+    assert (row["drop"], row["seed_row"]) == (None, "apps:notes.notes[id=xn_1]")
+
+
+@pytest.mark.parametrize(
+    "notes, todos, shown, why",
+    [
+        # sol's combined patch: the visible note's body would witness the hidden to-do
+        ([NOTE, *STOCK], [TODO, *STOCK_TODOS], ("周末聚餐", "王小明"), "not one added or edited row"),
+        ([NOTE, *STOCK], [TODO, *STOCK_TODOS], ("王小明",), "not one added or edited row"),
+        ([NOTE, {**STOCK[0], "content": "王小明"}], STOCK_TODOS, ("周末聚餐",), "not one added or edited row"),
+        # a list patch that leaves a stock row out deletes it
+        ([NOTE], STOCK_TODOS, ("周末聚餐",), "not one added or edited row"),
+        ([*STOCK], STOCK_TODOS, ("周末聚餐",), "not one added or edited row"),
+        ([NOTE, *STOCK], STOCK_TODOS, ("购物清单",), "'购物清单' is no value the seed writes in its row"),
+        ([NOTE, *STOCK], STOCK_TODOS, ("王",), "'王' is no value the seed writes in its row"),
+    ],
+)
+def test_a_seed_that_writes_other_than_one_row_or_shows_text_outside_it_is_dropped_invalid(
+    tmp_path, monkeypatch, notes, todos, shown, why
+):
+    start = snapshot(notes, todos=todos, now=7)
+    p, ex = seeded_explorer(tmp_path, monkeypatch, start, shown, ["周末聚餐", "王小明", "购物清单", "王"])
+    row = asyncio.run(ex.run_try())
+    assert row["drop"] == "seed_invalid" and why in row["error"]
+    assert (p.state.tries[0].status, p.state.tries[0].reason) == ("failed", "seed_invalid")
+    assert not (tmp_path / "tries" / explore._slug(row["try_id"]) / "trace").exists()
+    assert explore.report(tmp_path)["overall"]["ran"] == 1
+
+
+def test_a_second_record_written_where_resets_drift_still_counts(tmp_path, monkeypatch):
+    hidden = [{**STOCK_TODOS[0], "text": "周末聚餐"}]
+    start = snapshot([NOTE, *STOCK], todos=hidden)
+    p, ex = seeded_explorer(tmp_path, monkeypatch, start, ("周末聚餐",), ["周末聚餐"], drift=True)
+    row = asyncio.run(ex.run_try())
+    assert row["drop"] == "seed_invalid" and "apps:notes.todos differs between unseeded resets" in row["error"]
+    assert "exit_status" not in row and p.state.tries[0].reason == "seed_invalid"
+
+
+@pytest.mark.parametrize(
+    "patch, why",
+    [
+        # selector syntax the simulator applies but the comparison does not model
+        ({"apps": {"notes": {"notes[id=xn_1]": {"title": "周末聚餐"}}}}, "by plain field name"),
+        ({"apps": {"notes": {"settings": {"sort": "title"}}}}, "by plain field name"),
+        ({"apps": {"notes": {}}}, "at least one list"),
+    ],
+)
+def test_a_seed_patch_the_comparison_does_not_model_is_refused_before_its_episode(tmp_path, monkeypatch, patch, why):
+    start = snapshot([NOTE, *STOCK], todos=STOCK_TODOS)
+    p, ex = seeded_explorer(tmp_path, monkeypatch, start, ("周末聚餐",), ["周末聚餐"], patch=patch)
+    row = asyncio.run(ex.run_try())
+    assert row["drop"] == "seed_invalid" and why in row["error"] and "exit_status" not in row
+
+
+def test_stock_text_padded_with_whitespace_is_no_witness(tmp_path, monkeypatch):
+    start = snapshot([*STOCK], todos=[{"id": "xt_9", "text": "购物清单 "}, *STOCK_TODOS])
+    _, ex = seeded_explorer(tmp_path, monkeypatch, start, ("购物清单 ",), ["购物清单", "明天去车站"])
+    row = asyncio.run(ex.run_try())
+    assert row["drop"] == "seed_invalid" and "already in the unseeded start state" in row["error"]
+    frames = tmp_path / "w"
+    record_trace(frames, [snapshot(STOCK)], frames={0: ["购物清单"]})
+    assert not explore.witnessed(frames / "frames", stock_screen("购物清单"), "购物清单 ")
+
+
+def test_reset_drift_outside_what_the_seed_writes_is_not_its_record(tmp_path, monkeypatch):
+    start = snapshot([NOTE, *STOCK], todos=[{**STOCK_TODOS[0], "text": "明天去车站 7"}])
+    patch = {"apps": {"notes": {"notes": [NOTE, *STOCK]}}}
+    _, ex = seeded_explorer(tmp_path, monkeypatch, start, ("周末聚餐",), ["周末聚餐"], drift=True, patch=patch)
+    row = asyncio.run(ex.run_try())
+    assert (row["drop"], row["seed_row"]) == (None, "apps:notes.notes[id=xn_9]")
+
+
+def test_a_seeded_value_the_unseeded_start_screen_shows_is_unseen(tmp_path, monkeypatch):
+    start = snapshot([NOTE, *STOCK], todos=STOCK_TODOS)
+    _, ex = seeded_explorer(tmp_path, monkeypatch, start, ("周末聚餐",), ["周末聚餐"])
+    stock = tmp_path / "masks" / "notes.stock.json"
+    stock.write_text(json.dumps({"app": {}, "os": {}, "frame": stock_screen("周末聚餐 菜单")}))
+    assert asyncio.run(ex.run_try())["drop"] == "seed_unseen"
 
 
 def test_a_seed_shown_truncated_is_not_witnessed(tmp_path):
@@ -382,9 +553,33 @@ def test_the_call_log_names_each_screenshot_by_its_frame():
 
 def test_the_report_counts_scope_over_episodes_that_ran(tmp_path):
     rows = [
-        {"try_id": "a", "cell_id": "c1", "drop": None, "scope": None, "changes": ["x", "y"], "depth": 4},
-        {"try_id": "b", "cell_id": "c1", "drop": "too_deep", "scope": None, "changes": ["x"], "depth": 16},
-        {"try_id": "c", "cell_id": "c1", "drop": "empty", "scope": "empty", "changes": [], "depth": 0},
+        {
+            "try_id": "a",
+            "cell_id": "c1",
+            "exit_status": "done",
+            "drop": None,
+            "scope": None,
+            "changes": ["x", "y"],
+            "depth": 4,
+        },
+        {
+            "try_id": "b",
+            "cell_id": "c1",
+            "exit_status": "done",
+            "drop": "too_deep",
+            "scope": None,
+            "changes": ["x"],
+            "depth": 16,
+        },
+        {
+            "try_id": "c",
+            "cell_id": "c1",
+            "exit_status": "done",
+            "drop": "empty",
+            "scope": "empty",
+            "changes": [],
+            "depth": 0,
+        },
         {"try_id": "d", "cell_id": "c2", "drop": "infra", "changes": []},
     ]
     for row in rows:

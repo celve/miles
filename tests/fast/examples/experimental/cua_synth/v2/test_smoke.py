@@ -14,7 +14,7 @@ import pytest
 from examples.experimental.browser_page.episode import _chat
 from examples.experimental.cua_synth.record import Verdict
 from examples.experimental.cua_synth.v2 import smoke
-from examples.experimental.cua_synth.v2.bundle import Bundle, TraceWriter
+from examples.experimental.cua_synth.v2.bundle import Bundle, Episode, TraceWriter
 from examples.experimental.pillar1 import agent, records
 from examples.experimental.pillar1.actions import FormatError, parse
 from examples.experimental.pillar1.run_pillar1_qwen3_8_27b import SOURCES
@@ -147,7 +147,7 @@ def _fake_sandboxes(monkeypatch, verdict, start=None):
             smoke._START.get().update(start)
         yield _Screen(task, family)
 
-    async def verify(self, record, session, answer=None, *, end=None):
+    async def verify(self, record, session, answer=None, *, end=None, gate=None):
         return verdict
 
     monkeypatch.setattr(agent, "open_screen", screen)
@@ -251,7 +251,7 @@ async def test_an_earlier_runs_trace_cannot_pass_for_an_episode_that_captured_no
 
     monkeypatch.setattr(agent, "open_screen", screen)
     loaded = smoke.load(smoke.export(tmp_path), tmp_path)
-    _trace(tmp_path / "bundles" / "refusal", steps=14, episode=("MAX_STEPS", 14))
+    _trace(tmp_path / "bundles" / "mobilegym" / "refusal", steps=14, episode=("MAX_STEPS", 14))
     outcome = await smoke.run_case(smoke.CASES["mobilegym/refusal"], loaded, bundles=tmp_path / "bundles")
     assert not outcome["ok"] and "already exists" in outcome["problems"][0] and opened == []
 
@@ -268,3 +268,83 @@ async def test_each_smoke_run_saves_evidence_in_a_new_directory_once_per_case(mo
         await smoke.smoke(tmp_path, ["mobilegym/refusal", "mobilegym/refusal"], 1)
     (first, a), (second, b) = calls
     assert first == second == "refusal" and a != b and a.parent == b.parent == tmp_path / "bundles"
+
+
+def _desktop_trace(path, saved, *, episode=("MAX_STEPS", 2), stable=True, end="returned", record=None):
+    record = record or smoke.desktop_record()
+    writer = TraceWriter(path, family="desktop", record=record.model_dump(mode="json"), template=record.template)
+
+    def bundle(kind, text, **extra):
+        sources = {"files": {smoke.LIST_PATH: text}, "config": {}, "gsettings": {}, "gate": None}
+        return Bundle("desktop", kind, sources, step=0 if kind == "start" else 2, **extra)
+
+    writer.add(bundle("start", "eggs\n"))
+    meta = {"settle": {"stable": stable}, "exit": end}
+    writer.add(bundle("end", saved, episode=None if episode is None else Episode(*episode, None), meta=meta))
+    return path
+
+
+def _desktop_result(exit_status="max_turns", raw=1.0, success=True, actions=("wait(seconds=1)", "wait(seconds=1)")):
+    details = json.dumps({"raw_score": raw})
+    return {
+        "exit_status": exit_status,
+        "pillar1": {"details": details, "state_success": success, "actions": list(actions)},
+    }
+
+
+@pytest.mark.parametrize(
+    "trace,result,aborted,problem",
+    [
+        ({}, _desktop_result(), None, None),
+        ({"episode": ("COMPLETE", 2)}, _desktop_result(), None, "not MAX_STEPS after 2 steps"),
+        (
+            {"episode": ("COMPLETE", 2)},
+            _desktop_result("done", actions=("key(keys='a')", "key(keys='b')", "done(answer='')")),
+            None,
+            None,
+        ),
+        ({"stable": False}, _desktop_result(), None, "cannot be scored: DesktopSettleTimeout"),
+        ({"saved": "eggs\n"}, _desktop_result(), None, "scores differently offline"),
+        ({"record": "verifier_error"}, None, "VerifierError: x", "does not record the abort"),
+        ({"stable": False, "end": "raised InfraAbort: VerifierError"}, None, "VerifierError: x", "cannot be scored"),
+        ({"stable": False, "end": "raised InfraAbort: DesktopSettleTimeout"}, None, "DesktopSettleTimeout: x", None),
+        (
+            {"end": "raised InfraAbort: VerifierError", "record": "verifier_error"},
+            None,
+            "VerifierError: x",
+            None,
+        ),
+        ({"end": "raised InfraAbort: VerifierError"}, None, "VerifierError: x", "scores the saved trace offline"),
+    ],
+)
+async def test_a_desktop_trace_must_end_settled_as_the_episode_did_and_score_offline_as_live(
+    tmp_path, trace, result, aborted, problem
+):
+    saved = trace.pop("saved", "eggs\nmilk\nbread\n")
+    if trace.get("record") == "verifier_error":
+        trace["record"] = smoke.verifier_error(smoke.desktop_record())
+    facts, problems = await smoke.check_trace(_desktop_trace(tmp_path / "t", saved, **trace), result, aborted)
+    assert [p for p in problems if problem is None or problem not in p] == [] and bool(problems) == bool(problem)
+    if problem is None and aborted is None:
+        assert facts["offline"] == {"raw_score": 1.0, "success": True}
+
+
+async def test_every_substrates_case_saves_evidence_in_its_own_directory(monkeypatch, tmp_path):
+    seen = []
+
+    @contextlib.asynccontextmanager
+    async def screen(task, spec):
+        seen.append(smoke._EVIDENCE.get())
+        yield _Screen(task, "desktop" if isinstance(task, records.DesktopTask) else "mobilegym")
+
+    monkeypatch.setattr(agent, "open_screen", screen)
+    monkeypatch.setattr(agent.Verifier, "verify", lambda *a, **k: _never())
+    monkeypatch.setattr(agent.Verifier, "check", lambda self, record: None)
+    loaded = smoke.load(smoke.export(tmp_path), tmp_path)
+    for name in ("desktop/no_op", "mobilegym/no_op"):
+        await smoke.run_case(smoke.CASES[name], loaded, bundles=tmp_path / "bundles")
+    assert seen == [tmp_path / "bundles" / "desktop" / "no_op", tmp_path / "bundles" / "mobilegym" / "no_op"]
+
+
+async def _never():
+    raise InfraAbort("VerifierError", "not judged here")

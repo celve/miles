@@ -7,7 +7,8 @@ family:
 - ``mobilegym``: ``apps`` and ``os``, the whole ``__SIM__.getState()``, and ``route``, the foreground route. A start
   bundle holds the judge's own initial observation, read at reset, with ``frame`` None and ``step`` 0.
 
-A desktop family adds its own sources (file contents, a gsettings dump) under the same schema.
+- ``desktop``: ``files``, ``config`` and ``gsettings`` (``desktop_evidence``), and ``gate``, the typed-code gate's
+  reason or None. A desktop trace holds a start bundle and an end bundle, the end one read after the settle step.
 
 A ``Trace`` is one episode's bundles in a directory: ``trace.json`` names the record, template and actions, and each
 bundle is a gzipped JSON file beside it, written as the episode runs so an early exit keeps what was captured:
@@ -30,7 +31,7 @@ from typing import Any
 
 SCHEMA = "cua_synth.v2.bundle/1"
 TRACE_SCHEMA = "cua_synth.v2.trace/1"
-FAMILY_SOURCES = {"mobilegym": ("apps", "os", "route")}
+FAMILY_SOURCES = {"mobilegym": ("apps", "os", "route"), "desktop": ("files", "config", "gsettings", "gate")}
 KINDS = ("start", "step", "end")
 
 
@@ -40,7 +41,8 @@ class BundleError(ValueError):
 
 @dataclass(frozen=True)
 class Episode:
-    """How an episode ended: ``stop_reason`` as MobileGym names it, the actions taken, and the agent's answer."""
+    """How an episode ended: ``stop_reason`` as MobileGym names it (``x11_chrome.session.STOP_REASONS``, on desktop
+    too), the actions taken, and the agent's answer."""
 
     stop_reason: str
     steps: int

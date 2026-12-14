@@ -26,7 +26,7 @@ from typing import Any
 from examples.experimental.cua_synth.v2.bundle import Bundle, Trace
 
 ID_FIELDS = ("id", "wxid", "mid", "uid", "bookId", "chatId", "contactId", "messageId", "key")
-STATE_SOURCES = {"mobilegym": ("apps", "os")}
+STATE_SOURCES = {"mobilegym": ("apps", "os"), "desktop": ("files", "config", "gsettings")}
 MASKS_SCHEMA = "cua_synth.v2.masks/1"
 MIN_NOOP_RUNS = 3
 WILDCARD = "*"
@@ -261,10 +261,30 @@ OS_OWNERS: dict[tuple[str, ...], frozenset[str]] = {
 }
 
 
+_OFFICE = frozenset({"writer", "calc", "impress"})
+# the desktop families that write each allow-listed config file (by name) and gsettings schema (by prefix)
+DESKTOP_CONFIG_OWNERS: dict[str, frozenset[str]] = {
+    "registrymodifications.xcu": _OFFICE,
+    "vlcrc": frozenset({"vlc"}),
+    "gimprc": frozenset({"gimp"}),
+    "Preferences": frozenset({"chrome"}),
+    "prefs.js": frozenset({"thunderbird"}),
+}
+GSETTINGS_OWNERS: dict[str, frozenset[str]] = {"org.gnome.gedit": frozenset({"gedit", "text_editor"})}
+
+
 def owners(change: Change) -> frozenset[str] | None:
-    """The apps that may have written ``change``: its own app, ``OS_OWNERS``'s for an os path, None for the system's."""
+    """The apps that may have written ``change``: its own app, ``OS_OWNERS``'s for an os path, a desktop config file's
+    or gsettings schema's app; None for the system's (any desktop document, and the rest of gsettings)."""
     if change.source == "apps":
         return frozenset(change.keys[:1])
+    if change.source == "config":
+        return DESKTOP_CONFIG_OWNERS.get(str(change.keys[0]).rsplit("/", 1)[-1])
+    if change.source == "gsettings":
+        schema = str(change.keys[0])
+        return next((apps for p, apps in GSETTINGS_OWNERS.items() if schema == p or schema.startswith(p + ".")), None)
+    if change.source != "os":
+        return None
     for prefix, apps in sorted(OS_OWNERS.items(), key=lambda item: -len(item[0])):
         if change.keys[: len(prefix)] == prefix:
             return apps
