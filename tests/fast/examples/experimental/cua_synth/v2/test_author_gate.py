@@ -499,11 +499,13 @@ def test_the_incidental_step_never_loosens_an_explicitly_forbidden_field(tmp_pat
     assert added == []
 
 
-def test_a_second_new_note_sharing_the_title_is_refused(tmp_path):
-    entries = new_note() + [{"class": "required", "path": "notes.notes", "entity": "new_row", "row": "b",
-                             "field": "content", "value": {"target": "eggs"}}]  # fmt: skip
+@pytest.mark.parametrize("second", ["notes.notes", '["notes"].notes', 'notes["notes"]'])
+@pytest.mark.parametrize("entity", ["new_row", "member"])
+def test_a_list_takes_one_new_row_however_its_path_is_spelled(second, entity, tmp_path):
+    other = {"class": "required", "path": second, "entity": entity, "value": {"target": "eggs"},
+             **({"row": "b", "field": "content"} if entity == "new_row" else {})}  # fmt: skip
     literals = [{"text": "Groceries", "entry": 0}, {"text": "milk", "entry": 1}, {"text": "eggs", "entry": 2}]
-    reply = cases.reply('Add notes titled "Groceries" saying "milk" and "eggs"', entries, literals)
+    reply = cases.reply('Add notes titled "Groceries" saying "milk" and "eggs"', new_note() + [other], literals)
 
-    with pytest.raises(SpecError, match="at most one new row"):
+    with pytest.raises(SpecError, match="at most one new row" if entity == "new_row" else "new row or members"):
         candidate("notes.create", tmp_path, reply=reply)

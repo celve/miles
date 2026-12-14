@@ -186,9 +186,10 @@ def check_spec(spec: Spec, start: Bundle, end: Bundle) -> None:
             raise SpecError(f"{group[0].path}: a new row the spec allows is one it requires; name its required field")
     for group in new_row_groups(spec):
         # one new row per list: a second could share the first's anchor value and shadow its unset-field checks
-        if sum(g[0].path == group[0].path and g[0].source == group[0].source for g in new_row_groups(spec)) > 1:
+        target = bench_path(group[0].source, group[0].path)
+        if sum(bench_path(g[0].source, g[0].path) == target for g in new_row_groups(spec)) > 1:
             raise SpecError(f"{group[0].path}: a task adds at most one new row to a list")
-        if any(e.entity == "member" and (e.source, e.path) == (group[0].source, group[0].path) for e in spec.entries):
+        if any(e.entity == "member" and bench_path(e.source, e.path) == target for e in spec.entries):
             raise SpecError(f"{group[0].path}: a list takes a new row or members, not both")
         named = [e.field for e in group]
         if len(set(named)) != len(named):
@@ -371,7 +372,7 @@ def new_row_groups(spec: Spec) -> list[list[Entry]]:
     groups: dict[tuple, list[Entry]] = {}
     for e in spec.entries:
         if e.entity == "new_row":
-            groups.setdefault((e.source, e.path, e.row), []).append(e)
+            groups.setdefault((bench_path(e.source, e.path), e.row), []).append(e)
     return list(groups.values())
 
 
