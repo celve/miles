@@ -61,10 +61,7 @@ def test_a_try_runs_its_prompt_on_the_pinned_template_with_its_seed_frozen_in_th
     task = explore.explore_task(record, t)
     assert record.instruction == explore_prompt(brief) and record.template == explore.records.mobilegym_pin()
     assert task.task["task_seed"] == t.seed and task.task["patches"] == [SEEDED.patch]
-    assert (
-        task.task["apps"] == ["notes"]
-        and "patches" not in explore.explore_task(explore.explore_record(NOTES, brief), t).task
-    )
+    assert task.task["apps"] == ["notes"] and "patches" not in explore.explore_task(explore.explore_record(NOTES, brief), t).task
 
 
 @pytest.mark.parametrize(
@@ -308,9 +305,7 @@ def test_a_seed_is_witnessed_only_on_the_start_screen_and_only_where_the_unseede
     assert assess(later, Masks(), "notes", SEEDED, tmp_path / "later" / "frames", stock_screen()).drop == "seed_unseen"
 
 
-def test_no_op_runs_book_their_seconds_even_when_they_fail_and_a_mask_without_its_stock_is_relearned(
-    tmp_path, monkeypatch
-):
+def test_no_op_runs_book_their_seconds_even_when_they_fail_and_a_mask_without_its_stock_is_relearned(tmp_path, monkeypatch):
     opened = []
 
     class Broken:
@@ -360,9 +355,7 @@ NOTE = {"id": "xn_9", "title": "周末聚餐", "content": "王小明"}
 TODO = {"id": "xt_9", "text": "王小明"}
 
 
-def seeded_explorer(
-    tmp_path, monkeypatch, start: dict, shown: tuple[str, ...], frame0: list[str], drift=False, patch=None
-):
+def seeded_explorer(tmp_path, monkeypatch, start: dict, shown: tuple[str, ...], frame0: list[str], drift=False, patch=None):
     """An explorer over a cached Notes setup (three no-op resets a clock apart, each to-do's text drifting with it
     when ``drift``) whose one try starts at ``start`` with ``frame0`` on screen and adds a note; the seed's patch
     writes ``start``'s lists that differ from the stock ones unless ``patch`` is given."""
@@ -416,9 +409,7 @@ def test_a_seed_that_edits_one_stock_row_shown_on_the_start_screen_is_kept(tmp_p
         ([NOTE, *STOCK], STOCK_TODOS, ("王",), "'王' is no value the seed writes in its row"),
     ],
 )
-def test_a_seed_that_writes_other_than_one_row_or_shows_text_outside_it_is_dropped_invalid(
-    tmp_path, monkeypatch, notes, todos, shown, why
-):
+def test_a_seed_that_writes_other_than_one_row_or_shows_text_outside_it_is_dropped_invalid(tmp_path, monkeypatch, notes, todos, shown, why):
     start = snapshot(notes, todos=todos, now=7)
     p, ex = seeded_explorer(tmp_path, monkeypatch, start, shown, ["周末聚餐", "王小明", "购物清单", "王"])
     row = asyncio.run(ex.run_try())
@@ -496,17 +487,13 @@ def test_the_trimmed_trace_ends_on_the_trimmed_step_with_its_frames(tmp_path):
     assert cut.end.sources == trace.steps[1].sources and cut.end.frame == 2
     assert (cut.end.episode.stop_reason, cut.end.episode.steps, cut.end.meta["trimmed_from"]) == ("COMPLETE", 2, 3)
     assert "action" not in cut.end.meta and cut.end.meta["raw_episode"]["stop_reason"] == "MAX_STEPS"
-    assert sorted(p.name for p in (tmp_path / "trace" / "frames").iterdir()) == [
-        f"{n}{s}" for n in range(3) for s in (".json", ".png")
-    ]
+    assert sorted(p.name for p in (tmp_path / "trace" / "frames").iterdir()) == [f"{n}{s}" for n in range(3) for s in (".json", ".png")]
     whole = write_trimmed(trace, None, tmp_path / "raw", tmp_path / "whole")
     assert len(whole.steps) == 3 and whole.end.sources == trace.end.sources
     assert whole.end.episode == trace.end.episode and whole.end.episode.stop_reason == "MAX_STEPS"
 
 
-@pytest.mark.skipif(
-    not (Path(os.environ.get("MOBILEGYM_ROOT", "")) / "bench_env").is_dir(), reason="needs a MobileGym checkout"
-)
+@pytest.mark.skipif(not (Path(os.environ.get("MOBILEGYM_ROOT", "")) / "bench_env").is_dir(), reason="needs a MobileGym checkout")
 def test_a_trimmed_trace_scores_offline(tmp_path):
     record = {
         "task_id": "v2.explore",
@@ -544,10 +531,7 @@ def test_the_call_log_names_each_screenshot_by_its_frame():
         {"role": "user", "content": [image]},
     ]
     refs = explore._image_refs(messages)
-    assert (
-        refs[1]["content"][1]["text"] == "<image frames/0.png>"
-        and refs[3]["content"][0]["text"] == "<image frames/1.png>"
-    )
+    assert refs[1]["content"][1]["text"] == "<image frames/0.png>" and refs[3]["content"][0]["text"] == "<image frames/1.png>"
     assert explore._usage('{"usage": {"prompt_tokens": 9}}') == {"prompt_tokens": 9} and explore._usage("oops") == {}
 
 
@@ -614,3 +598,143 @@ def test_a_webharbor_cell_is_not_explored_and_a_desktop_app_with_no_reset_is_a_s
                      {"thunderbird": "train"}, run_seed="r")  # fmt: skip
     row = asyncio.run(Explorer(tmp_path, p, base_url="http://unused").run_try())
     assert row["drop"] == "setup:app_launch" and "no reset launches thunderbird" in row["error"]
+
+
+def trigger(id, y, x=100, params=None):
+    box = [x - 20, y - 10, x + 20, y + 10]
+    return {"id": id, "params": json.dumps(params) if params else None, "box": box, "point": [x, y]}
+
+
+class Phone:
+    """A two-tab app: a trigger opens its route, pushed unless it is a tab; back pops, and leaves the app from a tab."""
+
+    TABS = {"tab.home": "/", "tab.chats": "/chats"}
+    SCREENS = {
+        "/": [
+            trigger("tab.home", 1240),
+            trigger("tab.chats", 1240, 300),
+            trigger("search.open", 100),
+            trigger("topic.open", 400, params={"id": "t1"}),
+            trigger("system.back", 60, 30),
+        ],
+        "/chats": [
+            trigger("tab.home", 1240),
+            trigger("tab.chats", 1240, 300),
+            trigger("chat.open", 300, params={"id": "c1"}),
+            trigger("chat.open", 400, params={"id": "c2"}),
+        ],
+    }
+
+    def __init__(self):
+        self.front, self.stack, self.tapped = "notes", ["/"], []
+
+    def triggers(self):
+        return self.SCREENS.get(self.stack[-1], [trigger("system.back", 60, 30)])
+
+    async def act(self, _session, name, args):
+        if name == "click":
+            hit = next(t for t in self.triggers() if t["point"] == [args["x"], args["y"]])
+            self.tapped.append(hit["id"])
+            route = self.TABS.get(hit["id"]) or f"/{hit['id']}"
+            self.stack = [route] if hit["id"] in self.TABS else [*self.stack, route]
+
+    async def back(self, _session):
+        if len(self.stack) > 1:
+            self.stack.pop()
+        else:
+            self.front = "launcher"
+
+
+def browse(phone, monkeypatch) -> None:
+    async def reopen(_session, _cell):
+        phone.front = "notes"
+
+    async def where(_session):
+        return phone.front, phone.stack[-1]
+
+    async def read(_session):
+        return phone.triggers()
+
+    monkeypatch.setattr(explore, "reopen", reopen)
+    monkeypatch.setattr(explore, "_where", where)
+    monkeypatch.setattr(explore, "read_triggers", read)
+    monkeypatch.setattr(explore.parity, "act", phone.act)
+    monkeypatch.setattr(explore, "_back", phone.back)
+    asyncio.run(explore.browse(None, NOTES))
+
+
+def test_browsing_taps_each_tab_and_from_each_its_first_list_item_and_other_trigger_then_comes_back(monkeypatch):
+    phone = Phone()
+    browse(phone, monkeypatch)
+    assert phone.tapped == ["tab.home", "topic.open", "search.open", "tab.chats", "chat.open"]
+    assert (phone.front, phone.stack) == ("notes", ["/chats"])
+
+
+def test_browsing_stops_where_it_cannot_get_back_rather_than_tap_an_unknown_screen(monkeypatch):
+    class Trapped(Phone):
+        TABS = {**Phone.TABS, "search.open": "/search"}
+
+    phone = Trapped()
+    browse(phone, monkeypatch)
+    assert phone.tapped == ["tab.home", "topic.open", "search.open"]
+
+
+def test_browsing_finds_each_opening_again_after_coming_back_rather_than_tap_where_it_was(monkeypatch):
+    class Shifting(Phone):
+        """Back home, Search moves down and an action takes the point it was at."""
+
+        async def back(self, session):
+            await super().back(session)
+            if self.stack == ["/"]:
+                moved = [trigger("search.open", 200) if t["id"] == "search.open" else t for t in Phone.SCREENS["/"]]
+                self.SCREENS = {**Phone.SCREENS, "/": moved}
+
+        async def act(self, session, name, args):
+            if name == "click" and self.SCREENS is not Phone.SCREENS and [args["x"], args["y"]] == [100, 100]:
+                self.tapped.append("edit")
+            else:
+                await super().act(session, name, args)
+
+    phone = Shifting()
+    browse(phone, monkeypatch)
+    assert phone.tapped == ["tab.home", "topic.open", "search.open", "tab.chats", "chat.open"]
+
+
+def noop_runs(monkeypatch, field):
+    def bundle(kind, value):
+        body = {"state": {"apps": {"notes": {"notes": [], field: value}}, "os": {}}, "route": {}}
+        return Bundle.from_snapshot("mobilegym", kind, body)
+
+    async def noop(_self, _cell, _task, kind, screen):
+        screen["texts"] = []
+        return explore.NoopRun(bundle("start", 0), bundle("end", int(kind == "browse")), kind != "still")
+
+    monkeypatch.setattr(explore.MaskStore, "_noop", noop)
+
+
+def test_what_browsing_alone_changed_is_listed_as_a_navigation_candidate_and_never_masked(tmp_path, monkeypatch):
+    noop_runs(monkeypatch, "viewedAt")
+    (tmp_path / "masks").mkdir()
+    masks = asyncio.run(explore.MaskStore(tmp_path, explore.SandboxSpec()).get(NOTES, SimpleNamespace(template="t")))
+    assert masks.patterns == frozenset()
+    assert masks.meta["navigation_candidates"] == ["apps:notes.viewedAt"]
+    assert explore.report(tmp_path)["navigation_candidates"] == {"notes": ["apps:notes.viewedAt"]}
+
+
+def test_masks_a_browse_run_fed_are_relearned_on_resume(tmp_path, monkeypatch):
+    cached_masks(tmp_path)
+    fed = Masks(frozenset({("apps", ("notes", "progress"))}), {"kinds": ["still", "wait", "reopen", "browse"]})
+    (tmp_path / "masks" / "notes.json").write_text(json.dumps(fed.to_dict()))
+    noop_runs(monkeypatch, "progress")
+    masks = asyncio.run(explore.MaskStore(tmp_path, explore.SandboxSpec()).get(NOTES, SimpleNamespace(template="t")))
+    assert masks.patterns == frozenset()
+    assert masks.meta["navigation_candidates"] == ["apps:notes.progress"]
+
+
+def test_the_report_lists_every_candidate_any_run_found_for_an_app(tmp_path, monkeypatch):
+    for out, field in (("a", "viewedAt"), ("b", "openedAt")):
+        noop_runs(monkeypatch, field)
+        (tmp_path / out / "masks").mkdir(parents=True)
+        asyncio.run(explore.MaskStore(tmp_path / out, explore.SandboxSpec()).get(NOTES, SimpleNamespace(template="t")))
+    candidates = ["apps:notes.openedAt", "apps:notes.viewedAt"]
+    assert explore.report(tmp_path / "b", tmp_path / "a")["navigation_candidates"] == {"notes": candidates}
