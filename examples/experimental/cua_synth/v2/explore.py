@@ -11,13 +11,11 @@ against its cell with ``Planner.fail``:
 
 | drop | when |
 | --- | --- |
-| ``seed_invalid`` | a seeded start patch fails ``check_record`` or the scope check, or a text it must show is in no value it
-writes or already in the app's unseeded start |
-| ``seed_unseen`` | a seed's text is not on the start screen, untruncated and uncovered, or the app's unseeded start
-screen shows it too (``witnessed``); a seed shown only later is deferred |
-
-Seeded tries are refused (``Explorer(seeds=...)`` raises) until each seed is checked to change exactly one record: one
-patch can write several, and a visible one would then witness a hidden one. The two seed drops wait on that check.
+| ``seed_invalid`` | a seeded start patch fails ``check_record`` or the scope check; or, after the episode, the seeded
+start differs from the unseeded one by other than one added or edited row, or a text it must show is no value written
+in that row or is already in the unseeded start (``seed_row``, ``Seed.problem``) |
+| ``seed_unseen`` | a seed's text is not a whole, untruncated, uncovered text on the start screen, or the app's unseeded
+start screen shows it (``witnessed``); a seed shown only later is deferred |
 | ``empty`` | the masked change is navigation only (``diff.drop_reason``) |
 | ``second_app`` | an app other than the cell's may have written it (``diff.drop_reason``) |
 | ``too_deep`` | the trimmed trajectory takes more than 70% of the turn cap |
@@ -52,6 +50,7 @@ import traceback
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import httpx
@@ -61,7 +60,18 @@ from examples.experimental.cua_synth.calls import CallLog, ModelCall
 from examples.experimental.cua_synth.runtime_catalog import RuntimeTaskRecord
 from examples.experimental.cua_synth.v2 import parity, split_policy
 from examples.experimental.cua_synth.v2.bundle import Bundle, BundleError, Episode, Trace, TraceWriter
-from examples.experimental.cua_synth.v2.diff import Masks, NoopRun, diff, drop_reason, learn_masks, material, trim
+from examples.experimental.cua_synth.v2.diff import (
+    Key,
+    Masks,
+    NoopRun,
+    diff,
+    drop_reason,
+    learn_masks,
+    learn_reset_masks,
+    material,
+    render,
+    trim,
+)
 from examples.experimental.cua_synth.v2.inventory import INVENTORY_DIR, Cell, Inventory
 from examples.experimental.cua_synth.v2.planner import MAX_DEPTH_SHARE, CellBrief, Planner, Try
 from examples.experimental.pillar1 import agent, records
@@ -169,17 +179,21 @@ class Seed:
             raise ValueError(f'a seed is {{"patch": {{...}}, "shown": ["text", ...]}}, not {body!r}')
         return cls(body["patch"], tuple(shown))
 
-    def problem(self, start: dict) -> str | None:
-        """Why a sighting of ``shown`` would not show this seed: a text no string of the patch holds, or one the
-        unseeded start state (``start``, the app's sources) already holds."""
-        values = _strings(self.patch)
-        stock = json.dumps(start, ensure_ascii=False)
+    def problem(self, written: list[str], unseeded: dict) -> str | None:
+        """Why a sighting of ``shown`` would not show the seeded row: a text that is not one of the values ``written``
+        in it (or a whole line of one), or that the unseeded start state (its sources) already holds."""
+        values = {_words(line) for v in written for line in (v, *v.splitlines())}
+        stock = json.dumps(unseeded, ensure_ascii=False)
         for text in self.shown:
-            if not any(text in v for v in values):
-                return f"{text!r} is in no value the seed writes"
+            if _words(text) not in values:
+                return f"{text!r} is no value the seed writes in its row"
             if text in stock:
                 return f"{text!r} is already in the unseeded start state"
         return None
+
+
+def _words(text: str) -> str:
+    return " ".join(text.split())
 
 
 def _strings(value) -> list[str]:
@@ -188,6 +202,26 @@ def _strings(value) -> list[str]:
     if isinstance(value, dict):
         value = list(value.values())
     return [s for v in value for s in _strings(v)] if isinstance(value, list) else []
+
+
+def seed_row(seeded: Bundle, unseeded: Bundle, reset: Masks) -> tuple[tuple[str, tuple[Key, ...]], list[str]]:
+    """The one list row a seed patch added or edited, as ``(source, keys)``, and the strings it wrote there: the
+    seeded start against the unseeded one, less what differs between resets. ``ValueError`` when the patch changed
+    anything else, since a second record it writes could stand in for this one on screen."""
+    changes = material(diff(unseeded, seeded), reset)
+    rows = {_row(c.source, c.keys) for c in changes}
+    where = [f"{c.source}:{c.path} ({c.kind})" for c in changes][:6]
+    if len(rows) != 1 or None in rows:
+        raise ValueError(f"the seed changes {len(changes)} paths, not one added or edited row: {where}")
+    (row,) = rows
+    if any(c.kind == "removed" and c.keys == row[1] for c in changes):
+        raise ValueError(f"the seed removes the row {where}")
+    return row, [s for c in changes for s in _strings(c.after)]
+
+
+def _row(source: str, keys: tuple[Key, ...]) -> tuple[str, tuple[Key, ...]] | None:
+    selectors = [i for i, k in enumerate(keys) if isinstance(k, tuple)]
+    return (source, keys[: selectors[-1] + 1]) if selectors else None
 
 
 # ---- the try's prompt, record and task -------------------------------------------------------------------------
@@ -279,12 +313,14 @@ class FramedScreen:
 
 
 def witnessed(frames: Path, stock_frame: dict, text: str) -> bool:
-    """Whether the start screen shows ``text`` untruncated and the app's unseeded start screen does not: the two
-    resets differ only by the seed, so the text on screen is the seeded record's."""
+    """Whether the start screen shows ``text`` as a whole, untruncated text and the app's unseeded start screen holds
+    it nowhere: the two resets differ only by the seed's one row (``seed_row``), so the text on screen is that row's.
+    """
     start = frames / "0.json"
     if not start.exists():
         return False
-    shown = any(text in t["text"] and not t["truncated"] for t in json.loads(start.read_text())["texts"])
+    texts = json.loads(start.read_text())["texts"]
+    shown = any(_words(t["text"]) == _words(text) and not t["truncated"] for t in texts)
     return shown and not any(text in t["text"] for t in stock_frame["texts"])
 
 
@@ -390,6 +426,15 @@ class MaskStore:
         """The app at an unseeded reset: its own store (``app``), the os store and the start screen (``frame``)."""
         return json.loads((self.dir / f"{app}.stock.json").read_text())
 
+    def unseeded(self, app: str) -> tuple[Bundle, Masks]:
+        """The start bundle of the app's unseeded reset (the "still" no-op run, as ``stock``) and the paths that differ
+        between its no-op runs' resets (``learn_reset_masks``), read from the runs ``get`` saved."""
+        runs = []
+        for kind in ("still", "wait", "reopen"):
+            trace = complete(self.dir / "noop" / app / kind)
+            runs.append(NoopRun(trace.start, trace.last, opened_app=kind == "reopen"))
+        return runs[0].start, learn_reset_masks(runs, family="mobilegym", app=app)
+
     def setup_s(self) -> dict[str, float]:
         path = self.dir / "setup_s.json"
         return json.loads(path.read_text()) if path.exists() else {}
@@ -493,9 +538,7 @@ class Explorer:
     ):
         self.out, self.planner, self.base_url = Path(out), planner, base_url
         self.request_kwargs = dict(request_kwargs or {})
-        if seeds:
-            raise ValueError("seeded tries are deferred until a seed is checked to change exactly one record")
-        self.seeds: dict[str, Seed] = {}
+        self.seeds = MappingProxyType(dict(seeds or {}))
         self.spec = spec or SandboxSpec(ttl_s=SANDBOX_TTL_S, metadata={"recipe": "cua_synth_explore"})
         self.log = log or CallLog(self.out / "calls.jsonl")
         self.masks = masks or MaskStore(self.out, self.spec)
@@ -537,8 +580,6 @@ class Explorer:
             try:
                 masks = await self.masks.get(cell, bare)
                 stock = self.masks.stock(cell.app)
-                if seed is not None and (why := seed.problem({"app": stock["app"], "os": stock["os"]})):
-                    return self._close(t, home, {**row, "drop": "seed_invalid", "error": why})
                 episode = await self._episode(t, record, task, verifier, home, row, attempt)
                 trace = complete(home / "raw")
                 break
@@ -549,12 +590,23 @@ class Explorer:
                 traceback.print_exc()
         else:
             return self._close(t, home, {**row, "drop": "infra"})
-        a = assess(trace, masks, cell.app, seed, home / "raw" / "frames", stock["frame"])
         row |= {
             "exit_status": episode["exit_status"],
             "turns": episode["pillar1"]["turns"],
             "actions": episode["pillar1"]["actions"],
             "steps": len(trace.steps),
+        }
+        if seed is not None:
+            unseeded, reset = self.masks.unseeded(cell.app)
+            try:
+                (source, keys), written = seed_row(trace.start, unseeded, reset)
+                row["seed_row"] = f"{source}:{render(keys)}"
+                if why := seed.problem(written, unseeded.sources):
+                    raise ValueError(why)
+            except ValueError as e:
+                return self._close(t, home, {**row, "drop": "seed_invalid", "error": str(e)})
+        a = assess(trace, masks, cell.app, seed, home / "raw" / "frames", stock["frame"])
+        row |= {
             "depth": a.depth,
             "changes": list(a.changes),
             "seen": a.seen,
@@ -689,6 +741,16 @@ def report(*outs: Path) -> dict:
     }
 
 
+def load_seeds(path: Path | None) -> dict[str, Seed]:
+    """``{cell id: {"patch": {...}, "shown": [...]}}``: every try of the cell starts with that one seed."""
+    if path is None:
+        return {}
+    seeds = json.loads(Path(path).read_text())
+    if several := sorted(cid for cid, seed in seeds.items() if isinstance(seed, list)):
+        raise ValueError(f"one seed per cell, not a list: {several[:5]}")
+    return {cid: Seed.from_dict(seed) for cid, seed in seeds.items()}
+
+
 def open_planner(out: Path, *, run_seed: str, inventory: Path | None = None) -> Planner:
     inv = Inventory.load(inventory or INVENTORY_DIR / "mobilegym.json")
     splits = split_policy.load_or_create(out / "split.json", [inv])
@@ -727,6 +789,7 @@ def main(argv: list[str] | None = None) -> None:
     run.add_argument("--concurrency", type=int, default=4, help="sandboxes at once")
     run.add_argument("--run-seed", default="p2-probe")
     run.add_argument("--inventory", type=Path, default=None)
+    run.add_argument("--seeds", type=Path, default=None, help='{cell id: {"patch": {...}, "shown": [...]}}')
     show = sub.add_parser("report", help="print the report of a run")
     show.add_argument("out", type=Path)
     args = parser.parse_args(argv)
@@ -740,6 +803,7 @@ def main(argv: list[str] | None = None) -> None:
             open_planner(args.out, run_seed=args.run_seed, inventory=args.inventory),
             base_url=args.base_url,
             request_kwargs={k: v for k, v in kwargs.items() if v is not None},
+            seeds=load_seeds(args.seeds),
             spec=SandboxSpec(ttl_s=SANDBOX_TTL_S, max_live=args.concurrency, metadata={"recipe": "cua_synth_explore"}),
         )
         with contextlib.closing(explorer.log):
