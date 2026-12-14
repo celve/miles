@@ -21,6 +21,7 @@ from examples.experimental.cua_synth.v2 import desktop_spec
 from examples.experimental.cua_synth.v2.bundle import Bundle
 from examples.experimental.cua_synth.v2.diff import Change, Masks, diff, material
 from examples.experimental.cua_synth.v2.spec import (
+    DesktopEntry,
     Entry,
     Spec,
     SpecError,
@@ -64,7 +65,7 @@ def incidental_step(
                 or any(under(path, p) or under(p, path) for p in [*spoken, *protected, *added])
             ):
                 continue
-            entry = Entry(cls="incidental", source=change.source, path=change.path)
+            entry = (DesktopEntry if scope else Entry)(cls="incidental", source=change.source, path=change.path)
             if _compiles(spec, [*added.values(), entry], start, explorer_end):
                 added[path] = entry
     if not added:

@@ -21,7 +21,7 @@ from examples.experimental.cua_synth.generator import Generator
 from examples.experimental.cua_synth.v2.bundle import Trace
 from examples.experimental.cua_synth.v2.diff import Change, Masks, diff, material
 from examples.experimental.cua_synth.v2.planner import CellBrief
-from examples.experimental.cua_synth.v2.spec import AuthorReply, Spec, compile_spec
+from examples.experimental.cua_synth.v2.spec import AuthorReply, DesktopAuthorReply, Spec, compile_spec
 
 STAGE = "author"
 MAX_KEY_FRAMES = 6
@@ -69,7 +69,8 @@ Rules:
 - A document (a "files" path) is its paragraphs or lines: entity "member", one entry per paragraph the task adds
   ("change": "added") or removes ("removed"), its text as {"target": ...}; a new document's paragraphs are all added. A
   config or gsettings value is entity "field" with {"target": <the new value exactly as shown, quotes included>}. A file
-  deleted is entity "field" with {"target": null}.
+  deleted is entity "field" with {"target": null}. A document with a required paragraph is checked whole, in the order
+  the explorer left it: require each paragraph it added or removed, and say where each added one goes.
 - match: "exact", or "any_of" with "options" when the instruction itself names each option.
 - Values are targets, never "discovered".
 Reply with one JSON object only."""
@@ -93,13 +94,17 @@ def author(
 
     reply = generator.ask(
         messages(trace, trace_dir, masks, brief),
-        AuthorReply,
+        reply_model(trace.family),
         stage=STAGE,
         call_id=call_id,
         context={"trace": str(trace_dir), "cell_id": brief.cell_id, "try_id": brief.try_id},
         check=compiles,
     )
     return Spec.from_reply(reply, app, actor)
+
+
+def reply_model(family: str) -> type[AuthorReply]:
+    return DesktopAuthorReply if family == "desktop" else AuthorReply
 
 
 def app_of(cell_id: str) -> str:
@@ -116,7 +121,7 @@ def messages(trace: Trace, trace_dir: Path, masks: Masks, brief: CellBrief) -> l
         "cell": {"id": brief.cell_id, "operation": brief.wording},
         "actions": [_action(i + 1, a) for i, a in enumerate(trace.actions)],
         "changes": [describe(c) for c in changes],
-        "reply_schema": AuthorReply.model_json_schema(),
+        "reply_schema": reply_model(trace.family).model_json_schema(),
     }
     content: list[dict[str, Any]] = [{"type": "text", "text": json.dumps(body, ensure_ascii=False, indent=1)}]
     for frame in key_frames(trace, masks):

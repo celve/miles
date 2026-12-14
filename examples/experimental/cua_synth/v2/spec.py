@@ -84,7 +84,7 @@ class Value(BaseModel):
 class Entry(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
     cls: Literal["required", "incidental", "forbidden"] = Field(alias="class")
-    source: Literal["apps", "os", "files", "config", "gsettings"] = "apps"  # the last three are desktop's
+    source: Literal["apps", "os"] = "apps"
     path: str = Field(description="a field's path, or the list a row or member lives in, e.g. notes.notes")
     entity: Literal["field", "row", "new_row", "member"] = "field"
     role: str = Field(default="", description="which record, in words, for the judge and the log")
@@ -95,6 +95,12 @@ class Entry(BaseModel):
     value: Value | None = None
     match: Literal["exact", "normalized", "any_of"] = "exact"
     options: list[Any] = Field(default_factory=list)
+
+
+class DesktopEntry(Entry):
+    """An entry over a desktop bundle's state (``desktop_spec``)."""
+
+    source: Literal["files", "config", "gsettings"]
 
 
 class Binding(BaseModel):
@@ -113,12 +119,16 @@ class AuthorReply(BaseModel):
     literals: list[Binding] = Field(default_factory=list)
 
 
+class DesktopAuthorReply(AuthorReply):
+    entries: list[DesktopEntry]
+
+
 class Spec(BaseModel):
     model_config = ConfigDict(extra="forbid")
     spec_schema: Literal["cua_synth.v2.spec/1"] = Field(default=SCHEMA, alias="schema")
     app: str
     instruction: str
-    entries: list[Entry]
+    entries: list[DesktopEntry | Entry]
     literals: list[Binding] = Field(default_factory=list)
     actor: dict[str, Any] = Field(default_factory=dict, description="the acting user's owner fields, from the run")
 

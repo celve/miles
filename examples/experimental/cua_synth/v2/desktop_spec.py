@@ -6,7 +6,9 @@ author saw it, keyed by file path, config key or gsettings key: ``["/home/user/D
 ``["/home/user/.config/vlc/vlcrc"].one-instance``, ``["org.gnome.gedit.preferences.editor"].background-pattern``.
 
 - ``entity``: ``field`` (a config or gsettings value; on a file, only its removal or an incidental change) or
-  ``member`` (a paragraph, a line or a list value ``added`` or ``removed``; an absent document is empty). Rows and
+  ``member`` (a paragraph, a line or a list value ``added`` or ``removed``; an absent document is empty). A list with a
+  required member is checked whole, in the explorer's order, so its members are all required and name exactly the
+  explorer's change; a list with incidental members only may gain and lose those, in any order. Rows and
   ``discovered`` values are refused: no desktop row has an identity of its own, and a desktop frame carries no
   on-screen text for the visibility rule.
 - ``class``: ``required``, ``incidental`` or ``forbidden``, as on MobileGym: every change the spec does not allow fails,
@@ -107,6 +109,7 @@ def check(spec: Spec, start: Bundle, end: Bundle) -> None:
             raise SpecError(f"entries {a.source}:{a.path} and {b.source}:{b.path} overlap; list each field once")
     if not spec.required():
         raise SpecError("a spec needs at least one required entry")
+    _check_deltas(spec, before, after)
     if any(e.source == "files" and e.entity == "member" for e in spec.required()) and not _SAVE.search(
         spec.instruction
     ):
@@ -240,21 +243,28 @@ def _scalar(value: Any) -> bool:
 
 
 def compile(spec: Spec, start: Bundle, end: Bundle) -> dict:  # noqa: A001 - spec.compile_spec's desktop half
-    """The desktop verifier's checks for ``spec``; ``record`` turns them into a ``python-reward`` source."""
+    """The desktop verifier's checks for ``spec``; ``record`` turns them into a ``python-reward`` source. A list with
+    a required member is checked whole: it must hold the explorer's end sequence, which ``check`` showed differs from
+    the start by exactly the members the spec names."""
     check(spec, start, end)
+    after = snapshot_diff.state(end.sources)
     assertions, allowed, members = [], [], {}
+    for keys, group in _member_lists(spec).items():
+        source, path = json.loads(keys)
+        if any(e.cls == "required" for e in group):
+            expected = snapshot_diff.resolve(after.get(source), path)
+            assertions.append({"source": source, "keys": path, "op": "sequence", "expected": expected})
+            allowed.append([source, path])
+            continue
+        added = sum(e.change == "added" for e in group if e.cls == "incidental")
+        removed = [_target(e) for e in group if e.cls == "incidental" and e.change == "removed"]
+        members[keys] = {"source": source, "keys": path, "added": added, "removed": removed}
     for entry in spec.entries:
-        keys = list(keys_of(entry))
+        if entry.entity != "field" or entry.cls == "forbidden":
+            continue
         if entry.cls == "required":
-            assertions.append(_assertion(entry, keys))
-        if entry.cls == "forbidden":
-            continue
-        if entry.entity == "field":
-            allowed.append([entry.source, keys])
-            continue
-        member = members.setdefault(json.dumps([entry.source, keys]), {"source": entry.source, "keys": keys})
-        member["added"] = member.get("added", 0) + (entry.change == "added")
-        member["removed"] = member.get("removed", []) + ([_target(entry)] if entry.change == "removed" else [])
+            assertions.append(_assertion(entry, list(keys_of(entry))))
+        allowed.append([entry.source, list(keys_of(entry))])
     checks = {
         "schema": snapshot_diff.CHECKS_SCHEMA,
         "app": spec.app,
@@ -266,10 +276,40 @@ def compile(spec: Spec, start: Bundle, end: Bundle) -> dict:  # noqa: A001 - spe
     return {"kind": VERIFIER_KIND, "checks": checks}
 
 
+def _member_lists(spec: Spec) -> dict[str, list[Entry]]:
+    """The spec's member entries by list, keyed ``json.dumps([source, keys])``."""
+    lists: dict[str, list[Entry]] = {}
+    for entry in spec.entries:
+        if entry.entity == "member" and entry.cls != "forbidden":
+            lists.setdefault(json.dumps([entry.source, list(keys_of(entry))]), []).append(entry)
+    return lists
+
+
+def _check_deltas(spec: Spec, before: dict, after: dict) -> None:
+    """A list with a required member: every member is required, and they name exactly the explorer's change there."""
+    for keys, group in _member_lists(spec).items():
+        if not any(e.cls == "required" for e in group):
+            continue
+        source, path = json.loads(keys)
+        if any(e.cls != "required" for e in group):
+            raise SpecError(f"{source}:{path}: a list with a required member is checked whole; require its others")
+        old, new = (snapshot_diff.resolve(state.get(source), path) for state in (before, after))
+        if not isinstance(new, list):
+            raise SpecError(f"{source}:{path}: the explorer's end holds no list there to require members of")
+        old = old if isinstance(old, list) else []
+        delta = {
+            "added": snapshot_diff.multiset_difference(new, old),
+            "removed": snapshot_diff.multiset_difference(old, new),
+        }
+        for change, values in delta.items():
+            named = [_target(e) for e in group if e.change == change]
+            if snapshot_diff.canonical(sorted(map(snapshot_diff.canonical, named))) != snapshot_diff.canonical(
+                sorted(map(snapshot_diff.canonical, values))
+            ):
+                raise SpecError(f"{source}:{path}: the explorer {change} {values}, but the spec names {named}")
+
+
 def _assertion(entry: Entry, keys: list) -> dict:
-    if entry.entity == "member":
-        op = "contains" if entry.change == "added" else "not_contains"
-        return {"source": entry.source, "keys": keys, "op": op, "expected": _target(entry)}
     options = [
         (
             {"source": entry.source, "keys": keys, "op": "absent"}
@@ -323,6 +363,8 @@ def probe_mutations(spec: Spec, start: Bundle, end: Bundle) -> list[tuple[str, M
     for i, entry in enumerate(spec.required()):
         for kind, mutate in (("wrong_value", _wrong_value), ("wrong_record", _wrong_record), ("partial", _partial)):
             out.append((f"{kind}:{i}", lambda s, e=entry, m=mutate: m(e, ctx, s)))
+    for i, keys in enumerate(k for k, g in _member_lists(spec).items() if g[0].cls == "required"):
+        out.append((f"reordered:{i}", lambda s, k=keys: _reordered(json.loads(k), s)))
     out.append(("collateral", lambda s: _collateral(ctx, s)))
     out.append(("forbidden", lambda s: _forbidden(ctx, s)))
     return out
@@ -416,6 +458,16 @@ def _partial(entry: Entry, ctx: _Context, sources: dict) -> str | None:
     else:
         members = [*members, value]
     _put(sources, entry.source, keys, members or (None if entry.source == "files" else []))
+    return None
+
+
+def _reordered(location: list, sources: dict) -> str | None:
+    """A required list's members in another order: an added paragraph in the wrong place."""
+    source, keys = location
+    members = _view(sources, source, tuple(keys))
+    if not isinstance(members, list) or members[::-1] == members:
+        return NA + "a list of one value has no other order"
+    _put(sources, source, tuple(keys), members[::-1])
     return None
 
 

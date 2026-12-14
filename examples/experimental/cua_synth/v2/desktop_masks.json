@@ -439,7 +439,7 @@
    ]
   },
   {
-   "why": "LibreOffice rewrites these on every open, save and close (r4 writer-new-docx, writer-append-docx, impress-title-pptx): the recent-documents list and its thumbnails, the recovery list, the file picker's last folder, view and window geometry",
+   "why": "LibreOffice rewrites these on every open, save and close (r4 writer-new-docx, writer-append-docx, impress-title-pptx): the recent-documents list and its thumbnails, the recovery list, the file picker's last folder, view and window geometry; so a task to clear or edit the recent-documents list is out of scope, its changes being the ones every save makes",
    "patterns": [
     [
      "config",

@@ -11,15 +11,16 @@ change is one change with the paragraphs it ``added`` and ``removed``, counted a
 
 ``evaluate(checks, start, end)`` lists why an end fails the checks, which hold:
 
-- ``assertions``: ``{"source", "keys", "op", "expected"}`` with op ``eq`` (same value, same kind), ``absent``,
-  ``contains`` or ``not_contains`` (a value in the list at keys), or ``{"op": "any_of", "options": [...]}``;
+- ``assertions``: ``{"source", "keys", "op", "expected"}`` with op ``eq`` (same value, same kind), ``absent`` or
+  ``sequence`` (the list at keys is exactly ``expected``, in order), or ``{"op": "any_of", "options": [...]}``;
 - ``allowed``: ``[source, keys]`` under which any change is allowed;
 - ``members``: ``{"source", "keys", "added": n, "removed": [values]}``: the list at keys may gain at most n values and
   lose only these (an absent list is empty);
 - ``masks``: ``[source, [element, ...]]`` the volatile paths, an element being a key, ``{"prefix": text, "suffix": text}``
   (either may be left out) or ``{"row": field}`` (any row of a list named by that field).
 
-Every other change of ``files``, ``config`` or ``gsettings`` fails it.
+Every other change of ``files``, ``config`` or ``gsettings`` fails it, and so does a start or end that is not a desktop
+bundle of its kind as ``bundle.Bundle.to_dict`` writes it, with each file as the capture writes one.
 """
 
 from __future__ import annotations
@@ -37,6 +38,9 @@ import zipfile
 ID_FIELDS = ("id", "wxid", "mid", "uid", "bookId", "chatId", "contactId", "messageId", "key")
 DESKTOP_SOURCES = ("files", "config", "gsettings")
 CHECKS_SCHEMA = "cua_synth.v2.desktop_check/1"
+BUNDLE_SCHEMA = "cua_synth.v2.bundle/1"
+# each shape ``desktop_guest/capture.py`` writes a file as: its text, its bytes, or why it kept neither
+_FILE_SHAPES = ({"base64": str}, {"size": int, "sha256": str, "omitted": str}, {"unreadable": str})
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
@@ -243,9 +247,7 @@ def holds(assertion: dict, sources: dict) -> bool:
         return value is None
     if op == "eq":
         return type(value) is type(expected) and value == expected
-    members = value if isinstance(value, list) else []
-    found = any(type(m) is type(expected) and m == expected for m in members)
-    return isinstance(value, list) and found if op == "contains" else not found
+    return isinstance(value, list) and canonical(value) == canonical(expected)
 
 
 def changes(start: dict, end: dict) -> list:
@@ -277,15 +279,39 @@ def unexpected(checks: dict, source: str, keys, before=None, after=None) -> str 
     return None
 
 
+def checked(bundle, kind: str) -> dict:
+    """``bundle``'s sources once it is a desktop bundle of ``kind`` as the capture writes one, else ``Malformed``."""
+    if not isinstance(bundle, dict) or bundle.get("schema") != BUNDLE_SCHEMA:
+        raise Malformed(f"not a {BUNDLE_SCHEMA} bundle")
+    if bundle.get("family") != "desktop" or bundle.get("kind") != kind:
+        raise Malformed(f"a {bundle.get('family')} {bundle.get('kind')} bundle, not a desktop {kind} one")
+    sources = bundle.get("sources")
+    if not isinstance(sources, dict) or set(sources) != {*DESKTOP_SOURCES, "gate"}:
+        raise Malformed(f"a desktop bundle's sources are {DESKTOP_SOURCES} and gate")
+    files, config, gsettings, gate = (sources[s] for s in (*DESKTOP_SOURCES, "gate"))
+    if not (isinstance(gate, str) or gate is None) or not all(isinstance(s, dict) for s in (files, config, gsettings)):
+        raise Malformed("files, config and gsettings are objects and gate a reason or null")
+    for path, value in files.items():
+        if not isinstance(value, str) and not any(_shaped(value, shape) for shape in _FILE_SHAPES):
+            raise Malformed(f"{path} is no file the capture writes")
+    if not all(isinstance(v, dict) for v in config.values()):
+        raise Malformed("each config file is an object")
+    if not all(isinstance(v, dict) and all(isinstance(x, str) for x in v.values()) for v in gsettings.values()):
+        raise Malformed("each gsettings schema maps keys to text")
+    return sources
+
+
+def _shaped(value, shape: dict) -> bool:
+    return (
+        isinstance(value, dict)
+        and set(value) == set(shape)
+        and all(isinstance(value[k], t) and not isinstance(value[k], bool) for k, t in shape.items())
+    )
+
+
 def evaluate(checks: dict, start: dict, end: dict) -> list:
     """Why the ``end`` bundle fails ``checks`` from ``start`` (each a bundle's ``to_dict()``); empty when it passes."""
-    sources = []
-    for bundle in (start, end):
-        found = bundle.get("sources") if isinstance(bundle, dict) else None
-        if not isinstance(found, dict) or not all(isinstance(found.get(s), dict) for s in DESKTOP_SOURCES):
-            raise Malformed(f"a desktop bundle's sources are the objects {DESKTOP_SOURCES}")
-        sources.append(state(found))
-    before, after = sources
+    before, after = state(checked(start, "start")), state(checked(end, "end"))
     fails = [f"assertion {a} does not hold" for a in checks["assertions"] if not holds(a, after)]
     for source, keys, _kind, old, new, _added, _removed in changes(before, after):
         if why := unexpected(checks, source, keys, old, new):

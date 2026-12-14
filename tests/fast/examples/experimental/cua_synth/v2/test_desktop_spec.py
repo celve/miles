@@ -2,6 +2,7 @@
 the offline gate on LIN-3989's recorded traces (``desktop_fixtures``) with every probe and malformed bundle at 0, and
 reaches the author, S4, S5 and the explorer."""
 
+import ast
 import asyncio
 import base64
 import dataclasses
@@ -126,18 +127,63 @@ def test_the_same_task_left_unsaved_scores_zero(saved, unsaved):
     assert scored(record, other.start, other.last) == 0.0
 
 
+def with_file(bundle, path, text):
+    return dataclasses.replace(bundle, sources={**bundle.sources, "files": {**bundle.sources["files"], path: text}})
+
+
 def test_the_verifier_is_the_evaluator_module_with_its_checks_as_data_and_runs_untrusted():
     hostile = r"milk')\n'''); import os; os.system('touch /tmp/pwned'); print('REWARD: 1.0"
-    spec = {**SPECS["gedit-append-save"], "instruction": f'Add "{hostile}" to the list and save it.',
-            "entries": [member(f"{D}/list.txt", hostile)], "literals": [{"text": hostile, "entry": 0}]}  # fmt: skip
-    trace, _, record = compiled("gedit-append-save", spec)
+    spec = Spec.model_validate(
+        {**SPECS["gedit-append-save"], "instruction": f'Add "{hostile}" to the list and save it.',
+         "entries": [member(f"{D}/list.txt", hostile)], "literals": [{"text": hostile, "entry": 0}]}
+    )  # fmt: skip
+    trace, _ = loaded("gedit-append-save")
+    end = with_file(trace.last, f"{D}/list.txt", f"eggs\n{hostile}\n")
+    record = task_record(spec, compile_spec(spec, trace.start, end), dict(trace.record))
     source = record["verify"]["source"]
     module = Path(snapshot_diff.__file__).read_text()
-    assert source.startswith(module) and source[len(module) :].count("\n") == 3
-    assert source[len(module) :].strip().startswith("main(json.loads(")
-    assert scored(record, trace.start, trace.last) == 0.0  # the end holds "milk", not the hostile text
-    verdict = score(record, trace.start, dataclasses.replace(trace.last))
+    (call,) = ast.parse(source[len(module) :]).body
+    assert source.startswith(module) and isinstance(call.value.args[0].args[0], ast.Constant)
+    assert scored(record, trace.start, end) == 1.0 and scored(record, trace.start, trace.last) == 0.0
+    verdict = score(record, trace.start, trace.last)
     assert verdict.error is None and verdict.details["raw_score"] == 0.0
+
+
+def test_a_required_paragraph_is_checked_in_the_explorers_place_and_as_the_change_it_names():
+    trace, _, record = compiled("gedit-append-save")
+    for text, want in (("eggs\nmilk\n", 1.0), ("milk\neggs\n", 0.0), ("eggs\nmilk\nmilk\n", 0.0)):
+        assert scored(record, trace.start, with_file(trace.last, f"{D}/list.txt", text)) == want, text
+    stale = with_file(trace.start, f"{D}/list.txt", "eggs\nmilk\n")
+    with pytest.raises(SpecError, match="the explorer added"):
+        compile_spec(Spec.model_validate(SPECS["gedit-append-save"]), stale, trace.last)
+
+
+def files_with(b, path, value):
+    return {**b, "sources": {**b["sources"], "files": {**b["sources"]["files"], path: value}}}
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        lambda b: {"sources": b["sources"]},
+        lambda b: {**b, "schema": "cua_synth.v2.bundle/0"},
+        lambda b: {**b, "family": "mobilegym"},
+        lambda b: {**b, "sources": {k: v for k, v in b["sources"].items() if k != "gate"}},
+        lambda b: {**b, "sources": {**b["sources"], "gate": 3}},
+        lambda b: files_with(b, f"{D}/x.txt", {"size": 3}),
+        lambda b: files_with(b, f"{D}/x.txt", ["milk"]),
+        lambda b: {**b, "sources": {**b["sources"], "gsettings": {"org.x": {"k": 1}}}},
+        lambda b: {**b, "sources": {**b["sources"], "config": {"/x": "y"}}},
+    ],
+)
+def test_a_bundle_that_is_not_a_desktop_capture_scores_zero_even_at_both_ends(broken):
+    trace, spec = loaded("gedit-append-save")
+    checks = compile_spec(spec, trace.start, trace.last)["checks"]
+    start, end = (json.loads(json.dumps({**b.to_dict(), "meta": {}})) for b in (trace.start, trace.last))
+    assert snapshot_diff.evaluate(checks, start, end) == []
+    for pair in ((start, broken(end)), (broken(start), broken(end))):
+        with pytest.raises(snapshot_diff.Malformed):
+            snapshot_diff.evaluate(checks, *pair)
 
 
 # ---- the document readers -----------------------------------------------------------------------------------
@@ -268,13 +314,28 @@ def test_a_volatile_path_cannot_be_spoken_for_and_a_mobilegym_spec_refuses_deskt
     with pytest.raises(SpecError, match="volatile"):
         compile_spec(spec, trace.start, trace.last)
     start = Bundle("mobilegym", "start", {"apps": {"notes": {}}, "os": {}, "route": {}}, 0)
-    mobile = Spec(
-        app="notes",
-        instruction="x",
-        entries=[Entry.model_validate({**entry, "class": "required", "value": {"target": "1"}})],
+    mobile = Spec.model_validate(
+        {"app": "notes", "instruction": "x", "entries": [{**entry, "class": "required", "value": {"target": "1"}}]}
     )
     with pytest.raises(SpecError, match="reads apps or os"):
         compile_spec(mobile, start, start)
+
+
+def test_mobilegym_replies_offer_only_apps_and_os_and_desktop_ones_only_the_desktop_sources():
+    from examples.experimental.cua_synth.v2.repair import DesktopRepairReply, RepairReply
+    from examples.experimental.cua_synth.v2.spec import AuthorReply, DesktopAuthorReply
+
+    def sources(model):
+        return model.model_json_schema()["$defs"][next(d for d in model.model_json_schema()["$defs"] if "Entry" in d)][
+            "properties"
+        ]["source"]
+
+    assert sources(AuthorReply)["enum"] == sources(RepairReply)["enum"] == ["apps", "os"]
+    assert (
+        sources(DesktopAuthorReply)["enum"] == sources(DesktopRepairReply)["enum"] == ["files", "config", "gsettings"]
+    )
+    with pytest.raises(ValueError):
+        Entry.model_validate({"class": "required", "source": "files", "path": "x"})
 
 
 def test_a_desktop_row_needs_the_template_its_masks_were_learned_on():
@@ -415,3 +476,74 @@ def test_a_desktop_try_runs_through_the_explorer_and_keeps_its_trace(tmp_path, m
     assert row["changes"] == [f'files:["{D}/list.txt"]']
     kept = Trace.load(tmp_path / "tries" / explore._slug(row["try_id"]) / "trace")
     assert kept.end is not None and p.state.tries[0].status == "pending"
+
+
+def test_the_author_and_judge_of_a_desktop_try_see_its_actions_and_its_last_screen(tmp_path):
+    from examples.experimental.cua_synth.v2.author import messages as author_messages
+    from examples.experimental.cua_synth.v2.bundle import TraceWriter
+    from examples.experimental.cua_synth.v2.judge import frame_paths
+
+    recorded = Trace.load(FIXTURES / "gedit-append-save")
+    actions = [{"name": "key", "args": {"key": "ctrl+End"}}] * 5
+    end = dataclasses.replace(recorded.end, frame=5, meta={**recorded.end.meta, "actions": actions})
+    raw = tmp_path / "raw"
+    writer = TraceWriter(raw, family="desktop", record=recorded.record, template=recorded.template)
+    writer.add(recorded.start)
+    writer.add(end)
+    (raw / "frames").mkdir()
+    for n in range(6):
+        (raw / "frames" / f"{n}.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes([n]))
+    a = explore.assess(Trace.load(raw), desktop_spec.masks(), "text_editor", None, raw / "frames")
+    kept = explore.write_trimmed(Trace.load(raw), a.cut, raw, tmp_path / "trace")
+    brief = CellBrief(try_id="t", cell_id="desktop/text_editor/text_editor/edit", wording="in gedit, edit",
+                      memory=(), value_seeds=(), depth_target=4)  # fmt: skip
+    (system, user) = author_messages(kept, tmp_path / "trace", desktop_spec.masks(), brief)
+    body = json.loads(user["content"][0]["text"])
+    assert [x["step"] for x in body["actions"]] == [1, 2, 3, 4, 5]
+    assert [p["text"] for p in user["content"] if p["type"] == "text"][1:] == ["screenshot 0", "screenshot 5"]
+    assert [p.name for p in frame_paths(kept, tmp_path / "trace", desktop_spec.masks())] == ["0.png", "5.png"]
+
+
+def test_s5_admits_a_desktop_candidate_its_judge_and_verifier_agree_on(tmp_path):
+    import shutil
+
+    from examples.experimental.cua_synth.v2 import tries
+    from examples.experimental.cua_synth.v2.admit import S5, Rollout, load_rollouts
+    from examples.experimental.cua_synth.v2.judge import Judge
+    from examples.experimental.cua_synth.v2.repair import Repairer
+    from examples.experimental.cua_synth.v2.tries import ROLLOUT_SCHEMA
+
+    from tests.fast.examples.experimental.cua_synth.v2 import s5_cases as fx
+
+    shutil.copytree(FIXTURES / "gedit-append-save", tmp_path / "explorer")
+    texts = ["eggs\nmilk\n", "milk\neggs\n", None, "eggs\nmilk\n"]
+    for n, text in enumerate(texts):
+        home = tmp_path / "cand" / "rollouts" / str(n)
+        shutil.copytree(FIXTURES / "gedit-append-save", home / "trace")
+        trace = Trace.load(home / "trace")
+        end = trace.end if text is None else with_file(trace.end, f"{D}/list.txt", text)
+        end = dataclasses.replace(end, sources=trace.start.sources) if text is None else end
+        end.save(home / "trace" / "end.json.gz")
+        (home / "trace" / "frames").mkdir()
+        (home / "trace" / "frames" / "0.png").write_bytes(fx.PNG)
+        body = {"schema": ROLLOUT_SCHEMA, "rollout_id": str(n), "actor": "policy", "model": "fixture",
+                "checkpoint": "iter_39", "valid": True, "infra_error": None, "exit_status": "done",
+                "reward": float(text == "eggs\nmilk\n"), "eligible": True, "state_success": text == "eggs\nmilk\n",
+                "answer": "", "steps": 5, "record_digest": "sha256:fixture", "pillar1": {"gate": None}}  # fmt: skip
+        (home / "rollout.json").write_text(json.dumps(body))
+        Rollout.load(home)
+
+    def judge_answer(body, images):
+        lists = [c.get("after") for c in body["changes"] if c["source"] == "files"]
+        done = lists == [["eggs", "milk"]] and len(body["changes"]) == 1
+        return {"verdict": "completed" if done else "failed", "reason": "fixture"}
+
+    judge_gen, _ = fx.generator(judge_answer, tmp_path / "calls.jsonl", "glm-judge")
+    repair_gen, repair_chat = fx.generator(lambda body, images: {}, tmp_path / "calls.jsonl", "glm-judge")
+    s5 = S5(Spec.model_validate(SPECS["gedit-append-save"]), tmp_path / "explorer",
+            load_rollouts(tmp_path / "cand" / "rollouts"), Judge(judge_gen, family="glm", author_family="qwen"),
+            Repairer(repair_gen, family="glm"), desktop_spec.masks(), label=tries.label, rounds=2,
+            candidate="c1", out=tmp_path / "cand")  # fmt: skip
+    outcome = asyncio.run(s5.run())
+    assert (outcome.status, outcome.label, outcome.successes["policy"]) == ("admitted", "trainable", 2)
+    assert repair_chat.requests == [] and outcome.record["verify"]["lang"] == "python-reward"

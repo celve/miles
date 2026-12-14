@@ -29,7 +29,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-SCHEMA = "cua_synth.v2.bundle/1"
+from examples.experimental.cua_synth.v2.snapshot_diff import BUNDLE_SCHEMA
+
+SCHEMA = BUNDLE_SCHEMA
 TRACE_SCHEMA = "cua_synth.v2.trace/1"
 FAMILY_SOURCES = {"mobilegym": ("apps", "os", "route"), "desktop": ("files", "config", "gsettings", "gate")}
 KINDS = ("start", "step", "end")
@@ -189,7 +191,10 @@ class Trace:
 
     @property
     def actions(self) -> list[dict]:
-        """Each step's action as the harness observed it: ``{"name": ..., "args": {...}}``."""
+        """Each step's action as the harness observed it: ``{"name": ..., "args": {...}}``; a desktop trace, which
+        captures no step, lists them on its end bundle."""
+        if self.family == "desktop" and not self.steps and self.end is not None:
+            return list(self.end.meta.get("actions") or [])
         return [b.meta.get("action") for b in self.steps]
 
     @property
