@@ -621,3 +621,31 @@ def test_probes_that_render_alike_are_kept_apart_for_scoring(tmp_path):
     run(s5)
 
     assert {"probe:wrong_value:0", "probe:partial:0"} <= {s.id for s in s5.states}
+
+
+# ---- round 4 regressions ------------------------------------------------------------------------------------------
+
+
+def test_a_negative_never_renders_as_the_explorers_change(tmp_path):
+    # with the word count masked, the collateral probe shows the explorer's own change, which every packet carries
+    stamp, view = "notes.todos[id=xt_1].updatedAt", "notes.settings.notesViewMode"
+    body = cases.masks("notes").to_dict()
+    body["patterns"].append(["apps", ["notes", "settings", "showWordCount"]])
+    extra = fx.edited(settings={"notesViewMode": "list", "showWordCount": False}, stamp=5)
+
+    def judge(body, images):
+        seen = fx.changes(body)
+        ok = seen.get(view) == "list" and set(seen) <= {view, stamp}
+        return {"verdict": "completed" if ok else "failed", "reason": "fixture"}
+
+    app, reply, _ = cases.CASES["notes.list_view"]
+    rollouts = [(extra, 0.0), (fx.untouched, 0.0), (fx.untouched, 0.0), (fx.untouched, 0.0)]
+    s5, _, repair = make(tmp_path, rollouts, judge, spec=Spec.from_reply(reply, app), trace_id="notes.list_view",
+                         masks=admit_mod.Masks.from_dict(body), repairs=[KEEP] * 2)  # fmt: skip
+
+    run(s5)
+
+    held = log(tmp_path)["held_out"]
+    assert (held["negative"], held["independent"]) == ("negative:forbidden", False)
+    negative = next(s for s in s5.states if s.id == held["negative"])
+    assert all(r["body"]["explorer_changes"] != json.loads(s5._ev(negative)) for r in repair.requests)

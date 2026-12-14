@@ -366,7 +366,9 @@ class S5:
 
     def _negative(self, positive: State | None) -> tuple[State | None, str | None, bool]:
         """A wrong record with the same value or a forbidden edit from the frozen spec, its base, and whether its
-        evidence differs from every state repair may see; the first that differs, else the first built."""
+        evidence differs from every state repair may see; the first that differs, else the first built. Never one
+        rendering as the explorer's change, which every repair packet carries."""
+        baseline = self._ev(self.states[0])
         hidden = self._ev(positive) if positive else None
         visible = {self._ev(s) for s in self.states if self._ev(s) != hidden}
         # a base the frozen verifier accepted in S4, so its mutation is a failure and not an undone side effect
@@ -386,6 +388,8 @@ class S5:
                     state = State(
                         f"negative:{probe.name}", "negative", base.start, probe.bundle, targets=probe.targets
                     )
+                    if self._ev(state) == baseline:
+                        continue
                     if self._ev(state) not in visible:
                         return state, base.id, True
                     fallback = fallback or (state, base.id)
