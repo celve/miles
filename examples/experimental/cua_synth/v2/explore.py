@@ -255,6 +255,7 @@ class FramedScreen:
         # what run_episode reads of a screen
         self.family, self.size, self.max_turns = screen.family, screen.size, screen.max_turns
         self.instruction, self.session, self.act = screen.instruction, screen.session, screen.act
+        self.end_episode = screen.end_episode
         self.errors: list[str] = []
         frames.mkdir(parents=True, exist_ok=True)
 

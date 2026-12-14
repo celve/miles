@@ -138,6 +138,23 @@ def test_an_app_the_launcher_cannot_reopen_is_booked_as_a_setup_gap_once_and_rep
     assert r["setup"] == {weather.id: "setup:app_launch"} and r["overall"]["ran"] == 0
 
 
+def test_the_framed_screen_hands_run_episode_everything_it_calls_on_a_screen(tmp_path):
+    class Screen:
+        family, size, max_turns, instruction, session = "mobilegym", (576, 1280), 20, "t", object()
+        ended = None
+
+        async def act(self, action):
+            pass
+
+        def end_episode(self, stop_reason, answer):
+            self.ended = (stop_reason, answer)
+
+    screen = Screen()
+    framed = explore.FramedScreen(screen, tmp_path)
+    framed.end_episode("FORMAT_ERROR", None)
+    assert screen.ended == ("FORMAT_ERROR", None) and framed.act == screen.act
+
+
 # ---- assessing a trace -----------------------------------------------------------------------------------------
 
 
