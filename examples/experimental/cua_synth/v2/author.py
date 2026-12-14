@@ -21,7 +21,7 @@ from examples.experimental.cua_synth.generator import Generator
 from examples.experimental.cua_synth.v2.bundle import Trace
 from examples.experimental.cua_synth.v2.diff import Change, Masks, diff, material
 from examples.experimental.cua_synth.v2.planner import CellBrief
-from examples.experimental.cua_synth.v2.spec import AuthorReply, Spec, compile_spec
+from examples.experimental.cua_synth.v2.spec import AuthorReply, DesktopAuthorReply, Spec, compile_spec
 
 STAGE = "author"
 MAX_KEY_FRAMES = 6
@@ -52,6 +52,32 @@ Rules:
 - Never require a draft (text in a box that was not submitted, a field named *Draft).
 Reply with one JSON object only."""
 
+SYSTEM_DESKTOP = """You write a task for a desktop-use agent from a real try. An agent was given a cell (an app and an operation)
+on an Ubuntu desktop and changed it; you see its screenshots, its actions and the exact change it made to documents, app
+config files and gsettings. State the user request this change fulfils, and a spec of the change that fixed code turns
+into the task's checker.
+
+Rules:
+- The instruction asks for the change as a user would. When it changes a document it says to save it: every app is
+  closed without saving once the task ends. Put every text the task types or a document must hold in double quotes, and
+  bind each quoted text and each number in "literals" to the entry whose value it states ("to": "value"). A setting
+  turned on or off needs no stated value; a word value (grid, dark) appears as that word.
+- One entry per changed path below: "source" is the change's source ("files", "config" or "gsettings") and "path" its
+  path exactly as shown. "required": the instruction asks for it. "incidental": a consequence the instruction does not
+  ask for. "forbidden": the explorer did it but the task must not. Any change you do not list is forbidden. List each
+  path once, except a document's members.
+- A document (a "files" path) is its paragraphs or lines: entity "member", one entry per paragraph the task adds
+  ("change": "added") or removes ("removed"), its text as {"target": ...}; a new document's paragraphs are all added. A
+  config or gsettings value is entity "field" with {"target": <the new value exactly as shown, quotes included>}. A file
+  deleted is entity "field" with {"target": null}. A document with a required paragraph is checked whole, in the order
+  the explorer left it: require each paragraph it added or removed, and say where each added one goes. A presentation's
+  paragraph is led by its slide and placeholder ("slide 1 title: Roadmap"): the target keeps that lead, the instruction
+  names the place and quotes only the text after it. An office document's {"format"} and {"slide"} items are its
+  structure: they come with its paragraphs and are never entries.
+- match: "exact", or "any_of" with "options" when the instruction itself names each option.
+- Values are targets, never "discovered".
+Reply with one JSON object only."""
+
 
 def author(
     generator: Generator,
@@ -71,13 +97,17 @@ def author(
 
     reply = generator.ask(
         messages(trace, trace_dir, masks, brief),
-        AuthorReply,
+        reply_model(trace.family),
         stage=STAGE,
         call_id=call_id,
         context={"trace": str(trace_dir), "cell_id": brief.cell_id, "try_id": brief.try_id},
         check=compiles,
     )
     return Spec.from_reply(reply, app, actor)
+
+
+def reply_model(family: str) -> type[AuthorReply]:
+    return DesktopAuthorReply if family == "desktop" else AuthorReply
 
 
 def app_of(cell_id: str) -> str:
@@ -94,7 +124,7 @@ def messages(trace: Trace, trace_dir: Path, masks: Masks, brief: CellBrief) -> l
         "cell": {"id": brief.cell_id, "operation": brief.wording},
         "actions": [_action(i + 1, a) for i, a in enumerate(trace.actions)],
         "changes": [describe(c) for c in changes],
-        "reply_schema": AuthorReply.model_json_schema(),
+        "reply_schema": reply_model(trace.family).model_json_schema(),
     }
     content: list[dict[str, Any]] = [{"type": "text", "text": json.dumps(body, ensure_ascii=False, indent=1)}]
     for frame in key_frames(trace, masks):
@@ -103,7 +133,8 @@ def messages(trace: Trace, trace_dir: Path, masks: Masks, brief: CellBrief) -> l
             content.append({"type": "text", "text": f"screenshot {frame}"})
             url = "data:image/png;base64," + base64.b64encode(png.read_bytes()).decode()
             content.append({"type": "image_url", "image_url": {"url": url}})
-    return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": content}]
+    system = SYSTEM_DESKTOP if trace.family == "desktop" else SYSTEM
+    return [{"role": "system", "content": system}, {"role": "user", "content": content}]
 
 
 def key_frames(trace: Trace, masks: Masks) -> list[int]:

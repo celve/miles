@@ -29,7 +29,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-SCHEMA = "cua_synth.v2.bundle/1"
+from examples.experimental.cua_synth.v2.snapshot_diff import BUNDLE_SCHEMA, envelope_fault, episode_fault
+
+SCHEMA = BUNDLE_SCHEMA
 TRACE_SCHEMA = "cua_synth.v2.trace/1"
 FAMILY_SOURCES = {"mobilegym": ("apps", "os", "route"), "desktop": ("files", "config", "gsettings", "gate")}
 KINDS = ("start", "step", "end")
@@ -50,12 +52,9 @@ class Episode:
 
     @classmethod
     def from_dict(cls, body: Mapping) -> Episode:
-        stop_reason, steps, answer = body.get("stop_reason"), body.get("steps"), body.get("answer")
-        if not isinstance(stop_reason, str) or isinstance(steps, bool) or not isinstance(steps, int) or steps < 0:
-            raise BundleError(f"an episode is a stop reason and a step count, not {dict(body)!r}")
-        if answer is not None and not isinstance(answer, str):
-            raise BundleError(f"an episode's answer is a string or null, not {answer!r}")
-        return cls(stop_reason, steps, answer)
+        if why := episode_fault(dict(body) if isinstance(body, Mapping) else body):
+            raise BundleError(why)
+        return cls(body["stop_reason"], body["steps"], body.get("answer"))
 
 
 @dataclass(frozen=True)
@@ -77,10 +76,8 @@ class Bundle:
             raise BundleError(f"bundle kind {self.kind!r} is not one of {KINDS}")
         if set(self.sources) != set(expected):
             raise BundleError(f"a {self.family} bundle holds the sources {expected}, not {sorted(self.sources)}")
-        if isinstance(self.step, bool) or not isinstance(self.step, int) or self.step < 0:
-            raise BundleError(f"step must be a non-negative integer, not {self.step!r}")
-        if self.frame is not None and (isinstance(self.frame, bool) or not isinstance(self.frame, int)):
-            raise BundleError(f"frame must be an integer or null, not {self.frame!r}")
+        if why := envelope_fault(self.step, self.frame):
+            raise BundleError(why)
 
     @classmethod
     def from_snapshot(cls, family: str, kind: str, snapshot: Mapping, meta: Mapping | None = None) -> Bundle:
@@ -189,7 +186,10 @@ class Trace:
 
     @property
     def actions(self) -> list[dict]:
-        """Each step's action as the harness observed it: ``{"name": ..., "args": {...}}``."""
+        """Each step's action as the harness observed it: ``{"name": ..., "args": {...}}``; a desktop trace, which
+        captures no step, lists them on its end bundle."""
+        if self.family == "desktop" and not self.steps and self.end is not None:
+            return list(self.end.meta.get("actions") or [])
         return [b.meta.get("action") for b in self.steps]
 
     @property

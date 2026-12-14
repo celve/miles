@@ -19,7 +19,7 @@ from examples.experimental.cua_synth.generator import Generator
 from examples.experimental.cua_synth.v2.author import describe
 from examples.experimental.cua_synth.v2.bundle import Bundle
 from examples.experimental.cua_synth.v2.diff import Masks, diff, material
-from examples.experimental.cua_synth.v2.spec import Entry, Spec, SpecError, compile_spec
+from examples.experimental.cua_synth.v2.spec import DesktopEntry, Entry, Spec, SpecError, compile_spec
 from pydantic import BaseModel, ConfigDict
 
 STAGE = "repair"
@@ -37,11 +37,17 @@ Revise the spec so the checker agrees with the judge where the judge is right. Y
 Never change the request, never add a required entry, and keep every required entry at its position with its path,
 entity, key, field and value. Reply with one JSON object only: the whole revised entry list and your reason."""
 
+SYSTEM_DESKTOP = SYSTEM.replace("phone-use", "desktop-use")
+
 
 class RepairReply(BaseModel):
     model_config = ConfigDict(extra="forbid")
     entries: list[Entry]
     reason: str
+
+
+class DesktopRepairReply(RepairReply):
+    entries: list[DesktopEntry]
 
 
 def build_packet(spec: Spec, start: Bundle, explorer_end: Bundle, masks: Masks, states: Sequence[Any]) -> dict:
@@ -100,17 +106,23 @@ class Repairer:
             compile_spec(revised(reply), start, explorer_end)
             return reply
 
-        reply = self.generator.ask(messages(packet), RepairReply, stage=STAGE, context=context, check=check)
+        reply = self.generator.ask(
+            messages(packet, start.family), _reply(start.family), stage=STAGE, context=context, check=check
+        )
         return revised(reply), reply.reason
 
 
-def messages(packet: dict) -> list[dict]:
-    body = {**packet, "reply_schema": RepairReply.model_json_schema()}
+def messages(packet: dict, family: str = "mobilegym") -> list[dict]:
+    body = {**packet, "reply_schema": _reply(family).model_json_schema()}
     return [
-        {"role": "system", "content": SYSTEM},
+        {"role": "system", "content": SYSTEM_DESKTOP if family == "desktop" else SYSTEM},
         {"role": "user", "content": json.dumps(body, ensure_ascii=False, indent=1)},
     ]
 
 
 def _frozen_part(entry: Entry) -> dict:
     return entry.model_dump(by_alias=True, mode="json", exclude=set(FREE))
+
+
+def _reply(family: str) -> type[RepairReply]:
+    return DesktopRepairReply if family == "desktop" else RepairReply

@@ -21,9 +21,11 @@ import json
 from collections.abc import Collection, Mapping
 from typing import Any
 
+from examples.experimental.cua_synth.v2 import desktop_spec
 from examples.experimental.cua_synth.v2.bundle import Bundle
 from examples.experimental.cua_synth.v2.diff import Change, Key, Masks, diff, material
 from examples.experimental.cua_synth.v2.spec import (
+    DesktopEntry,
     Entry,
     Spec,
     SpecError,
@@ -50,7 +52,8 @@ def incidental_step(
     ``completed`` maps rollout ids to the ``(start, end)`` bundles of the episodes the judge called completed;
     ``protected`` holds the change paths the probes (``gate.Probe.targets``) and the independent negative target."""
     compile_spec(spec, start, explorer_end)
-    spoken = [entry_scope(e, start, spec.actor) for e in spec.entries]
+    scope = _scope(start.family)
+    spoken = [desktop_spec.entry_scope(e) if scope else entry_scope(e, start, spec.actor) for e in spec.entries]
     explorer = {(c.source, c.keys): _canonical(c.after) for c in material(diff(start, explorer_end), masks)}
     considered = {rid: pair for rid, pair in sorted(completed.items()) if rid not in held_out}
     seeded = {(c.source, c.keys) for own_start, _ in considered.values() for c in diff(start, own_start)}
@@ -58,7 +61,7 @@ def incidental_step(
     noise: dict[str, list[str]] = {}
     for rollout_id, (own_start, end) in considered.items():
         for change in material(diff(own_start, end), masks):
-            path = bench_path(change.source, change.path) if change.resolvable else None
+            path = scope(change) if scope else bench_path(change.source, change.path) if change.resolvable else None
             if any(source == change.source and _overlap(keys, change.keys) for source, keys in seeded):
                 noise.setdefault(rollout_id, []).append(path or f"{change.source}:{change.path}")
                 continue
@@ -71,12 +74,17 @@ def incidental_step(
                 or any(under(path, p) or under(p, path) for p in [*spoken, *protected, *added])
             ):
                 continue
-            entry = Entry(cls="incidental", source=change.source, path=change.path)
+            entry = (DesktopEntry if scope else Entry)(cls="incidental", source=change.source, path=change.path)
             if _compiles(spec, [*added.values(), entry], start, explorer_end):
                 added[path] = entry
     if not added:
         return spec, [], noise
     return _with(spec, list(added.values())), list(added), noise
+
+
+def _scope(family: str):
+    """A desktop change's location as ``desktop_spec.scope_path`` writes it; None for MobileGym's ``bench_path``."""
+    return (lambda c: desktop_spec.scope_path(c.source, c.keys)) if family == "desktop" else None
 
 
 def _with(spec: Spec, entries: list[Entry]) -> Spec:

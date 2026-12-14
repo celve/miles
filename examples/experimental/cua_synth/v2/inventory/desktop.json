@@ -1,7 +1,7 @@
 {
  "schema_version": 1,
  "substrate": "desktop",
- "version": 1,
+ "version": 3,
  "derived_from": {
   "method": "examples/experimental/cua_synth/v2/stub_desktop.py"
  },
@@ -401,7 +401,56 @@
    "basis": "provisional",
    "evidence": [],
    "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "text_editor",
+   "app": "text_editor",
+   "app_name": "gedit",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "audit",
+     "ref": "gedit's open document: type, then Ctrl+S (the header bar's Save); LIN-3989 r4 gedit-append-save, gedit-replace-save"
+    }
+   ],
+   "added_in": 2
+  },
+  {
+   "substrate": "desktop",
+   "family": "text_editor",
+   "app": "text_editor",
+   "app_name": "gedit",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "audit",
+     "ref": "gedit's main menu (header bar, right) > Preferences > the grid-pattern option, which writes gsettings org.gnome.gedit.preferences.editor background-pattern; LIN-3989 r4 gedit-grid-pref"
+    }
+   ],
+   "added_in": 3
   }
  ],
- "history": []
+ "history": [
+  {
+   "version": 2,
+   "added": [
+    "desktop/text_editor/text_editor/edit"
+   ],
+   "demonstrated": [],
+   "reason": "gedit edit, reached as gedit's open document: type, then Ctrl+S (the header bar's Save); LIN-3989 r4 gedit-append-save, gedit-replace-save"
+  },
+  {
+   "version": 3,
+   "added": [
+    "desktop/text_editor/text_editor/settings"
+   ],
+   "demonstrated": [],
+   "reason": "gedit settings, reached as gedit's main menu (header bar, right) > Preferences > the grid-pattern option, which writes gsettings org.gnome.gedit.preferences.editor background-pattern; LIN-3989 r4 gedit-grid-pref"
+  }
+ ]
 }

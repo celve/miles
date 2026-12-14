@@ -8,7 +8,7 @@ in the next inventory version. `multi_apps` is a cross-app family (deferred) and
 """
 
 from examples.experimental.cua_synth.adapters.desktop import FAMILY
-from examples.experimental.cua_synth.v2.inventory import INVENTORY_DIR, Cell, Inventory
+from examples.experimental.cua_synth.v2.inventory import INVENTORY_DIR, Cell, Evidence, Inventory
 
 APPS = {
     "chrome": "Google Chrome",
@@ -22,6 +22,19 @@ APPS = {
     "os": "the Ubuntu desktop",
 }
 OPERATIONS = ("create", "edit", "delete", "settings")
+# Cells beyond the stub: gedit is on the template though no ScaleCUA domain names it, each cell with the UI path that
+# reaches it, as LIN-3989's scripted traces drove it (desktop_parity.TRACES).
+ADDED = (
+    (
+        "edit",
+        "gedit's open document: type, then Ctrl+S (the header bar's Save); LIN-3989 r4 gedit-append-save, gedit-replace-save",
+    ),
+    (
+        "settings",
+        "gedit's main menu (header bar, right) > Preferences > the grid-pattern option, which writes gsettings "
+        "org.gnome.gedit.preferences.editor background-pattern; LIN-3989 r4 gedit-grid-pref",
+    ),
+)
 
 
 def stub() -> Inventory:
@@ -32,12 +45,24 @@ def stub() -> Inventory:
         for f, name in APPS.items()
         for op in OPERATIONS
     )
-    return Inventory(
+    inv = Inventory(
         substrate="desktop",
         version=1,
         derived_from={"method": "examples/experimental/cua_synth/v2/stub_desktop.py"},
         cells=cells,
     )
+    for operation, path in ADDED:
+        cell = Cell(
+            substrate="desktop",
+            family="text_editor",
+            app="text_editor",
+            app_name="gedit",
+            operation=operation,
+            evidence=(Evidence(source="audit", ref=path),),
+            added_in=1,
+        )
+        inv = inv.with_cell(cell, reason=f"gedit {operation}, reached as {path}")
+    return inv
 
 
 if __name__ == "__main__":

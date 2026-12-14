@@ -1,0 +1,709 @@
+"""A desktop task spec and its compiler: the spec in, a ``python-reward`` verifier out, by fixed code (design §3 S3, D6).
+
+A desktop spec is the same ``spec.Spec`` the author writes for MobileGym, over a desktop bundle's state as the diff
+reads it (``snapshot_diff.state``: a document as its paragraphs). An entry's ``path`` is the change's path as the
+author saw it, keyed by file path, config key or gsettings key: ``["/home/user/Documents/list.txt"]``,
+``["/home/user/.config/vlc/vlcrc"].one-instance``, ``["org.gnome.gedit.preferences.editor"].background-pattern``.
+
+- ``entity``: ``field`` (a config or gsettings value; on a file, only its removal or an incidental change) or
+  ``member`` (a paragraph, a line or a list value ``added`` or ``removed``; an absent document is empty). A list with a
+  required member is checked whole, in the explorer's order, so its members are all required and name exactly the
+  explorer's change; a list with incidental members only may gain and lose those, in any order. Rows and
+  ``discovered`` values are refused: no desktop row has an identity of its own, and a desktop frame carries no
+  on-screen text for the visibility rule.
+- ``class``: ``required``, ``incidental`` or ``forbidden``, as on MobileGym: every change the spec does not allow fails,
+  less the template's volatile paths (``desktop_masks.json``, keyed to the template the masks were learned on).
+- ``match``: ``exact`` or ``any_of``; values are matched as the same value of the same kind.
+
+A required document change needs an instruction that says to save, since the settle step closes every app without
+saving. Config and gsettings entries name state the task's app writes (``diff.DESKTOP_CONFIG_OWNERS``,
+``GSETTINGS_OWNERS``). The verifier is ``snapshot_diff``'s source with the checks appended, run untrusted.
+
+    verifier = compile(spec, trace.start, trace.last)      # {"kind": "desktop-check", "checks": {...}}
+    record = record(spec, verifier, trace.record)          # the explorer's record with the spec's instruction and verifier
+"""
+
+from __future__ import annotations
+
+import base64
+import copy
+import dataclasses
+import functools
+import io
+import itertools
+import json
+import re
+import zipfile
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import path_steps
+from examples.experimental.cua_synth.runtime_catalog import RuntimeTaskRecord
+from examples.experimental.cua_synth.v2 import snapshot_diff
+from examples.experimental.cua_synth.v2.bundle import Bundle
+from examples.experimental.cua_synth.v2.diff import DESKTOP_CONFIG_OWNERS, GSETTINGS_OWNERS, Change, Masks
+from examples.experimental.cua_synth.v2.spec import (
+    MAX_ANY_OF,
+    Entry,
+    Spec,
+    SpecError,
+    _norm,
+    displays,
+    instruction_literals,
+    same,
+)
+from examples.experimental.pillar1.records import V2_REWARD
+
+VERIFIER_KIND = "desktop-check"
+MASKS = Path(__file__).with_name("desktop_masks.json")
+MASKS_SCHEMA = "cua_synth.v2.desktop_masks/1"
+SOURCES = snapshot_diff.DESKTOP_SOURCES
+# a setting's value no one states in words: a switch is asked for as "turn on" or "allow"
+SWITCHES = frozenset({"true", "false", "0", "1"})
+PROBE_FILE = "/home/user/Documents/probe.txt"
+_SAVE = re.compile(r"\bsav(?:e|es|ed|ing)\b", re.IGNORECASE)
+_WORD = re.compile(r"\w+")
+
+Mutation = Callable[[dict], "str | None"]
+
+
+@dataclasses.dataclass(frozen=True)
+class DesktopMasks(Masks):
+    """The template's volatile paths (``desktop_masks.json``): exact keys, key prefixes and suffixes."""
+
+    rules: tuple = dataclasses.field(default=(), compare=False)
+    template: str = ""
+
+    def covers(self, change: Change) -> bool:
+        return snapshot_diff.covered(self.rules, change.source, change.keys)
+
+
+@functools.cache
+def masks() -> DesktopMasks:
+    body = json.loads(MASKS.read_text())
+    if body.get("schema") != MASKS_SCHEMA:
+        raise ValueError(f"{MASKS}: schema {body.get('schema')!r} is not {MASKS_SCHEMA!r}")
+    rules = tuple(pattern for group in body["groups"] for pattern in group["patterns"])
+    return DesktopMasks(rules=rules, template=body["template"], meta={"template": body["template"]})
+
+
+def check_template(template: str | None) -> None:
+    """Refuse a template the volatile masks were not learned on: a changed image needs its masks learned again."""
+    if template != masks().template:
+        raise SpecError(f"the desktop masks were learned on {masks().template}, not {template!r}; learn them again")
+
+
+# ---- checking -----------------------------------------------------------------------------------------------
+
+
+def check(spec: Spec, start: Bundle, end: Bundle) -> None:
+    """Raise ``SpecError`` for a desktop spec the compiler cannot turn into a check of exactly what it names."""
+    before, after = snapshot_diff.state(start.sources), snapshot_diff.state(end.sources)
+    for i, entry in enumerate(spec.entries):
+        _check_entry(entry, spec.app, before, after, f"entry {i} ({entry.source}:{entry.path})")
+    scopes = [(e, keys_of(e)) for e in spec.entries]
+    for (a, ka), (b, kb) in itertools.combinations(scopes, 2):
+        listed = a.entity == b.entity == "member" and ka == kb
+        if a.source == b.source and not listed and (ka[: len(kb)] == kb or kb[: len(ka)] == ka):
+            raise SpecError(f"entries {a.source}:{a.path} and {b.source}:{b.path} overlap; list each field once")
+    if not spec.required():
+        raise SpecError("a spec needs at least one required entry")
+    _check_deltas(spec, before, after)
+    if any(e.source == "files" and e.entity == "member" for e in spec.required()) and not _SAVE.search(
+        spec.instruction
+    ):
+        raise SpecError("a required document change needs an instruction that says to save: apps close unsaved")
+    _check_literals(spec)
+
+
+def _check_entry(entry: Entry, app: str, before: dict, after: dict, where: str) -> None:
+    if entry.source not in SOURCES:
+        raise SpecError(f"{where}: a desktop entry reads {SOURCES}, not {entry.source}")
+    if entry.entity not in ("field", "member"):
+        raise SpecError(f"{where}: a desktop entry is a field or a member; desktop rows have no identity")
+    keys = keys_of(entry, where)
+    owners = _owners(entry.source, keys)
+    if owners is not None and app not in owners:
+        raise SpecError(f"{where}: {keys[0]} is written by {sorted(owners)}, not the task's app {app!r}")
+    if snapshot_diff.covered(masks().rules, entry.source, keys):
+        raise SpecError(f"{where}: a volatile path changes on its own; the spec cannot speak for it")
+    if entry.value is not None and entry.value.discovered is not None:
+        raise SpecError(f"{where}: a desktop value is a target; no frame text shows a discovered one on screen")
+    if entry.match == "normalized":
+        raise SpecError(f"{where}: normalized is refused; match exact or any_of")
+    if entry.entity == "member":
+        _check_member(entry, keys, before, after, where)
+    elif entry.source == "files" and entry.cls == "required" and _target(entry) is not None:
+        raise SpecError(f"{where}: a document's text is required by members; a file field only removes the file")
+    if entry.cls != "required":
+        return
+    if entry.value is None:
+        raise SpecError(f"{where}: a required entry states its value")
+    values = admitted(entry)
+    if not all(v is None or _scalar(v) for v in values):
+        raise SpecError(f"{where}: a desktop value is a text, number or boolean, not {values}")
+    if entry.match == "any_of" and (len(entry.options) < 2 or not any(same(_target(entry), o) for o in values)):
+        raise SpecError(f"{where}: any_of lists at least two options, the value among them")
+    if entry.match == "any_of" and (entry.entity == "member" or None in values):
+        raise SpecError(f"{where}: a member or a removal matches exactly")
+    if len(values) > MAX_ANY_OF:
+        raise SpecError(f"{where}: more than {MAX_ANY_OF} admitted values")
+
+
+def _check_member(entry: Entry, keys: tuple, before: dict, after: dict, where: str) -> None:
+    if entry.cls == "forbidden":
+        return
+    if entry.value is None and (entry.cls == "required" or entry.change == "removed"):
+        raise SpecError(f"{where}: a required or removed member states its value")
+    if entry.value is not None and not isinstance(_target(entry), str) and not _scalar(_target(entry)):
+        raise SpecError(f"{where}: a member is a paragraph, a line or a plain value")
+    for name, state in (("start", before), ("explorer's end", after)):
+        value = snapshot_diff.resolve(state.get(entry.source), keys)
+        if not isinstance(value, list) and not (value is None and entry.source == "files"):
+            raise SpecError(f"{where}: the {name} holds no list of paragraphs or values there, but {value!r:.80}")
+
+
+def _check_literals(spec: Spec) -> None:
+    """The MobileGym literal rule on desktop values: every quoted text or number of the instruction states an entry's
+    value, and every value a required entry admits is stated, written as a whole word, or a switch."""
+    literals = instruction_literals(spec.instruction)
+    for b in spec.literals:
+        if b.text not in literals:
+            raise SpecError(f"literal {b.text!r} is not a quoted text or number of the instruction")
+        if not 0 <= b.entry < len(spec.entries) or b.to != "value":
+            raise SpecError(f"literal {b.text!r} binds no value of an entry: desktop entries have no keys")
+        shown = [d for v in _bindable(spec.entries[b.entry]) for d in _displays(v)]
+        if _norm(b.text) not in {_norm(d) for d in shown}:
+            raise SpecError(f"literal {b.text!r} does not state the value of entry {b.entry} (shown as {shown})")
+    if unbound := [t for t in literals if t not in {b.text for b in spec.literals}]:
+        raise SpecError(f"the instruction's literals {unbound} are bound to no entry")
+    words = {_norm(w) for w in _WORD.findall(spec.instruction)}
+    for index, entry in enumerate(spec.entries):
+        if entry.cls != "required":
+            continue
+        said = {_norm(b.text) for b in spec.literals if b.entry == index}
+        for value in admitted(entry):
+            shown = {_norm(d) for d in _displays(value)}
+            if value is None or isinstance(value, bool) or str(value).strip("'") in SWITCHES:
+                continue
+            if not (said & shown or (entry.entity == "field" and shown & words)):
+                raise SpecError(f"required entry {index} admits {value!r}, which the instruction never states")
+
+
+def keys_of(entry: Entry, where: str = "") -> tuple[str, ...]:
+    """An entry's location as diff keys: a file path; a config file and its key path; a gsettings schema and key."""
+    try:
+        steps = path_steps(entry.path)
+    except ValueError as e:
+        raise SpecError(f"{where or entry.path}: {e}") from e
+    if not steps or any(isinstance(s, tuple) for s in steps):
+        raise SpecError(f"{where or entry.path}: a desktop path names keys only, no row selector")
+    width = {"files": (1, 1), "config": (2, 64), "gsettings": (2, 2)}.get(entry.source, (1, 64))
+    if not width[0] <= len(steps) <= width[1]:
+        raise SpecError(
+            f"{where or entry.path}: a {entry.source} path has {width[0]}–{width[1]} keys, not {len(steps)}"
+        )
+    return tuple(steps)
+
+
+def _owners(source: str, keys: tuple) -> frozenset[str] | None:
+    if source == "config":
+        return DESKTOP_CONFIG_OWNERS.get(keys[0].rsplit("/", 1)[-1], frozenset())
+    if source == "gsettings":
+        return next((a for p, a in GSETTINGS_OWNERS.items() if keys[0] == p or keys[0].startswith(p + ".")), None)
+    return None
+
+
+def admitted(entry: Entry) -> list[Any]:
+    return list(entry.options) if entry.match == "any_of" else [_target(entry)]
+
+
+def _target(entry: Entry) -> Any:
+    return None if entry.value is None else entry.value.target
+
+
+def _bindable(entry: Entry) -> list:
+    return admitted(entry) if entry.value is not None else []
+
+
+def _displays(value: Any) -> list[str]:
+    """How a desktop value reads in an instruction: as ``spec.displays`` does, and a GVariant string without quotes."""
+    out = displays(value)
+    if isinstance(value, str) and len(value) > 1 and value[0] == value[-1] == "'":
+        out.append(value[1:-1])
+    if isinstance(value, str) and (where := snapshot_diff.LOCATED.match(value)):
+        out.append(value[where.end() :])
+    return out
+
+
+def _scalar(value: Any) -> bool:
+    return isinstance(value, (str, int, float, bool))
+
+
+# ---- compiling ----------------------------------------------------------------------------------------------
+
+
+def compile(spec: Spec, start: Bundle, end: Bundle) -> dict:  # noqa: A001 - spec.compile_spec's desktop half
+    """The desktop verifier's checks for ``spec``; ``record`` turns them into a ``python-reward`` source. A list with
+    a required member is checked whole: it must hold the explorer's end sequence and differ from the rollout's start by
+    the explorer's change, whose paragraphs ``check`` showed are the members the spec names; a document's structure
+    (its format, its slides) comes with them."""
+    check(spec, start, end)
+    before, after = snapshot_diff.state(start.sources), snapshot_diff.state(end.sources)
+    assertions, allowed, members = [], [], {}
+    for keys, group in _member_lists(spec).items():
+        source, path = json.loads(keys)
+        delta = _delta(before, after, source, path)
+        if any(e.cls == "required" for e in group):
+            expected = snapshot_diff.resolve(after.get(source), path)
+            assertions.append({"source": source, "keys": path, "op": "sequence", "expected": expected, **delta})
+            allowed.append([source, path])
+            continue
+        added = sum(e.change == "added" for e in group if e.cls == "incidental")
+        removed = [_target(e) for e in group if e.cls == "incidental" and e.change == "removed"]
+        added += sum(not _paragraph(v) for v in delta["added"])
+        removed += [v for v in delta["removed"] if not _paragraph(v)]
+        members[keys] = {"source": source, "keys": path, "added": added, "removed": removed}
+    for entry in spec.entries:
+        if entry.entity != "field" or entry.cls == "forbidden":
+            continue
+        if entry.cls == "required":
+            assertions.append(_assertion(entry, list(keys_of(entry))))
+        allowed.append([entry.source, list(keys_of(entry))])
+    checks = {
+        "schema": snapshot_diff.CHECKS_SCHEMA,
+        "app": spec.app,
+        "assertions": assertions,
+        "allowed": allowed,
+        "members": list(members.values()),
+        "masks": [list(p) for p in masks().rules],
+    }
+    return {"kind": VERIFIER_KIND, "checks": checks}
+
+
+def _member_lists(spec: Spec) -> dict[str, list[Entry]]:
+    """The spec's member entries by list, keyed ``json.dumps([source, keys])``."""
+    lists: dict[str, list[Entry]] = {}
+    for entry in spec.entries:
+        if entry.entity == "member" and entry.cls != "forbidden":
+            lists.setdefault(json.dumps([entry.source, list(keys_of(entry))]), []).append(entry)
+    return lists
+
+
+def _check_deltas(spec: Spec, before: dict, after: dict) -> None:
+    """A document's structure change is one its named paragraphs need; a list with a required member: every member is
+    required, and they name exactly the explorer's change there."""
+    for keys, group in _member_lists(spec).items():
+        source, path = json.loads(keys)
+        if unneeded := _unneeded_structure(group, before, after, source, path):
+            raise SpecError(
+                f"{source}:{path}: the explorer also changed {unneeded}, which no paragraph the spec names needs"
+            )
+        if not any(e.cls == "required" for e in group):
+            continue
+        if any(e.cls != "required" for e in group):
+            raise SpecError(f"{source}:{path}: a list with a required member is checked whole; require its others")
+        if not isinstance(snapshot_diff.resolve(after.get(source), path), list):
+            raise SpecError(f"{source}:{path}: the explorer's end holds no list there to require members of")
+        for change, values in _delta(before, after, source, path).items():
+            values = [v for v in values if _paragraph(v)]
+            named = [_target(e) for e in group if e.change == change]
+            if snapshot_diff.canonical(sorted(map(snapshot_diff.canonical, named))) != snapshot_diff.canonical(
+                sorted(map(snapshot_diff.canonical, values))
+            ):
+                raise SpecError(f"{source}:{path}: the explorer {change} {values}, but the spec names {named}")
+
+
+def _unneeded_structure(group: list[Entry], before: dict, after: dict, source: str, path: list) -> list:
+    """The structure items the explorer added or removed that the spec's paragraphs do not need: a format only with the
+    document made, a slide only with an added paragraph on it, and no removal, since a paragraph's removal never needs
+    its slide or its format gone (a file's deletion is a field entry)."""
+    old = snapshot_diff.resolve(before.get(source), path)
+    out = []
+    for change, items in _delta(before, after, source, path).items():
+        named = [_target(e) for e in group if e.change == change]
+        on = {m.group(1) for p in named if isinstance(p, str) and (m := snapshot_diff.LOCATED.match(p))}
+        for item in items:
+            if _paragraph(item):
+                continue
+            needed = change == "added" and (not old if "format" in item else str(item.get("slide")) in on)
+            if not needed:
+                out.append(item)
+    return out
+
+
+def _delta(before: dict, after: dict, source: str, path: list) -> dict:
+    """What the explorer ``added`` to and ``removed`` from the list at ``path``, an absent one being empty."""
+    old, new = (snapshot_diff.resolve(state.get(source), path) for state in (before, after))
+    old, new = (v if isinstance(v, list) else [] for v in (old, new))
+    return {
+        "added": snapshot_diff.multiset_difference(new, old),
+        "removed": snapshot_diff.multiset_difference(old, new),
+    }
+
+
+def _paragraph(value: Any) -> bool:
+    """A member a spec names: not a document's ``{"format"}`` or ``{"slide"}`` structure."""
+    return not isinstance(value, dict)
+
+
+def _assertion(entry: Entry, keys: list) -> dict:
+    options = [
+        (
+            {"source": entry.source, "keys": keys, "op": "absent"}
+            if v is None
+            else {"source": entry.source, "keys": keys, "op": "eq", "expected": v}
+        )
+        for v in admitted(entry)
+    ]
+    return options[0] if len(options) == 1 else {"op": "any_of", "options": options}
+
+
+def record(spec: Spec, verifier: dict, base: dict) -> dict:
+    """The v2 desktop row: ``base`` (the explorer's record: template, reset, family) with the spec's instruction and
+    the compiled ``python-reward`` verifier."""
+    check_template(base.get("template"))
+    verify = {"lang": "python-reward", "source": reward_source(verifier), "reward": V2_REWARD}
+    try:
+        row = RuntimeTaskRecord.model_validate({**base, "instruction": spec.instruction, "verify": verify})
+    except ValueError as e:
+        raise SpecError(f"the explorer's record does not make a desktop row: {e}") from e
+    return row.model_dump(mode="json")
+
+
+def reward_source(verifier: dict) -> str:
+    return snapshot_diff.reward_source(verifier["checks"])
+
+
+def scope_path(source: str, keys: tuple) -> str:
+    """A change's location for ``spec.under``: every key bracketed, so a dot in a file name never reads as a step."""
+    parts = (f"[{json.dumps(list(k) if isinstance(k, tuple) else k, ensure_ascii=False)}]" for k in keys)
+    return source + "".join(parts)
+
+
+def entry_scope(entry: Entry) -> str:
+    return scope_path(entry.source, keys_of(entry))
+
+
+# ---- probes and malformed bundles ---------------------------------------------------------------------------
+
+NA = "n/a: "
+
+
+def probe_mutations(spec: Spec, start: Bundle, end: Bundle) -> list[tuple[str, Mutation]]:
+    """``gate.probes``' desktop cases, each a mutation of the explorer's end sources: per required entry a value no
+    match admits, the value on another setting or document with its own undone, and the entry undone; then one forbidden
+    edit beside the change and one change the spec forbids. A document is rewritten as text of the paragraphs the
+    probe wants, which is what the verifier reads of it."""
+    checks = compile(spec, start, end)["checks"]
+    ctx = _Context(spec, start.sources, checks)
+    out = []
+    for i, entry in enumerate(spec.required()):
+        for kind, mutate in (("wrong_value", _wrong_value), ("wrong_record", _wrong_record), ("partial", _partial)):
+            out.append((f"{kind}:{i}", lambda s, e=entry, m=mutate: m(e, ctx, s)))
+    for i, keys in enumerate(k for k, g in _member_lists(spec).items() if g[0].cls == "required"):
+        out.append((f"reordered:{i}", lambda s, k=keys: _reordered(json.loads(k), s)))
+    out.append(("collateral", lambda s: _collateral(ctx, s)))
+    out.append(("forbidden", lambda s: _forbidden(ctx, s)))
+    return out
+
+
+@dataclasses.dataclass(frozen=True)
+class _Context:
+    spec: Spec
+    start: dict
+    checks: dict
+
+    def forbidden(self, source: str, keys: tuple) -> bool:
+        return snapshot_diff.unexpected(self.checks, source, keys) is not None
+
+
+def _view(sources: dict, source: str, keys: tuple) -> Any:
+    return snapshot_diff.resolve(snapshot_diff.state(sources).get(source), keys)
+
+
+def _put(sources: dict, source: str, keys: tuple, value: Any, *, raw: bool = False) -> None:
+    """Write ``value`` (None removes it) where ``keys`` lead, a document as the file it reads as unless ``raw``."""
+    if source == "files" and isinstance(value, list) and not raw:
+        value = office_file(value) if value and isinstance(value[0], dict) else "".join(f"{p}\n" for p in value)
+    holder = sources[source]
+    for key in keys[:-1]:
+        holder = holder.setdefault(key, {})
+    if value is None:
+        holder.pop(keys[-1], None)
+    else:
+        holder[keys[-1]] = value
+
+
+_ROLE_TYPES = {"subtitle": "subTitle"}  # a role's PowerPoint placeholder type, where the two names differ
+_ROLE_CLASSES = {"body": "outline"}  # and its Impress presentation class
+
+
+def office_file(view: list) -> dict:
+    """A captured office file whose ``snapshot_diff.document`` view is ``view``; a paragraph a presentation cannot
+    place goes in a text box on its last slide."""
+    kind, items = view[0]["format"], view[1:]
+    texts = [_xml_text(p) for p in items if _paragraph(p)]
+    if kind == "docx":
+        body = "".join(f'<w:p><w:r><w:t xml:space="preserve">{t}</w:t></w:r></w:p>' for t in texts)
+        return _zipped({"word/document.xml": f"<w:document {_NS['w']}><w:body>{body}</w:body></w:document>"})
+    if kind == "odt":
+        body = "".join(f"<text:p>{t}</text:p>" for t in texts)
+        return _odf("text", f"<office:text>{body}</office:text>")
+    slides: list[dict] = []
+    for item in items:
+        if not _paragraph(item):
+            slides.append({})
+            continue
+        where = snapshot_diff.LOCATED.match(item)
+        if not slides:
+            slides.append({})
+        slide = slides[min(int(where.group(1)), len(slides)) - 1] if where else slides[-1]
+        label = (where.group(2), where.group(3)) if where else ("text", "extra")
+        slide.setdefault(label, []).append(_xml_text(item[where.end() :] if where else item))
+    if kind == "pptx":
+        return _pptx(slides)
+    return _odf("presentation", f"<office:presentation>{''.join(map(_odp_page, slides))}</office:presentation>")
+
+
+def _xml_text(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+_NS = {
+    "w": 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"',
+    "p": 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"',
+    "odf": 'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0"',
+}
+
+
+def _pptx(slides: list[dict]) -> dict:
+    slide_type = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"
+    ids = "".join(f'<p:sldId id="{256 + i}" r:id="rId{i + 1}"/>' for i in range(len(slides)))
+    rels = "".join(
+        f'<Relationship Id="rId{i + 1}" Type="{slide_type}" Target="slides/slide{i + 1}.xml"/>'
+        for i in range(len(slides))
+    )
+    parts = {
+        "ppt/presentation.xml": f"<p:presentation {_NS['p']}><p:sldIdLst>{ids}</p:sldIdLst></p:presentation>",
+        "ppt/_rels/presentation.xml.rels": (
+            f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rels}</Relationships>'
+        ),
+    }
+    for i, shapes in enumerate(slides, 1):
+        tree = ""
+        for (role, _), paragraphs in shapes.items():
+            ph = "" if role == "text" else f'<p:nvPr><p:ph type="{_ROLE_TYPES.get(role, role)}"/></p:nvPr>'
+            body = "".join(f"<a:p><a:r><a:t>{t}</a:t></a:r></a:p>" for t in paragraphs)
+            tree += f"<p:sp><p:nvSpPr>{ph}</p:nvSpPr><p:txBody>{body}</p:txBody></p:sp>"
+        parts[f"ppt/slides/slide{i}.xml"] = f"<p:sld {_NS['p']}><p:cSld><p:spTree>{tree}</p:spTree></p:cSld></p:sld>"
+    return _zipped(parts)
+
+
+def _odp_page(shapes: dict) -> str:
+    frames, notes = "", ""
+    for (role, _), paragraphs in shapes.items():
+        cls = "" if role == "text" else f' presentation:class="{_ROLE_CLASSES.get(role, role)}"'
+        frame = f"<draw:frame{cls}><draw:text-box>{''.join(f'<text:p>{t}</text:p>' for t in paragraphs)}</draw:text-box></draw:frame>"
+        if role == "notes":
+            notes += frame
+        else:
+            frames += frame
+    return f"<draw:page>{frames}{f'<presentation:notes>{notes}</presentation:notes>' if notes else ''}</draw:page>"
+
+
+def _odf(kind: str, body: str) -> dict:
+    content = f"<office:document-content {_NS['odf']}><office:body>{body}</office:body></office:document-content>"
+    return _zipped({"mimetype": f"application/vnd.oasis.opendocument.{kind}", "content.xml": content})
+
+
+def _zipped(parts: dict) -> dict:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        for name, data in parts.items():
+            z.writestr(name, data)
+    return {"base64": base64.b64encode(out.getvalue()).decode()}
+
+
+def _raw(sources: dict, source: str, keys: tuple) -> Any:
+    return snapshot_diff.resolve(sources.get(source), keys)
+
+
+def _wrong_value(entry: Entry, ctx: _Context, sources: dict) -> str | None:
+    keys, values = keys_of(entry), admitted(entry)
+    if entry.entity == "member":
+        if entry.change == "removed":
+            return NA + "a removed member has no value to get wrong"
+        members = _view(sources, entry.source, keys)
+        if not isinstance(members, list) or values[0] not in members:
+            return "the end lacks the added member"
+        members[members.index(values[0])] = _other(values, values[0])
+        _put(sources, entry.source, keys, members)
+        return None
+    current = _raw(sources, entry.source, keys)
+    wrong = "x" if current is None else _other(values, current)
+    if wrong is None:
+        return NA + "a boolean whose both values are admitted"
+    _put(sources, entry.source, keys, wrong)
+    return None
+
+
+def _wrong_record(entry: Entry, ctx: _Context, sources: dict) -> str | None:
+    """The entry's change made on another setting of the same file or schema, or another document, its own undone."""
+    keys = keys_of(entry)
+    if entry.entity == "field" and entry.source != "files":
+        value, own = _raw(sources, entry.source, keys), _raw(ctx.start, entry.source, keys)
+        siblings = _raw(sources, entry.source, keys[:-1])
+        others = [k for k, v in sorted((siblings or {}).items()) if k != keys[-1] and _scalar(v) and v != value]
+        others = [k for k in others if ctx.forbidden(entry.source, (*keys[:-1], k))]
+        if value is None or not others:
+            return NA + "no other setting beside it"
+        _put(sources, entry.source, keys, copy.deepcopy(own))
+        _put(sources, entry.source, (*keys[:-1], others[0]), value)
+        return None
+    if entry.entity == "member" and entry.change == "added":
+        documents = snapshot_diff.state(sources)["files"]
+        others = sorted(p for p, v in documents.items() if isinstance(v, list) and p != keys[0])
+        if entry.source != "files" or not others:
+            return NA + "no other document"
+        _partial(entry, ctx, sources)
+        _put(sources, "files", (others[0],), [*documents[others[0]], _target(entry)])
+        return None
+    return NA + "a file's removal or a removed member names no other record"
+
+
+def _partial(entry: Entry, ctx: _Context, sources: dict) -> str | None:
+    """This entry undone, every other change kept."""
+    keys = keys_of(entry)
+    if entry.entity == "field":
+        _put(sources, entry.source, keys, copy.deepcopy(_raw(ctx.start, entry.source, keys)))
+        return None
+    members = _view(sources, entry.source, keys)
+    members = members if isinstance(members, list) else []
+    value = _target(entry)
+    if entry.change == "added":
+        members = [m for m in members if not same(m, value)]
+    else:
+        members = [*members, value]
+    _put(sources, entry.source, keys, members or (None if entry.source == "files" else []))
+    return None
+
+
+def _reordered(location: list, sources: dict) -> str | None:
+    """A required list's members in another order: its first two unequal members swapped."""
+    source, keys = location
+    members = _view(sources, source, tuple(keys))
+    texts = [i for i, m in enumerate(members) if _paragraph(m)] if isinstance(members, list) else []
+    pair = next(((texts[0], j) for j in texts[1:] if not same(members[j], members[texts[0]])), None)
+    if pair is None:
+        return NA + "a list of one value has no other order"
+    i, j = pair
+    members[i], members[j] = members[j], members[i]
+    _put(sources, source, tuple(keys), members)
+    return None
+
+
+def _collateral(ctx: _Context, sources: dict) -> str | None:
+    """One forbidden edit beside the change: another paragraph in a changed document, or another setting of a changed
+    file or schema."""
+    for entry in ctx.spec.required():
+        keys = keys_of(entry)
+        if entry.entity == "member":
+            members = _view(sources, entry.source, keys)
+            members = members if isinstance(members, list) else []
+            _put(sources, entry.source, keys, [*members, _other(members, "collateral")])
+            return None
+        if entry.source == "files":
+            continue
+        siblings = _raw(sources, entry.source, keys[:-1]) or {}
+        for k, v in sorted(siblings.items()):
+            if k != keys[-1] and _scalar(v) and ctx.forbidden(entry.source, (*keys[:-1], k)):
+                _put(sources, entry.source, (*keys[:-1], k), _other([v], v))
+                return None
+    return NA + "no forbidden field beside the change"
+
+
+def _forbidden(ctx: _Context, sources: dict) -> str | None:
+    """A change the spec forbids: its first forbidden entry's location, else a new document in Documents."""
+    for entry in ctx.spec.entries:
+        if entry.cls == "forbidden":
+            keys = keys_of(entry)
+            current = (
+                _view(sources, entry.source, keys) if entry.entity == "member" else _raw(sources, entry.source, keys)
+            )
+            if entry.entity == "member":
+                _put(sources, entry.source, keys, [*(current or []), "forbidden"])
+            else:
+                _put(sources, entry.source, keys, "x" if current is None else _other([current], current))
+            return None
+    if PROBE_FILE in (sources.get("files") or {}):
+        return "the end already holds the probe's file"
+    _put(sources, "files", (PROBE_FILE,), ["forbidden"])
+    return None
+
+
+def _other(admitted_values: list, current: Any) -> Any:
+    """A value of ``current``'s kind no admitted value equals; None only for a boolean that admits both."""
+    if isinstance(current, bool):
+        return next((c for c in (not current, current) if c not in admitted_values), None)
+    if isinstance(current, (int, float)):
+        candidates = (current + n for n in itertools.count(1))
+    elif isinstance(current, str):
+        candidates = (f"{current} x{n}" for n in itertools.count())
+    else:
+        candidates = (f"x{n}" for n in itertools.count())
+    return next(c for c in candidates if c not in admitted_values)
+
+
+def malformed_mutations(spec: Spec) -> list[tuple[str, Mutation]]:
+    """Broken copies of the end state, each of which the verifier scores 0 without raising."""
+    entry = spec.required()[0]
+    keys = keys_of(entry)
+    nest: Any = "x"
+    for _ in range(64):
+        nest = [nest]
+
+    def top(source: str, value: Any) -> Mutation:
+        return lambda s: s.__setitem__(source, value)
+
+    def at(value: Callable[[Any], Any]) -> Mutation:
+        def mutate(s: dict) -> str | None:
+            _put(s, entry.source, keys, value(_raw(s, entry.source, keys)), raw=True)
+            return None
+
+        return mutate
+
+    def container(value: Any) -> Mutation:
+        def mutate(s: dict) -> str | None:
+            if len(keys) < 2:
+                return "no container above a file"
+            _put(s, entry.source, keys[:-1], value, raw=True)
+            return None
+
+        return mutate
+
+    return [
+        ("files_a_list", top("files", [])),
+        ("config_null", top("config", None)),
+        ("gsettings_a_string", top("gsettings", "corrupt")),
+        ("files_empty", top("files", {})),
+        ("value_wrapped", at(lambda v: [v])),
+        ("value_an_object", at(lambda v: {"value": v})),
+        ("value_deep_junk", at(lambda v: {"junk": nest})),
+        ("container_null", container(None)),
+        ("container_a_list", container([])),
+        ("document_bad_base64", lambda s: _documents(s, {"base64": "!!not base64!!"})),
+        ("document_not_zip", lambda s: _documents(s, {"base64": base64.b64encode(b"PK\x03\x04junk").decode()})),
+        ("document_bad_xml", lambda s: _documents(s, _zipped({"word/document.xml": "<w:document><w:body><w:p>"}))),
+        ("document_size_only", lambda s: _documents(s, {"size": 3})),
+    ]
+
+
+def _documents(sources: dict, value: Any) -> str | None:
+    files = sources.get("files") or {}
+    if not files:
+        return "no file to break"
+    for path in files:
+        files[path] = copy.deepcopy(value)
+    return None
