@@ -148,14 +148,18 @@ async def run(
     evidence: Path | None = None,
     request_timeout_s: float | None = None,
     on_call: Callable[["ChatCall"], None] | None = None,
+    coordinates: Coordinates | None = None,
     **kwargs,
 ) -> dict:
     """One episode; ``prompt`` is the record's instruction, which the episode shows as its family resets it.
 
     cua_synth S4 alone passes the rest (training never does): ``evidence``, a directory for the session's bundle trace
     and each screenshot the model was shown, as ``frames/<n>.png``; ``request_timeout_s``, the wall-clock deadline of each
-    chat request, past which it fails as ``ModelCallFailed``; ``on_call``, told of each chat request as it ends."""
+    chat request, past which it fails as ``ModelCallFailed``; ``on_call``, told of each chat request as it ends;
+    ``coordinates``, the space of the model's points, in place of ``PILLAR1_COORDINATES``."""
     config = Config.from_env()
+    if coordinates is not None and coordinates not in COORDINATES:
+        raise ValueError(f"coordinates={coordinates!r}; one of {COORDINATES}")
     record = record_of(metadata or {})
     try:
         verifier = config.verifier(record)
@@ -186,7 +190,7 @@ async def run(
 
             if on_call is not None:
                 chat = _told(chat, policy, on_call)
-            return await run_episode(screen, record, verifier, chat, coordinates=config.coordinates)
+            return await run_episode(screen, record, verifier, chat, coordinates=coordinates or config.coordinates)
 
 
 @dataclass(frozen=True)
