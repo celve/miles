@@ -382,14 +382,14 @@ async def _judge_window(judge, trajectory, shots, protocols, clips) -> list[dict
     payload_first = order == "1"
 
     async def one(position: int) -> dict[str, float] | None:
-        shared_text, text = _window_texts(position, payload, payload_first=payload_first)
+        text_before, text = _window_texts(position, payload, payload_first=payload_first)
         try:
             verdict = await retry(
                 lambda _attempt: client.score_clip(
                     video_path=clips[position],
                     text=text,
                     rubric=window_rubric(position),
-                    shared_text=shared_text,
+                    text_before=text_before,
                 ),
                 initial_delay=config.retry_initial_delay_secs,
                 max_attempts=config.max_retries + 1,
@@ -405,11 +405,13 @@ async def _judge_window(judge, trajectory, shots, protocols, clips) -> list[dict
 
 def _window_texts(position: int, payload: str, *, payload_first: bool) -> tuple[str, str]:
     """The text before and after the shot's clip: REEL's user text and the payload after it, or with ``payload_first``
-    REEL's position line alone after it, so a window's calls share everything up to the clip in the judge's cache."""
+    all of it before the clip with REEL's position line last, so a window's calls share everything up to that line in
+    the judge's cache. The judge still reads the position before the clip, as in REEL's own order; after the clip, it
+    scored shots differently (LIN-3976's replay)."""
     if not payload_first:
         return "", SPEC.user_text_at(position) + payload
     line, rest = SPEC.position_line_and_rest(position)
-    return rest + payload, line
+    return f"{rest}{payload}\n{line}", ""
 
 
 def _judge_client(judge) -> VlmJudgeClient:
