@@ -503,7 +503,8 @@ async def browse(session: x11_chrome.ChromeSession, cell: Cell) -> None:
     """Reopen the app, then visit its main screens: each tab of its bottom tab bar (the start screen alone when it has
     none), and from each, its first list item (a trigger with params) and its first other trigger, each left again by
     the back gesture. Only declared navigation is tapped (``TRIGGERS_JS``), so whatever this changes, navigation alone
-    changes: read-marking on opening a chat, a selected tab or item."""
+    changes: read-marking on opening a chat, a selected tab or item. It stops where it cannot get back, since a box
+    tapped on an unknown screen may hold an action; an app that tags no trigger is only reopened."""
     await reopen(session, cell)
     triggers = await read_triggers(session)
     tabs = sorted((t for t in triggers if t["box"][1] >= TAB_BAR_TOP), key=lambda t: t["box"][0])
@@ -515,7 +516,8 @@ async def browse(session: x11_chrome.ChromeSession, cell: Cell) -> None:
         for pick in _openings(await read_triggers(session), tapped):
             tapped.add(pick["id"])
             await _tap(session, pick)
-            await _return(session, cell, home)
+            if not await _return(session, cell, home):
+                return
 
 
 def _openings(triggers: list[dict], tapped: set[str]) -> list[dict]:
@@ -538,17 +540,16 @@ async def _where(session: x11_chrome.ChromeSession) -> tuple[str | None, str]:
     return front, json.dumps(snapshot.get("route") or {}, sort_keys=True)
 
 
-async def _return(session: x11_chrome.ChromeSession, cell: Cell, home: tuple[str | None, str]) -> None:
-    """Back to the screen ``home`` names: the back gesture, reopening the app if that left it; refused after three."""
+async def _return(session: x11_chrome.ChromeSession, cell: Cell, home: tuple[str | None, str]) -> bool:
+    """Back to the screen ``home`` names by the back gesture, reopening the app if that left it; False after three."""
     for _ in range(3):
         if await _where(session) == home:
-            return
+            return True
         await parity.act(session, *BACK)
         await parity.act(session, "wait", {"seconds": BROWSE_WAIT_S})
         if (await _where(session))[0] != cell.app:
             await reopen(session, cell)
-    if await _where(session) != home:
-        raise MaskError(f"{cell.app}: browsing could not get back to {home[1]}")
+    return await _where(session) == home
 
 
 def app_names(cell: Cell) -> tuple[str, ...]:

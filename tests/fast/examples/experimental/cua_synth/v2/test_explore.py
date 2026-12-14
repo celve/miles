@@ -463,9 +463,7 @@ class Phone:
                 self.front = "launcher"
 
 
-def test_browsing_taps_each_tab_and_from_each_its_first_list_item_and_other_trigger_then_comes_back(monkeypatch):
-    phone = Phone()
-
+def browse(phone, monkeypatch) -> None:
     async def reopen(_session, _cell):
         phone.front = "notes"
 
@@ -480,8 +478,22 @@ def test_browsing_taps_each_tab_and_from_each_its_first_list_item_and_other_trig
     monkeypatch.setattr(explore, "read_triggers", read)
     monkeypatch.setattr(explore.parity, "act", phone.act)
     asyncio.run(explore.browse(None, NOTES))
+
+
+def test_browsing_taps_each_tab_and_from_each_its_first_list_item_and_other_trigger_then_comes_back(monkeypatch):
+    phone = Phone()
+    browse(phone, monkeypatch)
     assert phone.tapped == ["tab.home", "topic.open", "search.open", "tab.chats", "chat.open"]
     assert (phone.front, phone.stack) == ("notes", ["/chats"])
+
+
+def test_browsing_stops_where_it_cannot_get_back_rather_than_tap_an_unknown_screen(monkeypatch):
+    class Trapped(Phone):
+        TABS = {**Phone.TABS, "search.open": "/search"}
+
+    phone = Trapped()
+    browse(phone, monkeypatch)
+    assert phone.tapped == ["tab.home", "topic.open", "search.open"]
 
 
 def test_the_mask_store_masks_what_browsing_alone_changed(tmp_path, monkeypatch):
