@@ -9,9 +9,10 @@ required one, the value the end state must hold and how to match it:
   adds, rows told apart by ``row``) or ``member`` (a value ``added`` to or ``removed`` from a flat list).
 - ``class``: ``required`` (the instruction asks for it), ``incidental`` (allowed, not asked) or ``forbidden``. Every change
   the spec does not allow is forbidden: bench_env's side-effect diff fails it, a new row's other fields are pinned to
-  the explorer's values, and each field its app's store type declares that the explorer's row lacks must stay unset
-  (read through a required value no start row holds). Entries never overlap, an incidental field is a leaf or a
-  subtree added or removed whole, and a field the app stamps is never forbidden.
+  the explorer's values (an app clock stamp ``CLOCK_STAMPS`` declares and no entry names excepted), and each field its
+  app's store type declares that the explorer's row lacks must stay unset (read through a required value no start row
+  holds). Entries never overlap, an incidental field is a leaf or a subtree added or removed whole, and a bookkeeping
+  field (``BOOKKEEPING``) is never forbidden.
 - ``value``: ``target`` (a value the instruction sets, frozen here) or ``discovered`` (``<source>:<path>``, read from the
   start bundle at compile time, matched exactly).
 - ``match``: ``exact`` or ``any_of`` (``options``). ``normalized`` is refused: mobilegym-assert has no case-insensitive
@@ -56,6 +57,14 @@ BOOKKEEPING = frozenset({*BENCH_ID_FIELDS, "createdAt", *AUTO_STAMPS})
 # a list whose rows hold one of these with several values keeps several users' data
 OWNER_FIELDS = ("owner", "ownerId", "userId", "authorId", "senderId", "sender", "accountId")
 MAX_ANY_OF = 16
+# how far outside the episode's own clock readings a new row's stamp may fall: a write lands between two snapshots
+CLOCK_SLACK_MS = 60_000
+# new-row fields an app fills from its own clock, never from the user (list path, field), with the source line
+CLOCK_STAMPS = frozenset(
+    {
+        ("apps.wechat.moments", "timestamp"),  # MobileGym apps/Wechat/state.ts postMoment: TimeService.now()
+    }
+)
 _SELECTOR_VALUE = re.compile(r"[^\]]+")
 _BARE = re.compile(r'[^.\[\]"=]+')
 _QUOTED = re.compile(r'"([^"]+)"|“([^”]+)”|「([^」]+)」|『([^』]+)』|《([^》]+)》|\'([^\']+)\'')
@@ -411,12 +420,29 @@ def frozen_fields(group: list[Entry], start: Bundle, end: Bundle) -> dict:
     if unknown:
         raise SpecError(f"{group[0].path}: {unknown} are not fields of this list's rows")
     listed = {e.field for e in group if e.cls != "forbidden"}
-    frozen = {k: v for k, v in row.items() if k not in listed and k not in BOOKKEEPING}
+    named = {e.field for e in group}
+    target = bench_path(group[0].source, group[0].path)
+    stamped = {
+        k for k, v in row.items() if k not in named and (target, k) in CLOCK_STAMPS and clock_stamp(v, start, end)
+    }
+    frozen = {k: v for k, v in row.items() if k not in listed and k not in BOOKKEEPING and k not in stamped}
     nested = [k for k, v in frozen.items() if isinstance(v, (dict, list))]
     if nested:
         # mobilegym_synth's _matches compares a list or object as a subset, so pinning it would not be exact
         raise SpecError(f"{group[0].path}: a new row's {nested} hold lists or objects, which cannot be pinned exactly")
     return frozen
+
+
+def clock_stamp(value: Any, start: Bundle, end: Bundle) -> bool:
+    """Whether ``value`` is the clock read during the episode, in epoch milliseconds or seconds; ``frozen_fields`` asks
+    only for a field ``CLOCK_STAMPS`` declares, since a user-set time (a Notes reminder) can fall in the same window.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    first, last = (((b.sources.get("os") or {}).get("time") or {}).get("timestamp") for b in (start, end))
+    if not all(isinstance(t, (int, float)) and not isinstance(t, bool) for t in (first, last)):
+        return False
+    return any(first - CLOCK_SLACK_MS <= value * scale <= last + CLOCK_SLACK_MS for scale in (1, 1000))
 
 
 def row_fields(group: list[Entry]) -> dict:
@@ -488,12 +514,15 @@ def _assertion(entry: Entry, start: Bundle, actor: dict) -> dict:
     if entry.entity == "member":
         op = "contains" if entry.change == "added" else "not_contains"
         return {"source": entry.source, "path": entry.path, "op": op, "expected": values[0]}
-    # a row: a selector path for a one-field match, else a list match on every match field and the field itself
+    # a row is found at the start by its natural key and the acting user, then followed by its identity, which a
+    # change to a key field (a rename) leaves alone
+    row, rows = row_of(entry, start, actor)
+    id_field = _id_field(rows)
+    if id_field and id_field in row and _SELECTOR_VALUE.fullmatch(str(row[id_field])):
+        return _eq(entry.source, f"{entry.path}[{id_field}={row[id_field]}].{_step(entry.field)}", values)
     match = row_match(entry, start, actor)
-    if len(match) == 1:
-        ((k, v),) = match.items()
-        if _BARE.fullmatch(k) and _SELECTOR_VALUE.fullmatch(str(v)) and not isinstance(v, bool):
-            return _eq(entry.source, f"{entry.path}[{k}={v}].{_step(entry.field)}", values)
+    if entry.field in match:
+        raise SpecError(f"{entry.source}:{entry.path}: a row with no identity cannot be renamed by its own key")
     options = [{"source": entry.source, "path": entry.path, "op": "contains",
                 "expected": {**match, entry.field: v}} for v in values]  # fmt: skip
     return options[0] if len(options) == 1 else {"op": "any_of", "expected": options}
@@ -541,9 +570,14 @@ def entry_scope(entry: Entry, start: Bundle, actor: dict) -> str:
     return bench_path(entry.source, entry.path)
 
 
+def _id_field(rows: list) -> str | None:
+    """The field bench_env's StateComparator names a list's rows by: the first of ``BENCH_ID_FIELDS`` its first row holds."""
+    return next((f for f in BENCH_ID_FIELDS if rows and isinstance(rows[0], dict) and f in rows[0]), None)
+
+
 def _row_path(entry: Entry, start: Bundle, actor: dict) -> str:
     row, rows = row_of(entry, start, actor)
-    field = next((f for f in BENCH_ID_FIELDS if rows and isinstance(rows[0], dict) and f in rows[0]), None)
+    field = _id_field(rows)
     selector = f"[{field}={row[field]}]" if field and field in row else f"[{rows.index(row)}]"
     return bench_path(entry.source, entry.path) + selector
 

@@ -84,16 +84,11 @@ def test_a_field_compiles_to_eq_and_its_exact_path():
     }
 
 
-def test_an_owned_row_by_its_natural_key_and_the_acting_user_compiles_to_a_list_match_and_its_identity():
+def test_an_owned_row_found_by_its_natural_key_and_the_acting_user_is_followed_by_its_identity():
     verifier = compiled([entry("todo.items", True, entity="row", key={"text": "Gym"}, field="done")])
 
     assert verifier["assertions"] == [
-        {
-            "source": "apps",
-            "path": "todo.items",
-            "op": "contains",
-            "expected": {"text": "Gym", "owner": "me", "done": True},
-        }
+        {"source": "apps", "path": "todo.items[id=t1].done", "op": "eq", "expected": True}
     ]
     assert verifier["expected_changes"] == ["apps.todo.items[id=t1].done", "apps.todo.items._relative_order"]
 
@@ -119,18 +114,18 @@ def test_an_owner_id_field_constrains_the_row_without_being_its_key():
 
     verifier = compiled(gym, start=state, end=state, actor={"ownerId": "u2"})
 
-    assert verifier["assertions"][0]["expected"] == {"text": "Gym", "ownerId": "u2", "done": True}
+    assert verifier["assertions"][0]["path"] == "todo.items[id=b].done"
     assert verifier["expected_changes"][0] == "apps.todo.items[id=b].done"
 
 
-def test_a_row_by_one_key_field_uses_a_selector_and_allows_its_clock_stamp():
+def test_a_rows_identity_selects_it_and_its_clock_stamp_is_allowed():
     rows = [{k: v for k, v in r.items() if k != "owner"} for r in ROWS]
     state = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": rows}}}
     s = spec([entry("todo.items", False, entity="row", key={"text": "Read"}, field="done")])
 
     verifier = compile_spec(s, bundle(state), bundle(state))
 
-    assert verifier["assertions"][0]["path"] == "todo.items[text=Read].done"
+    assert verifier["assertions"][0]["path"] == "todo.items[id=t3].done"
     assert "apps.todo.items[id=t3].updatedAt" in verifier["expected_changes"]
 
 
@@ -168,6 +163,56 @@ def test_a_boolean_is_never_an_any_of_option_by_way_of_one():
         compiled(
             options, instruction='Use 1 or "dark"', literals=[{"text": "1", "entry": 0}, {"text": "dark", "entry": 0}]
         )
+
+
+@pytest.mark.parametrize(
+    "value, pinned",
+    [(1_000_030_000, False), (1_000_030, False), (1_000_000_000 - 120_000, True), (1_000_200_000, True), (7, True)],
+    ids=["stamp in ms", "stamp in s", "before the episode", "after it", "a count"],
+)
+def test_a_declared_stamp_is_left_unpinned_only_when_it_is_the_episodes_clock(value, pinned, monkeypatch):
+    monkeypatch.setattr(spec_module, "CLOCK_STAMPS", frozenset({("apps.todo.items", "color")}))
+
+    def clocked(state, ms):
+        return {**state, "os": {**state["os"], "time": {"timestamp": ms}}}
+
+    rows = ROWS + [{"id": "n1", "text": "Swim", "list": "home", "color": value}]
+    end = clocked(
+        {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": rows}}}, 1_000_060_000
+    )
+
+    s = spec([entry("todo.items", "Swim", entity="new_row", field="text")], actor=ME)
+    verifier = compile_spec(s, bundle(clocked(START, 1_000_000_000)), bundle(end))
+
+    (row,) = [a["expected"] for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once"]
+    assert ("color" in row) is pinned
+
+
+def test_an_undeclared_field_on_the_clock_stays_pinned():
+    rows = ROWS + [{"id": "n1", "text": "Swim", "list": "home", "color": 1_000_030_000}]
+    end = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": rows}}}
+    end = {**end, "os": {**end["os"], "time": {"timestamp": 1_000_060_000}}}
+    start = {**START, "os": {**START["os"], "time": {"timestamp": 1_000_000_000}}}
+
+    verifier = compile_spec(spec([entry("todo.items", "Swim", entity="new_row", field="text")], actor=ME),
+                            bundle(start), bundle(end))  # fmt: skip
+
+    (row,) = [a["expected"] for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once"]
+    assert row["color"] == 1_000_030_000
+
+
+def test_a_required_clock_value_stays_pinned():
+    rows = ROWS + [{"id": "n1", "text": "Swim", "list": "home", "color": 1_000_030_000}]
+    end = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": rows}}}
+    end = {**end, "os": {**end["os"], "time": {"timestamp": 1_000_060_000}}}
+    start = {**START, "os": {**START["os"], "time": {"timestamp": 1_000_000_000}}}
+    entries = [entry("todo.items", "Swim", entity="new_row", field="text"),
+               entry("todo.items", 1_000_030_000, entity="new_row", field="color")]  # fmt: skip
+
+    verifier = compile_spec(spec(entries, actor=ME), bundle(start), bundle(end))
+
+    (row,) = [a["expected"] for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once"]
+    assert row["color"] == 1_000_030_000
 
 
 def test_an_incidental_new_row_field_is_not_frozen():
@@ -351,6 +396,32 @@ def test_literal_display_forms():
     assert displays(True) == [] and displays(5.0) == ["5"]
     row = types.SimpleNamespace(key={"hour": 7, "minute": 5})
     assert key_displays(row) == ["7", "5", "7:05", "07:05"]
+
+
+def test_a_row_renamed_by_its_own_key_is_followed_by_its_identity():
+    renamed = [entry("todo.items", "Swim", entity="row", key={"text": "Read"}, field="text")]
+    rows = copy.deepcopy(ROWS)
+    rows[2]["text"] = "Swim"
+    end = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": rows}}}
+
+    verifier = compiled(renamed, instruction='Rename "Read" to "Swim"',
+                        literals=[{"text": "Read", "entry": 0, "to": "key"}, {"text": "Swim", "entry": 0}])  # fmt: skip
+
+    assert verifier["assertions"] == [
+        {"source": "apps", "path": "todo.items[id=t3].text", "op": "eq", "expected": "Swim"}
+    ]
+    assert passes(verifier, START, end) and not passes(verifier, START, START)
+
+
+def test_a_row_with_no_identity_cannot_be_renamed_by_its_own_key():
+    rows = [{k: v for k, v in r.items() if k not in ("id", "owner")} for r in ROWS]
+    state = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": rows}}}
+    s = spec([entry("todo.items", "Swim", entity="row", key={"text": "Read"}, field="text")],
+             instruction='Rename "Read" to "Swim"',
+             literals=[{"text": "Read", "entry": 0, "to": "key"}, {"text": "Swim", "entry": 0}])  # fmt: skip
+
+    with pytest.raises(SpecError, match="no identity"):
+        compile_spec(s, bundle(state), bundle(state))
 
 
 def test_a_spec_round_trips_through_its_versioned_dict():

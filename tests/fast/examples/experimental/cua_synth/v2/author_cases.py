@@ -1,7 +1,8 @@
 """Real explorer-like traces and fixture author replies for the v2 author, compiler and S3.4 gate tests.
 
 ``fixtures/parity_r4.json.gz`` holds eleven LIN-3986 parity traces recorded on the X11 MobileGym template
-``mobilegym-x11-57da304ea4`` (run r4), packed against a shared base state, with that run's no-op masks. Packing gives a
+``mobilegym-x11-57da304ea4`` (run r4) and ``notes.rename``, a scripted retitle of the note 购物清单 recorded live on the
+same template, packed against a shared base state, with the r4 run's no-op masks. Packing gives a
 top-level app or os key no bundle of a trace changed the base trace's value: resets differ only in clock-seeded strings
 there, and an untouched key never reaches a diff. ``write_trace`` unpacks one into a trace directory ``Trace.load`` reads.
 """
@@ -19,21 +20,23 @@ from examples.experimental.cua_synth.v2.frames import Frame, Text
 from examples.experimental.cua_synth.v2.spec import AuthorReply
 
 FIXTURE = Path(__file__).parent / "fixtures" / "parity_r4.json.gz"
+# two LIN-3992 S4 rollouts that post the same WeChat moment about a minute apart, packed the same way
+WECHAT = Path(__file__).parent / "fixtures" / "wechat_moments.json.gz"
 VIEWPORT = (576, 1280)
 
 
 @functools.cache
-def _packed() -> dict:
-    return json.loads(gzip.decompress(FIXTURE.read_bytes()))
+def _packed(fixture: Path = FIXTURE) -> dict:
+    return json.loads(gzip.decompress(fixture.read_bytes()))
 
 
 def masks(app: str) -> Masks:
     return Masks.from_dict(_packed()["masks"][app])
 
 
-def write_trace(trace_id: str, out: Path, frames: list[Frame] = ()) -> Path:
+def write_trace(trace_id: str, out: Path, frames: list[Frame] = (), fixture: Path = FIXTURE) -> Path:
     """The packed trace unpacked into ``out`` as ``TraceWriter`` writes one, with ``frames`` as its frame texts."""
-    packed, base = _packed()["traces"][trace_id], _packed()["base"]
+    packed, base = _packed(fixture)["traces"][trace_id], _packed(fixture)["base"]
     out.mkdir(parents=True, exist_ok=True)
     names = []
     for body in packed["bundles"]:
@@ -53,8 +56,8 @@ def write_trace(trace_id: str, out: Path, frames: list[Frame] = ()) -> Path:
     return out
 
 
-def load(trace_id: str, tmp_path: Path, frames: list[Frame] = ()) -> Trace:
-    return Trace.load(write_trace(trace_id, tmp_path / trace_id, frames))
+def load(trace_id: str, tmp_path: Path, frames: list[Frame] = (), fixture: Path = FIXTURE) -> Trace:
+    return Trace.load(write_trace(trace_id, tmp_path / trace_id, frames, fixture))
 
 
 def frame(index: int, *texts: str | Text) -> Frame:
@@ -99,6 +102,24 @@ CASES: dict[str, tuple[str, AuthorReply, tuple[str, ...]]] = {
             [{"text": "Groceries", "entry": 0}, {"text": "milk", "entry": 1}],
         ),  # fmt: skip
         ("购物清单",),
+    ),
+    "notes.rename": (
+        "notes",
+        reply(
+            'Rename the note "购物清单" to "Groceries"',
+            [
+                {
+                    "class": "required",
+                    "path": "notes.notes",
+                    "entity": "row",
+                    "key": {"title": "购物清单"},
+                    "field": "title",
+                    "value": {"target": "Groceries"},
+                }
+            ],
+            [{"text": "购物清单", "entry": 0, "to": "key"}, {"text": "Groceries", "entry": 0}],
+        ),  # fmt: skip
+        ("购物清单", "租房待办"),
     ),
     "notes.list_view": (
         "notes",
