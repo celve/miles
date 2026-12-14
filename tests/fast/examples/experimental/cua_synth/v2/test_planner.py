@@ -4,13 +4,15 @@ limits, freezes each try's seed before the explorer sees it, and resumes from it
 import json
 
 import pytest
+from examples.experimental.cua_synth.splits import assign_splits
+from examples.experimental.cua_synth.substrate import World
 from examples.experimental.cua_synth.v2.inventory import Cell, Evidence, Inventory
-from examples.experimental.cua_synth.v2.planner import SATURATED_AT, STUCK_AFTER, Planner, PlannerError, try_seed
+from examples.experimental.cua_synth.v2.planner import Planner, PlannerError, try_seed
 from examples.experimental.cua_synth.v2.stub_desktop import stub
 
 
 def _cell(app: str, op: str = "create", **kw) -> Cell:
-    fields = {"family": app, "evidence": (Evidence(source="screen", ref=f"{app}:x"),), "added_in": 1, **kw}
+    fields = {"family": app, "evidence": (Evidence(source="audit", ref=f"{app}:x"),), "added_in": 1, **kw}
     return Cell(substrate="mobilegym", app=app, app_name=app.title(), operation=op, **fields)
 
 
@@ -68,6 +70,15 @@ def test_calc_and_vscode_are_skipped_when_the_split_holds_them_out(tmp_path):
     assert families == {"chrome", "gimp", "impress", "writer", "thunderbird", "vlc", "os"}
 
 
+def test_a_policy_that_trains_on_calc_or_vscode_is_refused(tmp_path):
+    desktop = stub()
+    all_train = assign_splits(
+        [World(id=c.family, family=c.family) for c in desktop.cells], held_out_fraction=0, seed="s"
+    )
+    with pytest.raises(PlannerError, match=r"\['calc', 'vscode'\] must stay held out"):
+        Planner.open(tmp_path / "s.json", [desktop], all_train.families, run_seed="r", allow_provisional=True)
+
+
 def test_a_family_missing_from_the_split_policy_refuses_the_planner(tmp_path):
     with pytest.raises(PlannerError, match="no split"):
         _open(tmp_path, _inv(_cell("gallery")))
@@ -77,52 +88,90 @@ def test_deferred_kinds_and_provisional_cells_are_not_handed_out(tmp_path):
     inv = _inv(_cell("notes"), _cell("clock", kind="query"), _cell("sms", basis="provisional", evidence=()))
     p = _open(tmp_path, inv)
     assert set(_cells_of(p, 4)) == {"mobilegym/notes/notes/create"}
-    assert p.report()["not_supported"] == {"held_out": 0, "deferred": 1, "provisional": 1}
+    r = p.report()
+    assert (r["supported"], r["not_supported"], r["provisional"]["cells"]) == (1, {"held_out": 0, "deferred": 1}, 1)
 
 
-def test_provisional_cells_are_handed_out_to_a_probe(tmp_path):
+def test_provisional_cells_are_handed_out_to_a_probe_and_counted_apart(tmp_path):
     p = _open(tmp_path, _inv(_cell("sms", basis="provisional", evidence=())), allow_provisional=True)
-    assert p.next_try()[0].cell_id == "mobilegym/sms/sms/create"
+    t, _ = p.next_try()
+    assert t.cell_id == "mobilegym/sms/sms/create"
+    p.fail(t.id, "x")
+    r = p.report()
+    assert (r["supported"], r["attempted"], r["provisional"]["attempted"]) == (0, 0, 1)
 
 
 def _only(tmp_path) -> Planner:
     return _open(tmp_path, _inv(_cell("notes")))
 
 
-def test_a_cell_is_stuck_after_five_failed_tries_and_a_release_reopens_it(tmp_path):
+NOTES = "mobilegym/notes/notes/create"
+
+
+def test_four_failures_leave_a_cell_open_and_the_fifth_makes_it_stuck_until_released(tmp_path):
     p = _only(tmp_path)
-    for _ in range(STUCK_AFTER):
+    for _ in range(4):
         p.fail(p.next_try()[0].id, "empty diff")
+    assert p.report()["stuck"] == []
+    p.fail(p.next_try()[0].id, "empty diff")
     assert p.next_try() is None
-    assert p.report()["stuck"] == ["mobilegym/notes/notes/create"]
-    p.release_stuck("mobilegym/notes/notes/create")
+    assert p.report()["stuck"] == [NOTES]
+    p.release_stuck(NOTES)
+    assert p.next_try() is not None
+
+
+def test_a_pending_success_does_not_reopen_a_stuck_cell(tmp_path):
+    p = _only(tmp_path)
+    tries = [p.next_try()[0] for _ in range(6)]
+    for t in tries[:5]:
+        p.fail(t.id, "x")
+    p.accept(tries[5].id, "sig", "added a todo")
+    assert p.next_try() is None
+
+
+def test_failures_count_in_the_order_tries_close(tmp_path):
+    p = _only(tmp_path)
+    tries = [p.next_try()[0] for _ in range(6)]
+    p.accept(tries[5].id, "sig", "added a todo")
+    for t in tries[:5]:
+        p.fail(t.id, "x")
+    assert p.next_try() is None
+
+
+def test_an_accept_closed_between_failures_splits_them_whatever_the_issue_order(tmp_path):
+    p = _only(tmp_path)
+    tries = [p.next_try()[0] for _ in range(6)]
+    for t in tries[:4]:
+        p.fail(t.id, "x")
+    p.accept(tries[5].id, "sig", "added a todo")
+    p.fail(tries[4].id, "x")
     assert p.next_try() is not None
 
 
 def test_an_accept_resets_the_failure_count(tmp_path):
     p = _only(tmp_path)
-    for _ in range(STUCK_AFTER - 1):
+    for _ in range(4):
         p.fail(p.next_try()[0].id, "x")
     p.accept(p.next_try()[0].id, "sig", "added a todo")
-    for _ in range(STUCK_AFTER - 1):
+    for _ in range(4):
         p.fail(p.next_try()[0].id, "x")
     assert p.next_try() is not None
 
 
-def test_five_accepted_tasks_with_one_signature_saturate_the_cell(tmp_path):
+def test_four_accepts_with_one_signature_leave_a_cell_open_and_the_fifth_saturates_it(tmp_path):
     p = _only(tmp_path)
-    for i in range(SATURATED_AT - 1):
+    for i in range(4):
         p.accept(p.next_try()[0].id, "same", f"todo {i}")
     p.accept(p.next_try()[0].id, "other", "pinned")
     t, _ = p.next_try()
     p.accept(t.id, "same", "todo 5")
     assert p.next_try() is None
-    assert p.report()["saturated"] == ["mobilegym/notes/notes/create"]
+    assert p.report()["saturated"] == [NOTES]
 
 
 def test_distinct_signatures_do_not_saturate(tmp_path):
     p = _only(tmp_path)
-    for i in range(SATURATED_AT * 2):
+    for i in range(10):
         p.accept(p.next_try()[0].id, f"sig-{i}", "x")
     assert p.next_try() is not None
 
@@ -192,7 +241,7 @@ def test_an_operation_reached_outside_the_inventory_is_added_in_a_new_version(tm
 
 def test_a_probe_try_turns_a_provisional_cell_demonstrated(tmp_path):
     desktop = stub()
-    splits = {c.family: "train" for c in desktop.cells}
+    splits = {c.family: "held_out" if c.family in ("calc", "vscode") else "train" for c in desktop.cells}
     p = Planner.open(tmp_path / "s.json", [desktop], splits, run_seed="r", allow_provisional=True)
     t, _ = p.next_try()
     family, op = t.cell_id.split("/")[1], t.cell_id.split("/")[3]

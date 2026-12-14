@@ -1,18 +1,20 @@
 """Derive the MobileGym coverage inventory from the app's UI, not from verifier keys (design §6).
 
-Three kinds of evidence, each read without a live run:
+A cell is demonstrated by one of two kinds of evidence, each read without a live run:
 
-- **template**: MobileGym's own single-app `operate` and `hybrid` templates, from the probed catalog
-  (`adapters/browser_page_catalog.json`), by the verbs of the template name, plus `settings` when its criteria or
-  expected changes sit under `settings`. Benchmark test-split templates are left out, as v1 kept them from generators;
-  `query` templates and templates naming two apps are the deferred cell types, and route-only ones change nothing.
-- **screen**: each app's `navigation.declaration.ts` in the pinned MobileGym source: UI-state ids and descriptions
-  and transition labels, by the Chinese words in `SCREEN_WORDS`.
-- **handler**: the `handleXxx` UI handlers in the app's `.tsx` files, by the verbs of the name.
+- **template**: one of MobileGym's own single-app `operate` or `hybrid` templates, from the probed catalog
+  (`adapters/browser_page_catalog.json`), by the leading verbs of its name (`CreateFolderAndMoveNote`: create,
+  organize), with `settings` for a switch whose criteria or expected changes sit under `settings`. Benchmark
+  test-split templates are left out, as v1 kept them from generators; `query` and two-app templates are the deferred
+  cell types, and route-only ones change nothing.
+- **audit**: a reviewed reading of the app source, in `inventory/mobilegym_audit.json`, naming the line where the UI
+  writes the app's state and what it writes. Keyword matches over each app's `navigation.declaration.ts` (Chinese
+  words in `SCREEN_WORDS`) and `handleXxx` handlers (`NAME_WORDS`) only propose the (app, operation) pairs to audit;
+  derivation stops while a proposal has no verdict, or a verdict names no proposal.
 
 An app is in scope when the page server's state snapshot holds it (the catalog's `apps`), since S2 can diff no other;
-`NOT_USER_APPS` hold no user data to change. Names and screens about input mechanics (`MECHANICS`: gestures, keypads)
-(and view controls: filters, sorts, pickers) evidence nothing. Each cell keeps its evidence for audit.
+`NOT_USER_APPS` hold no user data to change, and names about input mechanics or view controls (`MECHANICS`) propose
+nothing.
 
     curl -fsSL https://codeload.github.com/Purewhiter/mobilegym/tar.gz/<MOBILEGYM_COMMIT> | tar -xz -C <dir>
     python -m examples.experimental.cua_synth.v2.derive_mobilegym --mobilegym-src <dir>/mobilegym-<commit>
@@ -29,6 +31,7 @@ from examples.experimental.cua_synth.v2.inventory import INVENTORY_DIR, Cell, Ev
 
 CATALOG = Path(__file__).resolve().parents[1] / "adapters" / "browser_page_catalog.json"
 OUT = INVENTORY_DIR / "mobilegym.json"
+AUDIT = INVENTORY_DIR / "mobilegym_audit.json"
 # The benchmark's answer pad, a calculator's display and a compass's sensor readings.
 NOT_USER_APPS = frozenset({"answer_sheet", "calculator2", "compass"})
 MECHANICS = frozenset(
@@ -125,6 +128,19 @@ def _under_settings(template: dict, app: str) -> bool:
     return any((k[len(prefix) :] if k.startswith(prefix) else k).startswith("settings") for k in keys)
 
 
+def template_operations(name: str, app: str, *, settings_keys: bool) -> set[str]:
+    """The operations of a template name's leading verb and each verb after "And" or "Then"."""
+    words = [w for w in name_words(name) if w not in (app.replace("_", ""), "task")]
+    verbs = [w for i, w in enumerate(words) if i == 0 or words[i - 1] in ("and", "then")]
+    ops = set()
+    for v in verbs:
+        if v in SETTING_VERBS:
+            ops.add("settings" if settings_keys else "edit")
+        elif v in NAME_WORDS:
+            ops.add(NAME_WORDS[v])
+    return ops
+
+
 def template_evidence(catalog: dict) -> tuple[dict[tuple[str, str], set[Evidence]], dict[str, list[str]]]:
     """(app, operation) -> evidence from the catalog's templates, and the templates left out by reason."""
     found: dict[tuple[str, str], set[Evidence]] = defaultdict(set)
@@ -142,7 +158,7 @@ def template_evidence(catalog: dict) -> tuple[dict[tuple[str, str], set[Evidence
                 left["route only"].append(tid)
             else:
                 app = t["apps"][0]
-                ops = name_operations(tid.split(".", 1)[1], settings_keys=_under_settings(t, app))
+                ops = template_operations(tid.split(".", 1)[1], app, settings_keys=_under_settings(t, app))
                 if not ops:
                     left["no operation verb"].append(tid)
                 for op in ops:
@@ -161,73 +177,100 @@ def manifests(src: Path) -> dict[str, tuple[Path, str, str]]:
     return apps
 
 
-def source_evidence(app_dir: Path, app: str) -> dict[str, set[Evidence]]:
-    """Operation -> evidence from one app's navigation declaration and UI handlers."""
-    found: dict[str, set[Evidence]] = defaultdict(set)
+def proposals(app_dir: Path, app: str) -> dict[str, set[str]]:
+    """Operation -> the screens and handlers of one app that propose it for audit."""
+    found: dict[str, set[str]] = defaultdict(set)
     nav = app_dir / "navigation.declaration.ts"
     if nav.exists():
         for ident, words in nav_entries(nav.read_text()):
             for op in screen_operations(ident, words):
-                found[op].add(Evidence(source="screen", ref=f"{app}:{ident}"))
+                found[op].add(f"screen {app}:{ident}")
     for tsx in sorted(app_dir.rglob("*.tsx")):
         for handler in set(_HANDLER.findall(tsx.read_text())):
             for op in name_operations(handler):
-                found[op].add(
-                    Evidence(source="handler", ref=f"{tsx.relative_to(app_dir.parent.parent)}:handle{handler}")
-                )
+                found[op].add(f"handler {tsx.relative_to(app_dir.parent.parent)}:handle{handler}")
     return found
 
 
-def derive(catalog: dict, src: Path) -> Inventory:
+def derive(catalog: dict, src: Path, audit: list[dict]) -> Inventory:
     in_scope = sorted(set(catalog["apps"]) - NOT_USER_APPS)
     apps = manifests(src)
     if missing := [a for a in in_scope if a not in apps]:
         raise ValueError(f"apps in the catalog with no manifest in {src}: {missing}")
     by_template, left_out = template_evidence(catalog)
+    evidence: dict[tuple[str, str], set[Evidence]] = defaultdict(set)
+    for (app, op), ev in by_template.items():
+        if app in in_scope:
+            evidence[(app, op)] |= ev
+    proposed = {(app, op) for app in in_scope for op in proposals(apps[app][0], app)}
+    to_audit = proposed - set(evidence)
+    verdicts = {tuple(v["cell"].split("/")): v for v in audit}
+    if unaudited := sorted(to_audit - set(verdicts)):
+        raise ValueError(f"proposed cells with no audit verdict: {['/'.join(c) for c in unaudited]}")
+    if stale := sorted(set(verdicts) - to_audit):
+        raise ValueError(f"audit verdicts for cells nothing proposes: {['/'.join(c) for c in stale]}")
+    for key, v in verdicts.items():
+        if v["verdict"] == "keep":
+            evidence[key].add(Evidence(source="audit", ref=f"{v['source']}: {v['change']}"))
     cells = []
-    for app in in_scope:
-        app_dir, zh, en = apps[app]
-        evidence = source_evidence(app_dir, app)
-        for (t_app, op), ev in by_template.items():
-            if t_app == app:
-                evidence[op] |= ev
-        name = en if en == zh else f"{en} ({zh})"
-        for op, ev in sorted(evidence.items()):
-            cells.append(
-                Cell(
-                    substrate="mobilegym",
-                    family=app,
-                    app=app,
-                    app_name=name,
-                    operation=op,
-                    evidence=tuple(sorted(ev, key=lambda e: (e.source, e.ref))),
-                    added_in=1,
-                )
+    for (app, op), ev in sorted(evidence.items()):
+        _, zh, en = apps[app]
+        cells.append(
+            Cell(
+                substrate="mobilegym",
+                family=app,
+                app=app,
+                app_name=en if en == zh else f"{en} ({zh})",
+                operation=op,
+                evidence=tuple(sorted(ev, key=lambda e: (e.source, e.ref))),
+                added_in=1,
             )
+        )
     derived_from = {
         "method": "examples/experimental/cua_synth/v2/derive_mobilegym.py",
         "mobilegym_commit": mobilegym_template.MOBILEGYM_COMMIT,
         "catalog": "examples/experimental/cua_synth/adapters/browser_page_catalog.json",
         "catalog_template": catalog.get("template"),
-    }
-    derived_from["report"] = {
-        "apps": in_scope,
-        "apps_without_cells": sorted(set(in_scope) - {c.app for c in cells}),
-        "templates_left_out": {k: len(v) for k, v in left_out.items()},
-        "templates_without_a_verb": left_out.get("no operation verb", []),
+        "audit": "examples/experimental/cua_synth/v2/inventory/mobilegym_audit.json",
+        "report": {
+            "apps": in_scope,
+            "apps_without_cells": sorted(set(in_scope) - {c.app for c in cells}),
+            "templates_left_out": {k: len(v) for k, v in left_out.items()},
+            "templates_without_a_verb": left_out.get("no operation verb", []),
+            "audit_dropped": sorted(v["cell"] for v in audit if v["verdict"] == "drop"),
+        },
     }
     return Inventory(substrate="mobilegym", version=1, derived_from=derived_from, cells=tuple(cells))
+
+
+def audit_todo(catalog: dict, src: Path) -> dict[str, list[str]]:
+    """The proposed cells no template demonstrates, each with what proposed it: what the audit file must cover."""
+    in_scope = sorted(set(catalog["apps"]) - NOT_USER_APPS)
+    apps = manifests(src)
+    by_template, _ = template_evidence(catalog)
+    todo = {}
+    for app in in_scope:
+        for op, refs in proposals(apps[app][0], app).items():
+            if (app, op) not in by_template:
+                todo[f"{app}/{op}"] = sorted(refs)
+    return dict(sorted(todo.items()))
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--mobilegym-src", type=Path, required=True, help="MobileGym source at MOBILEGYM_COMMIT")
     parser.add_argument("--catalog", type=Path, default=CATALOG)
+    parser.add_argument("--audit", type=Path, default=AUDIT)
     parser.add_argument("--out", type=Path, default=OUT)
+    parser.add_argument("--todo", action="store_true", help="print the cells the audit must cover, write nothing")
     args = parser.parse_args()
     if mobilegym_template.MOBILEGYM_COMMIT not in args.mobilegym_src.resolve().name:
         raise SystemExit(f"{args.mobilegym_src} is not named for MobileGym {mobilegym_template.MOBILEGYM_COMMIT}")
-    inventory = derive(json.loads(args.catalog.read_text()), args.mobilegym_src)
+    catalog = json.loads(args.catalog.read_text())
+    if args.todo:
+        print(json.dumps(audit_todo(catalog, args.mobilegym_src), indent=1, ensure_ascii=False))
+        return
+    inventory = derive(catalog, args.mobilegym_src, json.loads(args.audit.read_text()))
     inventory.save(args.out)
     print(json.dumps(inventory.derived_from["report"], indent=1, ensure_ascii=False))
 

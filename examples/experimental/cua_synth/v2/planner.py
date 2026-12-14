@@ -3,8 +3,9 @@
 It picks the eligible cell with the fewest accepted distinct workflows, where a workflow is an accepted task's
 `ChangeSignature`, an opaque key the dedup piece computes. Ties go to fewer pending tries, then fewer tries, then the
 cell id. A cell is not eligible when its family is held out by the split policy, its kind is deferred, it is
-provisional outside a probe, it is `stuck` (`STUCK_AFTER` failed tries since its last accept or human release), or it
-is saturated (one signature holds `SATURATED_AT` accepted tasks), so it stops counting as uncovered.
+provisional outside a probe, it is saturated (one signature holds `SATURATED_AT` accepted tasks), so it stops counting
+as uncovered, or it is `stuck`: `STUCK_AFTER` failures in a row, in the order tries close, with no accept between.
+A stuck cell stays stuck, whatever its pending tries return, until a human releases it.
 
 Every try gets its reset seed when it is handed out, derived from the run seed, cell and attempt and never from a
 record id, and the try is saved before the explorer sees it. All state lives in one JSON file, rewritten atomically
@@ -18,6 +19,7 @@ import threading
 from pathlib import Path
 from typing import Literal, NewType
 
+from examples.experimental.cua_synth.v2 import split_policy
 from examples.experimental.cua_synth.v2.inventory import (
     SUPPORTED_KINDS,
     Cell,
@@ -75,6 +77,7 @@ class Try(BaseModel):
     signature: ChangeSignature | None = None
     summary: str | None = None
     reason: str | None = None
+    closed_seq: int | None = None  # the run's event number when the try closed
 
 
 class CellBrief(BaseModel):
@@ -100,7 +103,8 @@ class PlannerState(BaseModel):
     base_digests: dict[str, str]  # substrate -> digest of the inventory the run started from
     inventories: dict[str, Inventory]
     tries: list[Try] = Field(default_factory=list)
-    released_at: dict[str, int] = Field(default_factory=dict)  # cell -> its try count when a human released it
+    seq: int = 0  # events so far: closed tries and releases
+    released_at: dict[str, int] = Field(default_factory=dict)  # cell -> the event number of its last release
 
 
 def try_seed(run_seed: str, cell: str, attempt: int) -> int:
@@ -140,9 +144,10 @@ class Planner:
             if changed := [k for k in given if given[k] != saved[k]]:
                 raise PlannerError(f"{path} was started with other {', '.join(changed)}")
             return cls(path, state)
-        families = {c.family for inv in inventories for c in inv.cells}
-        if missing := sorted(families - set(splits)):
-            raise PlannerError(f"families with no split in the split policy: {missing[:10]}")
+        try:
+            split_policy.check(splits, inventories)
+        except split_policy.SplitPolicyError as e:
+            raise PlannerError(str(e)) from e
         state = PlannerState(
             run_seed=run_seed,
             splits=splits,
@@ -180,15 +185,20 @@ class Planner:
     def _counts(self, cid: str) -> dict:
         tries = self._tries(cid)
         accepted = [t for t in tries if t.status == "accepted"]
-        last_accept = max((i for i, t in enumerate(tries) if t.status == "accepted"), default=-1)
-        since = max(last_accept + 1, self.state.released_at.get(cid, 0))
+        released = self.state.released_at.get(cid, 0)
+        closed = sorted((t for t in tries if (t.closed_seq or 0) > released), key=lambda t: t.closed_seq)
+        failures, stuck = 0, False
+        for t in closed:
+            failures = 0 if t.status == "accepted" else failures + 1
+            stuck = stuck or failures >= STUCK_AFTER
         per_signature: dict[str, int] = {}
         for t in accepted:
             per_signature[t.signature] = per_signature.get(t.signature, 0) + 1
         return {
             "tries": len(tries),
             "pending": sum(t.status == "pending" for t in tries),
-            "failed_since_accept": sum(t.status == "failed" for t in tries[since:]),
+            "failures_in_a_row": failures,
+            "stuck": stuck,
             "accepted": len(accepted),
             "distinct": len(per_signature),
             "most_instances": max(per_signature.values(), default=0),
@@ -202,7 +212,7 @@ class Planner:
         if cell.basis == "provisional" and not self.state.allow_provisional:
             return "provisional"
         n = self._counts(cell.id)
-        if n["failed_since_accept"] >= STUCK_AFTER:
+        if n["stuck"]:
             return "stuck"
         if n["most_instances"] >= SATURATED_AT:
             return "saturated"
@@ -254,7 +264,8 @@ class Planner:
             i, t = self._try(try_id)
             if t.status != "pending":
                 raise PlannerError(f"{try_id} is already {t.status}")
-            self.state.tries[i] = done = t.model_copy(update=update)
+            self.state.seq += 1
+            self.state.tries[i] = done = t.model_copy(update={**update, "closed_seq": self.state.seq})
             self._save()
             return done
 
@@ -268,10 +279,11 @@ class Planner:
         return self._close(try_id, status="failed", reason=reason)
 
     def release_stuck(self, cid: str) -> None:
-        """A human reviewed a stuck cell: failures before now no longer count toward `STUCK_AFTER`."""
+        """A human reviewed a stuck cell: tries closed before now no longer count toward `STUCK_AFTER`."""
         with self._lock:
             self._cell(cid)
-            self.state.released_at[cid] = len(self._tries(cid))
+            self.state.seq += 1
+            self.state.released_at[cid] = self.state.seq
             self._save()
 
     def add_operation(
@@ -289,9 +301,9 @@ class Planner:
         demonstrated; a demonstrated cell already listed is returned as it is."""
         with self._lock:
             self._try(try_id)
+            inv = self.state.inventories[substrate]
             if family not in self.state.splits:
                 raise PlannerError(f"family {family!r} has no split in the split policy")
-            inv = self.state.inventories[substrate]
             cid = cell_id(substrate, family, app, operation, kind)
             evidence = Evidence(source="explorer", ref=try_id)
             if not inv.has(cid):
@@ -315,11 +327,13 @@ class Planner:
             return inv.cell(cid)
 
     def report(self) -> dict:
-        """Supported, attempted, accepted and stuck cells apart, with every cell's counts and status."""
-        cells = {}
+        """Supported (demonstrated, train, built kind), attempted, accepted and stuck cells apart; provisional cells
+        and their probe tries are counted on their own; every cell's counts and status."""
+        cells, supported, provisional = {}, [], []
         for c in self.cells():
             cells[c.id] = {"status": self.ineligible(c) or "open", **self._counts(c.id)}
-        supported = [i for i, v in cells.items() if v["status"] not in ("held_out", "deferred", "provisional")]
+            if self.state.splits[c.family] == "train" and c.kind in SUPPORTED_KINDS:
+                (supported if c.basis == "demonstrated" else provisional).append(c.id)
         by_status: dict[str, list[str]] = {}
         for i, v in cells.items():
             by_status.setdefault(v["status"], []).append(i)
@@ -328,9 +342,14 @@ class Planner:
             "supported": len(supported),
             "attempted": sum(cells[i]["tries"] > 0 for i in supported),
             "accepted": sum(cells[i]["accepted"] > 0 for i in supported),
-            "stuck": sorted(by_status.get("stuck", [])),
+            "stuck": sorted(i for i in by_status.get("stuck", []) if i in supported),
             "saturated": sorted(by_status.get("saturated", [])),
-            "not_supported": {s: len(by_status.get(s, [])) for s in ("held_out", "deferred", "provisional")},
+            "provisional": {
+                "cells": len(provisional),
+                "attempted": sum(cells[i]["tries"] > 0 for i in provisional),
+                "stuck": sorted(i for i in by_status.get("stuck", []) if i in provisional),
+            },
+            "not_supported": {s: len(by_status.get(s, [])) for s in ("held_out", "deferred")},
             "tries": {s: sum(t.status == s for t in self.state.tries) for s in ("pending", "accepted", "failed")},
             "cells": cells,
         }

@@ -9,7 +9,7 @@ from examples.experimental.cua_synth.v2.stub_desktop import stub
 
 
 def _cell(op: str = "create", **kw) -> Cell:
-    fields = {"evidence": (Evidence(source="screen", ref="notes:x"),), "added_in": 1, **kw}
+    fields = {"evidence": (Evidence(source="audit", ref="notes:x"),), "added_in": 1, **kw}
     return Cell(substrate="mobilegym", family="notes", app="notes", app_name="Notes", operation=op, **fields)
 
 
@@ -56,13 +56,22 @@ def test_a_demonstrated_cell_needs_evidence():
         _cell(evidence=())
 
 
-def test_template_names_map_to_operations_and_switches_go_by_their_keys():
-    assert derive.name_operations("CreateFolderAndMoveNote") == {"create", "organize"}
-    assert derive.name_operations("ChangeViewMode", settings_keys=True) == {"settings"}
-    assert derive.name_operations("ToggleAlarm") == {"edit"}
+def test_template_names_map_by_their_leading_verbs_and_switches_go_by_their_keys():
+    assert derive.template_operations("CreateFolderAndMoveNote", "notes", settings_keys=False) == {
+        "create",
+        "organize",
+    }
+    assert derive.template_operations("ChangeViewMode", "notes", settings_keys=True) == {"settings"}
+    assert derive.template_operations("ToggleAlarm", "clock", settings_keys=False) == {"edit"}
+    assert derive.template_operations("DeleteSeededOwnPost", "reddit", settings_keys=False) == {"delete"}
+    assert derive.template_operations("Reddit_UpvoteAnyComment", "reddit", settings_keys=False) == {"social"}
+    assert derive.template_operations("ConfigureLanguageAndFastPay", "alipay", settings_keys=True) == {"settings"}
+
+
+def test_handler_names_propose_operations_and_gestures_propose_nothing():
+    assert derive.name_operations("BatchDelete") == {"delete"}
     assert derive.name_operations("ToggleFavorite") == {"organize"}
     assert derive.name_operations("PointerMove") == set()
-    assert derive.name_operations("AddBookToShelf") == {"create"}
 
 
 def test_screen_words_map_to_operations_and_keypads_evidence_nothing():
@@ -126,14 +135,60 @@ def test_templates_left_out_are_test_split_queries_cross_app_and_route_only():
     }
 
 
-def test_the_committed_mobilegym_inventory_rests_on_ui_evidence():
+def _source(tmp_path):
+    app = tmp_path / "system" / "Notes"
+    app.mkdir(parents=True)
+    (app / "manifest.ts").write_text("id: 'notes',\n  displayName: '笔记',\n  displayNameEn: 'Notes',")
+    (app / "navigation.declaration.ts").write_text("{ id: 'notes.trash', description: '回收站' }")
+    (app / "NotesApp.tsx").write_text("const handleDeleteNote = () => store.remove(id);")
+    return tmp_path
+
+
+CATALOG = {"apps": {"notes": {}}, "worlds": {"notes": {"templates": [_template("notes.CreateNewNote")]}}}
+
+
+def test_a_proposal_enters_the_inventory_only_through_a_keep_verdict(tmp_path):
+    src = _source(tmp_path)
+    assert derive.audit_todo(CATALOG, src) == {
+        "notes/delete": ["handler system/Notes/NotesApp.tsx:handleDeleteNote"],
+        "notes/organize": ["screen notes:notes.trash"],
+    }
+    audit = [
+        {
+            "cell": "notes/delete",
+            "verdict": "keep",
+            "source": "system/Notes/NotesApp.tsx:1",
+            "change": "removes a note",
+        },
+        {"cell": "notes/organize", "verdict": "drop", "source": "notes:notes.trash", "change": "opens a page"},
+    ]
+    inv = derive.derive(CATALOG, src, audit)
+    assert {c.operation: [e.source for e in c.evidence] for c in inv.cells} == {
+        "create": ["template"],
+        "delete": ["audit"],
+    }
+    assert inv.cells[0].app_name == "Notes (笔记)"
+
+
+def test_derivation_stops_on_an_unaudited_proposal_or_a_stale_verdict(tmp_path):
+    src = _source(tmp_path)
+    with pytest.raises(ValueError, match="no audit verdict: \\['notes/organize'\\]"):
+        derive.derive(CATALOG, src, [{"cell": "notes/delete", "verdict": "drop", "source": "x", "change": "x"}])
+    stale = [
+        {"cell": f"notes/{op}", "verdict": "drop", "source": "x", "change": "x"}
+        for op in ("delete", "organize", "edit")
+    ]
+    with pytest.raises(ValueError, match="nothing proposes: \\['notes/edit'\\]"):
+        derive.derive(CATALOG, src, stale)
+
+
+def test_the_committed_mobilegym_inventory_rests_on_templates_and_audited_source():
     inv = Inventory.load(INVENTORY_DIR / "mobilegym.json")
     assert inv.substrate == "mobilegym" and inv.version == 1
-    assert all(c.family == c.app and c.basis == "demonstrated" and c.evidence for c in inv.cells)
-    gallery = {c.operation for c in inv.cells if c.app == "gallery"}
-    assert "create" not in gallery and {"delete", "organize"} <= gallery
-    apps = {c.app for c in inv.cells}
-    assert not apps & derive.NOT_USER_APPS
+    assert all(c.family == c.app and c.basis == "demonstrated" for c in inv.cells)
+    assert all({e.source for e in c.evidence} <= {"template", "audit"} and c.evidence for c in inv.cells)
+    assert "mobilegym/gallery/gallery/create" not in {c.id for c in inv.cells}
+    assert not {c.app for c in inv.cells} & derive.NOT_USER_APPS
     test_split = {
         t["task_id"] for w in _catalog()["worlds"].values() for t in w["templates"] if t["mobilegym_split"] == "test"
     }
