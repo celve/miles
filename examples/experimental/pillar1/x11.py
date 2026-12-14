@@ -97,6 +97,8 @@ class DesktopScreen(Screen):
         self.blocked = output.rpartition("blocked:")[2].split()
 
     async def observe(self, action: Action | None) -> bytes:
+        if action is not None:
+            self.session.steps += 1
         if action is not None and not isinstance(action, Wait):
             await asyncio.sleep(DESKTOP_SETTLE_S)
         shot = f"DISPLAY={DISPLAY} import -silent -window root {DESKTOP_SHOT}"
@@ -108,6 +110,9 @@ class DesktopScreen(Screen):
         except Exception as e:
             raise InfraAbort("DesktopScreenshotFailed", f"read {DESKTOP_SHOT}: {e!r}") from e
         return bytes(png)
+
+    def end_episode(self, stop_reason: str, answer: str | None) -> None:
+        self.session.end_episode(stop_reason, answer)
 
 
 class ChromeScreen(Screen):
@@ -143,11 +148,11 @@ def _evidence(action: Action) -> dict:
 async def open_screen(task: Task, spec: SandboxSpec, *, evidence: Path | None = None) -> AsyncIterator[Screen]:
     """Boot and reset ``task``'s sandbox under ``spec``'s limits (its template is the task's); killed on exit.
 
-    ``evidence`` is the directory a MobileGym session saves its bundle trace in (``x11_chrome.session``)."""
+    ``evidence`` is the directory a desktop or MobileGym session saves its bundle trace in (``desktop``,
+    ``x11_chrome.session``)."""
     if isinstance(task, DesktopTask):
-        if evidence is not None:
-            raise ValueError("desktop evidence bundles are not captured yet")
-        async with desktop.open_desktop_session(task, dataclasses.replace(spec, ttl_s=desktop.TTL_S)) as session:
+        spec = dataclasses.replace(spec, ttl_s=desktop.TTL_S)
+        async with desktop.open_desktop_session(task, spec, evidence=evidence) as session:
             screen = DesktopScreen(session)
             await screen.block_terminals()
             yield screen

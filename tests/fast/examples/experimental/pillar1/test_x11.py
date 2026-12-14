@@ -25,6 +25,7 @@ class FakeSession:
         self.answers, self.ran, self.observed = answers, [], []
         self.sandbox = SimpleNamespace(files=SimpleNamespace(read=self._read))
         self.screen, self.display, self.max_steps = (1920, 1080), WEBHARBOR_DISPLAY, 30
+        self.steps = 0
 
     async def run(self, command, *, user=None, timeout_s, envs=None):
         self.ran.append((user, command))
@@ -97,6 +98,7 @@ async def test_the_desktop_settles_after_an_action_before_its_root_window_screen
     await screen.observe(Click(1, 1))
     assert no_settle == [x11.DESKTOP_SETTLE_S]
     assert session.ran[-1] == ("user", f"DISPLAY=:0 import -silent -window root {x11.DESKTOP_SHOT}")
+    assert session.steps == 2
     with pytest.raises(InfraAbort) as e:
         await x11.DesktopScreen(FakeSession(**{"import": (1, "", "unable to open X server")})).observe(None)
     assert e.value.exit_status == "DesktopScreenshotFailed"

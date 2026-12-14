@@ -3,7 +3,7 @@
     verifier = Verifier(scalecua_dir=<SCALE-CUA checkout>, scalecua_data=<ScaleCUA HF snapshot>)
     records = verifier.load(catalog_paths, splits=["train"])         # unjudgeable records left out, named in .excluded
     async with open_desktop_session(materialize(record)) as session:  # or x11_chrome.session.open_session
-        verdict = await verifier.verify(record, session, answer, end="done")  # answer: done's, None if never called
+        verdict = await verifier.verify(record, session, answer, end="done", gate=None)  # answer None: no done
 
 | `verify.lang` | session | judged by |
 | --- | --- | --- |
@@ -18,7 +18,9 @@ its verdict's `success`, which is the state alone. A verdict with `error` set is
 never a 0 to train on. A guest read or request that never completed or was refused raises `InfraAbort`, the rollout's
 discard. Upstream graders run as their benchmark defines them, OSWorld's postconfig saves included (Manager's ruling on
 LIN-3892, 2026-12-12), so they credit an edit the agent left unsaved; a verifier that is not upstream runs under
-`guard.sh`. No grader runs Playwright: the judge's process gets a stand-in that refuses it.
+`guard.sh`. A v2 desktop row's verifier reads the start and end evidence bundles (`desktop_evidence`), the end one
+taken by the session's settle step, which never saves for the agent. No grader runs Playwright: the judge's process
+gets a stand-in that refuses it.
 """
 
 import ast
@@ -41,6 +43,7 @@ from examples.experimental.cua_synth.adapters.desktop_osworld import GUARD, GUES
 from examples.experimental.cua_synth.record import Verdict
 from examples.experimental.cua_synth.runtime_catalog import RuntimeTaskRecord
 from examples.experimental.cua_synth.substrate import InfraError
+from examples.experimental.cua_synth.v2 import desktop_evidence
 from examples.experimental.pillar1.desktop import DesktopSession
 from examples.experimental.pillar1.records import V2_REWARD, RecordError, load_records
 from examples.experimental.pillar1.x11_chrome.session import MobileGymSession, WebHarborSession
@@ -308,10 +311,17 @@ class Verifier:
                 raise RecordError(f"{record.id}: osworld-evaluator needs Verifier(scalecua_dir=, scalecua_data=)")
 
     async def verify(
-        self, record: RuntimeTaskRecord, session, answer: str | None = None, *, end: str | None = None
+        self,
+        record: RuntimeTaskRecord,
+        session,
+        answer: str | None = None,
+        *,
+        end: str | None = None,
+        gate: str | None = None,
     ) -> Verdict:
-        """Judge the session's current state after an episode that ended as `end` (`x11_chrome.session.STOP_REASONS`);
-        infra failures raise `InfraAbort`."""
+        """Judge the session's current state after an episode that ended as `end` (`x11_chrome.session.STOP_REASONS`),
+        `gate` the typed-code gate's reason if it closed (kept in a desktop end bundle); infra failures raise
+        `InfraAbort`."""
         self.check(record)
         session_type, judge = _JUDGES[record.verify["lang"]]
         if not isinstance(session, session_type):
@@ -319,13 +329,13 @@ class Verifier:
         if isinstance(session, DesktopSession) and session.task.record.id != record.id:
             raise RecordError(f"{record.id}: judged on the session of {session.task.record.id}")
         try:
-            return await judge(self, record, session, answer, end)
+            return await judge(self, record, session, answer, end, gate)
         except InfraError as e:
             raise InfraAbort("VerifierGuestLost", str(e)) from e
         except PageError as e:
             raise InfraAbort("VerifierRequestRefused", str(e)) from e
 
-    async def _python_reward(self, record: RuntimeTaskRecord, session: DesktopSession, answer, end) -> Verdict:
+    async def _python_reward(self, record: RuntimeTaskRecord, session: DesktopSession, answer, end, gate) -> Verdict:
         path = f"{session.task.guest_dir}/verify/reward.py"
         await session.write({"verify/reward.py": record.verify["source"].encode()}, session.task.guest_dir)
         if session.task.trusted:  # upstream reward scripts run as CUA-Gym ran them
@@ -334,13 +344,20 @@ class Verifier:
             guard_dir, guard_name = GUEST_GUARD.rsplit("/", 1)
             await session.write({guard_name: GUARD.read_bytes()}, guard_dir)
             command = f"sh {GUEST_GUARD} {reward_command(path)}"
+        if session.v2:  # a v2 verifier reads the bundles, the end one taken by the settle step
+            await session.settle(answer, end, gate)
+            code = shlex.quote(desktop_evidence.REWARD_CODE)
+            bundles = f"{session.evidence_dir}/start.json {session.evidence_dir}/end.json"
+            command = (
+                f"sh {GUEST_GUARD} timeout {desktop_evidence.REWARD_TIMEOUT_S} python3 -c {code} {path} {bundles}"
+            )
         result = await session.run(command, timeout_s=REWARD_TIMEOUT_S)
         verdict = parse_reward(result.stdout or "", result.stderr or "", result.exit_code)
         if record.verify.get("reward") == V2_REWARD:
-            verdict.details["raw_score"], verdict.score = verdict.score, 1.0 if verdict.success else 0.0
+            desktop_evidence.v2_verdict(verdict)
         return _with_reset(verdict, session)
 
-    async def _osworld(self, record: RuntimeTaskRecord, session: DesktopSession, answer, end) -> Verdict:
+    async def _osworld(self, record: RuntimeTaskRecord, session: DesktopSession, answer, end, gate) -> Verdict:
         evaluator, trusted = _evaluator(record), session.task.trusted
 
         # The judge's lost-request log and guest-arch shim are per thread, so it runs whole on one.
@@ -356,7 +373,7 @@ class Verifier:
 
         return _with_reset(await asyncio.to_thread(judge), session)
 
-    async def _chrome(self, record: RuntimeTaskRecord, session, answer: str | None, end: str | None) -> Verdict:
+    async def _chrome(self, record: RuntimeTaskRecord, session, answer: str | None, end: str | None, gate) -> Verdict:
         return await session.verify(answer, end)
 
 
