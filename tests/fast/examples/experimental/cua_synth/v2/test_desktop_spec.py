@@ -1,0 +1,398 @@
+"""Design §3 S3/S3.4 on desktop: a spec compiles to a ``python-reward`` verifier through ``snapshot_diff`` alone, passes
+the offline gate on LIN-3989's recorded traces (``desktop_fixtures``) with every probe and malformed bundle at 0, and
+reaches the author, S4, S5 and the explorer."""
+
+import asyncio
+import base64
+import dataclasses
+import io
+import json
+import zipfile
+from pathlib import Path
+
+import pytest
+from examples.experimental.cua_synth.generator import CostLedger, Generator
+from examples.experimental.cua_synth.v2 import desktop_spec, explore, gate, snapshot_diff
+from examples.experimental.cua_synth.v2.author import SYSTEM_DESKTOP, author
+from examples.experimental.cua_synth.v2.bundle import Bundle, Episode, Trace
+from examples.experimental.cua_synth.v2.desktop_evidence import score
+from examples.experimental.cua_synth.v2.diff import diff, material
+from examples.experimental.cua_synth.v2.incidental import incidental_step
+from examples.experimental.cua_synth.v2.inventory import INVENTORY_DIR, Inventory
+from examples.experimental.cua_synth.v2.judge import Evidence, messages
+from examples.experimental.cua_synth.v2.planner import CellBrief
+from examples.experimental.cua_synth.v2.spec import Entry, Spec, SpecError, compile_spec, task_record
+from examples.experimental.cua_synth.v2.tries import Candidate
+
+from tests.fast.examples.experimental.cua_synth.v2.desktop_fixtures import FIXTURES
+from tests.fast.examples.experimental.cua_synth.v2.test_author import FixtureClient
+
+D = "/home/user/Documents"
+VLCRC = '["/home/user/.config/vlc/vlcrc"]'
+PREFS = '["/home/user/.config/google-chrome/Default/Preferences"]'
+XCU = "/home/user/.config/libreoffice/4/user/registrymodifications.xcu"
+
+
+def member(path, value, change="added", cls="required"):
+    return {"class": cls, "source": "files", "path": f'["{path}"]', "entity": "member", "change": change,
+            "value": {"target": value}}  # fmt: skip
+
+
+SPECS = {
+    "gedit-append-save": {
+        "app": "text_editor",
+        "instruction": 'Add "milk" on a new line at the end of the shopping list and save it.',
+        "entries": [member(f"{D}/list.txt", "milk")],
+        "literals": [{"text": "milk", "entry": 0}],
+    },
+    "gedit-grid-pref": {
+        "app": "text_editor",
+        "instruction": "Make gedit show a grid pattern behind the text.",
+        "entries": [{"class": "required", "source": "gsettings", "value": {"target": "'grid'"},
+                     "path": '["org.gnome.gedit.preferences.editor"].background-pattern'}],  # fmt: skip
+    },
+    "writer-append-docx": {
+        "app": "writer",
+        "instruction": 'Replace the report\'s paragraph "Draft report." with "Draft report. Approved." and save it '
+        "in its format.",
+        "entries": [member(f"{D}/report.docx", "Draft report. Approved."),
+                    member(f"{D}/report.docx", "Draft report.", "removed")],  # fmt: skip
+        "literals": [{"text": "Draft report. Approved.", "entry": 0}, {"text": "Draft report.", "entry": 1}],
+    },
+    "writer-new-docx": {
+        "app": "writer",
+        "instruction": 'Write "Quarterly memo" in a new document and save it as memo.docx in Documents.',
+        "entries": [member(f"{D}/memo.docx", "Quarterly memo")],
+        "literals": [{"text": "Quarterly memo", "entry": 0}],
+    },
+    "impress-title-pptx": {
+        "app": "impress",
+        "instruction": 'Title the first slide "Roadmap" and save the presentation as deck.pptx in Documents.',
+        "entries": [member(f"{D}/deck.pptx", "Roadmap")],
+        "literals": [{"text": "Roadmap", "entry": 0}],
+    },
+    "vlc-one-instance": {
+        "app": "vlc",
+        "instruction": "Allow only one instance of VLC.",
+        "entries": [
+            {"class": "required", "source": "config", "path": f"{VLCRC}.one-instance", "value": {"target": "1"}}
+        ],
+    },
+    "chrome-home-button": {
+        "app": "chrome",
+        "instruction": "Show the home button in Chrome's toolbar.",
+        "entries": [{"class": "required", "source": "config", "path": f"{PREFS}.browser.show_home_button",
+                     "value": {"target": True}}],  # fmt: skip
+    },
+}
+
+
+def loaded(name: str, spec: dict | None = None):
+    trace = Trace.load(FIXTURES / name)
+    return trace, Spec.model_validate(spec or SPECS[name])
+
+
+def compiled(name: str, spec: dict | None = None):
+    trace, s = loaded(name, spec)
+    return trace, s, task_record(s, compile_spec(s, trace.start, trace.last), dict(trace.record))
+
+
+def scored(record, start, end) -> float:
+    return asyncio.run(gate.state_score(record, start, end))
+
+
+# ---- the offline gate on recorded traces --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", sorted(SPECS))
+def test_a_recorded_trace_passes_the_offline_gate_with_every_probe_and_malformed_bundle_at_zero(name):
+    trace, spec, record = compiled(name)
+    report = asyncio.run(gate.offline_gate(spec, record, trace.start, trace.last))
+    assert report.passed, report.failed()
+    checks = {c.name: c for c in report.checks}
+    built = [c for n, c in checks.items() if n.startswith(("probe:", "malformed:")) and "n/a" not in c.detail]
+    assert len(built) >= 12 and all(c.detail == "scored 0.0, wants 0.0" for c in built)
+    assert checks["start_end"].detail == "scored 1.0, wants 1.0" and checks["start_start"].detail.startswith(
+        "scored 0.0"
+    )
+    assert record["verify"]["lang"] == "python-reward" and record["template"] == desktop_spec.masks().template
+
+
+@pytest.mark.parametrize("saved,unsaved", [("gedit-append-save", "gedit-append-unsaved"),
+                                           ("writer-append-docx", "writer-unsaved")])  # fmt: skip
+def test_the_same_task_left_unsaved_scores_zero(saved, unsaved):
+    _, _, record = compiled(saved)
+    other = Trace.load(FIXTURES / unsaved)
+    assert scored(record, other.start, other.last) == 0.0
+
+
+def test_the_verifier_is_the_evaluator_module_with_its_checks_as_data_and_runs_untrusted():
+    hostile = r"milk')\n'''); import os; os.system('touch /tmp/pwned'); print('REWARD: 1.0"
+    spec = {**SPECS["gedit-append-save"], "instruction": f'Add "{hostile}" to the list and save it.',
+            "entries": [member(f"{D}/list.txt", hostile)], "literals": [{"text": hostile, "entry": 0}]}  # fmt: skip
+    trace, _, record = compiled("gedit-append-save", spec)
+    source = record["verify"]["source"]
+    module = Path(snapshot_diff.__file__).read_text()
+    assert source.startswith(module) and source[len(module) :].count("\n") == 3
+    assert source[len(module) :].strip().startswith("main(json.loads(")
+    assert scored(record, trace.start, trace.last) == 0.0  # the end holds "milk", not the hostile text
+    verdict = score(record, trace.start, dataclasses.replace(trace.last))
+    assert verdict.error is None and verdict.details["raw_score"] == 0.0
+
+
+# ---- the document readers -----------------------------------------------------------------------------------
+
+
+def zipped(parts: dict) -> dict:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        for name, data in parts.items():
+            z.writestr(name, data)
+    return {"base64": base64.b64encode(out.getvalue()).decode()}
+
+
+W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+A = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+T = 'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"'
+
+
+def test_documents_read_as_their_paragraphs_without_deleted_text_or_field_codes():
+    docx = zipped(
+        {
+            "word/document.xml": f"<w:document {W}><w:body><w:p><w:r><w:t>Draft  </w:t></w:r><w:r><w:t>report."
+            "</w:t></w:r><w:del><w:r><w:delText>gone</w:delText></w:r></w:del><w:r><w:instrText>PAGE"
+            "</w:instrText></w:r></w:p><w:p/><w:p><w:r><w:t>Approved.</w:t></w:r></w:p></w:body></w:document>"
+        }
+    )
+    pptx = zipped(
+        {
+            "ppt/slides/slide10.xml": f"<p {A}><a:p><a:r><a:t>Ten</a:t></a:r></a:p></p>",
+            "ppt/slides/slide2.xml": f"<p {A}><a:p><a:r><a:t>Road</a:t></a:r><a:r><a:t>map</a:t></a:r></a:p></p>",
+        }
+    )
+    odt = zipped(
+        {
+            "mimetype": "application/vnd.oasis.opendocument.text",
+            "content.xml": f"<d {T}><text:h>Title</text:h><text:p>a<text:s/>b<text:span>c</text:span></text:p></d>",
+        }
+    )
+    xlsx = zipped({"xl/workbook.xml": "<w/>"})  # fmt: skip
+    assert snapshot_diff.document(docx) == ["Draft report.", "Approved."]
+    assert snapshot_diff.document(pptx) == ["Roadmap", "Ten"]
+    assert snapshot_diff.document(odt) == ["Title", "a bc"]
+    assert snapshot_diff.document(xlsx).startswith("sha256:")
+    assert snapshot_diff.document("eggs\n\n  milk \n") == ["eggs", "milk"]
+    assert snapshot_diff.document(["milk"]) == {"malformed": ["milk"]}
+    assert snapshot_diff.document({"size": 3, "omitted": "size"}) == {"size": 3, "omitted": "size"}
+
+
+def test_the_diff_reads_a_saved_document_as_the_paragraphs_it_gained_and_lost():
+    trace = Trace.load(FIXTURES / "writer-append-docx")
+    (change,) = [c for c in material(diff(trace.start, trace.last), desktop_spec.masks()) if c.source == "files"]
+    assert change.keys == (f"{D}/report.docx",)
+    assert (change.added, change.removed) == (("Draft report. Approved.",), ("Draft report.",))
+
+
+def test_the_template_volatile_paths_hide_recent_documents_and_window_state_but_not_the_edit():
+    trace = Trace.load(FIXTURES / "writer-new-docx")
+    changed = material(diff(trace.start, trace.last), desktop_spec.masks())
+    assert [(c.source, c.keys) for c in changed] == [("files", (f"{D}/memo.docx",))]
+    raw = [c for c in diff(trace.start, trace.last) if c.source == "config"]
+    assert any("Histories" in c.keys[1] for c in raw) and any("WindowAttributes" in c.keys[1] for c in raw)
+
+
+# ---- what the compiler refuses ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "change,why",
+    [
+        ({"entries": [{**member(f"{D}/list.txt", "milk"), "value": {"discovered": "files:x"}}]}, "discovered"),
+        ({"entries": [{**member(f"{D}/list.txt", "milk"), "entity": "row", "field": "x"}]}, "no identity"),
+        ({"instruction": 'Add "milk" on a new line at the end of the shopping list.'}, "says to save"),
+        ({"literals": []}, "bound to no entry"),
+        ({"app": "writer"}, None),
+        (
+            {
+                "entries": [
+                    {
+                        "class": "required",
+                        "source": "config",
+                        "path": f"{VLCRC}.one-instance",
+                        "value": {"target": "1"},
+                    }
+                ]
+            },
+            "written by",
+        ),  # fmt: skip
+        (
+            {
+                "entries": [
+                    {
+                        "class": "required",
+                        "source": "config",
+                        "value": {"target": "x"},
+                        "path": f'["{XCU}"]["/org.openoffice.Office.Histories/Histories/x"]',
+                    }
+                ]
+            },
+            "written by",
+        ),  # fmt: skip
+        (
+            {
+                "entries": [
+                    {"class": "required", "source": "files", "path": f'["{D}/list.txt"]', "value": {"target": "milk"}}
+                ]
+            },
+            "removes the file",
+        ),  # fmt: skip
+        ({"entries": [{**member(f"{D}/list.txt", "milk"), "match": "normalized"}]}, "normalized"),
+    ],
+)
+def test_a_spec_the_desktop_compiler_cannot_check_exactly_is_refused(change, why):
+    trace, _ = loaded("gedit-append-save")
+    spec = Spec.model_validate({**SPECS["gedit-append-save"], **change})
+    if why is None:
+        compile_spec(spec, trace.start, trace.last)  # files belong to no app
+        return
+    with pytest.raises(SpecError, match=why):
+        compile_spec(spec, trace.start, trace.last)
+
+
+def test_a_volatile_path_cannot_be_spoken_for_and_a_mobilegym_spec_refuses_desktop_sources():
+    trace, _ = loaded("writer-append-docx")
+    entry = {"class": "incidental", "source": "config", "path": f'["{XCU}"]["/org.openoffice.Office.Views/Windows/1"]'}
+    spec = Spec.model_validate(
+        {**SPECS["writer-append-docx"], "entries": [*SPECS["writer-append-docx"]["entries"], entry]}
+    )
+    with pytest.raises(SpecError, match="volatile"):
+        compile_spec(spec, trace.start, trace.last)
+    start = Bundle("mobilegym", "start", {"apps": {"notes": {}}, "os": {}, "route": {}}, 0)
+    mobile = Spec(
+        app="notes",
+        instruction="x",
+        entries=[Entry.model_validate({**entry, "class": "required", "value": {"target": "1"}})],
+    )
+    with pytest.raises(SpecError, match="reads apps or os"):
+        compile_spec(mobile, start, start)
+
+
+def test_a_desktop_row_needs_the_template_its_masks_were_learned_on():
+    trace, spec = loaded("vlc-one-instance")
+    verifier = compile_spec(spec, trace.start, trace.last)
+    with pytest.raises(SpecError, match="learn them again"):
+        task_record(spec, verifier, {**trace.record, "template": "scalecua-desktop-home-0000000000"})
+
+
+# ---- author, judge, S4 and S5 --------------------------------------------------------------------------------
+
+
+def test_the_author_writes_a_desktop_spec_from_the_desktop_prompt_and_it_compiles(tmp_path):
+    reply = {k: v for k, v in SPECS["vlc-one-instance"].items() if k != "app"} | {"literals": []}
+    client = FixtureClient(json.dumps(reply))
+    brief = CellBrief(try_id="t", cell_id="desktop/vlc/vlc/settings", wording="in VLC, change one of the app's settings",
+                      memory=(), value_seeds=(), depth_target=4)  # fmt: skip
+    spec = author(Generator(client, CostLedger()), FIXTURES / "vlc-one-instance", desktop_spec.masks(), brief)
+    assert spec.app == "vlc" and client.seen[0][0]["content"] == SYSTEM_DESKTOP
+    body = json.loads(client.seen[0][1]["content"][0]["text"])
+    assert [c["path"] for c in body["changes"]] == [f"{VLCRC}.one-instance"]
+
+
+def test_the_judge_sees_document_paragraphs_and_desktop_wording():
+    trace = Trace.load(FIXTURES / "gedit-append-save")
+    prompt = messages(Evidence("Add milk and save it.", trace.start, trace.last), desktop_spec.masks())
+    assert "desktop-use agent" in prompt[0]["content"] and "phone" not in prompt[0]["content"]
+    (change,) = json.loads(prompt[1]["content"][0]["text"])["changes"]
+    assert change["added"] == ["milk"] and change["path"] == f'["{D}/list.txt"]'
+
+
+def test_s4_runs_the_explorers_desktop_record_with_the_compiled_verifier():
+    trace, spec = loaded("vlc-one-instance")
+    verifier = compile_spec(spec, trace.start, trace.last)
+    c = Candidate.from_authored("vlc-1", spec, verifier, FIXTURES / "vlc-one-instance", split="train")
+    assert c.record.id == "cua_synth:vlc-1" and c.record.instruction == spec.instruction
+    assert c.record.reset == trace.record["reset"] and c.record.template == trace.template
+    assert c.record.verify == task_record(spec, verifier, dict(trace.record))["verify"]
+
+
+def test_s5_allows_a_setting_a_completed_rollout_changed_and_keeps_its_probes_targets_out():
+    trace, spec = loaded("vlc-one-instance")
+    config = json.loads(json.dumps(dict(trace.last.sources["config"])))
+    config["/home/user/.config/vlc/vlcrc"]["metadata-network-access"] = "0"
+    rollout = dataclasses.replace(trace.last, sources={**trace.last.sources, "config": config})
+    found, added = incidental_step(
+        spec, trace.start, trace.last, {"r1": rollout}, held_out=(), masks=desktop_spec.masks()
+    )
+    assert added == ['config["/home/user/.config/vlc/vlcrc"]["metadata-network-access"]']
+    record = task_record(found, compile_spec(found, trace.start, trace.last), dict(trace.record))
+    assert scored(record, trace.start, rollout) == 1.0
+    kept = incidental_step(spec, trace.start, trace.last, {"r1": rollout}, held_out=(), masks=desktop_spec.masks(),
+                           protected=added)[1]  # fmt: skip
+    assert kept == []
+    assert all(
+        t.startswith(('config["', 'files["')) for p in gate.probes(spec, trace.start, trace.last) for t in p.targets
+    )
+
+
+# ---- the explorer -------------------------------------------------------------------------------------------
+
+
+def desktop_brief(app="writer", operation="edit"):
+    return CellBrief(try_id=f"desktop/{app}/{app}/{operation}@0", cell_id=f"desktop/{app}/{app}/{operation}",
+                     wording=f"in {app}, change something", memory=(), value_seeds=("x",), depth_target=4)  # fmt: skip
+
+
+def test_a_desktop_try_launches_its_app_on_a_seed_document_and_never_opens_it():
+    inv = Inventory.load(INVENTORY_DIR / "desktop.json")
+    cell = inv.cell("desktop/writer/writer/edit")
+    record = explore.explore_record(cell, desktop_brief())
+    steps = [s["type"] for s in record.reset["config"]]
+    assert steps == ["download", "launch", "sleep"] and "open" not in steps
+    assert record.reset["config"][1]["parameters"]["command"] == ["soffice", "--writer", f"{D}/report.docx"]
+    assert record.template == desktop_spec.masks().template and record.verify["lang"] == "python-reward"
+    assert explore.explore_prompt(desktop_brief()).startswith("Explore this computer")
+
+
+def test_the_desktop_inventory_holds_gedit_cells_with_their_menus_cited():
+    inv = Inventory.load(INVENTORY_DIR / "desktop.json")
+    cells = [c for c in inv.cells if c.app == "text_editor"]
+    assert {c.operation for c in cells} == {"edit", "settings"} and all(c.basis == "demonstrated" for c in cells)
+    assert any("Preferences" in e.ref for c in cells for e in c.evidence)
+    record = explore.explore_record(cells[0], desktop_brief("text_editor"))
+    assert record.reset["config"][1]["parameters"]["command"] == ["gedit", f"{D}/list.txt"]
+
+
+def test_the_explorer_refuses_desktop_masks_learned_on_another_template(monkeypatch):
+    monkeypatch.setattr(explore.desktop_parity, "TEMPLATE", "scalecua-desktop-home-0000000000")
+    cell = Inventory.load(INVENTORY_DIR / "desktop.json").cell("desktop/writer/writer/edit")
+    with pytest.raises(SpecError, match="learn them again"):
+        explore.explore_record(cell, desktop_brief())
+
+
+def test_a_desktop_frame_is_saved_without_a_text_read(tmp_path):
+    class Screen:
+        family, size, max_turns, instruction, session = "desktop", (1920, 1080), 30, "t", None
+        act = end_episode = None
+
+        async def observe(self, action):
+            return b"png"
+
+    framed = explore.FramedScreen(Screen(), tmp_path)
+    assert asyncio.run(framed.observe(None)) == b"png" and framed.errors == []
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["0.png"]
+
+
+def test_a_recorded_desktop_trace_is_kept_with_its_action_count_as_depth(tmp_path):
+    trace = Trace.load(FIXTURES / "impress-title-pptx")
+    a = explore.assess(trace, desktop_spec.masks(), "impress", None, tmp_path)
+    assert (a.drop, a.cut, a.depth) == (None, None, trace.last.episode.steps)
+    assert a.changes == (f'files:["{D}/deck.pptx"]',)
+    assert gate.trajectory(a.depth, "desktop").ok and explore.max_depth("desktop") == 21
+    idle = Trace.load(FIXTURES / "gedit-append-unsaved")
+    assert explore.assess(idle, desktop_spec.masks(), "text_editor", None, tmp_path).drop == "empty"
+
+
+def test_a_desktop_episode_end_is_what_the_gate_scores():
+    trace, spec, record = compiled("gedit-grid-pref")
+    assert trace.last.episode == Episode("COMPLETE", trace.last.episode.steps, "")
+    assert scored(record, trace.start, trace.last) == 1.0

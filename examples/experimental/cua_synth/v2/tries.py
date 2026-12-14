@@ -32,7 +32,7 @@ On-disk layout, read by S5 (LIN-3993) and the emit step:
         --policy-checkpoint ID --solver-url URL --solver-checkpoint ID [--concurrency 4]
 
 Needs the AgentENV variables (``E2B_API_URL``, ``E2B_SANDBOX_URL``, ``E2B_API_KEY_FILE``) and the MobileGym template the
-record pins. MobileGym only until desktop evidence bundles exist.
+record pins.
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ from examples.experimental.cua_synth.calls import CallLog, ModelCall
 from examples.experimental.cua_synth.runtime_catalog import RuntimeTaskRecord
 from examples.experimental.cua_synth.v2.bundle import BundleError, Trace
 from examples.experimental.cua_synth.v2.export_manifest import record_digest
-from examples.experimental.cua_synth.v2.spec import Spec
+from examples.experimental.cua_synth.v2.spec import Spec, task_record
 from examples.experimental.pillar1 import agent, records
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -139,9 +139,13 @@ class Candidate(BaseModel):
         cls, candidate_id: str, spec: Spec, verifier: dict, explorer: Path, *, split: str = "train"
     ) -> Candidate:
         """The pending v2 row for ``compile_spec``'s ``verifier``: the explorer's pinned template and native reset (its
-        apps and seed patches), with the spec's instruction."""
+        apps and seed patches), with the spec's instruction; a desktop one is the explorer's record with the spec's
+        instruction and ``python-reward`` verifier (``spec.task_record``)."""
         trace = Trace.load(explorer)
         task = trace.record
+        if trace.family == "desktop":
+            row = task_record(spec, verifier, {**task, "id": f"cua_synth:{candidate_id}", "split": split})
+            return cls(id=candidate_id, record=row, spec=spec.to_dict(), explorer=str(explorer))
         reset: dict[str, Any] = {"apps": list(task["apps"])}
         if task.get("patches"):
             reset["patches"] = task["patches"]

@@ -52,6 +52,28 @@ Rules:
 - Never require a draft (text in a box that was not submitted, a field named *Draft).
 Reply with one JSON object only."""
 
+SYSTEM_DESKTOP = """You write a task for a desktop-use agent from a real try. An agent was given a cell (an app and an operation)
+on an Ubuntu desktop and changed it; you see its screenshots, its actions and the exact change it made to documents, app
+config files and gsettings. State the user request this change fulfils, and a spec of the change that fixed code turns
+into the task's checker.
+
+Rules:
+- The instruction asks for the change as a user would. When it changes a document it says to save it: every app is
+  closed without saving once the task ends. Put every text the task types or a document must hold in double quotes, and
+  bind each quoted text and each number in "literals" to the entry whose value it states ("to": "value"). A setting
+  turned on or off needs no stated value; a word value (grid, dark) appears as that word.
+- One entry per changed path below: "source" is the change's source ("files", "config" or "gsettings") and "path" its
+  path exactly as shown. "required": the instruction asks for it. "incidental": a consequence the instruction does not
+  ask for. "forbidden": the explorer did it but the task must not. Any change you do not list is forbidden. List each
+  path once, except a document's members.
+- A document (a "files" path) is its paragraphs or lines: entity "member", one entry per paragraph the task adds
+  ("change": "added") or removes ("removed"), its text as {"target": ...}; a new document's paragraphs are all added. A
+  config or gsettings value is entity "field" with {"target": <the new value exactly as shown, quotes included>}. A file
+  deleted is entity "field" with {"target": null}.
+- match: "exact", or "any_of" with "options" when the instruction itself names each option.
+- Values are targets, never "discovered".
+Reply with one JSON object only."""
+
 
 def author(
     generator: Generator,
@@ -103,7 +125,8 @@ def messages(trace: Trace, trace_dir: Path, masks: Masks, brief: CellBrief) -> l
             content.append({"type": "text", "text": f"screenshot {frame}"})
             url = "data:image/png;base64," + base64.b64encode(png.read_bytes()).decode()
             content.append({"type": "image_url", "image_url": {"url": url}})
-    return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": content}]
+    system = SYSTEM_DESKTOP if trace.family == "desktop" else SYSTEM
+    return [{"role": "system", "content": system}, {"role": "user", "content": content}]
 
 
 def key_frames(trace: Trace, masks: Masks) -> list[int]:

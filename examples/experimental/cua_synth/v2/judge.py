@@ -46,6 +46,10 @@ Also rate the request itself: "clear"; "ambiguous" when two reasonable readings 
 "not_visible" when it asks for or names something the user could not have seen on screen.
 Reply with one JSON object only."""
 
+SYSTEM_DESKTOP = SYSTEM.replace("phone-use", "desktop-use").replace(
+    "phone's state", "desktop's documents and settings"
+)
+
 
 class JudgeReply(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -138,7 +142,8 @@ def messages(evidence: Evidence, masks: Masks) -> list[dict]:
     for path in evidence.frames:
         content.append({"type": "text", "text": f"screenshot {path.stem}"})
         content.append({"type": "image_url", "image_url": {"url": _data_url(path)}})
-    return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": content}]
+    system = SYSTEM_DESKTOP if evidence.end.family == "desktop" else SYSTEM
+    return [{"role": "system", "content": system}, {"role": "user", "content": content}]
 
 
 def prompt_digest() -> str:

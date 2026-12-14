@@ -23,6 +23,10 @@ reruns one candidate per label at group size 8 (trainable: a success and 7 no-op
 no-ops) and must report trainable mixed and non-constant, reserve constant in success yet non-constant in reward.
 Episodes run one at a time per candidate. Prints one JSON line per check and exits 1 on any mismatch. Needs what the
 smoke needs: the AgentENV variables, ``MOBILEGYM_ROOT`` and the MobileGym template this checkout builds.
+
+``--substrate desktop`` runs the desktop candidate instead: a scripted live explorer try on the gedit edit cell
+(``explore.Explorer``), authored by ``author.author`` from a scripted author endpoint, compiled to ``python-reward``,
+passed through the S3.4 gate and static rules, then S4 as the ``authored`` row above (a success and 3 no-ops: trainable).
 """
 
 from __future__ import annotations
@@ -34,10 +38,16 @@ import sys
 import time
 from pathlib import Path
 
-from examples.experimental.cua_synth.calls import read_calls
-from examples.experimental.cua_synth.v2 import smoke, utility
+from examples.experimental.cua_synth.calls import CallLog, read_calls
+from examples.experimental.cua_synth.generator import ChatClient, CostLedger, Generator
+from examples.experimental.cua_synth.v2 import desktop_spec, gate, smoke, utility
+from examples.experimental.cua_synth.v2.author import author
 from examples.experimental.cua_synth.v2.bundle import Trace
-from examples.experimental.cua_synth.v2.spec import Spec, compile_spec
+from examples.experimental.cua_synth.v2.explore import Explorer
+from examples.experimental.cua_synth.v2.frames import load_frames
+from examples.experimental.cua_synth.v2.inventory import INVENTORY_DIR, Inventory
+from examples.experimental.cua_synth.v2.planner import CellBrief, Planner
+from examples.experimental.cua_synth.v2.spec import Spec, compile_spec, task_record
 from examples.experimental.cua_synth.v2.tries import CALLS, Actor, Candidate, Tries, load_rollouts
 from examples.experimental.pillar1 import agent, records
 
@@ -54,7 +64,15 @@ EXPECT = {
     "format": (-1.0, True, False, 1.0),
     "refusal": (0.0, True, False, 0.5),
 }
-SCRIPTS = {"success": SUCCESS, "no_op": NO_OP, "format": FORMAT, "refusal": REFUSAL}
+DESKTOP_SUCCESS = [*smoke.EDIT, *smoke.MILK, *smoke.SAVE, smoke.DONE]
+EXPECT["desktop_success"] = (1.0, True, True, 1.0)
+SCRIPTS = {
+    "success": SUCCESS,
+    "no_op": NO_OP,
+    "format": FORMAT,
+    "refusal": REFUSAL,
+    "desktop_success": DESKTOP_SUCCESS,
+}
 PLAN = {
     "trainable": {"policy": [INFRA, "success", "no_op", "format", "refusal"]},
     "reserve": {"policy": ["no_op"] * 4, "solver": ["no_op", "success"]},
@@ -79,6 +97,24 @@ AUTHORED = {
     ],
     "literals": [{"text": smoke.CAPTION, "entry": 1}],
 }
+
+
+# the author's reply for the gedit try, written as the desktop prompt asks
+DESKTOP_AUTHORED = {
+    "instruction": 'Add "milk" on a new line at the end of the shopping list and save it.',
+    "entries": [
+        {
+            "class": "required",
+            "source": "files",
+            "path": '["/home/user/Documents/list.txt"]',
+            "entity": "member",
+            "value": {"target": "milk"},
+        }
+    ],
+    "literals": [{"text": "milk", "entry": 0}],
+}
+DESKTOP_CELL = "desktop/text_editor/text_editor/edit"
+DESKTOP_POLICY = ["desktop_success"] + ["no_op"] * 3
 
 
 class ScriptedEpisodes(smoke.ScriptedPolicy):
@@ -255,14 +291,74 @@ async def run(out: Path) -> list[dict]:
     return checks
 
 
+async def desktop_explore(out: Path) -> tuple[Path, list[dict]]:
+    """The scripted explorer try on the gedit edit cell, through ``explore.Explorer`` on the desktop template."""
+    cell = Inventory.load(INVENTORY_DIR / "desktop.json").cell(DESKTOP_CELL)
+    inv = Inventory(substrate="desktop", version=1, cells=(cell,))
+    planner = Planner.open(out / "planner.json", [inv], {cell.family: "train"}, run_seed="tries-check")
+    with smoke.ScriptedPolicy(DESKTOP_SUCCESS) as model:
+        row = await Explorer(out / "explore", planner, base_url=model.base_url).run_try()
+    (home,) = (out / "explore" / "tries").iterdir()
+    want = {"drop": None, "depth": 5, "changes": ['files:["/home/user/Documents/list.txt"]']}
+    got = {k: row.get(k) for k in want}
+    checks = [_check("desktop/explore", got == want, got=got, infra=row.get("infra"))]
+    checks.append(_check("desktop/explore/frames", (home / "trace" / "frames" / "0.png").exists()))
+    return home / "trace", checks
+
+
+def desktop_author(out: Path, trace_dir: Path) -> tuple[Candidate, dict]:
+    """The author call on the explorer's trace through a scripted endpoint, its spec compiled: the candidate S4 runs and
+    the record S3.4 gates."""
+    brief = CellBrief(try_id="desktop-check", cell_id=DESKTOP_CELL, wording="in gedit, change something that already exists",
+                      memory=(), value_seeds=(), depth_target=4)  # fmt: skip
+    log = CallLog(out / "author_calls.jsonl")
+    with smoke.ScriptedPolicy([json.dumps(DESKTOP_AUTHORED)]) as model:
+        generator = Generator(ChatClient(base_url=model.base_url, model="scripted-author"), CostLedger(), log)
+        spec = author(generator, trace_dir, desktop_spec.masks(), brief)
+    log.close()
+    trace = Trace.load(trace_dir)
+    verifier = compile_spec(spec, trace.start, trace.last)
+    record = task_record(spec, verifier, dict(trace.record))
+    return Candidate.from_authored("gedit-s4-authored", spec, verifier, trace_dir), record
+
+
+async def desktop_run(out: Path) -> list[dict]:
+    trace_dir, checks = await desktop_explore(out)
+    candidate, record = desktop_author(out, trace_dir)
+    trace = Trace.load(trace_dir)
+    spec = Spec.model_validate(candidate.spec)
+    report = await gate.offline_gate(spec, record, trace.start, trace.last)
+    checks.append(_check("desktop/s3.4", report.passed, failed=[c.name for c in report.failed()]))
+    rules = gate.static_rules(spec, trace, load_frames(trace_dir), masks=desktop_spec.masks())
+    checks.append(_check("desktop/static_rules", all(r.ok for r in rules), rules=[r.detail for r in rules]))
+    checks.append(_check("desktop/record", candidate.record.verify["lang"] == "python-reward"
+                         and candidate.record.instruction == DESKTOP_AUTHORED["instruction"]))  # fmt: skip
+    policy = ScriptedEpisodes({candidate.record.instruction: DESKTOP_POLICY})
+    solver = ScriptedEpisodes({})
+    with policy, solver:
+        actors = (Actor("policy", policy.base_url, "scripted-policy", timeout_s=REQUEST_TIMEOUT_S),
+                  Actor("solver", solver.base_url, "scripted-solver", timeout_s=REQUEST_TIMEOUT_S))  # fmt: skip
+        tries = Tries(out, *actors, concurrency=1)
+        summary = await tries.run(candidate)
+        print(json.dumps(summary, ensure_ascii=False), flush=True)
+        got = (summary["label"], summary["policy"]["successes"], summary["reruns"])
+        checks.append(_check("desktop/label", got == ("trainable", 1, 0), got=got, summary=summary))
+        checks += await check_rollouts(tries, candidate, "desktop", "policy", DESKTOP_POLICY)
+    for c in checks:
+        print(json.dumps(c, ensure_ascii=False, default=str), flush=True)
+    (out / "check.jsonl").write_text("".join(json.dumps(c, ensure_ascii=False, default=str) + "\n" for c in checks))
+    return checks
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("out", type=Path, help="a new directory for the candidates, rollouts and check.jsonl")
+    parser.add_argument("--substrate", choices=("mobilegym", "desktop"), default="mobilegym")
     args = parser.parse_args(argv)
     if args.out.exists() and any(args.out.iterdir()):
         parser.error(f"{args.out} is not empty; each check runs into a new directory")
     args.out.mkdir(parents=True, exist_ok=True)
-    checks = asyncio.run(run(args.out))
+    checks = asyncio.run(desktop_run(args.out) if args.substrate == "desktop" else run(args.out))
     failed = [c["check"] for c in checks if not c["ok"]]
     print(json.dumps({"checks": len(checks), "failed": failed}, ensure_ascii=False))
     sys.exit(1 if failed else 0)

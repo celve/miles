@@ -606,6 +606,11 @@ def test_the_report_counts_scope_over_episodes_that_ran(tmp_path):
     assert explore.report(tmp_path)["mask_setup_s"] == {"notes": 99.0}
 
 
-def test_a_desktop_cell_is_refused_until_its_bundles_exist():
-    with pytest.raises(ValueError, match="only MobileGym"):
-        explore.explore_record(NOTES.model_copy(update={"substrate": "desktop"}), BRIEF)
+def test_a_webharbor_cell_is_not_explored_and_a_desktop_app_with_no_reset_is_a_setup_gap(tmp_path):
+    with pytest.raises(ValueError, match="not explored"):
+        explore.explore_record(NOTES.model_copy(update={"substrate": "webharbor"}), BRIEF)
+    mail = NOTES.model_copy(update={"substrate": "desktop", "family": "thunderbird", "app": "thunderbird"})
+    p = Planner.open(tmp_path / "planner.json", [Inventory(substrate="desktop", version=1, cells=(mail,))],
+                     {"thunderbird": "train"}, run_seed="r")  # fmt: skip
+    row = asyncio.run(Explorer(tmp_path, p, base_url="http://unused").run_try())
+    assert row["drop"] == "setup:app_launch" and "no reset launches thunderbird" in row["error"]

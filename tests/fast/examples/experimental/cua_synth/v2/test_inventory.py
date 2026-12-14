@@ -192,5 +192,9 @@ def test_the_committed_mobilegym_inventory_rests_on_audited_source():
 def test_the_committed_desktop_stub_is_provisional_and_matches_its_builder():
     inv = Inventory.load(INVENTORY_DIR / "desktop.json")
     assert inv == stub()
-    assert all(c.basis == "provisional" for c in inv.cells)
+    assert all(c.basis == "provisional" for c in inv.cells if c.family != "text_editor")
+    assert [(c.operation, c.added_in) for c in inv.cells if c.family == "text_editor"] == [
+        ("edit", 2),
+        ("settings", 3),
+    ]
     assert {"calc", "vscode"} <= {c.family for c in inv.cells}

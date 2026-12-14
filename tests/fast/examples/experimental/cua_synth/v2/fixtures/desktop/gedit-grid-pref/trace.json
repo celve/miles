@@ -1,0 +1,43 @@
+{
+ "bundles": [
+  "start.json.gz",
+  "end.json.gz"
+ ],
+ "errors": [],
+ "family": "desktop",
+ "record": {
+  "family": "text_editor",
+  "id": "cua_synth:v2parity-gedit-grid-pref",
+  "instruction": "Make gedit show a grid pattern behind the text.",
+  "reset": {
+   "config": [
+    {
+     "parameters": {
+      "command": [
+       "gedit"
+      ]
+     },
+     "type": "launch"
+    },
+    {
+     "parameters": {
+      "seconds": 3
+     },
+     "type": "sleep"
+    }
+   ],
+   "files": {}
+  },
+  "schema_version": 1,
+  "split": "train",
+  "template": "scalecua-desktop-home-d6345b87a8",
+  "tools": [],
+  "verify": {
+   "lang": "python-reward",
+   "reward": "success",
+   "source": "import io, json, sys, zipfile, base64\nstart, end = (json.load(open(p)) for p in sys.argv[1:3])\nfiles, config, gsettings = (end[\"sources\"][s] for s in (\"files\", \"config\", \"gsettings\"))\nbefore = start[\"sources\"]\ndef text(path):\n    value = files.get(path)\n    return value if isinstance(value, str) else None\ndef member(path, name):\n    value = files.get(path)\n    if not isinstance(value, dict) or \"base64\" not in value:\n        return None\n    try:\n        return zipfile.ZipFile(io.BytesIO(base64.b64decode(value[\"base64\"]))).read(name).decode()\n    except (KeyError, zipfile.BadZipFile):\n        return None\ndef reward(value):\n    print(\"REWARD:\", float(value))\nreward(gsettings['org.gnome.gedit.preferences.editor']['background-pattern'] == \"'grid'\")\n"
+  }
+ },
+ "schema": "cua_synth.v2.trace/1",
+ "template": "scalecua-desktop-home-d6345b87a8"
+}

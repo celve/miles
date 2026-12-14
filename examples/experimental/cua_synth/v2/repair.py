@@ -37,6 +37,8 @@ Revise the spec so the checker agrees with the judge where the judge is right. Y
 Never change the request, never add a required entry, and keep every required entry at its position with its path,
 entity, key, field and value. Reply with one JSON object only: the whole revised entry list and your reason."""
 
+SYSTEM_DESKTOP = SYSTEM.replace("phone-use", "desktop-use")
+
 
 class RepairReply(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -100,14 +102,16 @@ class Repairer:
             compile_spec(revised(reply), start, explorer_end)
             return reply
 
-        reply = self.generator.ask(messages(packet), RepairReply, stage=STAGE, context=context, check=check)
+        reply = self.generator.ask(
+            messages(packet, start.family), RepairReply, stage=STAGE, context=context, check=check
+        )
         return revised(reply), reply.reason
 
 
-def messages(packet: dict) -> list[dict]:
+def messages(packet: dict, family: str = "mobilegym") -> list[dict]:
     body = {**packet, "reply_schema": RepairReply.model_json_schema()}
     return [
-        {"role": "system", "content": SYSTEM},
+        {"role": "system", "content": SYSTEM_DESKTOP if family == "desktop" else SYSTEM},
         {"role": "user", "content": json.dumps(body, ensure_ascii=False, indent=1)},
     ]
 
