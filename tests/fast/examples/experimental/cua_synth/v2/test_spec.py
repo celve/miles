@@ -7,6 +7,7 @@ import types
 
 import pytest
 from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import assertion_check
+from examples.experimental.cua_synth.v2 import spec as spec_module
 from examples.experimental.cua_synth.v2.bundle import Bundle
 from examples.experimental.cua_synth.v2.spec import (
     AuthorReply,
@@ -33,6 +34,15 @@ START = {
 NEW_ROWS = [{"id": "n1", "text": "Swim", "owner": "me", "list": "home"}, {"id": "n2", "text": "Run"}]
 END = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": ROWS + NEW_ROWS}}}
 ME = {"owner": "me"}
+# the todo app's declared row fields, as browser_page_fields reads a real app's store type
+TODO_FIELDS = {"todo": {"items": [{"id": "string", "text": "string", "owner": "string", "ownerId": "string",
+                                   "done": "boolean", "list": "string", "tags": "string[]", "color": "string",
+                                   "updatedAt": "number"}]}}  # fmt: skip
+
+
+@pytest.fixture(autouse=True)
+def todo_fields(monkeypatch):
+    monkeypatch.setattr(spec_module, "_app_fields", lambda: TODO_FIELDS)
 
 
 def bundle(state=START) -> Bundle:
@@ -132,11 +142,15 @@ def test_new_rows_match_exactly_once_with_their_unlisted_fields_frozen_and_a_cou
 
     verifier = compiled(entries)
 
-    assert [a["expected"] for a in verifier["assertions"]] == [
+    once = [a for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once"]
+    assert [a["expected"] for a in once] == [
         {"list": "home", "text": "Swim", "owner": "me"},
         {"text": "Run"},
     ]
-    assert {a["op"] for a in verifier["assertions"]} == {"new_contains_exactly_once"}
+    absent = {a["path"] for a in verifier["assertions"] if a["op"] == "absent"}
+    assert absent == {f"todo.items[text={t}].{f}" for t in ("Swim", "Run") for f in ("color", "done", "tags")} | {
+        "todo.items[text=Run].list", "todo.items[text=Run].owner", "todo.items[text=Run].ownerId",
+        "todo.items[text=Swim].ownerId"}  # fmt: skip
     assert verifier["expected_changes"] == ["apps.todo.items[+2]"]
 
 
@@ -241,9 +255,9 @@ def test_a_discovered_value_is_read_from_the_start_and_frozen():
         (
             [
                 entry("todo.items", "Swim", entity="new_row", field="text"),
-                entry("todo.items", cls="forbidden", entity="new_row", field="color"),
+                entry("todo.items", cls="forbidden", entity="new_row", field="nope"),
             ],
-            "not in the explorer's new row",
+            "not fields of this list's rows",
         ),
         (
             [
@@ -380,6 +394,8 @@ def test_fuzzed_row_and_new_row_matchers_follow_the_selected_row_only(seed):
             rows[other]["text"] = "Swim"
         end = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": rows + added}}}
         want_row = rows[0]["done"] == True and rows[0]["text"] == "Gym"  # noqa: E712  MobileGym matches by ==
-        want_new = sum(r["text"] == "Swim" and r["list"] == "home" for r in added) == 1
+        # an old row renamed Swim is the full verifier's side-effect failure; here it shadows the new row's selector
+        renamed = any(r["text"] == "Swim" for r in rows)
+        want_new = sum(r["text"] == "Swim" and r["list"] == "home" for r in added) == 1 and not renamed
         assert passes(row, START, end) is want_row, (rows, added)
         assert passes(new, START, end) is want_new, (rows, added)

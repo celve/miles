@@ -6,7 +6,7 @@ never decides it. The gate needs no sandbox:
 - ``verify(start, start) = 0`` and ``verify(start, explorer_end) = 1``;
 - each probe, a mutated copy of the explorer's end bundle, scores 0: per required entry a value no match admits, the
   same value on another record, and the entry undone with the rest kept (partial); then one forbidden edit beside the
-  change (inside a changed list where there is one), one to each new row's unlisted fields, and one to a field the spec
+  change (inside a changed list where there is one), one to each new row's pinned fields and one setting a field it lacks, and one to a field the spec
   forbids. A probe that does not apply is reported with its reason; one that applies but cannot be built fails;
 - each malformed copy of the end bundle scores 0 without raising.
 
@@ -47,7 +47,9 @@ from examples.experimental.cua_synth.v2.spec import (
     identity,
     new_row_groups,
     new_rows_in,
+    row_fields,
     row_of,
+    unset_fields,
     value_of,
 )
 from examples.experimental.pillar1.x11 import TURN_CAPS
@@ -141,6 +143,7 @@ def probes(spec: Spec, start: Bundle, end: Bundle, *, mobilegym_root=None) -> li
     out.append(_probe("collateral", end, lambda s: _collateral(ctx, s)))
     for i, group in enumerate(new_row_groups(spec)):
         out.append(_probe(f"collateral_new_row:{i}", end, lambda s, g=group: _new_row_field(g, ctx, s)))
+        out.append(_probe(f"unset_new_row:{i}", end, lambda s, g=group: _unset_field(g, ctx, s)))
     out.append(_probe("forbidden", end, lambda s: _forbidden(ctx, s)))
     return out
 
@@ -255,6 +258,19 @@ def _new_row_field(group: list[Entry], ctx: _Context, sources: dict) -> str | No
     if not free:
         return NA + "the new row has no unlisted field"
     found[0][free[0]] = _outside([found[0][free[0]]], found[0][free[0]])
+    return None
+
+
+def _unset_field(group: list[Entry], ctx: _Context, sources: dict) -> str | None:
+    """A field the explorer's new row lacks set on the row, as the app's UI may (Notes pins a note by adding it)."""
+    found = new_rows_in(group, ctx.start, resolve(sources[group[0].source], group[0].path))
+    if len(found) != 1:
+        return "the end lacks the new row"
+    unset = unset_fields(group, ctx.start, ctx.end)
+    if not unset:
+        return NA + "the new row holds every field its list declares"
+    kind = row_fields(group)[unset[0]]
+    found[0][unset[0]] = True if kind == "boolean" else 1 if kind == "number" else "x"
     return None
 
 

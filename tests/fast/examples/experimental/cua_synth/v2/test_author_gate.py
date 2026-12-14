@@ -368,13 +368,68 @@ def test_normalized_is_refused(tmp_path):
         candidate("notes.list_view", tmp_path, reply=cases.reply("Show the notes as a list", [entry]))
 
 
-def test_a_forbidden_new_row_field_must_be_one_the_explorers_row_holds(tmp_path):
-    entries = new_note() + [{"class": "forbidden", "path": "notes.notes", "entity": "new_row", "field": "pinned"}]
+@pytest.mark.parametrize("forbid", [False, True], ids=["unlisted", "explicitly forbidden"])
+def test_a_field_the_explorers_new_row_lacks_stays_unset(forbid, tmp_path):
+    # Notes' list page pins a note by adding pinned, which a new note does not hold
+    extra = [{"class": "forbidden", "path": "notes.notes", "entity": "new_row", "field": "pinned"}] if forbid else []
     literals = [{"text": "Groceries", "entry": 0}, {"text": "milk", "entry": 1}]
-    reply = cases.reply('Add a note titled "Groceries" that says "milk"', entries, literals)
+    reply = cases.reply('Add a note titled "Groceries" that says "milk"', new_note() + extra, literals)
+    trace, spec, record = candidate("notes.create", tmp_path, reply=reply)
 
-    with pytest.raises(SpecError, match=r"\['pinned'\] are not in the explorer's new row"):
-        candidate("notes.create", tmp_path, reply=reply)
+    assert score(record, trace, edited_new_note(trace, pinned=True, updatedAt=1797273300000)) == 0.0
+    report = run_gate(spec, record, trace.start, trace.last)
+    assert report.passed, report.failed()
+    assert {c.name: c.detail for c in report.checks}["probe:unset_new_row:0"] == "scored 0.0, wants 0.0"
+
+
+@pytest.mark.parametrize(
+    "extra, error",
+    [
+        ({"class": "forbidden", "field": "title"}, "listed once"),
+        ({"class": "forbidden", "field": "updatedAt"}, "stamped by the app"),
+        ({"class": "incidental", "field": "nope"}, "not fields of this list's rows"),
+    ],
+)
+def test_a_new_rows_fields_are_declared_once_and_never_forbid_a_stamp(extra, error, tmp_path):
+    entries = new_note() + [{"path": "notes.notes", "entity": "new_row", **extra}]
+    literals = [{"text": "Groceries", "entry": 0}, {"text": "milk", "entry": 1}]
+
+    with pytest.raises(SpecError, match=error):
+        candidate(
+            "notes.create",
+            tmp_path,
+            reply=cases.reply('Add a note titled "Groceries" that says "milk"', entries, literals),
+        )
+
+
+def test_a_null_or_boolean_any_of_option_is_refused(tmp_path):
+    entries = new_note(match="any_of", options=[None, "Groceries", "Medication"], value={"target": None})
+    literals = [{"text": "Groceries", "entry": 0}, {"text": "milk", "entry": 1}]
+
+    with pytest.raises(SpecError, match="texts or numbers"):
+        candidate(
+            "notes.create",
+            tmp_path,
+            reply=cases.reply('Add a note titled "Groceries" that says "milk"', entries, literals),
+        )
+
+
+@pytest.mark.parametrize("owner, ok", [("actor", True), ("other", False)])
+def test_the_acting_user_constrains_a_list_of_one_users_rows(owner, ok, tmp_path):
+    trace = cases.load("notes.todo_done", tmp_path)
+    for bundle in (trace.start, trace.last):
+        for todo in bundle.sources["apps"]["notes"]["todos"]:
+            todo["ownerId"] = owner
+    spec = Spec.from_reply(cases.CASES["notes.todo_done"][1], "notes", actor={"ownerId": "actor"})
+
+    if not ok:
+        with pytest.raises(SpecError, match="selects 0 rows"):
+            compile_spec(spec, trace.start, trace.last)
+        return
+    verifier = compile_spec(spec, trace.start, trace.last)
+    assert verifier["assertions"][0]["expected"]["ownerId"] == "actor"
+    record = task_record(spec, verifier, trace.record)
+    assert run_gate(spec, record, trace.start, trace.last).passed
 
 
 def test_a_second_unrequested_new_row_scores_zero(tmp_path):

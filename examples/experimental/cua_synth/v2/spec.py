@@ -8,9 +8,10 @@ required one, the value the end state must hold and how to match it:
   compiler adds the acting user, ``Spec.actor``, which the run supplies), ``new_row`` (a field of a row the episode
   adds, rows told apart by ``row``) or ``member`` (a value ``added`` to or ``removed`` from a flat list).
 - ``class``: ``required`` (the instruction asks for it), ``incidental`` (allowed, not asked) or ``forbidden``. Every change
-  the spec does not allow is forbidden: bench_env's side-effect diff fails it, and a new row's other fields are pinned
-  to the explorer's values (a field the explorer's row lacks is not checked: the pinned verifier has no exact-row
-  match). Entries never overlap, and an incidental field is a leaf or a subtree added or removed whole.
+  the spec does not allow is forbidden: bench_env's side-effect diff fails it, a new row's other fields are pinned to
+  the explorer's values, and each field its app's store type declares that the explorer's row lacks must stay unset
+  (read through a required value no start row holds). Entries never overlap, an incidental field is a leaf or a
+  subtree added or removed whole, and a field the app stamps is never forbidden.
 - ``value``: ``target`` (a value the instruction sets, frozen here) or ``discovered`` (``<source>:<path>``, read from the
   start bundle at compile time, matched exactly).
 - ``match``: ``exact`` or ``any_of`` (``options``). ``normalized`` is refused: mobilegym-assert has no case-insensitive
@@ -28,6 +29,7 @@ as a whole word. A discovered value, and each literal naming a row, must be show
 
 from __future__ import annotations
 
+import functools
 import itertools
 import json
 import re
@@ -153,7 +155,7 @@ def compile_spec(spec: Spec, start: Bundle, end: Bundle) -> dict:
     for group in new_row_groups(spec):
         path = bench_path(group[0].source, group[0].path)
         counted[path] = counted.get(path, 0) + 1
-        assertions.append(_new_row_assertion(group, start, end))
+        assertions += _new_row_assertions(group, start, end)
     for entry in spec.entries:
         if entry.entity == "new_row" or entry.cls == "forbidden":
             continue
@@ -171,7 +173,7 @@ def compile_spec(spec: Spec, start: Bundle, end: Bundle) -> dict:
 
 def check_spec(spec: Spec, start: Bundle, end: Bundle) -> None:
     """Raise ``SpecError`` for a spec the compiler cannot turn into a check of exactly what it names."""
-    fields = browser_page_fields.load({})
+    fields = _app_fields()
     for i, entry in enumerate(spec.entries):
         where = f"entry {i} ({entry.source}:{entry.path})"
         _check_entry(entry, spec, start, end, where)
@@ -182,7 +184,16 @@ def check_spec(spec: Spec, start: Bundle, end: Bundle) -> None:
     for group in new_row_groups(spec):
         if not any(e.cls == "required" for e in group):
             raise SpecError(f"{group[0].path}: a new row the spec allows is one it requires; name its required field")
+        named = [e.field for e in group]
+        if len(set(named)) != len(named):
+            raise SpecError(f"{group[0].path}: a new row's field is listed once, not {named}")
         frozen_fields(group, start, end)
+        if unset_fields(group, start, end):
+            anchor(group, start)
+    stamped = [e.field for e in spec.entries if e.cls == "forbidden" and e.entity in ("row", "new_row")
+               and e.field in BOOKKEEPING]  # fmt: skip
+    if stamped:
+        raise SpecError(f"{stamped} are stamped by the app itself and cannot be forbidden")
     _check_literals(spec, start)
 
 
@@ -208,6 +219,8 @@ def _check_entry(entry: Entry, spec: Spec, start: Bundle, end: Bundle, where: st
         raise SpecError(f"{where}: normalized is refused: mobilegym-assert has no case-insensitive match")
     if entry.match == "any_of" and (len(entry.options) < 2 or value not in entry.options):
         raise SpecError(f"{where}: any_of lists at least two options, the value among them")
+    if entry.match == "any_of" and not all(displays(o) for o in entry.options):
+        raise SpecError(f"{where}: any_of options are texts or numbers the instruction can state")
     if entry.match == "any_of" and (entry.value.discovered or entry.entity == "member"):
         raise SpecError(f"{where}: a discovered value or a member matches exactly")
     if entry.value.discovered and not displays(value):
@@ -224,14 +237,16 @@ def _check_key(entry: Entry, start: Bundle, actor: dict, where: str) -> None:
 
 
 def row_match(entry: Entry, start: Bundle, actor: dict) -> dict:
-    """What selects a row: its natural key, and in a list of several users' rows the acting user's owner fields."""
+    """What selects a row: its natural key and the acting user's owner fields the list's rows hold (required when they
+    hold several users')."""
     rows = resolve(start.sources.get(entry.source), entry.path)
     rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
-    owners = [f for f in OWNER_FIELDS if len({_canonical(r.get(f)) for r in rows}) > 1]
-    missing = [f for f in owners if f not in actor]
+    mixed = [f for f in OWNER_FIELDS if len({_canonical(r.get(f)) for r in rows}) > 1]
+    missing = [f for f in mixed if f not in actor]
     if missing:
         raise SpecError(f"{entry.source}:{entry.path}: rows of several users ({missing}) need the acting user")
-    return {**entry.key, **{f: actor[f] for f in owners}}
+    held = [f for f in OWNER_FIELDS if f in actor and any(f in r for r in rows)]
+    return {**entry.key, **{f: actor[f] for f in held}}
 
 
 def _check_overlaps(spec: Spec, start: Bundle) -> None:
@@ -385,9 +400,9 @@ def explorer_new_row(group: list[Entry], start: Bundle, end: Bundle) -> dict:
 def frozen_fields(group: list[Entry], start: Bundle, end: Bundle) -> dict:
     """A new row's fields no entry allows and the app does not fill in itself, at the explorer's values."""
     row = explorer_new_row(group, start, end)
-    absent = [e.field for e in group if e.cls == "forbidden" and e.field not in row]
-    if absent:
-        raise SpecError(f"{group[0].path}: forbidden fields {absent} are not in the explorer's new row to pin")
+    unknown = [e.field for e in group if e.field not in row and e.field not in row_fields(group)]
+    if unknown:
+        raise SpecError(f"{group[0].path}: {unknown} are not fields of this list's rows")
     listed = {e.field for e in group if e.cls != "forbidden"}
     frozen = {k: v for k, v in row.items() if k not in listed and k not in BOOKKEEPING}
     nested = [k for k, v in frozen.items() if isinstance(v, (dict, list))]
@@ -395,6 +410,52 @@ def frozen_fields(group: list[Entry], start: Bundle, end: Bundle) -> dict:
         # mobilegym_synth's _matches compares a list or object as a subset, so pinning it would not be exact
         raise SpecError(f"{group[0].path}: a new row's {nested} hold lists or objects, which cannot be pinned exactly")
     return frozen
+
+
+def row_fields(group: list[Entry]) -> dict:
+    """Every field a new row of the group's list can hold, with its type, from the app's store type."""
+    first = group[0]
+    node = None
+    if first.source == "apps":
+        node = browser_page_fields.node_at(_app_fields(), browser_page_fields.path_fields(first.path)[0] + ["[]"])
+    if not isinstance(node, dict) or "*" in node:
+        raise SpecError(
+            f"{first.source}:{first.path}: its rows' fields are not declared, so a new row cannot be pinned"
+        )
+    return node
+
+
+def unset_fields(group: list[Entry], start: Bundle, end: Bundle) -> list[str]:
+    """The declared fields a new row must not hold: absent from the explorer's row, not allowed, not bookkeeping."""
+    row = explorer_new_row(group, start, end)
+    listed = {e.field for e in group if e.cls != "forbidden"}
+    return sorted(f for f in row_fields(group) if f not in row and f not in listed and f not in BOOKKEEPING)
+
+
+def anchor(group: list[Entry], start: Bundle) -> Entry:
+    """A required field whose admitted values select the new row alone: no start row holds any of them."""
+    rows = resolve(start.sources.get(group[0].source), group[0].path)
+    rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    for e in group:
+        values = admitted(e, start) if e.cls == "required" else []
+        if (
+            values
+            and _BARE.fullmatch(e.field)
+            and all(
+                isinstance(v, (str, int)) and not isinstance(v, bool) and _SELECTOR_VALUE.fullmatch(str(v))
+                for v in values
+            )
+            and not any(str(r.get(e.field)) == str(v) for r in rows for v in values)
+        ):
+            return e
+    raise SpecError(
+        f"{group[0].path}: no required field tells the new row from the start's rows, so its unset fields cannot be checked"
+    )
+
+
+@functools.cache
+def _app_fields() -> dict:
+    return browser_page_fields.load({})
 
 
 def identity(row: dict) -> str | None:
@@ -431,7 +492,7 @@ def _assertion(entry: Entry, start: Bundle, actor: dict) -> dict:
     return options[0] if len(options) == 1 else {"op": "any_of", "expected": options}
 
 
-def _new_row_assertion(group: list[Entry], start: Bundle, end: Bundle) -> dict:
+def _new_row_assertions(group: list[Entry], start: Bundle, end: Bundle) -> list[dict]:
     required = [e for e in group if e.cls == "required"]
     frozen = frozen_fields(group, start, end)
     combos = list(itertools.islice(itertools.product(*(admitted(e, start) for e in required)), MAX_ANY_OF + 1))
@@ -441,7 +502,14 @@ def _new_row_assertion(group: list[Entry], start: Bundle, end: Bundle) -> dict:
     options = [{"source": first.source, "path": first.path, "op": "new_contains_exactly_once",
                 "expected": {**frozen, **{e.field: v for e, v in zip(required, combo, strict=True)}}}
                for combo in combos]  # fmt: skip
-    return options[0] if len(options) == 1 else {"op": "any_of", "expected": options}
+    out = [options[0] if len(options) == 1 else {"op": "any_of", "expected": options}]
+    unset = unset_fields(group, start, end)
+    if unset:
+        # the row has no known id, so its unset fields are read through a value only it holds
+        key = anchor(group, start)
+        out += [{"source": first.source, "path": f"{first.path}[{key.field}={v}].{_step(f)}", "op": "absent"}
+                for v in admitted(key, start) for f in unset]  # fmt: skip
+    return out
 
 
 def allowed_changes(entry: Entry, start: Bundle, actor: dict) -> list[str]:
