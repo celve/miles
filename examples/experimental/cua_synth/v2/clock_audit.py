@@ -23,6 +23,8 @@ INVENTORY_DIR = Path(__file__).parent / "inventory"
 AUDIT = INVENTORY_DIR / "mobilegym_clock_audit.json"
 # written by clock_sinks.mjs from the MobileGym source at MOBILEGYM_COMMIT
 SINKS = INVENTORY_DIR / "mobilegym_clock_sinks.json"
+# every destination the audit declares, so removing or relabelling one is an edit here too (LIN-3983 Manager's ruling)
+DESTINATIONS = INVENTORY_DIR / "mobilegym_clock_destinations.json"
 ROOTS = ("apps", "os", "system")
 CLOCK_FUNCTIONS = (
     "now",
@@ -116,6 +118,36 @@ def stamps(audit: dict) -> dict[tuple[str, str], frozenset[ClockStamp]]:
         for stamp in verdict["stamps"]:
             found.setdefault((stamp["path"], stamp["field"]), set()).add(ClockStamp.from_dict(stamp))
     return {k: frozenset(v) for k, v in found.items()}
+
+
+def destinations(audit: dict) -> list[dict]:
+    """The audit's declared destinations, one per (path, field) and way of writing it, in a stable order."""
+    rows = {
+        (path, field, stamp): {
+            "path": path,
+            "field": field,
+            "format": stamp.format,
+            "pattern": stamp.pattern,
+            "when": dict(stamp.when),
+            "edit": stamp.edit,
+        }  # fmt: skip
+        for (path, field), found in stamps(audit).items()
+        for stamp in found
+    }
+    return [rows[k] for k in sorted(rows, key=lambda k: json.dumps(rows[k], sort_keys=True))]
+
+
+def destination_mismatches(audit: dict, committed: list[dict]) -> dict[str, list[dict]]:
+    """Destinations the audit declares that the committed snapshot lacks, and the reverse."""
+    declared = destinations(audit)
+    return {
+        "unsnapshotted": [d for d in declared if d not in committed],
+        "undeclared": [d for d in committed if d not in declared],
+    }
+
+
+def load_destinations(path: Path = DESTINATIONS) -> list[dict]:
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def load_sinks(path: Path = SINKS) -> list[dict]:

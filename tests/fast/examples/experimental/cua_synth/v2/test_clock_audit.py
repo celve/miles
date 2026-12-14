@@ -142,6 +142,49 @@ def test_the_stamps_the_source_shows_beyond_doubt_are_declared():
     assert {k: v for k, v in KNOWN.items() if v not in stamps.get(k, ())} == {}
 
 
+def test_the_committed_destinations_are_the_audits():
+    assert clock_audit.destination_mismatches(clock_audit.load_audit(), clock_audit.load_destinations()) == {
+        "unsnapshotted": [],
+        "undeclared": [],
+    }
+
+
+def relabelled(audit: dict, sink: str) -> dict:
+    audit = without(audit, sink, lambda s: True)
+    verdict = next(v for v in audit["sinks"] if v["sink"] == sink)
+    verdict["verdict"], verdict["keys"] = "other", dict.fromkeys(verdict["keys"], "other")
+    return audit
+
+
+@pytest.mark.parametrize(
+    "edit, gone",
+    [
+        (
+            lambda a: without(
+                a,
+                "system/Clock/ClockApp.tsx:138",
+                lambda s: s["path"] == "os.services.alarm_manager.alarms{}" and s["field"] == "(key)",
+            ),
+            ("os.services.alarm_manager.alarms{}", "(key)"),
+        ),
+        (
+            lambda a: relabelled(a, "system/Settings/state.ts:105"),
+            ("apps.settings.wifi.savedNetworks", "lastConnectedAt"),
+        ),
+    ],
+    ids=["one of a key's destinations dropped", "a stamp line relabelled other with its keys"],
+)
+def test_a_destination_the_source_scan_cannot_miss_fails_unless_the_snapshot_is_edited_too(edit, gone):
+    audit = edit(clock_audit.load_audit())
+    committed = clock_audit.load_destinations()
+    lost = [d for d in committed if (d["path"], d["field"]) == gone]
+
+    assert clock_audit.sink_mismatches(audit, clock_audit.load_sinks()) == NO_DIFFERENCE
+    assert lost and clock_audit.destination_mismatches(audit, committed) == {"unsnapshotted": [], "undeclared": lost}
+    edited = [d for d in committed if d not in lost]
+    assert clock_audit.destination_mismatches(audit, edited) == {"unsnapshotted": [], "undeclared": []}
+
+
 def test_a_sink_whose_file_is_called_quiet_while_judged_is_reported():
     audit = copy.deepcopy(clock_audit.load_audit())
     judged = next(v["sink"] for v in audit["sinks"] if v["verdict"] == "stamp")
