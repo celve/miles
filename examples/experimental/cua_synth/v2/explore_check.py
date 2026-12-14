@@ -166,6 +166,8 @@ async def check_kept(case: Case, row: dict, home: Path, status: str) -> list[str
     frames = {p.name for p in (home / "trace" / "frames").iterdir()}
     if f"{trace.end.frame}.png" not in frames or f"{trace.end.frame}.json" not in frames:
         problems.append(f"frame {trace.end.frame} is missing from the trimmed trace")
+    if not json.loads((home / "trace" / "frames" / "0.json").read_text())["texts"]:
+        problems.append("the start frame's on-screen text is empty")
     if case.seeds and any(frame is None for frame in row["seen"].values()):
         problems.append(f"seeded texts not seen: {row['seen']}")
     return problems

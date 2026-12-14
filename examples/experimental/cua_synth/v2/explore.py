@@ -79,7 +79,8 @@ FRAME_JS = r"""(() => {
   const visible = e => !e.checkVisibility || e.checkVisibility({opacityProperty: true, visibilityProperty: true})
   const clip = (e, r) => {
     let box = {left: 0, top: 0, right: innerWidth, bottom: innerHeight}, cut = false
-    for (let a = e; a && a !== document.documentElement; a = a.parentElement) {
+    // body's overflow belongs to the viewport (CSS overflow propagation): its own box, 0 tall here, clips nothing
+    for (let a = e; a && a !== document.body && a !== document.documentElement; a = a.parentElement) {
       const st = getComputedStyle(a)
       if (st.textOverflow === 'ellipsis' && a.scrollWidth > a.clientWidth) cut = true
       if (st.overflowX !== 'visible' || st.overflowY !== 'visible') {
