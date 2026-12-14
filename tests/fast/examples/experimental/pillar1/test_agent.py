@@ -44,7 +44,7 @@ class FakeVerifier:
     def __init__(self, verdict):
         self.verdict, self.calls = verdict, []
 
-    async def verify(self, record, session, answer=None):
+    async def verify(self, record, session, answer=None, *, end=None):
         self.calls.append((record.id, session, answer))
         return self.verdict
 
@@ -283,7 +283,9 @@ def test_preflight_refuses_webharbor_records_without_their_checkout(tmp_path, mo
 
 def test_write_prompts_takes_splits_after_or_before_the_catalog(monkeypatch, capsys):
     calls = []
-    monkeypatch.setattr(agent, "write_prompts", lambda out, catalog, *, splits: calls.append((catalog, splits)) or {})
+    monkeypatch.setattr(
+        agent, "write_prompts", lambda out, catalog, *, splits, cua_synth: calls.append((catalog, splits)) or {}
+    )
     agent.main(["--write-prompts", "out.jsonl", "--split", "train", "a.jsonl.gz", "b.jsonl.gz"])
     agent.main(["--write-prompts", "out.jsonl", "a.jsonl.gz", "--split", "train", "--split", "held_out"])
     agent.main(["--write-prompts", "out.jsonl", "a.jsonl.gz"])
