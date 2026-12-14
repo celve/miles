@@ -1,4 +1,7 @@
-"""Score a saved MobileGym episode off the sandbox, exactly as the X11 sandbox's ``/task/reward`` scored it live.
+"""Score a saved episode off the sandbox, exactly as it was scored live.
+
+A desktop pair is scored by its record's ``python-reward`` verifier (``desktop_evidence.score``), which returns the
+verdict's ``desktop_evidence.report``. A MobileGym pair is scored as the X11 sandbox's ``/task/reward`` scored it.
 
 Both run ``mobilegym_adapter.score``: the live reward on the page's state, this on a start and an end bundle. The
 record's verifier must be an ``assert`` one (``mobilegym-assert``); a template judge reads parameters that only the
@@ -11,12 +14,14 @@ bench_env's Python requirements other than its browser driver.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import os
 import subprocess
 from pathlib import Path
 
 from examples.experimental.browser_page.recipes.mobilegym import mobilegym_adapter, mobilegym_template
+from examples.experimental.cua_synth.v2 import desktop_evidence
 from examples.experimental.cua_synth.v2.bundle import Bundle, Episode, Trace
 
 
@@ -37,6 +42,13 @@ async def verify(
     record: dict, start: Bundle, end: Bundle, episode: Episode | None = None, *, mobilegym_root=None
 ) -> dict:
     """The reward report for ``record`` from ``start`` to ``end``; ``episode`` defaults to the end bundle's."""
+    if start.family == end.family == "desktop":
+        if start.kind != "start":
+            raise ValueError(
+                f"a desktop verifier starts from the reset's own state, a start bundle, not a {start.kind}"
+            )
+        verdict = await asyncio.to_thread(desktop_evidence.score, record, start, end, episode)
+        return desktop_evidence.report(verdict)
     if start.family != "mobilegym" or end.family != "mobilegym":
         raise ValueError(f"MobileGym scores MobileGym bundles, not {start.family} and {end.family}")
     if start.kind != "start":

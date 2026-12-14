@@ -17,6 +17,8 @@ from examples.experimental.pillar1.x11 import open_screen
 from examples.experimental.pillar1.x11_chrome import session as x11
 from examples.experimental.pillar1.x11_chrome import templates
 
+from miles.rollout.agentic.errors import InfraAbort
+
 from .test_agent import FakeScreen, scripted
 from .test_launcher import _launch
 from .test_records import _jsonl, _mobilegym, _record
@@ -26,7 +28,16 @@ ASSERT = {
     "assertions": [{"source": "apps", "path": "notes.notes", "op": "length_at_least", "expected": 1}],
     "expected_changes": ["notes.notes"],
 }
-REWARD = "print('REWARD:', 1.0 if state.get('saved') else 0.5)"
+SAVED = "/home/user/Documents/report.txt"
+# a v2 desktop verifier reads the start and end bundles it is given
+REWARD = f"""import json, sys
+end = json.load(open(sys.argv[2]))
+print('REWARD:', 1.0 if end['sources']['files'].get({SAVED!r}) == 'saved' else 0.5)
+"""
+
+
+def save(box):
+    box.guest["files"][SAVED] = "saved"
 
 
 def mobile_v2(**update) -> RuntimeTaskRecord:
@@ -267,11 +278,86 @@ async def test_a_v2_desktop_reward_is_binary_under_the_guard(tmp_path, desktop_b
     record = desktop_v2()
     async with desktop.open_desktop_session(pr.materialize(record)) as session:
         partial = await pv.Verifier().verify(record, session)
-        desktop_box.state["saved"] = True
+        save(desktop_box)
         full = await pv.Verifier().verify(record, session)
     assert (partial.score, partial.success, partial.details["raw_score"]) == (0.0, False, 0.5)
     assert (full.score, full.success) == (1.0, True)
     assert desktop_box.ran[-1].startswith(f"sh {GUEST_GUARD} ")
+
+
+def load_trace(path):
+    from examples.experimental.cua_synth.v2.bundle import Trace
+
+    return Trace.load(path)
+
+
+def guest_json(box, name):
+    return json.loads(box.written[f"/tmp/cua_synth/evidence/{name}"])
+
+
+async def test_a_v2_desktop_verdict_reads_the_reset_state_and_the_state_after_the_settle_step(desktop_box):
+    record = desktop_v2()
+    async with desktop.open_desktop_session(pr.materialize(record)) as session:
+        assert json.loads(desktop_box.written["/tmp/cua_synth/reset.json"])["open"] == "gio"
+        assert b"def hold_still" in desktop_box.written["/tmp/cua_synth/capture.py"]
+        save(desktop_box)
+        session.steps = 4
+        verdict = await pv.Verifier().verify(record, session, "ok", end="done", gate=agent.GATE)
+    start, end = guest_json(desktop_box, "start.json"), guest_json(desktop_box, "end.json")
+    assert (verdict.score, verdict.success) == (1.0, True)
+    assert start["kind"] == "start" and SAVED not in start["sources"]["files"]
+    assert end["sources"]["files"][SAVED] == "saved" and end["sources"]["gate"] == agent.GATE
+    assert end["episode"] == {"stop_reason": "COMPLETE", "steps": 4, "answer": "ok"} and end["step"] == 4
+    assert end["meta"]["settle"]["stable"] is True
+    ran = [c for c in desktop_box.ran if "capture.py" in c or "evidence/end.json" in c]
+    assert ["capture.py start" in ran[0], "capture.py settle" in ran[1], ran[2].startswith(f"sh {GUEST_GUARD} ")] == [
+        True
+    ] * 3
+
+
+async def test_config_files_that_never_settle_hold_the_episode_and_keep_its_bundle(tmp_path, desktop_box):
+    record = desktop_v2()
+    desktop_box.settle["stable"] = False
+    with pytest.raises(InfraAbort) as e:
+        async with desktop.open_desktop_session(pr.materialize(record), evidence=tmp_path / "trace") as session:
+            await pv.Verifier().verify(record, session, "ok", end="done")
+    assert e.value.exit_status == "DesktopSettleTimeout"
+    assert not any("evidence/end.json" in c and "python3 -c" in c for c in desktop_box.ran)
+    assert load_trace(tmp_path / "trace").end.meta["settle"]["stable"] is False
+
+
+@pytest.mark.parametrize(
+    "replies,stop",
+    [
+        (("Action: wait(seconds=1)", "I am done."), "FORMAT_ERROR"),
+        (("Action: wait(seconds=1)", None), "MAX_STEPS"),
+        (("Action: wait(seconds=1)", "Action: wait(seconds=1)"), "MAX_STEPS"),
+        (("Action: done(answer='ok')",), "COMPLETE"),
+    ],
+)
+async def test_every_desktop_exit_saves_the_judged_end_bundle_in_the_trace(tmp_path, desktop_box, replies, stop):
+    record = desktop_v2()
+    async with desktop.open_desktop_session(pr.materialize(record), evidence=tmp_path / "trace") as session:
+        screen = FakeScreen(family="desktop", max_turns=2)
+        screen.session = session
+        save(desktop_box)
+        chat, _ = scripted(*replies)
+        result = await agent.run_episode(screen, record, pv.Verifier(), chat, coordinates="pixel")
+    trace = load_trace(tmp_path / "trace")
+    assert trace.family == "desktop" and trace.record["id"] == record.id
+    assert trace.end.episode.stop_reason == stop and trace.end.sources["files"][SAVED] == "saved"
+    assert trace.end == session.judged and result["pillar1"]["state_success"] is True
+    assert sum("capture.py settle" in c for c in desktop_box.ran) == 1
+
+
+async def test_an_episode_that_raises_still_saves_an_end_bundle_taken_after_the_settle_step(tmp_path, desktop_box):
+    with pytest.raises(RuntimeError, match="lost"):
+        async with desktop.open_desktop_session(pr.materialize(desktop_v2()), evidence=tmp_path / "trace") as session:
+            session.end_episode("FORMAT_ERROR", None)
+            raise RuntimeError("lost")
+    end = load_trace(tmp_path / "trace").end
+    assert end.meta["exit"].startswith("raised RuntimeError") and end.meta["settle"]["stable"] is True
+    assert end.episode.stop_reason == "FORMAT_ERROR"
 
 
 # the episode's three values
@@ -341,7 +427,7 @@ async def test_an_upstream_early_exit_is_still_not_judged(sandbox):
 
 async def test_a_correct_state_at_the_desktop_turn_cap_keeps_its_reward_but_is_ineligible(tmp_path, desktop_box):
     record = desktop_v2()
-    desktop_box.state["saved"] = True
+    save(desktop_box)
     async with desktop.open_desktop_session(pr.materialize(record)) as session:
         screen = FakeScreen(family="desktop", max_turns=2)
         screen.session = session
@@ -352,7 +438,7 @@ async def test_a_correct_state_at_the_desktop_turn_cap_keeps_its_reward_but_is_i
 
 async def test_typed_code_on_a_v2_desktop_zeroes_the_reward_and_eligibility_not_the_state(tmp_path, desktop_box):
     record = desktop_v2()
-    desktop_box.state["saved"] = True
+    save(desktop_box)
     async with desktop.open_desktop_session(pr.materialize(record)) as session:
         screen = FakeScreen(family="desktop")
         screen.session = session

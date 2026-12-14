@@ -183,7 +183,7 @@ async def run_episode(
 
     async def early(reward: float, end: str) -> dict:
         # a v2 row's state is judged on every exit, so S4 can compare it with the judge's
-        verdict = await _judge(record, verifier, screen, None, end) if v2 else None
+        verdict = await _judge(record, verifier, screen, None, end, log.gate) if v2 else None
         return _result(reward, end, log, started, verdict, whole=v2)
 
     for turn in range(1, screen.max_turns + 1):
@@ -211,12 +211,12 @@ async def run_episode(
         except InputError as e:
             refused, log.refused = str(e), log.refused + 1
         messages.append(observation_turn(await screen.observe(action), turn=turn, refused=refused))
-    verdict = await _judge(record, verifier, screen, answer, end)
+    verdict = await _judge(record, verifier, screen, answer, end, log.gate)
     return _result(0.0 if log.gate else verdict.score, end, log, started, verdict, whole=v2)
 
 
-async def _judge(record: RuntimeTaskRecord, verifier: Verifier, screen: Screen, answer: str | None, end: str):
-    verdict = await verifier.verify(record, screen.session, answer, end=end)
+async def _judge(record: RuntimeTaskRecord, verifier: Verifier, screen: Screen, answer: str | None, end: str, gate):
+    verdict = await verifier.verify(record, screen.session, answer, end=end, gate=gate)
     if verdict.error is not None:
         raise InfraAbort("VerifierError", f"{record.id}: {verdict.error}")
     return verdict

@@ -50,16 +50,53 @@ class TimeoutException(Exception):
     """What e2b raises for a command's deadline and for a stream lost with its sandbox."""
 
 
+SETTLED = {
+    "windows": [],
+    "answered": [],
+    "terminated": [],
+    "killed": [],
+    "stable": True,
+    "still_s": 2.0,
+    "seconds": 2.0,
+}
+
+
 class DesktopSandbox:
-    """`state` is the guest; a reward script is Python run with it as `state`; `lose` names a command that never returns."""
+    """`state` is the guest; a reward script is Python run with it as `state`; `lose` names a command that never returns.
+    `guest` is what `capture.py` reads and `settle` its settle report; a v2 reward runs as Python on the saved bundles.
+    """
 
     def __init__(self):
         self.state, self.written, self.ran, self.lose = {}, {}, [], None
+        self.guest, self.settle = {"files": {}, "configs": {}, "gsettings": ""}, dict(SETTLED)
         self.lost_with = ConnectionResetError("stream closed")
-        self.commands, self.files = SimpleNamespace(run=self._run), SimpleNamespace(write=self._write)
+        self.commands = SimpleNamespace(run=self._run)
+        self.files = SimpleNamespace(write=self._write, read=self._read)
 
     async def _write(self, path, data):
-        self.written[path] = data
+        self.written[path] = data.encode() if isinstance(data, str) else data
+
+    async def _read(self, path, format="text", **kwargs):
+        return self.written[path]
+
+    def _capture(self, command):
+        mode, out = re.search(r"capture\.py (start|settle) ([^ ']+)", command).groups()
+        captured = {**self.guest, **({"settle": self.settle} if mode == "settle" else {})}
+        self.written[out] = json.dumps(captured).encode()
+        return SimpleNamespace(exit_code=0, stdout="", stderr="")
+
+    def _v2_reward(self):
+        from examples.experimental.cua_synth.v2 import desktop_evidence
+
+        with tempfile.TemporaryDirectory() as scratch:
+            names = ("verify/reward.py", "evidence/start.json", "evidence/end.json")
+            for name in names:
+                Path(scratch, name.split("/")[1]).write_bytes(self.written[f"/tmp/cua_synth/{name}"])
+            argv = [sys.executable, "-c", desktop_evidence.REWARD_CODE, "reward.py", "start.json", "end.json"]
+            run = subprocess.run(argv, cwd=scratch, capture_output=True, text=True)
+        if run.returncode:
+            raise CommandExitException(run.returncode, run.stdout, run.stderr)
+        return SimpleNamespace(exit_code=0, stdout=run.stdout, stderr=run.stderr)
 
     async def _run(self, command, *, user, timeout, envs):
         self.ran.append(command)
@@ -67,6 +104,10 @@ class DesktopSandbox:
             raise self.lost_with
         if command == "cat /tmp/cua_synth-reset.log":
             return SimpleNamespace(exit_code=0, stdout='{"ok": true, "index": 0}\n', stderr="")
+        if "capture.py" in command:
+            return self._capture(command)
+        if "evidence/end.json" in command:
+            return self._v2_reward()
         if "verify/reward.py" in command:
             out, code = io.StringIO(), 0
             with contextlib.redirect_stdout(out):
@@ -478,6 +519,91 @@ def test_the_reset_fails_when_a_tab_never_opens_its_page(tmp_path, monkeypatch, 
     result = replay.chrome_open_tabs({"urls_to_open": ["https://www.wikipedia.org/"]})
     server.shutdown()
     assert not result["ok"] and "never opened" in result["error"]
+
+
+class GuestServer(http.server.BaseHTTPRequestHandler):
+    """The template's guest server on :5000, recording what reaches it."""
+
+    posted: list = []
+
+    def do_POST(self):
+        self.posted.append(self.path)
+        body = b"File opened and window activated successfully"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def _guest_tools(tmp_path, monkeypatch, windows):
+    """`gio` and `wmctrl` stand-ins on PATH: gio logs its call, wmctrl lists `windows` and logs a raise."""
+    bin_dir, calls = tmp_path / "bin", tmp_path / "calls"
+    bin_dir.mkdir()
+    listing = "".join(f"0x0{i}  0 user-virtual-machine {title}\n" for i, title in enumerate(windows))
+    (bin_dir / "gio").write_text(f'#!/bin/sh\necho "gio $*" >> {calls}\n')
+    (bin_dir / "wmctrl").write_text(
+        f'#!/bin/sh\nif [ "$1" = -l ]; then printf %s {shlex.quote(listing)}; else echo "wmctrl $*" >> {calls}; fi\n'
+    )
+    for tool in ("gio", "wmctrl"):
+        (bin_dir / tool).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("windows", "ok"),
+    [(["notes.txt (~/Documents) - gedit"], True), (["user-virtual-machine notes2.txt - gedit", "Terminal"], False)],
+)
+def test_a_v2_reset_opens_a_file_with_gio_and_its_own_bounded_window_wait(tmp_path, monkeypatch, windows, ok):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), GuestServer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    GuestServer.posted = []
+    replay = _guest_replay(tmp_path, monkeypatch, server)
+    cua_replay = sys.modules["cua_replay"]
+    monkeypatch.setattr(cua_replay, "SERVER", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setattr(cua_replay, "LOG", str(tmp_path / "launched.log"))
+    monkeypatch.setattr(replay, "OPEN_S", 0.3)
+    calls = _guest_tools(tmp_path, monkeypatch, windows)
+    notes = tmp_path / "notes.txt"
+    notes.write_text("eggs\n")
+    steps = [{"type": "open", "parameters": {"path": str(notes)}}]
+    (tmp_path / "reset.json").write_text(json.dumps({"config": steps, "open": "gio"}))
+    monkeypatch.setattr(sys, "argv", ["replay.py", str(tmp_path / "reset.json"), str(tmp_path), "server"])
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert replay.main() == (0 if ok else 1)
+    server.shutdown()
+    assert GuestServer.posted == []
+    assert json.loads(out.getvalue().splitlines()[0])["ok"] is ok
+    logged = calls.read_text().splitlines()
+    assert logged[0] == f"gio open {notes}" and (logged[1:] == ["wmctrl -i -a 0x00"]) is ok
+
+
+def test_an_upstream_reset_still_opens_through_the_guest_server(tmp_path, monkeypatch):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), GuestServer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    GuestServer.posted = []
+    replay = _guest_replay(tmp_path, monkeypatch, server)
+    monkeypatch.setattr(sys.modules["cua_replay"], "SERVER", f"http://127.0.0.1:{server.server_port}")
+    (tmp_path / "a.docx").write_bytes(b"x")
+    steps = [{"type": "open", "parameters": {"path": str(tmp_path / "a.docx")}}]
+    (tmp_path / "reset.json").write_text(json.dumps({"config": steps}))
+    monkeypatch.setattr(sys, "argv", ["replay.py", str(tmp_path / "reset.json"), str(tmp_path), "server"])
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert replay.main() == 0
+    server.shutdown()
+    assert GuestServer.posted == ["/setup/open_file"]
+
+
+async def test_an_upstream_desktop_row_captures_no_evidence_unless_asked(tmp_path, desktop_box):
+    async with desktop.open_desktop_session(pr.materialize(_hybrid(tmp_path))) as session:
+        await pv.Verifier().verify(session.task.record, session)
+    assert not any("capture.py" in c for c in desktop_box.ran)
+    assert "/tmp/cua_synth/capture.py" not in desktop_box.written
+    assert "open" not in json.loads(desktop_box.written["/tmp/cua_synth/reset.json"])
 
 
 async def test_a_generated_file_metric_over_a_value_getter_is_refused(tmp_path, desktop_box):

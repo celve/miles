@@ -14,6 +14,7 @@ import pytest
 from examples.experimental.browser_page.episode import _chat
 from examples.experimental.cua_synth.record import Verdict
 from examples.experimental.cua_synth.v2 import smoke
+from examples.experimental.cua_synth.v2.bundle import Bundle, Episode, TraceWriter
 from examples.experimental.pillar1 import agent, records
 from examples.experimental.pillar1.actions import FormatError, parse
 from examples.experimental.pillar1.run_pillar1_qwen3_8_27b import SOURCES
@@ -137,13 +138,13 @@ class _Screen:
 
 def _fake_sandboxes(monkeypatch, verdict, start=None):
     @contextlib.asynccontextmanager
-    async def screen(task, spec):
+    async def screen(task, spec, evidence=None):
         family = "desktop" if isinstance(task, records.DesktopTask) else "mobilegym"
         if start is not None:
             smoke._START.get().update(start)
         yield _Screen(task, family)
 
-    async def verify(self, record, session, answer=None, *, end=None):
+    async def verify(self, record, session, answer=None, *, end=None, gate=None):
         return verdict
 
     monkeypatch.setattr(agent, "open_screen", screen)
@@ -183,3 +184,48 @@ async def test_a_desktop_episode_checks_its_start_state_read_off_the_guest(monke
     case = smoke.CASES["desktop/no_op"]
     outcome = await smoke.run_case(case, loaded)
     assert outcome["start"] == start and outcome["ok"] is ok
+
+
+def _desktop_trace(path, saved, *, stop="MAX_STEPS", stable=True):
+    record = smoke.desktop_record()
+    writer = TraceWriter(path, family="desktop", record=record.model_dump(mode="json"), template=record.template)
+
+    def bundle(kind, text, **extra):
+        sources = {"files": {smoke.LIST_PATH: text}, "config": {}, "gsettings": {}, "gate": None}
+        return Bundle("desktop", kind, sources, step=0 if kind == "start" else 9, **extra)
+
+    writer.add(bundle("start", "eggs\n"))
+    writer.add(bundle("end", saved, episode=Episode(stop, 9, None), meta={"settle": {"stable": stable}}))
+    return record
+
+
+@pytest.mark.parametrize(
+    ("saved", "stop", "stable", "problem"),
+    [
+        ("eggs\nmilk\nbread\n", "MAX_STEPS", True, None),
+        ("eggs\nmilk\nbread\n", "COMPLETE", True, "end bundle stop reason 'COMPLETE' for a max_turns exit"),
+        ("eggs\nmilk\nbread\n", "MAX_STEPS", False, "the end bundle was not settled"),
+        ("eggs\n", "MAX_STEPS", True, "offline score"),
+    ],
+)
+async def test_a_desktop_early_exit_must_leave_a_settled_end_bundle_scoring_offline_as_live(
+    tmp_path, saved, stop, stable, problem
+):
+    record = _desktop_trace(tmp_path, saved, stop=stop, stable=stable)
+    live = smoke.Expect(reward=1.0, state_success=True, eligible=False, exit_status="max_turns", raw=1.0)
+    facts, problems = await smoke.bundle_check(tmp_path, live, record)
+    assert facts["stop_reason"] == stop
+    assert (problems == []) if problem is None else (len(problems) == 1 and problems[0].startswith(problem))
+
+
+async def test_a_desktop_trace_without_an_end_bundle_fails_the_case(tmp_path):
+    record = smoke.desktop_record()
+    writer = TraceWriter(tmp_path, family="desktop", record=record.model_dump(mode="json"))
+    sources = {"files": {}, "config": {}, "gsettings": {}, "gate": None}
+    writer.add(Bundle("desktop", "start", sources, step=0))
+    writer.error("end capture after the episode raised InfraAbort: lost")
+    live = smoke.Expect(reward=0.0, state_success=False, eligible=False, exit_status="format_error", raw=0.0)
+    facts, problems = await smoke.bundle_check(tmp_path, live, record)
+    assert problems == ["no end bundle was saved"] and facts["errors"] == [
+        "end capture after the episode raised InfraAbort: lost"
+    ]

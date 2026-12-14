@@ -9,7 +9,8 @@ The two records (MobileGym WeChat, ``mobilegym-assert`` with a native ``apps`` +
 ``prepare`` emits for ``--cua-synth-catalog``. Each case runs one written prompt row through ``agent.run``: the scripted
 stand-in answers ``/v1/chat/completions`` with fixed replies (``None`` is the session's context-length refusal;
 ``filler`` answers every turn after them), and the case checks the episode's ``reward``, ``pillar1.state_success`` and
-``pillar1.eligible``, or the ``InfraAbort`` that discards the sample. A pending record, beside an admitted one in a file
+``pillar1.eligible``, or the ``InfraAbort`` that discards the sample; a desktop case also checks the evidence trace it
+saved under ``<out>/traces``, early exits included (``bundle_check``). A pending record, beside an admitted one in a file
 whose manifest does not bind it, runs in S4 yet fails training import. Prints one JSON line per check and exits 1 on
 any mismatch. Needs the AgentENV variables (``E2B_API_URL``, ``E2B_SANDBOX_URL``, ``E2B_API_KEY_FILE``) and the
 MobileGym template this checkout builds (``python -m examples.experimental.pillar1.x11_chrome.templates mobilegym``).
@@ -30,8 +31,11 @@ from types import SimpleNamespace
 
 from examples.experimental.cua_synth.runtime_catalog import RuntimeTaskRecord
 from examples.experimental.cua_synth.v2 import export_manifest
+from examples.experimental.cua_synth.v2.bundle import Trace
+from examples.experimental.cua_synth.v2.verify import verify_trace
 from examples.experimental.pillar1 import agent, records
 from examples.experimental.pillar1.x11 import open_screen
+from examples.experimental.pillar1.x11_chrome.session import STOP_REASONS
 
 from miles.rollout.agentic.errors import InfraAbort
 
@@ -113,8 +117,10 @@ WECHAT_ASSERT = {
 WECHAT_PATCH = {"apps": {"wechat": {"moments": [], "settings": {"privacy": {"friendConfirmation": True}}}}}
 LIST_PATH = "/home/user/Desktop/list.txt"
 LIST_START = b"eggs\n"
-LIST_REWARD = f"""from pathlib import Path
-lines = [line.strip() for line in Path({LIST_PATH!r}).read_text().splitlines() if line.strip()]
+# a v2 desktop verifier reads the end evidence bundle (``desktop_evidence``), taken after the settle step
+LIST_REWARD = f"""import json, sys
+saved = json.load(open(sys.argv[2]))["sources"]["files"].get({LIST_PATH!r}) or ""
+lines = [line.strip() for line in saved.splitlines() if line.strip()]
 done = [item in lines for item in ("milk", "bread")]
 print("REWARD:", 1.0 if lines == ["eggs", "milk", "bread"] else 0.5 if any(done) and lines[0] == "eggs" else 0.0)
 """
@@ -166,7 +172,8 @@ def verifier_error(record: RuntimeTaskRecord) -> RuntimeTaskRecord:
         source = json.dumps(broken, ensure_ascii=False)
     else:
         source = (
-            "from pathlib import Path\nPath('/home/user/Desktop/missing.txt').read_text()\nprint('REWARD:', 1.0)\n"
+            "import json, sys\njson.load(open(sys.argv[2]))['sources']['files']['/home/user/Desktop/missing.txt']\n"
+            "print('REWARD:', 1.0)\n"
         )
     return record.model_copy(
         update={"id": f"{record.id}-verifier-error", "verify": {**record.verify, "source": source}}
@@ -358,12 +365,15 @@ def record_for(case: Case) -> RuntimeTaskRecord:
     return {"main": main, "pending": pending(main), "verifier_error": verifier_error(main)}[case.record]
 
 
-async def run_case(case: Case, loaded: Loaded) -> dict:
+async def run_case(case: Case, loaded: Loaded, traces: Path | None = None) -> dict:
     """One episode through ``agent.run`` on its prompt row, and how it compares with ``case.expect``; a desktop
-    episode's start state is read off the guest after its reset (``observed_screen``)."""
+    episode's start state is read off the guest after its reset (``observed_screen``), and with ``traces`` its evidence
+    bundles are saved there and checked (``bundle_check``)."""
     source, row = loaded.row_for(case)
     start: dict = {}
     _START.set(start)
+    evidence = traces / case.substrate / case.name if traces is not None and case.substrate == "desktop" else None
+    _EVIDENCE.set(evidence)
     with ScriptedPolicy(case.replies, case.filler) as policy:
         try:
             result = await agent.run(policy.base_url, row["prompt"], metadata=row["metadata"])
@@ -399,17 +409,45 @@ async def run_case(case: Case, loaded: Loaded) -> dict:
         want = getattr(case.expect, field)
         if want is not None and getattr(got, field) != want:
             problems.append(f"{field}: expected {want!r}, got {getattr(got, field)!r}")
+    if evidence is not None:
+        outcome["bundle"], found = await bundle_check(evidence, got, record_for(case))
+        problems += found
     return {**outcome, "ok": not problems, "problems": problems}
 
 
+async def bundle_check(evidence: Path, got: Expect, record: RuntimeTaskRecord) -> tuple[dict, list[str]]:
+    """A desktop episode's saved trace, early exits included: a start and an end bundle, the end one settled, with the
+    exit's stop reason, scored offline as the guest scored it live."""
+    trace = Trace.load(evidence)
+    end = trace.end
+    if end is None:
+        return {"bundles": len(trace.steps) + 1, "errors": list(trace.errors)}, ["no end bundle was saved"]
+    offline = await verify_trace(trace, record.model_dump(mode="json"))
+    facts = {
+        "stop_reason": end.episode.stop_reason if end.episode else None,
+        "settle": end.meta.get("settle"),
+        "offline": offline,
+    }
+    problems = []
+    if facts["stop_reason"] != STOP_REASONS[got.exit_status]:
+        problems.append(f"end bundle stop reason {facts['stop_reason']!r} for a {got.exit_status} exit")
+    if not (facts["settle"] or {}).get("stable"):
+        problems.append("the end bundle was not settled")
+    if (offline["raw_score"], offline["success"]) != (got.raw, got.state_success):
+        problems.append(f"offline score {offline} differs from the live one")
+    return facts, problems
+
+
 _START: ContextVar[dict] = ContextVar("start")
+_EVIDENCE: ContextVar[Path | None] = ContextVar("evidence", default=None)
 GEDIT_WINDOW = "list.txt (~/Desktop) - gedit"
 
 
 @contextlib.asynccontextmanager
 async def observed_screen(task, spec):
-    """``x11.open_screen``, which also reads a desktop's start state into the episode's ``_START`` before any turn."""
-    async with open_screen(task, spec) as screen:
+    """``x11.open_screen``, which also reads a desktop's start state into the episode's ``_START`` before any turn and
+    saves its evidence where ``_EVIDENCE`` says."""
+    async with open_screen(task, spec, evidence=_EVIDENCE.get()) as screen:
         if screen.family == "desktop":
             listed = await screen.session.run(f"cat {LIST_PATH}", user="root", timeout_s=60)
             windows = await screen.session.run("DISPLAY=:0 wmctrl -l", user="root", timeout_s=60)
@@ -453,7 +491,7 @@ async def _smoke(out: Path, names: list[str], concurrency: int) -> list[dict]:
 
     async def one(name: str) -> dict:
         async with gate:
-            outcome = await run_case(CASES[name], loaded)
+            outcome = await run_case(CASES[name], loaded, out / "traces")
         print(json.dumps({k: v for k, v in outcome.items() if k != "details"}, ensure_ascii=False), flush=True)
         return outcome
 
