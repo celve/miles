@@ -8,7 +8,7 @@ the guest, under the guard. ``record`` runs each trace from a fresh reset and co
 ``verify_trace`` gives offline from the saved trace. ``noop`` learns each app's volatile masks from three runs of its
 reset that do nothing: the reset launches the app and the settle step closes it, one run waiting first, one without the
 app. ``replay`` reruns a trace's actions from a fresh reset; it reached the same masked end state when its start
-matches the original's up to the reset masks and its masked change matches (``diff.run_signature``). ``report``
+matches the original's up to the reset masks and its change matches up to the episode masks (``diff.run_signature``). ``report``
 summarizes the three.
 
 Run from the celve/miles checkout with the AgentENV variables (``E2B_API_URL``, ``E2B_SANDBOX_URL``,
@@ -520,15 +520,13 @@ def _rescore(out: Path, ids: list[str]) -> list[dict]:
 
 def _compare(out: Path, trace_id: str) -> dict:
     """Whether a replay reached the original's masked end state: starts equal up to the reset masks, and changes
-    equal up to both masks (a path two untouched resets already disagree on carries nothing the actions decided), each
-    bundle seen as ``desktop_evidence.replay_view``."""
+    equal up to the episode masks, each bundle seen as ``desktop_evidence.replay_view``."""
     original, replayed = Trace.load(out / "traces" / trace_id), Trace.load(out / "replay" / trace_id)
     family = _app(trace_id)
     masks, reset_masks = _masks(out, family) or Masks(), _masks(out, family, ".resets") or Masks()
     start_left = reset_masks.apply(diff(original.start, replayed.start))
-    both = Masks(masks.patterns | reset_masks.patterns)
     view = desktop_evidence.replay_view
-    first, second = (run_signature(view(t.start), view(t.last), both) for t in (original, replayed))
+    first, second = (run_signature(view(t.start), view(t.last), masks) for t in (original, replayed))
     return {
         "same_start": not start_left,
         "same": not start_left and first == second,

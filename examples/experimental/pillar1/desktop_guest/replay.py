@@ -60,10 +60,11 @@ def chrome_open_tabs(params):
 
 
 def titled(title, path):
-    """Whether a window title names the file: its name, or its stem as a word (GIMP shows `[stem]`)."""
+    """Whether a window title names the file: its name, or its stem (GIMP shows `[stem]`), neither inside a longer
+    name."""
     name = os.path.basename(path)
-    stem = os.path.splitext(name)[0]
-    return name in title or (stem != "" and re.search(rf"(?<![\w.]){re.escape(stem)}(?!\w)", title) is not None)
+    names = {name, os.path.splitext(name)[0]} - {""}
+    return any(re.search(rf"(?<![\w.-]){re.escape(n)}(?![\w.-])", title) for n in names)
 
 
 def open_file(params):

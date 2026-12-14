@@ -2,6 +2,7 @@
 scoring of a saved pair by a v2 python-reward verifier."""
 
 import base64
+import dataclasses
 import io
 import json
 import struct
@@ -53,10 +54,13 @@ def captured(doc="eggs\n", autosave="true", tip="1", vlc="0", gs="'monospace 12'
     }
 
 
+SETTLED = {"stable": True, "terminated": [], "killed": []}
+
+
 def bundle(kind="start", gate=None, episode=None, **state):
-    return Bundle(
-        "desktop", kind, de.sources(captured(**state), gate), step=0 if kind == "start" else 3, episode=episode
-    )
+    meta = {"settle": SETTLED} if kind == "end" else {}
+    sources = de.sources(captured(**state), gate)
+    return Bundle("desktop", kind, sources, step=0 if kind == "start" else 3, episode=episode, meta=meta)
 
 
 def test_the_xcu_is_keyed_by_path_node_and_property_with_lists_and_nil():
@@ -198,62 +202,152 @@ async def test_verify_dispatches_a_desktop_pair_and_a_saved_trace(tmp_path):
     assert await verify_trace(Trace.load(tmp_path)) == {"score": 1.0, "success": True, "raw_score": 1.0, "error": None}
 
 
-def office(document: str, modified: str, guid: str, when=(2026, 1, 1, 0, 0, 0)) -> dict:
+@pytest.mark.parametrize(
+    ("meta", "status"),
+    [
+        ({}, "DesktopNotSettled"),
+        ({"settle": {**SETTLED, "stable": False}}, "DesktopSettleTimeout"),
+        ({"settle": {**SETTLED, "terminated": ["vlc (pid 12)"]}}, "DesktopCloseForced"),
+    ],
+)
+async def test_offline_verify_refuses_an_end_the_live_episode_would_have_been_held_on(meta, status):
+    end = dataclasses.replace(bundle("end", doc="eggs\nmilk\n"), meta=meta)
+    with pytest.raises(ValueError, match=status):
+        await verify(record(), bundle(), end)
+
+
+async def test_a_trace_without_an_end_bundle_is_refused_not_scored_from_its_start(tmp_path):
+    writer = TraceWriter(tmp_path, family="desktop", record=record(), template=None)
+    writer.add(bundle())
+    with pytest.raises(ValueError, match="DesktopNotSettled: a start bundle"):
+        await verify_trace(Trace.load(tmp_path))
+
+
+def test_a_verifier_never_sees_what_the_trace_notes_about_the_capture():
+    end = bundle("end", episode=Episode("COMPLETE", 3, ""))
+    noted = dataclasses.replace(end, meta={**end.meta, "at": 1.0, "exit": "raised InfraAbort: X"})
+    assert de.bundle_json(noted) == de.bundle_json(end) and json.loads(de.bundle_json(end))["meta"] == {}
+
+
+def office(name: str, members: dict[str, str], when=(2026, 1, 1, 0, 0, 0)) -> dict:
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w") as z:
-        z.writestr(zipfile.ZipInfo("docProps/core.xml", when), f"<dcterms:modified>{modified}</dcterms:modified>")
-        z.writestr(zipfile.ZipInfo("word/document.xml", when), f'<w:t>{document}</w:t><a:fld id="{guid}"/>')
+        for member, text in members.items():
+            z.writestr(zipfile.ZipInfo(member, when), text)
     return {"base64": base64.b64encode(out.getvalue()).decode()}
 
 
-def png_file(pixel: bytes, stamp: bytes) -> dict:
-    def chunk(kind, body):
-        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
-
-    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
-    data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"tIME", stamp)
-    data += chunk(b"zTXt", b"Raw profile type exif\x00\x00" + zlib.compress(stamp))
-    data += chunk(b"IDAT", zlib.compress(b"\x00" + pixel)) + chunk(b"IEND", b"")
-    return {"base64": base64.b64encode(data).decode()}
+def core(created, modified, title="Report"):
+    return (
+        f'<dc:title>{title}</dc:title><dcterms:created xsi:type="dcterms:W3CDTF">{created}</dcterms:created>'
+        f'<dcterms:modified xsi:type="dcterms:W3CDTF">{modified}</dcterms:modified>'
+    )
 
 
-AT = 1_797_270_000.0
+def layout(guid):
+    return f'<a:p><a:fld id="{guid}" type="slidenum"><a:t>&lt;#&gt;</a:t></a:fld></a:p>'
 
 
 def view(files=None, config=None):
     sources = {"files": files or {}, "config": config or {}, "gsettings": {}, "gate": None}
-    return de.replay_view(Bundle("desktop", "end", sources, step=1, meta={"at": AT})).sources
+    return de.replay_view(Bundle("desktop", "end", sources, step=1)).sources
 
 
-def test_an_office_document_is_compared_by_its_members_without_its_save_dates_or_field_guids():
-    guid_a, guid_b = "{8CF6D06F-5191-4A75-AF66-87E81F000001}", "{91AA602E-290F-4E48-B13E-A273C2700002}"
-    saved = view({DOC: office("Approved.", "2026-12-15T03:39:20Z", guid_a)})
-    again = view({DOC: office("Approved.", "2026-12-15T03:44:04Z", guid_b, when=(2026, 12, 15, 3, 44, 4))})
-    other = view({DOC: office("Rejected.", "2026-12-15T03:39:20Z", guid_a)})
-    assert saved == again and saved != other
-    assert saved["files"][DOC]["zip"]["docProps/core.xml"] == "<dcterms:modified><now></dcterms:modified>"
+GUID_A, GUID_B = "{88A99EAB-5828-4D84-94EB-1E2300000001}", "{53EFD32B-2F33-4926-ADD5-F42AA2000002}"
 
 
-def test_a_png_is_compared_by_its_critical_chunks_and_pixels_only():
-    red, red_later, cyan = (
-        png_file(b"\xff\x00\x00", b"\x07\xea"),
-        png_file(b"\xff\x00\x00", b"\x07\xeb"),
-        png_file(b"\x00\xff\xff", b"\x07\xea"),
+def deck(
+    created="2026-12-15T03:56:30Z", modified="2026-12-15T03:57:30Z", guid=GUID_A, slide="Roadmap", when=None, **extra
+):
+    members = {
+        "docProps/core.xml": core(created, modified),
+        "ppt/slideLayouts/slideLayout1.xml": layout(guid),
+        "ppt/slideMasters/slideMaster1.xml": layout(guid),
+        "ppt/slides/slide1.xml": f'<a:t>{slide}</a:t><a:fld id="{GUID_A}"/>',
+    }
+    return office("deck.pptx", {**members, **extra}, when or (2026, 1, 1, 0, 0, 0))
+
+
+def test_an_office_document_sets_aside_only_its_save_dates_and_its_layouts_field_ids():
+    saved = view({DOC: deck()})
+    again = view({DOC: deck("2026-12-15T04:01:33Z", "2026-12-15T04:02:36Z", GUID_B, when=(2026, 12, 15, 4, 1, 33))})
+    assert saved == again
+    assert saved["files"][DOC]["zip"]["docProps/core.xml"] == core(de.REGENERATED, de.REGENERATED)
+    for changed in (
+        deck(slide="Rodmapa"),
+        deck(**{"ppt/slides/slide1.xml": f'<a:t>Roadmap</a:t><a:fld id="{GUID_B}"/>'}),
+        deck(
+            **{"docProps/core.xml": core("2026-12-15T03:56:30Z", "2026-12-15T03:57:30Z", title="2026-12-15T04:01:33Z")}
+        ),
+        deck(**{"docProps/app.xml": "<TotalTime>2</TotalTime>"}),
+    ):
+        assert view({DOC: changed}) != saved
+
+
+def png_file(pixel=b"\xff\x00\x00", stamp=(2026, 12, 15, 3, 58, 31), **chunks) -> dict:
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    year, month, day, hour, minute, second = stamp
+    when = f"{year}:{month:02}:{day:02} {hour:02}:{minute:02}:{second:02}".encode()
+    exif = b"Exif\x00\x00II*\x00" + chunks.get("exif", b"GIMP 2.10") + when
+    hexed = exif.hex()
+    raw = f"\nexif\n    {len(exif)}\n" + "\n".join(hexed[i : i + 72] for i in range(0, len(hexed), 72)) + "\n"
+    profile = bytearray(chunks.get("profile", bytes(128)))
+    profile[24:36] = struct.pack(">6H", year, month, day, hour, minute, second)
+    xmp = (
+        f'<rdf:Description xmpMM:DocumentID="gimp:docid:gimp:{second}" xmpMM:InstanceID="xmp.iid:{second}" '
+        f'xmpMM:OriginalDocumentID="xmp.did:{second}" GIMP:TimeStamp="17972783{second}" '
+        f'{chunks.get("xmp", "")}><stEvt:x stEvt:instanceID="xmp.iid:{second}" stEvt:when="{when.decode()}"/>'
     )
-    assert view({DOC: red}) == view({DOC: red_later}) != view({DOC: cyan})
+    data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+    data += chunk(b"zTXt", b"Raw profile type exif\x00\x00" + zlib.compress(raw.encode()))
+    data += chunk(b"iCCP", b"GIMP built-in sRGB\x00\x00" + zlib.compress(bytes(profile)))
+    data += chunk(b"iTXt", b"XML:com.adobe.xmp\x00\x00\x00\x00\x00" + xmp.encode())
+    data += chunk(b"pHYs", chunks.get("phys", bytes(9))) + chunk(b"tIME", struct.pack(">HBBBBB", *stamp))
+    data += chunk(b"IDAT", zlib.compress(b"\x00" + pixel)) + chunk(b"IEND", b"")
+    return {"base64": base64.b64encode(data).decode()}
 
 
-def test_only_a_time_named_value_from_the_runs_own_clock_is_set_aside():
-    webkit_us = str(int((AT + 60 + 11_644_473_600) * 1e6))
-    config = {
-        PREFS: {
-            "profile": {"last_engagement_time": webkit_us, "exit_type": "Normal"},
-            "browser": {"show_home_button": True, "check_count": int(AT)},
-            "alarm": {"trigger_time": int((AT + 30 * 86400) * 1000), "updated_date": AT * 1000},
+def test_a_png_sets_aside_only_gimps_save_time_and_xmp_ids():
+    saved = view({DOC: png_file()})
+    assert view({DOC: png_file(stamp=(2026, 12, 15, 4, 3, 35))}) == saved
+    for changed in (
+        png_file(b"\x00\xff\xff"),
+        png_file(exif=b"GIMP 2.99"),
+        png_file(profile=bytes(127) + b"\x01"),
+        png_file(xmp='dc:creator="someone"'),
+        png_file(phys=b"\x00" * 8 + b"\x01"),
+    ):
+        assert view({DOC: changed}) != saved
+
+
+CLOCK = "13441751937070132"
+
+
+def test_chrome_preferences_set_aside_only_the_fields_chrome_regenerates():
+    def prefs(clock, check_time="13441751937070132", **extra):
+        site = {"last_modified": clock, "setting": {"lastEngagementTime": float(clock), "rawScore": 3.0}}
+        return {
+            PREFS: {
+                "profile": {
+                    "last_engagement_time": clock,
+                    "content_settings": {"exceptions": {"site_engagement": {"chrome://settings/,*": site}}},
+                },
+                "in_product_help": {"session_last_active_time": clock},
+                "zerosuggest": {"cachedresults": f"suggestions at {clock}"},
+                "browser": {"show_home_button": True, "check_time": check_time},
+                **extra,
+            },
+            XCU: {"/org.openoffice.Setup/Product/LastTimeDonateShown": clock},
         }
-    }
-    assert view(config=config)["config"][PREFS] == {
-        "profile": {"last_engagement_time": "<now>", "exit_type": "Normal"},
-        "browser": {"show_home_button": True, "check_count": int(AT)},
-        "alarm": {"trigger_time": int((AT + 30 * 86400) * 1000), "updated_date": "<now>"},
-    }
+
+    first, second = (view(config=prefs(clock))["config"] for clock in (CLOCK, "13441752243476986"))
+    assert first[PREFS] == second[PREFS] and first[XCU] != second[XCU]
+    assert first[PREFS]["browser"]["check_time"] == "13441751937070132"
+    assert first[PREFS]["profile"]["last_engagement_time"] == de.REGENERATED
+    for changed in (
+        prefs(CLOCK, check_time="13441752243476986"),
+        prefs(CLOCK, bookmark_bar={"show_on_all_tabs": True}),
+    ):
+        assert view(config=changed)["config"][PREFS] != first[PREFS]

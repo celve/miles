@@ -1,7 +1,8 @@
 """Score a saved episode off the sandbox, exactly as it was scored live.
 
 A desktop pair is scored by its record's ``python-reward`` verifier (``desktop_evidence.score``), which returns the
-verdict's ``desktop_evidence.report``. A MobileGym pair is scored as the X11 sandbox's ``/task/reward`` scored it.
+verdict's ``desktop_evidence.report``; an end the live episode would have been held on (``desktop_evidence.unscorable``:
+not settled, a forced close, an uncaptured file changed), or a start bundle standing in for a missing end, is refused. A MobileGym pair is scored as the X11 sandbox's ``/task/reward`` scored it.
 
 Both run ``mobilegym_adapter.score``: the live reward on the page's state, this on a start and an end bundle. The
 record's verifier must be an ``assert`` one (``mobilegym-assert``); a template judge reads parameters that only the
@@ -47,6 +48,9 @@ async def verify(
             raise ValueError(
                 f"a desktop verifier starts from the reset's own state, a start bundle, not a {start.kind}"
             )
+        held = desktop_evidence.unscorable(start, end)
+        if held is not None:
+            raise ValueError("the live episode would have been held, not scored: {}: {}".format(*held))
         verdict = await asyncio.to_thread(desktop_evidence.score, record, start, end, episode)
         return desktop_evidence.report(verdict)
     if start.family != "mobilegym" or end.family != "mobilegym":

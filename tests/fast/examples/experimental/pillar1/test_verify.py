@@ -554,10 +554,22 @@ def _guest_tools(tmp_path, monkeypatch, windows):
 
 
 @pytest.mark.parametrize(
-    ("windows", "ok"),
-    [(["notes.txt (~/Documents) - gedit"], True), (["user-virtual-machine notes2.txt - gedit", "Terminal"], False)],
+    ("name", "windows", "ok"),
+    [
+        ("notes.txt", ["notes.txt (~/Documents) - gedit"], True),
+        ("notes.txt", ["user-virtual-machine notes2.txt - gedit", "Terminal"], False),
+        ("notes.txt", ["notnotes.txt (~/Documents) - gedit", "notes.txt.bak - gedit", "my-notes - gedit"], False),
+        ("report.docx", ["report.docx - LibreOffice Writer"], True),
+        ("budget.xlsx", ["budget.xlsx - LibreOffice Calc"], True),
+        ("draft.odt", ["draft.odt - LibreOffice Writer"], True),
+        (
+            "red.png",
+            ["[red] (imported)-1.0 (RGB color 8-bit gamma integer, GIMP built-in sRGB, 1 layer) 1x1 – GIMP"],
+            True,
+        ),
+    ],
 )
-def test_a_v2_reset_opens_a_file_with_gio_and_its_own_bounded_window_wait(tmp_path, monkeypatch, windows, ok):
+def test_a_v2_reset_opens_a_file_with_gio_and_its_own_bounded_window_wait(tmp_path, monkeypatch, name, windows, ok):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), GuestServer)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     GuestServer.posted = []
@@ -567,7 +579,7 @@ def test_a_v2_reset_opens_a_file_with_gio_and_its_own_bounded_window_wait(tmp_pa
     monkeypatch.setattr(cua_replay, "LOG", str(tmp_path / "launched.log"))
     monkeypatch.setattr(replay, "OPEN_S", 0.3)
     calls = _guest_tools(tmp_path, monkeypatch, windows)
-    notes = tmp_path / "notes.txt"
+    notes = tmp_path / name
     notes.write_text("eggs\n")
     steps = [{"type": "open", "parameters": {"path": str(notes)}}]
     (tmp_path / "reset.json").write_text(json.dumps({"config": steps, "open": "gio"}))

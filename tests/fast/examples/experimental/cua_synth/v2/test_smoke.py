@@ -300,10 +300,12 @@ def _desktop_result(exit_status="max_turns", raw=1.0, success=True, actions=("wa
             None,
             None,
         ),
-        ({"stable": False}, _desktop_result(), None, "was not settled"),
+        ({"stable": False}, _desktop_result(), None, "cannot be scored: DesktopSettleTimeout"),
         ({"saved": "eggs\n"}, _desktop_result(), None, "scores differently offline"),
         ({"end": "raised InfraAbort: VerifierError"}, None, "VerifierError: x", None),
         ({}, None, "VerifierError: x", "does not record the abort"),
+        ({"stable": False, "end": "raised InfraAbort: VerifierError"}, None, "VerifierError: x", "cannot be scored"),
+        ({"stable": False, "end": "raised InfraAbort: DesktopSettleTimeout"}, None, "DesktopSettleTimeout: x", None),
     ],
 )
 async def test_a_desktop_trace_must_end_settled_as_the_episode_did_and_score_offline_as_live(

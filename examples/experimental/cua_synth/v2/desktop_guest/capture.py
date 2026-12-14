@@ -9,13 +9,14 @@ scores, and, at an episode's end, the settle step that makes them final.
 The settle step, in order: document bytes are read first, so what was saved is kept before any app closes; every app
 window is closed (WM_DELETE), and a save prompt is answered without saving: an AT-SPI button named like "Don't Save"
 in an alert or dialog, or GIMP's Quit/Close dialog by its ctrl+d discard; an app still open after ``CLOSE_S`` is
-terminated, which never saves either. Then the config files and dconf must hold still for ``STILL_S``, at most
+terminated, which never saves either, and the host holds that episode. Then the config files and dconf must hold still for ``STILL_S``, at most
 ``SETTLE_S``, before configs and gsettings are read; ``settle.stable`` false means they never did. Stdlib only, plus
 pyatspi when the guest has it; prints nothing but the JSON it writes to ``out``.
 """
 
 import base64
 import glob
+import hashlib
 import json
 import os
 import re
@@ -37,7 +38,7 @@ CONFIGS = (
 )
 # dconf is where gsettings writes land; it settles with the config files
 WATCHED = (*CONFIGS, ".config/dconf/user")
-MAX_FILE_BYTES = 4 << 20
+MAX_FILE_BYTES = 16 << 20
 CLOSE_S, SETTLE_S, STILL_S, POLL_S = 20.0, 30.0, 2.0, 0.25
 ANSWER_TIMEOUT_S = 15.0
 NO_SAVE = re.compile(r"don.?t save|do not save|without saving|discard", re.I)
@@ -64,9 +65,9 @@ def _hidden(path):
 
 
 def entry(data):
-    """A file's content: its text when it is UTF-8, else base64; past ``MAX_FILE_BYTES`` only its size."""
+    """A file's content: its text when it is UTF-8, else base64; past ``MAX_FILE_BYTES`` only its size and sha256."""
     if len(data) > MAX_FILE_BYTES:
-        return {"size": len(data), "omitted": "size"}
+        return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest(), "omitted": "size"}
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:

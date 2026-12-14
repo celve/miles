@@ -5,7 +5,9 @@ sources (``bundle.FAMILY_SOURCES["desktop"]``), each keyed by a stable identity 
 and config key:
 
 - ``files``: ``{path: content}`` for every non-hidden file under the document roots and directly in the home
-  directory: the text, ``{"base64": ...}`` for bytes that are not UTF-8, ``{"size": n, "omitted": "size"}`` past 4 MiB.
+  directory: the text, ``{"base64": ...}`` for bytes that are not UTF-8, and past the capture limit (``capture.py``'s
+  ``MAX_FILE_BYTES``, 16 MiB) only ``{"size": n, "sha256": ..., "omitted": "size"}``; an episode that changed such a
+  file is held (``unscorable``).
 - ``config``: ``{path: {key: value}}`` for each allow-listed config file present: LibreOffice's
   ``registrymodifications.xcu`` by ``oor:path/name``, ``vlcrc``, ``gimprc``, Thunderbird's ``prefs.js`` by pref, and
   Chrome's ``Preferences`` as its own JSON; a file that does not parse is ``{"<raw>": text}``.
@@ -18,8 +20,8 @@ A v2 desktop verifier is a pure function of the start and end bundles. It runs a
 runs in the guest under the generated-verifier guard; offline, ``score`` runs it in a child Python with no inherited
 environment, in a scratch directory holding only the script and the two bundles.
 
-``replay_view`` is a bundle as two runs of the same actions are compared (``desktop_parity``): what an app regenerates
-on every save or from its own clock is set aside, the rest kept as captured.
+``replay_view`` is a bundle as two runs of the same actions are compared (``desktop_parity``): the fields the template's
+apps were seen to regenerate on every save or from their own clock are set aside, the rest kept as captured.
 """
 
 from __future__ import annotations
@@ -150,10 +152,32 @@ def report(verdict: Verdict) -> dict:
 
 
 def bundle_json(bundle: Bundle, episode: Episode | None = None) -> bytes:
-    """The file a verifier reads for ``bundle``, its episode replaced by ``episode`` when given."""
+    """The file a verifier reads for ``bundle``: its state, step and episode (``episode`` when given) with an empty
+    ``meta``, so what the trace notes about the capture (its time, the settle report, how the episode exited) is the
+    same live and archived and never reaches a score."""
     if episode is not None:
         bundle = bundle.with_episode(episode)
-    return json.dumps(bundle.to_dict(), ensure_ascii=False, sort_keys=True).encode()
+    return json.dumps({**bundle.to_dict(), "meta": {}}, ensure_ascii=False, sort_keys=True).encode()
+
+
+def unscorable(start: Bundle, end: Bundle) -> tuple[str, str] | None:
+    """Why an end bundle cannot be scored, as an ``InfraAbort`` exit status and its detail, or None: it was not taken
+    by the settle step, config files never held still, an app missed the close deadline and was signalled, or a file
+    whose content the capture could not keep (past its limit, or unreadable) is not as it was at the start."""
+    settle = end.meta.get("settle") if end.kind == "end" else None
+    if not settle:
+        return "DesktopNotSettled", f"a {end.kind} bundle without a settle report"
+    if not settle.get("stable"):
+        return "DesktopSettleTimeout", json.dumps(settle)[-1500:]
+    forced = [*settle.get("terminated", ()), *settle.get("killed", ())]
+    if forced:
+        return "DesktopCloseForced", f"apps signalled after the close deadline: {forced}"[:1500]
+    before, after = start.sources.get("files") or {}, end.sources.get("files") or {}
+    uncaptured = [p for p, v in after.items() if isinstance(v, dict) and {"omitted", "unreadable"} & set(v)]
+    changed = [p for p in uncaptured if before.get(p) != after[p]]
+    if changed:
+        return "DesktopFileNotCaptured", f"files whose content the capture could not keep changed: {changed}"[:1500]
+    return None
 
 
 def score(record: Mapping, start: Bundle, end: Bundle, episode: Episode | None = None) -> Verdict:
@@ -178,26 +202,41 @@ def score(record: Mapping, start: Bundle, end: Bundle, episode: Episode | None =
 
 # ---- comparing two runs ------------------------------------------------------------------------------------------
 
-NOW, GUID = "<now>", "<guid>"
-# a config key named for a time, whose value is the run's own clock (Unix s, ms or µs, or Chrome's µs since 1601)
-CLOCK_KEY = re.compile(r"time|timestamp|date|modified", re.I)
-_WEBKIT_EPOCH_S = 11_644_473_600
-_DAY_S = 24 * 3600
-# the members an office document rewrites on every save: its metadata, dated by the save
-_METADATA_MEMBER = re.compile(r"^(docProps/.*|meta\.xml)$")
-_ISO = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?")
-_GUID = re.compile(r"\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}")
+# What the template's apps regenerate on every save or from their own clock, each field as observed differing between two
+# runs of the same actions (LIN-3989 parity runs r1, r2); everything else is compared as captured.
+REGENERATED = "<regenerated>"
+_CORE_DATES = re.compile(r"(<dcterms:(?:created|modified)\b[^>]*>)[^<]*(</dcterms:(?:created|modified)>)")
+_PPT_LAYOUT = re.compile(r"^ppt/(?:slideMasters|slideLayouts)/[^/]+\.xml$")
+_FIELD_ID = re.compile(r'(<a:fld id=")\{[0-9A-Fa-f-]{36}\}(")')
+_XMP_IDS = re.compile(
+    r"\b((?:xmpMM:(?:DocumentID|InstanceID|OriginalDocumentID)|GIMP:TimeStamp|stEvt:(?:instanceID|when)))=\"[^\"]*\""
+)
+_EXIF_DATE = re.compile(rb"\d{4}:\d{2}:\d{2} \d{2}:\d{2}:\d{2}")
+_ICC_DATE = slice(24, 36)
+CHROME_PREFERENCES = "/.config/google-chrome/Default/Preferences"
+# ``*`` is any site; zerosuggest's cached results are suggestions fetched from the network
+CHROME_REGENERATED = (
+    ("history_clusters", "all_cache", "all_timestamp"),
+    ("in_product_help", "session_last_active_time"),
+    ("profile", "last_engagement_time"),
+    ("profile", "content_settings", "exceptions", "site_engagement", "*", "last_modified"),
+    ("profile", "content_settings", "exceptions", "site_engagement", "*", "setting", "lastEngagementTime"),
+    ("zerosuggest", "cachedresults"),
+)
 
 
 def replay_view(bundle: Bundle) -> Bundle:
-    """``bundle`` with what no two runs share by construction replaced: an office document's zip as its members, its
-    metadata's dates as ``<now>`` and LibreOffice's per-save field GUIDs as ``<guid>``; a PNG as its critical chunks
-    (ancillary ones are metadata by the PNG spec: EXIF, XMP, tIME, the colour profile); a config value under a
-    time-named key that is the run's own clock (within a day of the capture) as ``<now>``."""
-    at = bundle.meta.get("at")
+    """``bundle`` as two runs of the same actions are compared: an office document as its zip members, with
+    ``docProps/core.xml``'s created and modified dates and a pptx master's or layout's ``a:fld`` ids set aside; a PNG
+    as its chunks, with GIMP's save time (tIME, the ICC profile's date, EXIF dates) and XMP ids and times set aside;
+    Chrome's ``Preferences`` with the ``CHROME_REGENERATED`` fields set aside. A set-aside value reads ``REGENERATED``.
+    """
     sources = dict(bundle.sources)
     sources["files"] = {path: _file_view(value) for path, value in (sources.get("files") or {}).items()}
-    sources["config"] = _clock_view(sources.get("config") or {}, at)
+    sources["config"] = {
+        path: _chrome_view(value) if path.endswith(CHROME_PREFERENCES) else value
+        for path, value in (sources.get("config") or {}).items()
+    }
     return dataclasses.replace(bundle, sources=sources)
 
 
@@ -221,44 +260,60 @@ def _member_view(name: str, data: bytes) -> Any:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return {"sha256": hashlib.sha256(data).hexdigest()}
-    if _METADATA_MEMBER.match(name):
-        text = _ISO.sub(NOW, text)
-    return _GUID.sub(GUID, text)
+    if name == "docProps/core.xml":
+        text = _CORE_DATES.sub(rf"\1{REGENERATED}\2", text)
+    if _PPT_LAYOUT.match(name):
+        text = _FIELD_ID.sub(rf"\1{REGENERATED}\2", text)
+    return text
 
 
 def _png_view(data: bytes) -> dict | None:
-    critical, pixels, i = {}, b"", 8
+    chunks, pixels, i = [], b"", 8
     try:
         while i < len(data):
             (length,) = struct.unpack(">I", data[i : i + 4])
             kind, body = data[i + 4 : i + 8].decode("ascii"), data[i + 8 : i + 8 + length]
             if kind == "IDAT":
                 pixels += body
-            elif kind[0].isupper():
-                critical[kind] = body.hex()
+            else:
+                chunks.append([kind, _chunk_view(kind, body)])
             i += 12 + length
-        critical["IDAT"] = hashlib.sha256(zlib.decompress(pixels)).hexdigest()
-    except (struct.error, UnicodeDecodeError, zlib.error):
+        chunks.append(["IDAT", hashlib.sha256(zlib.decompress(pixels)).hexdigest()])
+    except (struct.error, UnicodeDecodeError, zlib.error, ValueError):
         return None
-    return {"png": critical}
+    return {"png": chunks}
 
 
-def _clock_view(value: Any, at: float | None, key: str = "") -> Any:
-    if isinstance(value, dict):
-        return {k: _clock_view(v, at, str(k)) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_clock_view(v, at, key) for v in value]
-    if at is not None and CLOCK_KEY.search(key) and _is_clock(value, at):
-        return NOW
+def _chunk_view(kind: str, body: bytes) -> Any:
+    if kind == "tIME":
+        return REGENERATED
+    if kind == "iCCP":
+        name, rest = body.split(b"\0", 1)
+        profile = bytearray(zlib.decompress(rest[1:]))
+        profile[_ICC_DATE] = bytes(_ICC_DATE.stop - _ICC_DATE.start)
+        return [name.decode("latin-1"), hashlib.sha256(profile).hexdigest()]
+    if kind == "zTXt" and body.startswith(b"Raw profile type exif\0"):
+        lines = zlib.decompress(body.split(b"\0", 1)[1][1:]).decode("ascii").split("\n")
+        exif = _EXIF_DATE.sub(b"0000:00:00 00:00:00", bytes.fromhex("".join(lines[3:])))
+        return ["Raw profile type exif", hashlib.sha256(exif).hexdigest()]
+    if kind == "iTXt" and body.startswith(b"XML:com.adobe.xmp\0"):
+        return _XMP_IDS.sub(rf'\1="{REGENERATED}"', body.decode("utf-8"))
+    return body.hex()
+
+
+def _chrome_view(value: Any) -> Any:
+    value = json.loads(json.dumps(value))
+    for keys in CHROME_REGENERATED:
+        _set_aside(value, keys)
     return value
 
 
-def _is_clock(value: Any, at: float) -> bool:
-    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
-        return False
-    try:
-        number = float(value)
-    except ValueError:
-        return False
-    seconds = (number / 1e3, number / 1e6, number / 1e6 - _WEBKIT_EPOCH_S, number)
-    return any(abs(s - at) < _DAY_S for s in seconds)
+def _set_aside(tree: Any, keys: tuple[str, ...]) -> None:
+    if not isinstance(tree, dict):
+        return
+    first, rest = keys[0], keys[1:]
+    for k in list(tree) if first == "*" else [first] if first in tree else []:
+        if rest:
+            _set_aside(tree[k], rest)
+        else:
+            tree[k] = REGENERATED

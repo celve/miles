@@ -308,7 +308,7 @@ async def test_a_v2_desktop_verdict_reads_the_reset_state_and_the_state_after_th
     assert start["kind"] == "start" and SAVED not in start["sources"]["files"]
     assert end["sources"]["files"][SAVED] == "saved" and end["sources"]["gate"] == agent.GATE
     assert end["episode"] == {"stop_reason": "COMPLETE", "steps": 4, "answer": "ok"} and end["step"] == 4
-    assert end["meta"]["settle"]["stable"] is True
+    assert end["meta"] == {}
     ran = [c for c in desktop_box.ran if "capture.py" in c or "evidence/end.json" in c]
     assert ["capture.py start" in ran[0], "capture.py settle" in ran[1], ran[2].startswith(f"sh {GUEST_GUARD} ")] == [
         True
@@ -324,6 +324,46 @@ async def test_config_files_that_never_settle_hold_the_episode_and_keep_its_bund
     assert e.value.exit_status == "DesktopSettleTimeout"
     assert not any("evidence/end.json" in c and "python3 -c" in c for c in desktop_box.ran)
     assert load_trace(tmp_path / "trace").end.meta["settle"]["stable"] is False
+
+
+async def test_the_verifier_reads_the_same_bundles_live_as_the_trace_keeps(tmp_path, desktop_box):
+    from examples.experimental.cua_synth.v2 import desktop_evidence
+
+    record = desktop_v2()
+    async with desktop.open_desktop_session(pr.materialize(record), evidence=tmp_path / "trace") as session:
+        save(desktop_box)
+        await pv.Verifier().verify(record, session, "ok", end="done")
+    trace = load_trace(tmp_path / "trace")
+    assert trace.end.meta["exit"] == "returned"
+    for name, bundle in (("start.json", trace.start), ("end.json", trace.end)):
+        assert desktop_box.written[f"/tmp/cua_synth/evidence/{name}"] == desktop_evidence.bundle_json(bundle)
+
+
+@pytest.mark.parametrize("forced", ["terminated", "killed"])
+async def test_an_app_signalled_after_the_close_deadline_holds_the_episode(tmp_path, desktop_box, forced):
+    record = desktop_v2()
+    desktop_box.settle[forced] = ["vlc (pid 12)"]
+    with pytest.raises(InfraAbort) as e:
+        async with desktop.open_desktop_session(pr.materialize(record), evidence=tmp_path / "trace") as session:
+            save(desktop_box)
+            await pv.Verifier().verify(record, session, "ok", end="done")
+    assert e.value.exit_status == "DesktopCloseForced"
+    assert not any("evidence/end.json" in c and "python3 -c" in c for c in desktop_box.ran)
+
+
+@pytest.mark.parametrize(("after", "held"), [("a" * 64, False), ("b" * 64, True)])
+async def test_a_file_past_the_capture_limit_holds_the_episode_only_when_it_changed(desktop_box, after, held):
+    big = "/home/user/Videos/talk.mp4"
+    record = desktop_v2()
+    desktop_box.guest["files"][big] = {"size": 20 << 20, "sha256": "a" * 64, "omitted": "size"}
+    async with desktop.open_desktop_session(pr.materialize(record)) as session:
+        desktop_box.guest["files"] = {big: {"size": 20 << 20, "sha256": after, "omitted": "size"}, SAVED: "saved"}
+        if held:
+            with pytest.raises(InfraAbort, match="talk.mp4") as e:
+                await pv.Verifier().verify(record, session, "ok", end="done")
+            assert e.value.exit_status == "DesktopFileNotCaptured"
+        else:
+            assert (await pv.Verifier().verify(record, session, "ok", end="done")).success
 
 
 @pytest.mark.parametrize(

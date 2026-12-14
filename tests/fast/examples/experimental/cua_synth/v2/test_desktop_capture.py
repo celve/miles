@@ -1,5 +1,6 @@
 """The guest's desktop capture and settle step, run on this host with the desktop's tools stood in."""
 
+import hashlib
 import importlib.util
 import itertools
 import json
@@ -22,7 +23,7 @@ def capture(tmp_path, monkeypatch):
     return module
 
 
-def test_documents_are_contents_text_base64_or_size_and_hidden_files_are_left_out(capture, monkeypatch):
+def test_documents_are_contents_text_base64_or_size_and_hash_and_hidden_files_are_left_out(capture, monkeypatch):
     home = capture.HOME
     for rel, data in {
         "Documents/notes.txt": b"milk\n",
@@ -41,7 +42,7 @@ def test_documents_are_contents_text_base64_or_size_and_hidden_files_are_left_ou
     assert capture.documents() == {
         f"{home}/Documents/notes.txt": "milk\n",
         f"{home}/Pictures/dot.png": {"base64": "iVBORw0KGgoA"},
-        f"{home}/Videos/big.mp4": {"size": 64, "omitted": "size"},
+        f"{home}/Videos/big.mp4": {"size": 64, "sha256": hashlib.sha256(b"x" * 64).hexdigest(), "omitted": "size"},
         f"{home}/requirement.txt": "top level",
     }
 

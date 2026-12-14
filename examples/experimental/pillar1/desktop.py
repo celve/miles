@@ -127,14 +127,16 @@ class DesktopSession:
         self._exit = Episode(stop_reason, self.steps, answer)
 
     async def settle(self, answer: str | None, end: str | None, gate: str | None) -> Bundle:
-        """The settle step and the end bundle a v2 verifier judges, saved beside the start one in the guest; config
-        files that never held still raise ``InfraAbort`` (the episode is held), with the bundle kept as ``judged``."""
+        """The settle step and the end bundle a v2 verifier judges, saved beside the start one in the guest; an end
+        that cannot be scored (``desktop_evidence.unscorable``) raises ``InfraAbort`` (the episode is held), with the
+        bundle kept as ``judged``."""
         stop_reason = STOP_REASONS[end or ("max_turns" if answer is None else "done")]
         bundle = await self.capture("end", episode=Episode(stop_reason, self.steps, answer), gate=gate)
         self.judged = bundle
         await self.write({"evidence/end.json": desktop_evidence.bundle_json(bundle)}, self.task.guest_dir)
-        if not bundle.meta["settle"]["stable"]:
-            raise InfraAbort("DesktopSettleTimeout", json.dumps(bundle.meta["settle"])[-1500:])
+        held = desktop_evidence.unscorable(self.start, bundle)
+        if held is not None:
+            raise InfraAbort(*held)
         return bundle
 
 

@@ -34,7 +34,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from examples.experimental.cua_synth.runtime_catalog import RuntimeTaskRecord
-from examples.experimental.cua_synth.v2 import export_manifest
+from examples.experimental.cua_synth.v2 import desktop_evidence, export_manifest
 from examples.experimental.cua_synth.v2.bundle import Trace
 from examples.experimental.cua_synth.v2.verify import verify_trace
 from examples.experimental.pillar1 import agent, records
@@ -426,7 +426,7 @@ async def run_case(case: Case, loaded: Loaded, bundles: Path | None = None) -> d
 async def check_trace(path: Path, result: dict | None, aborted: str | None) -> tuple[dict, list[str]]:
     """What an episode's saved trace holds, and how it falls short: a start bundle, one per action on MobileGym, and an
     end bundle on every exit, the abort included, whose episode is how the agent ended and which scores offline as
-    live; a desktop end bundle is also settled."""
+    live; a desktop end bundle is also settled and scorable, unless the abort is the hold it calls for."""
     try:
         trace = Trace.load(path)
     except (OSError, ValueError) as e:
@@ -441,19 +441,20 @@ async def check_trace(path: Path, result: dict | None, aborted: str | None) -> t
     problems = [f"capture failed: {e}" for e in trace.errors]
     if end is None:
         return facts, [*problems, "no end bundle"]
+    desktop = trace.family == "desktop"
+    held = desktop_evidence.unscorable(trace.start, end) if desktop else None
+    if held is not None and not (aborted or "").startswith(held[0] + ":"):
+        problems.append("the end bundle cannot be scored: {}: {}".format(*held))
     if aborted is not None:
         if not str(end.meta.get("exit", "")).startswith("raised InfraAbort"):
             problems.append(f"the end bundle does not record the abort: {end.meta.get('exit')!r}")
         return facts, problems
     stop_reason = STOP_REASONS[result["exit_status"]]
-    desktop = trace.family == "desktop"
     # a desktop trace keeps no per-step state, so its steps are the actions the episode took
     steps = sum(not a.startswith("done(") for a in result["pillar1"]["actions"]) if desktop else len(trace.steps)
     if episode is None or (episode.stop_reason, episode.steps) != (stop_reason, steps):
         problems.append(f"the end bundle's episode is {episode}, not {stop_reason} after {steps} steps")
-    if desktop and not (end.meta.get("settle") or {}).get("stable"):
-        problems.append(f"the end bundle was not settled: {end.meta.get('settle')}")
-    if episode is None:
+    if episode is None or held is not None:
         return facts, problems
     live = json.loads(result["pillar1"]["details"])
     offline = await verify_trace(trace)
