@@ -8,6 +8,7 @@ the keys in ``mobilegym_synth.resolve``'s grammar (``chats[id=c1].unread``) when
 Only the state sources are diffed (``STATE_SOURCES``): the route says where the screen is, not what the episode did.
 
     masks = learn_masks([NoopRun(start, end, opened_app=False), ...])  # at least three, one that opens the app
+    reset_masks = learn_reset_masks(runs)                              # what differs between resets, for replays
     changes = masks.apply(diff(trace.start, trace.last))
     drop_reason(changes, apps=["gallery"])                             # None, "empty" or "second_app"
     trim(trace, masks)                                                 # the shortest step prefix reaching them
@@ -195,18 +196,25 @@ def _under(keys: tuple[Key, ...], pattern: tuple[Key, ...]) -> bool:
 
 
 def learn_masks(runs: Sequence[NoopRun], **meta) -> Masks:
-    """Every path a no-op run changed, or that differs between the runs' resets, generalized over rows.
+    """Every path a no-op run changed, generalized over rows; needs ``MIN_NOOP_RUNS`` runs, one opening the app."""
+    _check_runs(runs)
+    patterns = frozenset((c.source, _general(c.keys)) for run in runs for c in diff(run.start, run.end))
+    return Masks(patterns, {**meta, "runs": len(runs)})
 
-    Needs ``MIN_NOOP_RUNS`` runs, one opening the app. Each run is its own reset, so a value seeded from the clock at
-    reset, which no single run changes, shows up between runs."""
+
+def learn_reset_masks(runs: Sequence[NoopRun], **meta) -> Masks:
+    """Every path that differs between the no-op runs' resets, generalized over rows: values a reset seeds from its
+    own clock, which no episode changes. Only for comparing two resets; an episode's own diff never needs them."""
+    _check_runs(runs)
+    patterns = frozenset((c.source, _general(c.keys)) for run in runs[1:] for c in diff(runs[0].start, run.start))
+    return Masks(patterns, {**meta, "runs": len(runs), "between": "resets"})
+
+
+def _check_runs(runs: Sequence[NoopRun]) -> None:
     if len(runs) < MIN_NOOP_RUNS:
         raise ValueError(f"volatile masks need at least {MIN_NOOP_RUNS} no-op runs, not {len(runs)}")
     if not any(run.opened_app for run in runs):
         raise ValueError("one no-op run must open and close the app")
-    pairs = [(run.start, run.end) for run in runs]
-    pairs += [(runs[0].start, bundle) for run in runs[1:] for bundle in (run.start, run.end)]
-    patterns = frozenset((c.source, _general(c.keys)) for start, end in pairs for c in diff(start, end))
-    return Masks(patterns, {**meta, "runs": len(runs)})
 
 
 # ---- trimming and drops -----------------------------------------------------------------------------------------

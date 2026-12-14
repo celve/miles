@@ -3,7 +3,16 @@ import dataclasses
 import pytest
 from examples.experimental.browser_page.recipes.mobilegym import mobilegym_synth
 from examples.experimental.cua_synth.v2.bundle import Bundle, Trace
-from examples.experimental.cua_synth.v2.diff import Masks, NoopRun, diff, drop_reason, learn_masks, run_signature, trim
+from examples.experimental.cua_synth.v2.diff import (
+    Masks,
+    NoopRun,
+    diff,
+    drop_reason,
+    learn_masks,
+    learn_reset_masks,
+    run_signature,
+    trim,
+)
 
 CHATS = [{"id": "c1", "unread": 0, "messages": []}, {"id": "c2", "unread": 3, "messages": []}]
 
@@ -87,15 +96,15 @@ TIME = Masks(frozenset({("os", ("time",))}))
 NOTE = [{"id": "n1", "title": "x"}]
 
 
-def test_masks_cover_what_a_reset_seeds_from_its_own_clock():
+def test_reset_masks_cover_what_a_reset_seeds_from_its_own_clock_and_episode_masks_do_not():
     def reset(at):
         rows = [{**CHATS[0], "sentAt": at - 3600}, CHATS[1]]
         return state({"wechat": {"chats": rows}}, {"time": at}, kind="start")
 
     runs = [NoopRun(reset(at), dataclasses.replace(reset(at), kind="end"), opened_app=at == 3) for at in (1, 2, 3)]
-    masks = learn_masks(runs)
     replayed = diff(reset(1), reset(50))
-    assert replayed and masks.apply(replayed) == []
+    assert replayed and learn_reset_masks(runs).apply(replayed) == []
+    assert learn_masks(runs).apply(replayed) == replayed
 
 
 def test_trimming_keeps_the_shortest_prefix_that_reaches_the_change():

@@ -3,8 +3,10 @@
 Each trace is a synthesized record with an ``assert`` verifier, scripted xdotool actions (no model), the answer the
 episode ends with and how it ends (``x11_chrome.session.STOP_REASONS``). ``record`` runs each from a fresh reset, scores it live through
 ``session.verify`` and offline from its saved bundles, and compares the two reports. ``noop`` learns each app's
-volatile masks from three runs that do nothing, one of them leaving and reopening the app. ``replay`` reruns the
-recorded actions from fresh resets and compares the masked end states. ``report`` summarizes the three.
+volatile masks from three runs that do nothing, one of them leaving and reopening the app, and what differs between
+their resets. ``replay`` reruns the recorded actions from fresh resets: a replay reaches the same masked end state when
+its reset matches the original's up to the reset masks and its masked change matches up to generated ids and clock
+stamps (``diff.run_signature``). ``report`` summarizes the three.
 
 Run from the celve/miles checkout with the AgentENV variables (``E2B_API_URL``, ``E2B_SANDBOX_URL``,
 ``E2B_API_KEY_FILE``) and ``MOBILEGYM_ROOT`` (a MobileGym checkout at the template's commit) set:
@@ -26,7 +28,16 @@ from pathlib import Path
 
 from examples.experimental.browser_page.sandbox import SandboxSpec
 from examples.experimental.cua_synth.v2.bundle import Trace
-from examples.experimental.cua_synth.v2.diff import Masks, NoopRun, diff, drop_reason, learn_masks, run_signature, trim
+from examples.experimental.cua_synth.v2.diff import (
+    Masks,
+    NoopRun,
+    diff,
+    drop_reason,
+    learn_masks,
+    learn_reset_masks,
+    run_signature,
+    trim,
+)
 from examples.experimental.cua_synth.v2.verify import verify_trace
 from examples.experimental.pillar1.records import MobileGymTask
 from examples.experimental.pillar1.x11_chrome import session as x11_chrome
@@ -328,8 +339,8 @@ async def _record(out: Path, ids: list[str]) -> list[dict]:
     return rows
 
 
-def _masks(out: Path, app: str) -> Masks | None:
-    path = out / "masks" / f"{app}.json"
+def _masks(out: Path, app: str, kind: str = "") -> Masks | None:
+    path = out / "masks" / f"{app}{kind}.json"
     return Masks.from_dict(json.loads(path.read_text())) if path.exists() else None
 
 
@@ -348,10 +359,14 @@ async def _noop(out: Path, apps: list[str]) -> list[dict]:
             await _episode(rec, actions, None, None, evidence)
             trace = Trace.load(evidence)
             runs.append(NoopRun(trace.start, trace.last, opened_app=opened))
-        masks = learn_masks(runs, family="mobilegym", app=app, template=Trace.load(evidence).template)
+        meta = {"family": "mobilegym", "app": app, "template": Trace.load(evidence).template}
+        masks, reset_masks = learn_masks(runs, **meta), learn_reset_masks(runs, **meta)
         (out / "masks").mkdir(parents=True, exist_ok=True)
         (out / "masks" / f"{app}.json").write_text(json.dumps(masks.to_dict(), ensure_ascii=False, indent=1))
-        rows.append({"app": app, "patterns": len(masks.patterns)})
+        (out / "masks" / f"{app}.resets.json").write_text(
+            json.dumps(reset_masks.to_dict(), ensure_ascii=False, indent=1)
+        )
+        rows.append({"app": app, "patterns": len(masks.patterns), "reset_patterns": len(reset_masks.patterns)})
         print(json.dumps(rows[-1]), flush=True)
     return rows
 
@@ -366,8 +381,9 @@ async def _replay(out: Path, ids: list[str]) -> list[dict]:
             ran = [(a["name"], a["args"]) for a in original.actions]
             row |= await _episode(rec, ran, answer, end, out / "replay" / trace_id)
             replayed = Trace.load(out / "replay" / trace_id)
-            masks = _masks(out, rec["synth"]["apps"][0]) or Masks()
-            start_left = masks.apply(diff(original.start, replayed.start))
+            app = rec["synth"]["apps"][0]
+            masks, reset_masks = _masks(out, app) or Masks(), _masks(out, app, ".resets") or Masks()
+            start_left = reset_masks.apply(diff(original.start, replayed.start))
             first, second = (run_signature(t.start, t.last, masks) for t in (original, replayed))
             row |= {
                 "same_start": not start_left,
