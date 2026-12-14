@@ -612,7 +612,8 @@ def test_a_desktop_cell_is_refused_until_its_bundles_exist():
 
 
 def trigger(id, y, x=100, params=None):
-    return {"id": id, "params": json.dumps(params) if params else None, "box": [x - 20, y - 10, x + 20, y + 10]}
+    box = [x - 20, y - 10, x + 20, y + 10]
+    return {"id": id, "params": json.dumps(params) if params else None, "box": box, "point": [x, y]}
 
 
 class Phone:
@@ -643,19 +644,16 @@ class Phone:
 
     async def act(self, _session, name, args):
         if name == "click":
-            hit = next(
-                t
-                for t in self.triggers()
-                if t["box"][0] <= args["x"] <= t["box"][2] and t["box"][1] <= args["y"] <= t["box"][3]
-            )
+            hit = next(t for t in self.triggers() if t["point"] == [args["x"], args["y"]])
             self.tapped.append(hit["id"])
             route = self.TABS.get(hit["id"]) or f"/{hit['id']}"
             self.stack = [route] if hit["id"] in self.TABS else [*self.stack, route]
-        elif name == "drag" and args == explore.BACK[1]:
-            if len(self.stack) > 1:
-                self.stack.pop()
-            else:
-                self.front = "launcher"
+
+    async def back(self, _session):
+        if len(self.stack) > 1:
+            self.stack.pop()
+        else:
+            self.front = "launcher"
 
 
 def browse(phone, monkeypatch) -> None:
@@ -672,6 +670,7 @@ def browse(phone, monkeypatch) -> None:
     monkeypatch.setattr(explore, "_where", where)
     monkeypatch.setattr(explore, "read_triggers", read)
     monkeypatch.setattr(explore.parity, "act", phone.act)
+    monkeypatch.setattr(explore, "_back", phone.back)
     asyncio.run(explore.browse(None, NOTES))
 
 
@@ -691,17 +690,18 @@ def test_browsing_stops_where_it_cannot_get_back_rather_than_tap_an_unknown_scre
     assert phone.tapped == ["tab.home", "topic.open", "search.open"]
 
 
-def test_the_mask_store_masks_what_browsing_alone_changed(tmp_path, monkeypatch):
+def test_what_browsing_alone_changed_is_listed_as_a_navigation_candidate_and_never_masked(tmp_path, monkeypatch):
     def bundle(kind, viewed):
         body = {"state": {"apps": {"notes": {"notes": [], "viewedAt": viewed}}, "os": {}}, "route": {}}
         return Bundle.from_snapshot("mobilegym", kind, body)
 
     async def noop(_self, _cell, _task, kind, screen):
         screen["texts"] = []
-        return explore.NoopRun(bundle("start", 0), bundle("end", int(kind == "browse")), kind in explore.OPENS_APP)
+        return explore.NoopRun(bundle("start", 0), bundle("end", int(kind == "browse")), kind != "still")
 
     monkeypatch.setattr(explore.MaskStore, "_noop", noop)
     (tmp_path / "masks").mkdir()
     masks = asyncio.run(explore.MaskStore(tmp_path, explore.SandboxSpec()).get(NOTES, SimpleNamespace(template="t")))
-    assert masks.patterns == {("apps", ("notes", "viewedAt"))}
-    assert masks.meta["kinds"] == ["still", "wait", "reopen", "browse"]
+    assert masks.patterns == frozenset()
+    assert masks.meta["navigation_candidates"] == ["apps:notes.viewedAt"]
+    assert explore.report(tmp_path)["navigation_candidates"] == {"notes": ["apps:notes.viewedAt"]}
