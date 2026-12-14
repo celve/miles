@@ -6,7 +6,9 @@ The manifest is JSONL, one rollout per line: ``{"rollout": <dir>, "label": "comp
 dir is S4's ``rollouts/<n>`` (holding ``trace/``) or a trace dir itself. Items split into development and evaluation
 halves by a fixed hash of their workflow. Running the development half freezes the judge (``--freeze`` writes the
 prompt digest, model, endpoint, reply budget, the masks' content and the development workflows), and the evaluation
-half refuses any other judge, masks or workflow the development half held. Every rollout with an end bundle and key
+half refuses any other judge, masks or workflow the development half held. ``--split fresh`` evaluates every rollout of
+a manifest of workflows the development half never held, as the evaluation half is, whichever half their ids hash to.
+The judge's system prompt (``--prompt``) and the frames it is shown (``--frame-set``) are part of the frozen judge. Every rollout with an end bundle and key
 frames is judged twice, with its frames and diff-only, since probe states have no screens; the rest are reported apart
 as incomplete. The report gives, per arm, overall and by family and by actor: correct ÷ all labelled, false completed ÷
 independently labelled failures, and abstentions apart (a reply with no valid verdict, such as a thinking model's that
@@ -32,7 +34,7 @@ from examples.experimental.cua_synth.calls import bound_log
 from examples.experimental.cua_synth.generator import ChatClient, CostLedger, Generator, InvalidCandidate
 from examples.experimental.cua_synth.v2.bundle import Trace
 from examples.experimental.cua_synth.v2.diff import Masks
-from examples.experimental.cua_synth.v2.judge import Evidence, Judge, frame_paths, prompt_digest
+from examples.experimental.cua_synth.v2.judge import FRAME_SETS, PROMPTS, Evidence, Judge, frame_paths, prompt_digest
 
 LABELS = ("completed", "failed")
 DEV_SHARE = 0.5
@@ -86,26 +88,52 @@ def masks_digest(folder: Path | None) -> str:
     return "sha256:" + hashlib.sha256(b"".join(p.name.encode() + b"\0" + p.read_bytes() for p in files)).hexdigest()
 
 
-def judge_identity(model: str, base_url: str, masks: str, max_tokens: int = MAX_TOKENS) -> dict:
+@dataclass(frozen=True)
+class Setup:
+    """What a judge is besides its model and masks: its system prompt and which frames it is shown."""
+
+    prompt: str = "v1"
+    frame_set: str = "key"
+
+    def __post_init__(self):
+        if self.prompt not in PROMPTS or self.frame_set not in FRAME_SETS:
+            raise ValueError(f"{self}: prompt one of {PROMPTS}, frame_set one of {FRAME_SETS}")
+
+
+def judge_identity(model: str, base_url: str, masks: str, max_tokens: int = MAX_TOKENS, setup: Setup = Setup()) -> dict:
     return {"prompt": prompt_digest(), "model": model, "base_url": base_url.rstrip("/"), "masks": masks,
-            "max_tokens": max_tokens, "dev_share": DEV_SHARE}  # fmt: skip
+            "max_tokens": max_tokens, "dev_share": DEV_SHARE, "judge_prompt": setup.prompt,
+            "frame_set": setup.frame_set}  # fmt: skip
 
 
 def freeze(
-    path: Path, model: str, base_url: str, masks: str, dev: Sequence[Item], max_tokens: int = MAX_TOKENS
+    path: Path,
+    model: str,
+    base_url: str,
+    masks: str,
+    dev: Sequence[Item],
+    max_tokens: int = MAX_TOKENS,
+    setup: Setup = Setup(),
 ) -> dict:
-    frozen = judge_identity(model, base_url, masks, max_tokens) | {"dev_workflows": sorted({i.workflow for i in dev})}
+    frozen = judge_identity(model, base_url, masks, max_tokens, setup)
+    frozen |= {"dev_workflows": sorted({i.workflow for i in dev})}
     Path(path).write_text(json.dumps(frozen, indent=1))
     return frozen
 
 
 def check_frozen(
-    path: Path, model: str, base_url: str, masks: str, evaluation: Sequence[Item], max_tokens: int = MAX_TOKENS
+    path: Path,
+    model: str,
+    base_url: str,
+    masks: str,
+    evaluation: Sequence[Item],
+    max_tokens: int = MAX_TOKENS,
+    setup: Setup = Setup(),
 ) -> None:
     """Refuse an evaluation by a judge other than the one frozen on the development half, or on its workflows."""
     if not Path(path).exists():
         raise ValueError(f"no frozen judge at {path}: freeze it on the development half first")
-    frozen, now = json.loads(Path(path).read_text()), judge_identity(model, base_url, masks, max_tokens)
+    frozen, now = json.loads(Path(path).read_text()), judge_identity(model, base_url, masks, max_tokens, setup)
     seen = {k: frozen.get(k) for k in now}
     if seen != now:
         raise ValueError(f"the judge changed since it was frozen: {seen} is now {now}")
@@ -115,14 +143,14 @@ def check_frozen(
 
 
 def judge_items(
-    judge: Judge, items: Sequence[Item], masks_for: Callable[[Trace], Masks], *, frames: bool
+    judge: Judge, items: Sequence[Item], masks_for: Callable[[Trace], Masks], *, frames: bool, frame_set: str = "key"
 ) -> list[dict]:
     rows = []
     for item in items:
         trace = Trace.load(item.trace_dir)
         masks = masks_for(trace)
         instruction = item.instruction or trace.record.get("instruction") or ""
-        evidence = Evidence.of_trace(instruction, item.trace_dir, masks, frames=frames)
+        evidence = Evidence.of_trace(instruction, item.trace_dir, masks, frames=frames, frame_set=frame_set)
         try:
             verdict = judge.label(evidence, masks, context={"calibration": item.rollout, "workflow": item.workflow})
         except InvalidCandidate as e:
@@ -170,10 +198,12 @@ def complete(item: Item, masks_for: Callable[[Trace], Masks]) -> bool:
     return trace.end is not None and bool(frame_paths(trace, item.trace_dir, masks_for(trace)))
 
 
-def calibrate(judge: Judge, items: Sequence[Item], masks_for: Callable[[Trace], Masks]) -> tuple[dict, dict]:
+def calibrate(
+    judge: Judge, items: Sequence[Item], masks_for: Callable[[Trace], Masks], frame_set: str = "key"
+) -> tuple[dict, dict]:
     """The report over the complete ``items`` in both arms, the incomplete ones apart, and the judged rows."""
     paired = [i for i in items if complete(i, masks_for)]
-    rows = {arm: judge_items(judge, paired, masks_for, frames=arm == "frames") for arm in ARMS}
+    rows = {arm: judge_items(judge, paired, masks_for, frames=arm == "frames", frame_set=frame_set) for arm in ARMS}
     result = report(rows) | {"incomplete": [i.rollout for i in items if i not in paired]}
     result["invalid_replies"] = {arm: [r["rollout"] for r in rows[arm] if r["call_id"] is None] for arm in ARMS}
     result["meets_bar"] = not result["incomplete"] and all(result[arm]["overall"]["meets_bar"] for arm in ARMS)
@@ -223,7 +253,7 @@ def masks_from(folder: Path | None) -> Callable[[Trace], Masks]:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--manifest", type=Path, required=True)
-    parser.add_argument("--split", choices=("dev", "eval"), required=True)
+    parser.add_argument("--split", choices=("dev", "eval", "fresh"), required=True, help="fresh: the whole manifest")
     parser.add_argument("--freeze", type=Path, required=True, help="written on dev, required to match on eval")
     parser.add_argument("--base-url", required=True)
     parser.add_argument("--model", required=True)
@@ -233,23 +263,28 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--max-tokens", type=int, default=MAX_TOKENS, help="the judge's reply budget, thinking included"
     )
+    parser.add_argument("--prompt", choices=PROMPTS, default="v1", help="the judge's system prompt")
+    parser.add_argument("--frame-set", choices=FRAME_SETS, default="key", help="the frames the judge is shown")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
 
-    items = split(load_manifest(args.manifest))[args.split]
-    if args.split == "eval":
-        check_frozen(args.freeze, args.model, args.base_url, masks_digest(args.masks), items, args.max_tokens)
+    setup = Setup(args.prompt, args.frame_set)
+    manifest = load_manifest(args.manifest)
+    items = manifest if args.split == "fresh" else split(manifest)[args.split]
+    if args.split != "dev":
+        check_frozen(args.freeze, args.model, args.base_url, masks_digest(args.masks), items, args.max_tokens, setup)
     args.out.mkdir(parents=True, exist_ok=True)
     generator = Generator(
         ChatClient.from_env(base_url=args.base_url, model=args.model, temperature=0.0, max_tokens=args.max_tokens),
         CostLedger(),
     )
     with bound_log([generator], args.out / "calls.jsonl"):
-        judge = Judge(generator, family=args.family, author_family=args.author_family)
-        result, rows = calibrate(judge, items, masks_from(args.masks))
+        judge = Judge(generator, family=args.family, author_family=args.author_family, prompt=args.prompt)
+        result, rows = calibrate(judge, items, masks_from(args.masks), args.frame_set)
     if args.split == "dev":
-        freeze(args.freeze, args.model, args.base_url, masks_digest(args.masks), items, args.max_tokens)
-    body = {"split": args.split, "prompt": prompt_digest(), "model": args.model, "report": result, "rows": rows}
+        freeze(args.freeze, args.model, args.base_url, masks_digest(args.masks), items, args.max_tokens, setup)
+    body = {"split": args.split, "prompt": prompt_digest(), "model": args.model, "setup": asdict(setup), "report": result,
+            "rows": rows}  # fmt: skip
     (args.out / f"report-{args.split}.json").write_text(json.dumps(body, ensure_ascii=False, indent=1))
     print(render(result))
     return 0

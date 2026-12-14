@@ -26,7 +26,9 @@ def rollout(tmp_path, n, *, task=TASK, folder="rollouts", edit=None, reward=0.0,
     r = fx.write_rollout(tmp_path / "candidates" / task / folder, n, edit, reward=reward, valid=valid)
     body = json.loads((r.trace_dir.parent / "rollout.json").read_text())
     passed = float(reward == 1.0) if passed is None else passed
-    report = {"reward": reward, "is_correct": reward == 1.0, "signals": {"passed": passed}} if passed != "unscored" else {}
+    report = (
+        {"reward": reward, "is_correct": reward == 1.0, "signals": {"passed": passed}} if passed != "unscored" else {}
+    )
     body["pillar1"] |= {"details": json.dumps(report)} if report else {}
     (r.trace_dir.parent / "rollout.json").write_text(json.dumps(body))
     if shown is not None:
@@ -44,6 +46,16 @@ def test_every_upstream_train_task_is_a_candidate_and_its_workflow_is_the_task()
     assert len(found) == 160 and len({c.id for c in found}) == 160
     assert all(c.record.reset["task_id"] == c.id and c.record.verify["lang"] == "mobilegym-judge" for c in found)
     assert {calibrate.half(c.id) for c in found} == {"dev", "eval"}
+
+
+def test_the_test_split_is_mobilegyms_benchmark_tasks_none_shared_with_train():
+    train, test = p3.candidates(), p3.candidates(split="test")
+
+    assert len(test) == 256 and not {c.id for c in test} & {c.id for c in train}
+    assert all(c.record.split == "held_out" and c.record.reset["task_id"] == c.id for c in test)
+    assert {c.record.template for c in test} == {c.record.template for c in train}
+    with pytest.raises(ValueError, match="test tasks"):
+        p3.candidates([TASK], split="test")
 
 
 def test_a_packet_shows_frames_answer_and_masked_changes_and_nothing_that_names_the_actor_or_the_verdict(tmp_path):
@@ -97,7 +109,11 @@ def test_the_verifiers_label_is_its_state_verdict_not_the_episodes_correctness(t
 
     manifest, table = p3.manifest_rows(p3.rollouts(tmp_path), {}, "policy", require=frozenset())
 
-    assert [(t["verifier"], t["used"]) for t in table] == [("completed", "completed"), (None, None), ("failed", "failed")]
+    assert [(t["verifier"], t["used"]) for t in table] == [
+        ("completed", "completed"),
+        (None, None),
+        ("failed", "failed"),
+    ]
     assert [m["rollout"] for m in manifest][0] == str(right_state_never_done.trace_dir.parent)
     assert str(unscored.trace_dir.parent) not in {m["rollout"] for m in manifest}
 

@@ -148,7 +148,7 @@ def messages(evidence: Evidence, masks: Masks) -> list[dict]:
 
 def prompt_digest() -> str:
     """What freezing the judge's prompt pins: the modules that build what it sees, constants included."""
-    code = "".join(inspect.getsource(sys.modules[f.__module__]) for f in (messages, describe, diff))
+    code = "".join(inspect.getsource(sys.modules[f.__module__]) for f in (messages, describe, diff, snapshot_diff.walk))
     return "sha256:" + hashlib.sha256(code.encode()).hexdigest()
 
 
