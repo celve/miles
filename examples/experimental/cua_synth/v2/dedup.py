@@ -1,8 +1,8 @@
 """Canonical change signature, instance key and the dedup index (design §6).
 
 A task's **signature** names its workflow: (family, app, operation, cell kind, and per required spec entry its source,
-parsed path, entity, field and change kind). Paths are parsed as the verifier parses them, so two spellings of one path
-are one; row selectors and list indices become ``*``, so generated
+the list it changes, the field and the change kind). Paths are parsed as the verifier parses them, so two spellings of
+one path are one, and a field reached through a row selector is that row's field, as a row entry names it; row selectors and list indices become ``*``, so generated
 ids, row positions and the record a task names never split a workflow; the author's free-text role and the
 instruction's wording are left out. Its **instance key** adds what makes one task of that workflow concrete: each
 required entry's parsed path, row and value resolved on the start state as the compiler resolves them (a row by its
