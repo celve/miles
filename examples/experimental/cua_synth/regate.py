@@ -54,7 +54,7 @@ def regate(
     concurrency: int = 1,
 ) -> list[dict]:
     """Rows land in `out` in input order; a record whose work raised is logged with `error` and the rest go on. Model
-    calls go to `calls.jsonl` beside `out` unless a generator has its own log."""
+    calls go to `<out stem>.calls.jsonl` beside `out`, never `out` itself, unless a generator has its own log."""
 
     def work(record: TaskRecord) -> dict:
         try:
@@ -65,7 +65,7 @@ def regate(
 
     rows = []
     generators = [stage.generator for stage in (near_misses, judge) if stage is not None]
-    with out.open("x") as f, bound_log(generators, out.with_name("calls.jsonl")), ThreadPoolExecutor(
+    with out.open("x") as f, bound_log(generators, out.with_name(f"{out.stem}.calls.jsonl")), ThreadPoolExecutor(
         max_workers=concurrency
     ) as pool:
         for row in pool.map(work, records):

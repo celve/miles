@@ -27,8 +27,8 @@ class Completion(BaseModel):
 
 
 class ReplyError(RuntimeError):
-    """The server answered, but with an error status or a body that holds no reply; `raw` keeps that body. Only a
-    JSON body (`from_engine`) shows the model server itself answered; an HTML page or plain text may be a proxy's."""
+    """The server answered, but with an error status or a body that holds no reply; `raw` keeps that body. Only token
+    usage in a JSON body (`from_engine`) shows the engine itself worked; any other body may be a gateway's."""
 
     def __init__(self, error: str, raw: str, status: int):
         super().__init__(error)
@@ -37,9 +37,9 @@ class ReplyError(RuntimeError):
             body = json.loads(raw)
         except ValueError:
             body = None
-        self.from_engine = isinstance(body, dict)
-        usage = (body.get("usage") if self.from_engine else None) or {}
+        usage = (body.get("usage") if isinstance(body, dict) else None) or {}
         self.prompt_tokens, self.completion_tokens = _count(usage, "prompt_tokens"), _count(usage, "completion_tokens")
+        self.from_engine = self.prompt_tokens + self.completion_tokens > 0
 
 
 def _count(usage: dict, name: str) -> int:
@@ -122,7 +122,8 @@ class ModelCost(BaseModel):
 class CostLedger:
     """Prices are USD per million (prompt, completion) tokens, for a paid API. A self-hosted model is booked in
     engine-busy GPU-hours from `gpus`, the GPUs serving it: the time any of its calls is in flight times that count,
-    each moment shared equally among the calls then in flight."""
+    each moment shared equally among the calls then in flight. One ledger is one engine pool, so generators sharing an
+    engine share a ledger; calls booked to two ledgers count as two pools."""
 
     def __init__(self, prices: dict[str, tuple[float, float]] | None = None, gpus: dict[str, float] | None = None):
         self.prices, self.gpus = prices or {}, gpus or {}
@@ -210,27 +211,6 @@ class CostLedger:
                 for key, cost in self.models.items()
             }
 
-    @classmethod
-    def combined(cls, ledgers: list["CostLedger"]) -> "CostLedger":
-        """One ledger booking every call of *ledgers* (each counted once), so a run's generators share its totals."""
-        distinct = list({id(ledger): ledger for ledger in ledgers}.values())
-        if len(distinct) == 1:
-            return distinct[0]
-        out = cls(
-            {m: p for ledger in distinct for m, p in ledger.prices.items()},
-            {m: n for ledger in distinct for m, n in ledger.gpus.items()},
-        )
-        for ledger in distinct:
-            with ledger._lock:
-                out._spans += ledger._spans
-                out._model_of |= ledger._model_of
-                for key, cost in ledger.models.items():
-                    mine = out.models.setdefault(key, ModelCost())
-                    for field in ("calls", "failed", "unknown_usage", "prompt_tokens", "completion_tokens"):
-                        setattr(mine, field, getattr(mine, field) + getattr(cost, field))
-                    mine.wall_s, mine.usd = mine.wall_s + cost.wall_s, mine.usd + cost.usd
-        return out
-
     @property
     def total_usd(self) -> float:
         return sum(c.usd for c in self.models.values())
@@ -248,6 +228,27 @@ class CostLedger:
 
     def to_dict(self) -> dict:
         return {m: c.model_dump() for m, c in self._booked().items()}
+
+
+def book(ledgers: list[CostLedger]) -> dict:
+    """The cost of a run whose generators book into *ledgers*, each counted once and taken as one engine pool: its
+    GPU-hours are its own engine-busy time, summed across pools; counts are summed per booking key."""
+    distinct = list({id(ledger): ledger for ledger in ledgers}.values())
+    cost: dict[str, dict] = {}
+    for ledger in distinct:
+        for key, row in ledger.to_dict().items():
+            mine = cost.setdefault(key, dict.fromkeys(row, 0) | {"gpu_hours": None})
+            for field, value in row.items():
+                if field == "gpu_hours":
+                    mine[field] = value if mine[field] is None else mine[field] + (value or 0.0)
+                else:
+                    mine[field] += value
+    return {
+        "cost": cost,
+        "total_usd": sum(ledger.total_usd for ledger in distinct),
+        "total_gpu_hours": sum(ledger.total_gpu_hours for ledger in distinct),
+        "unbooked": sorted({m for ledger in distinct for m in ledger.unbooked}),
+    }
 
 
 def prompt_hash(messages: list[dict]) -> str:
@@ -384,7 +385,8 @@ def _cause(e: BaseException) -> str:
 
 
 def _reached(e: BaseException) -> bool | None:
-    """Whether a failed call reached the engine: yes with a JSON body, no when it never connected, else unknown."""
+    """Whether a failed call reached the engine: yes when it reported token usage, no when it never connected, else
+    unknown."""
     if isinstance(e, ReplyError):
         return True if e.from_engine else None
     if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.UnsupportedProtocol)):

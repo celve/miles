@@ -186,13 +186,13 @@ def _check_reset(reset: dict) -> None:
     if unknown := sorted(set(reset) - {"config", "files"}):
         raise CandidateError(f"a desktop reset holds only config and files, not {unknown}")
     config, files = reset.get("config", []), reset.get("files") or {}
+    if not isinstance(files, dict) or not all(isinstance(v, str) for v in files.values()):
+        raise CandidateError("reset files is an object of base64 strings by file name")
     if not isinstance(config, list):
         raise CandidateError("reset config is a list of setup step objects")
     for i, step in enumerate(config):
-        if (problem := step_problem(step)) is not None:
+        if (problem := step_problem(step, set(files))) is not None:
             raise CandidateError(f"reset step {i}: {problem}")
-    if not isinstance(files, dict) or not all(isinstance(v, str) for v in files.values()):
-        raise CandidateError("reset files is an object of base64 strings by file name")
 
 
 def reset_script(source: Source) -> str:

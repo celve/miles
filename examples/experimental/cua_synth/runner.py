@@ -25,7 +25,14 @@ from typing import IO
 from examples.experimental.cua_synth.calls import bound_log, new_call_id
 from examples.experimental.cua_synth.fidelity import Fidelity
 from examples.experimental.cua_synth.gate import run_gate
-from examples.experimental.cua_synth.generator import ChatClient, CostLedger, Generator, InvalidCandidate, prompt_hash
+from examples.experimental.cua_synth.generator import (
+    ChatClient,
+    CostLedger,
+    Generator,
+    InvalidCandidate,
+    book,
+    prompt_hash,
+)
 from examples.experimental.cua_synth.record import GateResult, Provenance, TaskRecord
 from examples.experimental.cua_synth.splits import SplitError, SplitFile, load_or_create
 from examples.experimental.cua_synth.strategy import Request, Strategy
@@ -299,9 +306,9 @@ def run(
             logger.error("recording submitted work after %r also failed", failure, exc_info=True)
     books.close()
     logs.close()
-    ledger = CostLedger.combined([g.ledger for g in generators])
+    cost = book([g.ledger for g in generators])
     summary = _summary(
-        substrate.name, strategy.name, count, books.counts, books.causes, ledger, time.monotonic() - start
+        substrate.name, strategy.name, count, books.counts, books.causes, cost, time.monotonic() - start
     )
     for key, error in (("error", failure), ("drain_error", drain_failure)):
         if error is not None:
@@ -313,11 +320,11 @@ def run(
 
 
 def _summary(
-    substrate: str, strategy: str, requested: int, counts: Counter, causes: Counter, ledger: CostLedger, wall_s: float
+    substrate: str, strategy: str, requested: int, counts: Counter, causes: Counter, cost: dict, wall_s: float
 ) -> dict:
     admitted, gated = counts["admitted"], counts["admitted"] + counts["rejected"]
-    tokens = sum(c.prompt_tokens + c.completion_tokens for c in ledger.models.values())
-    gpu_hours = ledger.total_gpu_hours
+    tokens = sum(c["prompt_tokens"] + c["completion_tokens"] for c in cost["cost"].values())
+    usd, gpu_hours = cost["total_usd"], cost["total_gpu_hours"]
     return {
         "substrate": substrate,
         "strategy": strategy,
@@ -326,12 +333,12 @@ def _summary(
         "yield": admitted / requested if requested else 0.0,
         "gate_pass_rate": admitted / gated if gated else 0.0,
         "rejection_causes": dict(causes),
-        "cost": ledger.to_dict(),
-        "total_usd": ledger.total_usd,
-        "usd_per_admitted": ledger.total_usd / admitted if admitted else None,
+        "cost": cost["cost"],
+        "total_usd": usd,
+        "usd_per_admitted": usd / admitted if admitted else None,
         "total_gpu_hours": gpu_hours,
         "gpu_hours_per_admitted": gpu_hours / admitted if admitted else None,
-        "unbooked_models": ledger.unbooked,
+        "unbooked_models": cost["unbooked"],
         "tokens_per_admitted": tokens / admitted if admitted else None,
         "wall_s": wall_s,
     }

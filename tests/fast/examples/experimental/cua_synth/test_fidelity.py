@@ -309,8 +309,16 @@ def test_regate_measures_the_judge_even_where_near_misses_reject(tmp_path):
         ("rejected", True), ("admitted", False)]  # fmt: skip
     assert [json.loads(line)["id"] for line in (tmp_path / "rows.jsonl").read_text().splitlines()] == [
         r["id"] for r in rows]  # fmt: skip
-    calls = read_calls(tmp_path / "calls.jsonl")
+    calls = read_calls(tmp_path / "rows.calls.jsonl")
     assert sorted(c.stage for c in calls) == ["judge", "judge", "near_misses", "near_misses"] and gen.log is None
+
+
+def test_regate_keeps_its_rows_and_its_call_log_apart_whatever_the_rows_are_named(tmp_path):
+    gen = Generator(Routed(judge=[AGREE]), CostLedger())
+    [row] = regate(FakeSubstrate(), [_record(TIGHT)], tmp_path / "calls.jsonl", near_misses=None,
+                   judge=Fidelity(gen, judge=True))  # fmt: skip
+    assert [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()] == [row]
+    assert [c.stage for c in read_calls(tmp_path / "calls.calls.jsonl")] == ["judge"]
 
 
 class _Built:

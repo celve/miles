@@ -14,6 +14,7 @@ from examples.experimental.cua_synth.generator import (
     Generator,
     InvalidCandidate,
     ReplyError,
+    book,
     parse_candidate,
     parse_reply,
 )
@@ -123,6 +124,16 @@ def test_self_hosted_calls_are_booked_in_engine_busy_gpu_hours_shared_while_conc
     assert booked["other"]["gpu_hours"] is None and ledger.unbooked == ["other"]
 
 
+def test_a_run_sums_gpu_hours_across_engine_pools_serving_one_model_name():
+    big, small = CostLedger(gpus={"m": 8}), CostLedger(gpus={"m": 2})
+    big.add("m", Completion(text="", prompt_tokens=10), wall_s=3600, start=0.0)
+    small.add("m", Completion(text="", prompt_tokens=5), wall_s=3600, start=0.0)
+    for order in ([big, small], [small, big, big]):
+        cost = book(order)
+        assert cost["total_gpu_hours"] == pytest.approx(10.0) and cost["cost"]["m"]["gpu_hours"] == pytest.approx(10.0)
+        assert (cost["cost"]["m"]["calls"], cost["cost"]["m"]["prompt_tokens"]) == (2, 15)
+
+
 def test_an_empty_interval_books_nothing():
     ledger = CostLedger(gpus={"local": 8})
     ledger.add("local", Completion(text=""), wall_s=0, start=5.0)
@@ -157,6 +168,7 @@ _ENGINE_ERROR = {"error": {"message": "out of KV cache"}, "usage": {"prompt_toke
         ((500, {"text": json.dumps(_ENGINE_ERROR)}), True, json.dumps(_ENGINE_ERROR), 7),
         ((200, {"text": '{"usage": {"prompt_tokens": 7}}'}), True, '{"usage": {"prompt_tokens": 7}}', 7),
         ((500, {"text": "engine overloaded"}), None, "engine overloaded", 0),
+        ((502, {"text": '{"error": "bad gateway"}'}), None, '{"error": "bad gateway"}', 0),
         ((200, {"text": "<html>proxy</html>"}), None, "<html>proxy</html>", 0),
         (httpx.ConnectError("refused"), False, None, 0),
         (httpx.ReadTimeout("slow"), None, None, 0),

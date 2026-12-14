@@ -23,45 +23,78 @@ SERVER = "http://127.0.0.1:5000"
 CHROMIUM = "http://127.0.0.1:9222"
 SCREEN = {"SCREEN_WIDTH": 1920, "SCREEN_HEIGHT": 1080}
 LOG = "/tmp/cua_synth-launched.log"
-# Each step type both modes replay, with the parameters they read unguarded and those parameters' JSON types.
-STEP_PARAMS = {
-    "download": {"files": list},
-    "chrome_open_tabs": {"urls_to_open": list},
-    "sleep": {"seconds": (int, float, str)},
-    "execute": {"command": (str, list)},
-    "command": {"command": (str, list)},
-    "launch": {"command": (str, list)},
-    "open": {"path": str},
-    "activate_window": {"window_name": str},
-    "close_window": {"window_name": str},
+
+
+def _text(value):
+    return isinstance(value, str) and value.strip() != ""
+
+
+def _argv(params, shipped):
+    command, shell = params.get("command"), params.get("shell", False)
+    if isinstance(command, list):
+        return bool(command) and all(_text(a) for a in command)
+    if not _text(command):
+        return False
+    try:
+        return shell or shlex.split(command) != []
+    except ValueError:
+        return False
+
+
+def _seconds(params, shipped):
+    try:
+        seconds = float(params.get("seconds"))
+    except (TypeError, ValueError):
+        return False
+    return seconds == seconds and 0 <= seconds < float("inf")
+
+
+def _files(params, shipped):
+    files = params.get("files")
+    return isinstance(files, list) and all(
+        isinstance(f, dict) and _text(f.get("path")) and _text(f.get("url")) and (not _local(f["url"]) or
+        shipped is None or os.path.basename(f["url"]) in shipped)
+        for f in files
+    )  # fmt: skip
+
+
+def _local(url):
+    return url.startswith("./") or "/" not in url
+
+
+def _until(params, shipped):
+    return isinstance(params.get("until", {}), dict)
+
+
+# What each step type needs of its parameters for either mode to run it, whatever the guest holds.
+STEP_CHECKS = {
+    "download": {"files with a path and a url each, local ones shipped in the reset": _files},
+    "chrome_open_tabs": {
+        "urls_to_open, a list of strings": lambda p, _: isinstance(p.get("urls_to_open"), list)
+        and all(isinstance(u, str) for u in p["urls_to_open"])
+    },
+    "sleep": {"seconds, a finite non-negative number": _seconds},
+    "execute": {"a non-empty command": _argv, "until, an object": _until},
+    "command": {"a non-empty command": _argv, "until, an object": _until},
+    "launch": {"a non-empty command": _argv},
+    "open": {"a non-empty path": lambda p, _: _text(p.get("path"))},
+    "activate_window": {"a non-empty window_name": lambda p, _: _text(p.get("window_name"))},
+    "close_window": {"a non-empty window_name": lambda p, _: _text(p.get("window_name"))},
 }
 
 
-def step_problem(step):
-    """Why replay cannot run *step* whatever the guest does, or None; the host checks every step with it too."""
+def step_problem(step, shipped=None):
+    """Why replay cannot run *step* whatever the guest does, or None; *shipped* names the reset's bundle files. The
+    host checks every step with it too."""
     kind = step.get("type") if isinstance(step, dict) else None
-    if not isinstance(kind, str) or kind not in STEP_PARAMS:
-        return f"type {kind!r} is not one of {sorted(STEP_PARAMS)}"
+    if not isinstance(kind, str) or kind not in STEP_CHECKS:
+        return f"type {kind!r} is not one of {sorted(STEP_CHECKS)}"
     params = step.get("parameters", {})
     if not isinstance(params, dict):
         return "parameters are not an object"
-    for name, types in STEP_PARAMS[kind].items():
-        if not isinstance(params.get(name), types):
-            return f"{kind} needs a {name!r} parameter"
-    if kind == "sleep":
-        try:
-            float(params["seconds"])
-        except ValueError:
-            return f"sleep seconds {params['seconds']!r} is not a number"
-    if isinstance(params.get("command"), list) and not all(isinstance(a, str) for a in params["command"]):
-        return f"{kind} command is a string or a list of strings"
-    if kind == "download" and not all(
-        isinstance(f, dict) and isinstance(f.get("path"), str) and isinstance(f.get("url"), str)
-        for f in params["files"]
-    ):
-        return "each download file needs a path and a url"
-    if kind == "chrome_open_tabs" and not all(isinstance(u, str) for u in params["urls_to_open"]):
-        return "urls_to_open is a list of strings"
+    for need, ok in STEP_CHECKS[kind].items():
+        if not ok(params, shipped):
+            return f"{kind} needs {need}"
     return None
 
 
@@ -235,7 +268,7 @@ def main() -> int:
     os.chdir(os.path.expanduser("~"))
     with open(LOG, "ab") as log:
         for i, s in enumerate(steps):
-            problem = step_problem(s)
+            problem = step_problem(s, set(os.listdir(bundle)) if os.path.isdir(bundle) else set())
             if problem is not None:
                 print(json.dumps({"ok": False, "index": i, "error": problem}), flush=True)
                 return 1
