@@ -1,0 +1,1000 @@
+[
+ {
+  "path": "apps.redbook.comments{}",
+  "field": "(key)",
+  "format": "id",
+  "pattern": "c_(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.redbook.notes{}",
+  "field": "(key)",
+  "format": "id",
+  "pattern": "note_(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.reddit.chatReplies{}",
+  "field": "(key)",
+  "format": "id",
+  "pattern": ".+:local_(?P<s>\\d{10})_\\d+",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.reddit.comments{}",
+  "field": "(key)",
+  "format": "id",
+  "pattern": "local_(?P<s>\\d{10})_\\d+",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.reddit.posts{}",
+  "field": "(key)",
+  "format": "id",
+  "pattern": "user_post_(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.reddit.user.commentVotes{}",
+  "field": "(key)",
+  "format": "id",
+  "pattern": "local_(?P<s>\\d{10})_\\d+",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.reddit.user.postVotes{}",
+  "field": "(key)",
+  "format": "id",
+  "pattern": "user_post_(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.x.posts{}",
+  "field": "(key)",
+  "format": "id",
+  "pattern": "new_(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.x.posts{}",
+  "field": "(key)",
+  "format": "id",
+  "pattern": "reply_(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "os.services.alarm_manager.alarms{}",
+  "field": "(key)",
+  "format": "id",
+  "pattern": "com\\.android\\.deskclock:a-(?P<ms>\\d{13})-[0-9a-z]{0,4}",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.redbook.user.commentIds",
+  "field": "(value)",
+  "format": "id",
+  "pattern": "c_(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.redbook.user.publishedNoteIds",
+  "field": "(value)",
+  "format": "id",
+  "pattern": "note_(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.reddit.user.commentIds",
+  "field": "(value)",
+  "format": "id",
+  "pattern": "local_(?P<s>\\d{10})_\\d+",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.reddit.user.postIds",
+  "field": "(value)",
+  "format": "id",
+  "pattern": "user_post_(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.x.user.postIds",
+  "field": "(value)",
+  "format": "id",
+  "pattern": "new_(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.x.user.replyIds",
+  "field": "(value)",
+  "format": "id",
+  "pattern": "reply_(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat_reading.shelf",
+  "field": "addedAt",
+  "format": "iso",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.railway12306.auth.loginAttempts",
+  "field": "at",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.railway12306.auth.resetVerificationAttempts",
+  "field": "at",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat.auth.loginAttempts",
+  "field": "at",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat.auth.verificationAttempts",
+  "field": "at",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.weather.bundlesByCityId{}",
+  "field": "bundle.airQuality.pubTime",
+  "format": "iso",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.weather.weatherLibrary{}",
+  "field": "bundle.airQuality.pubTime",
+  "format": "iso",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.weather.bundlesByCityId{}",
+  "field": "bundle.now.obsTime",
+  "format": "iso",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat.chats[].messages",
+  "field": "content",
+  "format": "time",
+  "pattern": null,
+  "when": {
+   "type": "time"
+  },
+  "edit": false
+ },
+ {
+  "path": "apps.railway12306.orders",
+  "field": "createTime",
+  "format": "iso",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.x.posts{}",
+  "field": "createdAt",
+  "format": "iso",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.alipay.subscriptions",
+  "field": "createdAt",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.redbook.notes{}",
+  "field": "createdAt",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.tencent_meeting.scheduledMeetings",
+  "field": "createdAt",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat.auth.accounts",
+  "field": "createdAt",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat.subscriptions",
+  "field": "createdAt",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "os.fileSystem.nodes",
+  "field": "createdAt",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "os.providers.contacts.contacts",
+  "field": "createdAt",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.reddit.chatReplies{}",
+  "field": "created_utc",
+  "format": "s",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.reddit.chatThreads{}",
+  "field": "created_utc",
+  "format": "s",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.reddit.comments{}",
+  "field": "created_utc",
+  "format": "s",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.weather.bundlesByCityId{}.bundle.indices",
+  "field": "date",
+  "format": "date",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat_reading.readingRecords",
+  "field": "date",
+  "format": "date",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.tencent_meeting.history[].participations",
+  "field": "duration",
+  "format": "elapsed",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.tencent_meeting.history",
+  "field": "endTime",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.alipay.chatHistory{}",
+  "field": "id",
+  "format": "id",
+  "pattern": "cm_(?P<ms>\\d{13})_[0-9a-f]{0,6}",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.alipay.subscriptions",
+  "field": "id",
+  "format": "id",
+  "pattern": "sub_(?P<ms>\\d{13})_[0-9a-f]*",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.alipay.transferRecords",
+  "field": "id",
+  "format": "id",
+  "pattern": "tr_(?P<ms>\\d{13})_[0-9a-f]*",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.clock.alarms",
+  "field": "id",
+  "format": "id",
+  "pattern": "a-(?P<ms>\\d{13})-[0-9a-z]{0,4}",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.map.searchHistory",
+  "field": "id",
+  "format": "id",
+  "pattern": "h(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.railway12306.invoiceHeaders",
+  "field": "id",
+  "format": "id",
+  "pattern": "ih_(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.railway12306.orders",
+  "field": "id",
+  "format": "id",
+  "pattern": "EK(?P<tail>\\d{8})01",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.railway12306.passengers",
+  "field": "id",
+  "format": "id",
+  "pattern": "p(?P<tail>\\d{8})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.redbook.chats[].messages",
+  "field": "id",
+  "format": "id",
+  "pattern": "msg_(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.redbook.comments{}",
+  "field": "id",
+  "format": "id",
+  "pattern": "c_(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.redbook.notes{}",
+  "field": "id",
+  "format": "id",
+  "pattern": "note_(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.reddit.chatReplies{}",
+  "field": "id",
+  "format": "id",
+  "pattern": "reply_(?P<s>\\d{10})_\\d+",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.reddit.chatThreads{}",
+  "field": "id",
+  "format": "id",
+  "pattern": "local_(?P<s>\\d{10})_\\d+",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.reddit.comments{}",
+  "field": "id",
+  "format": "id",
+  "pattern": "local_(?P<s>\\d{10})_\\d+",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.reddit.posts{}",
+  "field": "id",
+  "format": "id",
+  "pattern": "user_post_(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.spotify.accounts",
+  "field": "id",
+  "format": "id",
+  "pattern": "u_(?P<ms>\\d{13})_\\d+",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.spotify.customPlaylists",
+  "field": "id",
+  "format": "id",
+  "pattern": "cp_(?P<ms>\\d{13})_\\d+",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.tencent_meeting.activeMeeting.chatMessages",
+  "field": "id",
+  "format": "id",
+  "pattern": "msg_(?P<ms>\\d{13})_\\d+",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.tencent_meeting.history",
+  "field": "id",
+  "format": "id",
+  "pattern": "meeting_(?P<ms>\\d{13})_\\d+",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.tencent_meeting.scheduledMeetings",
+  "field": "id",
+  "format": "id",
+  "pattern": "scheduled_(?P<ms>\\d{13})_\\d+",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat.auth.loginAttempts",
+  "field": "id",
+  "format": "id",
+  "pattern": "la-(?P<ms>\\d{13})-[0-9a-f]*",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat.auth.verificationAttempts",
+  "field": "id",
+  "format": "id",
+  "pattern": "vca-(?P<ms>\\d{13})-[0-9a-f]*",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat.auth.verificationCodes",
+  "field": "id",
+  "format": "id",
+  "pattern": "vc-(?P<ms>\\d{13})-[0-9a-f]*",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat.chats[].messages",
+  "field": "id",
+  "format": "id",
+  "pattern": "(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat.chats[].messages",
+  "field": "id",
+  "format": "id",
+  "pattern": "ai-(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat.chats[].messages",
+  "field": "id",
+  "format": "id",
+  "pattern": "file-(?P<ms>\\d{13})-\\d+",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat.chats[].messages",
+  "field": "id",
+  "format": "id",
+  "pattern": "image-(?P<ms>\\d{13})-\\d+",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat.chats[].messages",
+  "field": "id",
+  "format": "id",
+  "pattern": "pat-(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat.chats[].messages",
+  "field": "id",
+  "format": "id",
+  "pattern": "time-(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat.moments",
+  "field": "id",
+  "format": "id",
+  "pattern": "moment-(?P<ms>\\d{13})_\\d+",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat.subscriptions",
+  "field": "id",
+  "format": "id",
+  "pattern": "sub_(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat.user.addresses",
+  "field": "id",
+  "format": "id",
+  "pattern": "address_(?P<ms>\\d{13})_\\d+",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat.user.invoices",
+  "field": "id",
+  "format": "id",
+  "pattern": "invoice_(?P<ms>\\d{13})_\\d+",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat_reading.readingRecords",
+  "field": "id",
+  "format": "id",
+  "pattern": "record_(?P<ms>\\d{13})_.+_\\d+",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.x.conversations[].messages",
+  "field": "id",
+  "format": "id",
+  "pattern": "msg_(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.x.posts{}",
+  "field": "id",
+  "format": "id",
+  "pattern": "new_(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.x.posts{}",
+  "field": "id",
+  "format": "id",
+  "pattern": "reply_(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "os.fileSystem.nodes",
+  "field": "id",
+  "format": "id",
+  "pattern": "dir_(?P<ms>\\d{13})_[0-9a-z]*",
+  "when": {
+   "type": "directory"
+  },
+  "edit": false
+ },
+ {
+  "path": "os.fileSystem.nodes",
+  "field": "id",
+  "format": "id",
+  "pattern": "file_(?P<ms>\\d{13})_[0-9a-z]*",
+  "when": {
+   "type": "file"
+  },
+  "edit": false
+ },
+ {
+  "path": "os.services.alarm_manager.alarms{}",
+  "field": "id",
+  "format": "id",
+  "pattern": "a-(?P<ms>\\d{13})-[0-9a-z]{0,4}",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat.auth.verificationCodes",
+  "field": "issuedAt",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.tencent_meeting.history[].participations",
+  "field": "joinTime",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat_reading.bookProgress{}",
+  "field": "lastReadAt",
+  "format": "iso",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.alipay.conversations",
+  "field": "lastReadAt",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.redbook.chats",
+  "field": "lastTime",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.alipay.conversations",
+  "field": "lastTimestamp",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "os.fileSystem.nodes",
+  "field": "modifiedAt",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.alipay.transferRecords",
+  "field": "orderId",
+  "format": "id",
+  "pattern": "EK(?P<tail>\\d{8})01",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.alipay.transferRecords",
+  "field": "orderId",
+  "format": "id",
+  "pattern": "recharge_(?P<ms>\\d{13})_[0-9a-f]{0,6}",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.reddit.comments{}",
+  "field": "parentId",
+  "format": "id",
+  "pattern": "local_(?P<s>\\d{10})_\\d+",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.reddit.comments{}",
+  "field": "postId",
+  "format": "id",
+  "pattern": "user_post_(?P<ms>\\d{13})",
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.weather.bundlesByCityId{}.bundle.warnings",
+  "field": "pubTime",
+  "format": "iso",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.weather.bundlesByCityId{}.bundle.warnings",
+  "field": "startTime",
+  "format": "iso",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.tencent_meeting.history",
+  "field": "startTime",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.redbook.comments{}",
+  "field": "time",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.tencent_meeting.activeMeeting.chatMessages",
+  "field": "time",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat_reading.readingRecords",
+  "field": "timestamp",
+  "format": "iso",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.alipay.chatHistory{}",
+  "field": "timestamp",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.alipay.transferRecords",
+  "field": "timestamp",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.redbook.chats[].messages",
+  "field": "timestamp",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.spotify.playHistory",
+  "field": "timestamp",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat.chats[].messages",
+  "field": "timestamp",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat.moments",
+  "field": "timestamp",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "os.notifications.items",
+  "field": "timestamp",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "os.providers.sms.messagesByConversationId{}",
+  "field": "timestamp",
+  "format": "time",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.wechat.auth.trustedDevicesByPhone{}",
+  "field": "trustedAt",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.notes.notes",
+  "field": "updatedAt",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.notes.todos",
+  "field": "updatedAt",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.weather.bundlesByCityId{}",
+  "field": "updatedAt",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "os.providers.contacts.contacts",
+  "field": "updatedAt",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": false
+ },
+ {
+  "path": "apps.tencent_meeting.history",
+  "field": "endTime",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": true
+ },
+ {
+  "path": "apps.settings.wifi.savedNetworks",
+  "field": "lastConnectedAt",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": true
+ },
+ {
+  "path": "os.providers.contacts.contacts",
+  "field": "lastContactedAt",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": true
+ },
+ {
+  "path": "apps.wechat_reading.bookProgress{}",
+  "field": "lastReadAt",
+  "format": "iso",
+  "pattern": null,
+  "when": {},
+  "edit": true
+ },
+ {
+  "path": "apps.alipay.conversations",
+  "field": "lastReadAt",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": true
+ },
+ {
+  "path": "apps.redbook.chats",
+  "field": "lastTime",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": true
+ },
+ {
+  "path": "apps.alipay.conversations",
+  "field": "lastTimestamp",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": true
+ },
+ {
+  "path": "os.fileSystem.nodes",
+  "field": "modifiedAt",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": true
+ },
+ {
+  "path": "os.providers.sms.conversations",
+  "field": "timestamp",
+  "format": "time",
+  "pattern": null,
+  "when": {},
+  "edit": true
+ },
+ {
+  "path": "apps.notes.notes",
+  "field": "trashedAt",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": true
+ },
+ {
+  "path": "apps.notes.notes",
+  "field": "updatedAt",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": true
+ },
+ {
+  "path": "apps.notes.todos",
+  "field": "updatedAt",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": true
+ },
+ {
+  "path": "os.providers.contacts.contacts",
+  "field": "updatedAt",
+  "format": "ms",
+  "pattern": null,
+  "when": {},
+  "edit": true
+ }
+]

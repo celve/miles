@@ -9,6 +9,7 @@ import pytest
 from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import assertion_check
 from examples.experimental.cua_synth.v2 import spec as spec_module
 from examples.experimental.cua_synth.v2.bundle import Bundle
+from examples.experimental.cua_synth.v2.clock_audit import ClockStamp
 from examples.experimental.cua_synth.v2.spec import (
     AuthorReply,
     Spec,
@@ -171,7 +172,9 @@ def test_a_boolean_is_never_an_any_of_option_by_way_of_one():
     ids=["stamp in ms", "stamp in s", "before the episode", "after it", "a count"],
 )
 def test_a_declared_stamp_is_left_unpinned_only_when_it_is_the_episodes_clock(value, pinned, monkeypatch):
-    monkeypatch.setattr(spec_module, "CLOCK_STAMPS", frozenset({("apps.todo.items", "color")}))
+    monkeypatch.setattr(
+        spec_module, "CLOCK_STAMPS", {("apps.todo.items", "color"): {ClockStamp("ms"), ClockStamp("s")}}
+    )
 
     def clocked(state, ms):
         return {**state, "os": {**state["os"], "time": {"timestamp": ms}}}
@@ -186,6 +189,139 @@ def test_a_declared_stamp_is_left_unpinned_only_when_it_is_the_episodes_clock(va
 
     (row,) = [a["expected"] for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once"]
     assert ("color" in row) is pinned
+
+
+T0 = 1_797_250_090_000  # 2026-12-14 12:08:10 UTC, 20:08 on a phone at UTC+8
+
+
+def at_clock(ms: int, formatted: str) -> Bundle:
+    return bundle({**START, "os": {**START["os"], "time": {"timestamp": ms, "formatted": formatted}}})
+
+
+@pytest.mark.parametrize(
+    "fmt, value, read",
+    [
+        ("ms", T0 + 30_000, True),
+        ("s", (T0 + 30_000) // 1000, True),
+        ("iso", "2026-12-14T20:08:40", True),
+        ("iso", "2026-12-14T12:08:40.000Z", True),
+        ("iso", "2026-12-14T21:08:40", False),
+        ("date", "2026-12-14", True),
+        ("date", "2026-12-13", False),
+        ("time", "20:09", True),
+        ("time", "20:30", False),
+        ("elapsed", 45_000, True),
+        ("elapsed", 600_000, False),
+        ("ms", "20:09", False),
+    ],
+)
+def test_a_stamp_is_read_in_its_declared_format_in_the_phones_zone(fmt, value, read):
+    start, end = at_clock(T0, "20:08"), at_clock(T0 + 60_000, "20:09")
+
+    assert spec_module.clock_stamp(value, start, end, ClockStamp(fmt)) is read
+
+
+RECHARGE, ORDER = r"recharge_(?P<ms>\d{13})_[0-9a-f]+", r"EK(?P<tail>\d{8})01"
+
+
+@pytest.mark.parametrize(
+    "pattern, value, read",
+    [
+        (RECHARGE, f"recharge_{T0 + 5_000}_3fa2c1", True),
+        (RECHARGE, "recharge_1600000000000_3fa2c1", False),
+        (ORDER, f"EK{str(T0 + 5_000)[-8:]}01", True),
+        (ORDER, f"EK{str(T0 + 5_000)[-8:]}0199", False),
+        (ORDER, f"M{str(T0 + 5_000)[-8:]}01", False),
+        (None, f"tr_{T0 + 5_000}_7", False),
+    ],
+    ids=[
+        "recharge id",
+        "recharge id off the clock",
+        "12306 order",
+        "longer digit run",
+        "another producer",
+        "no pattern",
+    ],
+)
+def test_an_id_is_read_only_whole_in_its_producers_format(pattern, value, read):
+    start, end = at_clock(T0, "20:08"), at_clock(T0 + 60_000, "20:09")
+
+    assert spec_module.clock_stamp(value, start, end, ClockStamp("id", pattern)) is read
+
+
+@pytest.mark.parametrize(
+    "target, field, formats",
+    [
+        ("apps.wechat.moments", "timestamp", {"ms"}),
+        ("apps.wechat.chats[id=c1].messages", "timestamp", {"ms"}),
+        ("apps.alipay.chatHistory.c1", "timestamp", {"ms"}),
+        ("apps.railway12306.orders", "createTime", {"iso"}),
+        ("os.providers.sms.conversations", "timestamp", {"time"}),
+        ("apps.wechat.chats", "timestamp", set()),
+        ("apps.notes.notes", "alarmAt", set()),
+        ("apps.calendar.events", "startTs", set()),
+    ],
+    ids=["list", "nested list", "list in a map", "iso", "local time", "outer list", "a reminder", "an event's start"],
+)
+def test_the_audited_stamps_are_declared_for_their_lists_and_user_set_times_are_not(target, field, formats):
+    assert {s.format for s in spec_module.declared_stamps(target, field)} == formats
+
+
+@pytest.mark.parametrize(
+    "app, rows, row, stamp",
+    [
+        ("railway12306", "orders", {"id": "EK1", "trainNo": "G1"}, ("createTime", "2026-12-14T20:08:40")),
+        ("spotify", "playHistory", {"trackId": "t9"}, ("timestamp", T0 + 30_000)),
+    ],
+    ids=["a 12306 order's local ISO time", "a Spotify play's ms"],
+)
+def test_an_audited_stamp_on_another_apps_new_row_is_not_pinned(app, rows, row, stamp, monkeypatch):
+    field, value = stamp
+    monkeypatch.setattr(
+        spec_module, "_app_fields", lambda: {app: {rows: [{**{k: "string" for k in row}, field: "string"}]}}
+    )
+    key, target = next((k, v) for k, v in row.items() if k != "id")
+
+    def state(listed, ms, formatted):
+        return {"apps": {app: {rows: listed}}, "os": {"time": {"timestamp": ms, "formatted": formatted}}}
+
+    s = spec([entry(f"{app}.{rows}", target, entity="new_row", field=key)], app=app)
+    verifier = compile_spec(
+        s, bundle(state([], T0, "20:08")), bundle(state([{**row, field: value}], T0 + 60_000, "20:09"))
+    )
+
+    (expected,) = [a["expected"] for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once"]
+    assert field not in expected and expected[key] == target
+
+
+def clocked_items(rows, ms):
+    state = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": ROWS + rows}}}
+    return bundle({**state, "os": {**state["os"], "time": {"timestamp": ms, "formatted": "20:09"}}})
+
+
+@pytest.mark.parametrize("kind, pinned", [("clock", False), ("text", True)])
+def test_a_stamp_declared_for_some_rows_is_unpinned_only_on_them(kind, pinned, monkeypatch):
+    stamp = ClockStamp("time", when=(("kind", "clock"),))
+    monkeypatch.setattr(spec_module, "CLOCK_STAMPS", {("apps.todo.items", "color"): {stamp}})
+    new = {"id": "n1", "text": "Swim", "list": "home", "kind": kind, "color": "20:09"}
+
+    s = spec([entry("todo.items", "Swim", entity="new_row", field="text")], actor=ME)
+    verifier = compile_spec(s, clocked_items([], T0), clocked_items([new], T0 + 60_000))
+
+    (row,) = [a["expected"] for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once"]
+    assert ("color" in row) is pinned
+
+
+def test_a_stamp_a_later_edit_sets_is_unpinned_but_must_be_present(monkeypatch):
+    monkeypatch.setattr(spec_module, "CLOCK_STAMPS", {("apps.todo.items", "color"): {ClockStamp("ms", edit=True)}})
+    new = {"id": "n1", "text": "Swim", "list": "home", "color": T0 + 30_000}
+
+    s = spec([entry("todo.items", "Swim", entity="new_row", field="text")], actor=ME)
+    verifier = compile_spec(s, clocked_items([], T0), clocked_items([new], T0 + 60_000))
+
+    (row,) = [a["expected"] for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once"]
+    assert "color" not in row
+    assert {"source": "apps", "path": "todo.items[text=Swim].color", "op": "changed"} in verifier["assertions"]
 
 
 def test_an_undeclared_field_on_the_clock_stays_pinned():
