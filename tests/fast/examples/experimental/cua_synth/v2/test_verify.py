@@ -156,3 +156,30 @@ async def test_the_end_bundle_is_the_state_the_live_judge_scored_not_a_later_rea
     end = Bundle.from_snapshot("mobilegym", "end", {**await adapter.snapshot(page), "episode": episode})
     assert end.sources["os"]["time"] == 100
     assert live["is_correct"] and await verify(rec, start, end) == live
+
+
+async def test_an_expected_change_may_name_a_dotted_key_as_the_assertion_path_does():
+    path = 'preferences["wifi.password"]'
+    changed = {"source": "os", "path": path, "op": "eq", "expected": "x"}
+    rec = record(["notes"], [changed], expected_changes=[f"os.{path}"])
+    end = copy.deepcopy(START)
+    end["os"]["preferences"] = {"wifi.password": "x"}
+    start = Bundle.from_snapshot("mobilegym", "start", {"state": {**START, "os": {**START["os"], "preferences": {}}}})
+    report = await verify(rec, start, Bundle.from_snapshot("mobilegym", "end", {"state": end}), Episode("COMPLETE", 1))
+    assert report["reward"] == 1.0 and not report["unexpected_changes"]
+
+
+async def test_each_reward_request_judges_the_page_afresh_and_the_end_bundle_is_the_last_one_judged():
+    rec = record(["notes"], [{"source": "os", "path": "time", "op": "eq", "expected": 101}])
+    adapter.MOBILEGYM_ROOT = ROOT
+    task, max_steps = adapter.offline_task(rec)
+    from bench_env.env.base import Observation
+
+    page = object()
+    init_obs = Observation(state=copy.deepcopy(START), route={"app": "notes", "path": "/"})
+    adapter._episode = adapter._Episode(page, TickingEnv(edit(time=99)), task, rec, init_obs, max_steps)
+    episode = {"stop_reason": "COMPLETE", "steps": 1, "answer": None}
+    first = await adapter.reward(page, {**rec, "episode": episode})
+    second = await adapter.reward(page, {**rec, "episode": episode})
+    assert not first["is_correct"] and second["is_correct"]
+    assert (await adapter.snapshot(page))["state"]["os"]["time"] == 101

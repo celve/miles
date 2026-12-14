@@ -129,31 +129,55 @@ def test_trimming_keeps_the_shortest_prefix_that_reaches_the_change():
     assert trim(Trace("mobilegym", None, {}, trace(NOTE).start, (), trace(NOTE).end), TIME) is None
 
 
+def episode(start, *ends):
+    """A trace from ``start`` through one captured step per bundle in ``ends``, the last also its end."""
+    steps = tuple(dataclasses.replace(b, kind="step", step=i + 1) for i, b in enumerate(ends))
+    end = dataclasses.replace(ends[-1], kind="end", step=len(ends)) if ends else None
+    return Trace("mobilegym", None, {}, start, steps, end)
+
+
+NONE = Masks()
+FAVORITED = {"providers": {"media": {"favorites": ["/a.jpg"]}}, "activeAppId": "gallery"}
+
+
 def test_drops_an_empty_change_and_one_in_a_second_app_but_not_the_os_store_an_app_writes():
-    start = state(
-        {"gallery": {}, "wechat": {"chats": CHATS}}, {"providers": {"media": {"favorites": []}}}, kind="start"
-    )
-    gallery = state({"gallery": {}, "wechat": {"chats": CHATS}}, {"providers": {"media": {"favorites": ["/a.jpg"]}}})
-    assert drop_reason(diff(start, gallery), ["gallery"]) is None
-    assert drop_reason(diff(start, start), ["gallery"]) == "empty"
-    wechat = state(
-        {"gallery": {}, "wechat": {"chats": CHATS[:1]}}, {"providers": {"media": {"favorites": ["/a.jpg"]}}}
-    )
-    assert drop_reason(diff(start, wechat), ["gallery"]) == "second_app"
+    apps = {"gallery": {}, "wechat": {"chats": CHATS}}
+    start = state(apps, {"providers": {"media": {"favorites": []}}, "activeAppId": "gallery"}, kind="start")
+    assert drop_reason(episode(start, state(apps, FAVORITED)), NONE, ["gallery"]) is None
+    assert drop_reason(episode(start, start), NONE, ["gallery"]) == "empty"
+    wechat = state({"gallery": {}, "wechat": {"chats": CHATS[:1]}}, FAVORITED)
+    assert drop_reason(episode(start, wechat), NONE, ["gallery"]) == "second_app"
 
 
 def test_an_os_edit_only_a_second_app_writes_is_dropped_and_its_own_app_keeps_it():
     alice = {"id": "c_alice", "starred": False}
-    start = state(os={"providers": {"media": {"favorites": []}, "contacts": {"contacts": [alice]}}}, kind="start")
+    providers = {"media": {"favorites": []}, "contacts": {"contacts": [alice]}}
+    start = state(os={"providers": providers, "activeAppId": "gallery"}, kind="start")
     starred = {"media": {"favorites": ["/a.jpg"]}, "contacts": {"contacts": [{**alice, "starred": True}]}}
-    changes = diff(start, state(os={"providers": starred}))
-    assert drop_reason(changes, ["gallery"]) == "second_app"
-    assert drop_reason(changes, ["gallery", "contacts"]) is None
-    assert (
-        drop_reason(diff(start, state(os={"providers": starred, "time": {"timestamp": 1}})), ["gallery"])
-        == "second_app"
+    both = episode(start, state(os={"providers": starred, "activeAppId": "gallery"}))
+    assert drop_reason(both, NONE, ["gallery"]) == "second_app"
+    assert drop_reason(both, NONE, ["gallery", "contacts"]) is None
+    ticked = state(os={"providers": providers, "activeAppId": "gallery", "time": {"timestamp": 1}})
+    assert drop_reason(episode(start, ticked), NONE, ["gallery"]) is None
+
+
+def test_a_shared_os_write_made_in_a_second_app_is_dropped_and_the_same_write_in_the_target_app_is_kept():
+    start = state(
+        os={"providers": {"media": {"favorites": []}}, "clipboard": None, "activeAppId": "gallery"}, kind="start"
     )
-    assert drop_reason(diff(start, state(os={**start.sources["os"], "time": {"timestamp": 1}})), ["gallery"]) is None
+    favorited = state(os={**FAVORITED, "clipboard": None})
+    meeting = {**FAVORITED, "activeAppId": "tencent_meeting", "clipboard": {"text": "123 456 789"}}
+    switched = state(os={**FAVORITED, "activeAppId": "tencent_meeting", "clipboard": None})
+    copied = episode(start, favorited, switched, state(os=meeting), state(os={**meeting, "activeAppId": "gallery"}))
+    assert drop_reason(copied, NONE, ["gallery"]) == "second_app"
+    in_gallery = episode(start, favorited, state(os={**FAVORITED, "clipboard": {"text": "123 456 789"}}))
+    assert drop_reason(in_gallery, NONE, ["gallery"]) is None
+    shared = episode(start, favorited, state(os=meeting))
+    assert drop_reason(shared, NONE, ["gallery"]) == "second_app"
+    launched = state(
+        os={"providers": {"media": {"favorites": []}}, "clipboard": None, "activeAppId": None}, kind="start"
+    )
+    assert drop_reason(episode(launched, favorited), NONE, ["gallery"]) is None
 
 
 def test_two_runs_of_the_same_actions_match_up_to_generated_ids_and_clock_stamps():

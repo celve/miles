@@ -11,7 +11,7 @@ Only the state sources are diffed (``STATE_SOURCES``): the route says where the 
     masks = learn_masks([NoopRun(start, end, opened_app=False), ...])  # at least three, one that opens the app
     reset_masks = learn_reset_masks(runs)                              # what differs between resets, for replays
     changes = masks.apply(diff(trace.start, trace.last))
-    drop_reason(changes, apps=["gallery"])                             # None, "empty" or "second_app"
+    drop_reason(trace, masks, apps=["gallery"])                        # None, "empty" or "second_app"
     trim(trace, masks)                                                 # the shortest step prefix reaching them
 """
 
@@ -271,14 +271,35 @@ def owners(change: Change) -> frozenset[str] | None:
     return None
 
 
-def drop_reason(changes: Sequence[Change], apps: Collection[str]) -> str | None:
-    """Why a masked diff yields no single-app task: ``empty``, or ``second_app`` when it changes state only an app
-    outside ``apps`` writes, in that app's own store or its part of the os store (``OS_OWNERS``)."""
-    if not changes:
+def writers(trace: Trace, masks: Masks) -> dict[tuple[str, tuple[Key, ...]], frozenset[str]]:
+    """Each masked change's possible writers: the foreground apps (``os.activeAppId``) before and after the action whose
+    captured bundle first shows it; empty for a change made on the home screen."""
+    bundles = [trace.start, *trace.steps, *([trace.end] if trace.end is not None else [])]
+    shown = [_signatures(masks.apply(diff(trace.start, b))) for b in bundles]
+    out = {}
+    for change in masks.apply(diff(trace.start, trace.last)):
+        first = next((i for i in range(1, len(bundles)) if change.signature() in shown[i]), 0)
+        around = (bundles[max(first - 1, 0)], bundles[first])
+        out[(change.source, change.keys)] = frozenset(a for b in around if (a := _foreground(b)) is not None)
+    return out
+
+
+def _foreground(bundle: Bundle) -> str | None:
+    return (bundle.sources.get("os") or {}).get("activeAppId") or None
+
+
+def drop_reason(trace: Trace, masks: Masks, apps: Collection[str]) -> str | None:
+    """Why a trace's masked change yields no single-app task: ``empty``, or ``second_app`` when an app outside ``apps``
+    may have made any of it (``writers``), or it touches state only such an app writes, in its own store or its part of
+    the os store (``OS_OWNERS``)."""
+    written = writers(trace, masks)
+    if not written:
         return "empty"
-    for change in changes:
+    for change in masks.apply(diff(trace.start, trace.last)):
         written_by = owners(change)
-        if written_by is not None and not written_by & set(apps):
+        if written[(change.source, change.keys)] - set(apps) or (
+            written_by is not None and not written_by & set(apps)
+        ):
             return "second_app"
     return None
 

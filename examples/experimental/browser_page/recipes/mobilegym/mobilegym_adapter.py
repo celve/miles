@@ -257,13 +257,17 @@ def _current(page) -> _Episode:
 
 
 async def snapshot(page, *, start: bool = False) -> dict:
-    """The state and route the judge reads: its initial observation for ``start``, the final one it judged once
-    ``reward`` has scored, else the page's now."""
+    """The state and route the judge reads: its initial observation for ``start``, the final one the last ``reward``
+    judged, else the page's now; each ``reward`` reads the page afresh."""
     episode = _current(page)
     if start:
         return {"state": episode.init_obs.state, "route": episode.init_obs.route or {}}
     if episode.judged is not None:
         return episode.judged
+    return await _read(episode)
+
+
+async def _read(episode: _Episode) -> dict:
     apps = list(episode.task.apps)
     state = await episode.env.get_state(required_apps=apps or None)
     return {"state": state, "route": await episode.env.get_route() or {}}
@@ -278,7 +282,7 @@ async def reward(page, task) -> dict:
     from bench_env.env.base import Observation
 
     # Controller.run re-fetches the final state of the task's apps for the judge
-    final = await snapshot(page)
+    final = await _read(episode)
     try:
         report = await score(
             record,

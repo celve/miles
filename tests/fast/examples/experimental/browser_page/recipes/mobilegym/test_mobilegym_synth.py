@@ -470,3 +470,10 @@ async def test_start_patches_are_written_and_a_failing_one_is_the_records():
 def test_an_unknown_template_is_an_invalid_record(flow):
     with pytest.raises(mobilegym_synth.InvalidRecord, match="no MobileGym task"):
         mobilegym_synth.load_task(flow, {"task_id": "notes.NoSuchTask", "params": {}})
+
+
+def test_an_apps_assertion_starting_at_a_literal_key_is_scoped_by_that_key():
+    favorite = {"path": '["gallery"].favorites', "op": "nonempty"}
+    mobilegym_synth.check_scope({**FREE, "verifier": {"kind": "assert", "assertions": [favorite]}}, ["gallery"])
+    with pytest.raises(mobilegym_synth.InvalidRecord, match="must start at"):
+        mobilegym_synth.check_scope({**FREE, "verifier": {"kind": "assert", "assertions": [favorite]}}, ["notes"])

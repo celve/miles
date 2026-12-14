@@ -425,7 +425,7 @@ def _report(out: Path) -> dict:
         traces[trace_id] = {
             "masks": app if _masks(out, app) else None,
             "masked": [c.source + ":" + c.path for c in masked],
-            "drop": drop_reason(masked, [app]),
+            "drop": drop_reason(trace, masks, [app]),
             "trim": trim(trace, masks),
             "steps": len(trace.steps),
         }

@@ -9,7 +9,8 @@ Runs in the sandbox beside ``mobilegym_adapter.py``, which calls it only for a r
 - ``synth``: ``{"apps": [...], "difficulty": "L1".."L4"}`` for a task with no MobileGym class (``task_id`` is then
   only a name); it needs ``instruction`` and an ``assert`` verifier.
 - ``verifier``: ``{"kind": "judge", "params": {...}}`` judges with the template's own ``check_goals`` under these
-  params; ``{"kind": "assert", "assertions": [...], "expected_changes": [...]}`` judges with the assertions below.
+  params; ``{"kind": "assert", "assertions": [...], "expected_changes": [...]}`` judges with the assertions below, its
+  expected changes in bench_env's path grammar or an assertion path's (``bench_change_path``).
   Either way bench_env's side-effect diff and the cookbook's reward formula apply.
 - ``reference``: true asks ``/task/reset`` for the task's reference oracle and probe states (C4's scenarios).
 
@@ -148,8 +149,9 @@ def _check_assertion_scope(assertion: dict, allowed: set[str]) -> None:
         for option in assertion["expected"]:
             _check_assertion_scope(option, allowed)
         return
-    source, head = assertion.get("source", "apps"), _head(assertion.get("path", ""))
-    if source == "apps" and head not in allowed:
+    steps = path_steps(assertion.get("path", ""))
+    head = (steps[0] if isinstance(steps[0], str) else steps[0][0]) if steps else ""
+    if assertion.get("source", "apps") == "apps" and head not in allowed:
         raise InvalidRecord(f"an apps assertion must start at one of the task's apps {sorted(allowed)}, not {head!r}")
 
 
@@ -157,6 +159,7 @@ def _change_app(path: str, apps: list[str]) -> str | None:
     """The app an expected change belongs to, resolved as bench_env's ``BaseTask`` evaluation does; None for ``os.``."""
     if path.startswith("os."):
         return None
+    path = bench_change_path(path)
     if path.startswith("apps."):
         return _head(path.removeprefix("apps."))
     return apps[0] if len(apps) == 1 else _head(path)
@@ -164,6 +167,12 @@ def _change_app(path: str, apps: list[str]) -> str | None:
 
 def _head(path: str) -> str:
     return path.split(".", 1)[0].split("[", 1)[0]
+
+
+def bench_change_path(path: str) -> str:
+    """An expected change in bench_env's own grammar (dotted, ``[]``, ``*``, ``field[key=value]``), where a key with dots
+    is spelled bare: an assertion path's ``["a.b"]`` literal step becomes ``.a.b``."""
+    return re.sub(_LITERAL, lambda m: "." + json.loads(m.group(0)[1:-1]), path).removeprefix(".")
 
 
 def _check_verifier(verifier: Any) -> None:
@@ -290,7 +299,7 @@ def judge_task(task, record: dict):
         task.difficulty,
         record,
         checks=lambda input: [assertion_check(a, input, apps) for a in assertions],
-        expected_changes=verifier.get("expected_changes", []),
+        expected_changes=[bench_change_path(p) for p in verifier.get("expected_changes", [])],
     )
 
 
