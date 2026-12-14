@@ -226,8 +226,7 @@ def check_spec(spec: Spec, start: Bundle, end: Bundle) -> None:
         if len(set(named)) != len(named):
             raise SpecError(f"{group[0].path}: a new row's field is listed once, not {named}")
         frozen_fields(group, start, end)
-        if unset_fields(group, start, end):
-            anchor(group, start)
+        anchor(group, start)
     stamped = [e.field for e in spec.entries if e.cls == "forbidden" and e.entity in ("row", "new_row")
                and e.field in BOOKKEEPING]  # fmt: skip
     if stamped:
@@ -663,9 +662,14 @@ def _new_row_assertions(group: list[Entry], start: Bundle, end: Bundle) -> list[
     out = [options[0] if len(options) == 1 else {"op": "any_of", "expected": options}]
     unset = unset_fields(group, start, end)
     present = sorted(k for k, edit in stamped_fields(group, start, end).items() if edit)
+    # new_contains matches a row nested in a list, and bench_env counts a wrapped addition as the one row allowed, so the
+    # new row is also read through its own selector, which only a top-level row satisfies (LIN-3995's calendar create)
+    key = anchor(group, start)
+    held = [{"source": first.source, "path": f"{first.path}[{key.field}={v}].{_step(key.field)}", "op": "eq",
+             "expected": v} for v in admitted(key, start)]  # fmt: skip
+    out.append(held[0] if len(held) == 1 else {"op": "any_of", "expected": held})
     if unset or present:
         # the row has no known id, so its unset fields are read through a value only it holds
-        key = anchor(group, start)
         out += [{"source": first.source, "path": f"{first.path}[{key.field}={v}].{_step(f)}", "op": "absent"}
                 for v in admitted(key, start) for f in unset]  # fmt: skip
         for f in present:

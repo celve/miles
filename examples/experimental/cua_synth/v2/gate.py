@@ -291,7 +291,13 @@ def _forbidden(ctx: _Context, sources: dict) -> str | None:
     entry = ctx.spec.required()[0]
     head = path_steps(entry.path)[0]
     head = head[0] if isinstance(head, tuple) else head
-    if _mutate_first(_leaves(sources[entry.source].get(head), f"{entry.source}.{head}"), ctx.forbidden):
+    # a row the episode added, with an identity or not, is diffed whole as one addition: a field of it is never a
+    # forbidden edit
+    changes = diff(ctx.start, ctx.end)
+    added = {_canonical(c.after) for c in changes if c.kind == "added"}
+    added |= {_canonical(row) for c in changes for row in c.added}
+    leaves = _leaves(sources[entry.source].get(head), f"{entry.source}.{head}", skip=added)
+    if _mutate_first(leaves, ctx.forbidden):
         return None
     return "no field of the task's state is forbidden"
 
@@ -339,8 +345,20 @@ def malformed(spec: Spec, start: Bundle, end: Bundle) -> list[Probe]:
         "container_null": at(container, lambda v: None),
         "container_retyped": at(container, lambda v: {"0": v} if isinstance(v, list) else [v]),
         "values_wrapped": at(container, _wrap_values),
+        "added_row_wrapped": lambda sources: _wrap_added(spec, start, sources),
     }
     return [p for name, mutate in cases.items() if (p := _probe(name, end, mutate)).bundle is not None]
+
+
+def _wrap_added(spec: Spec, start: Bundle, sources: dict) -> str | None:
+    """Each new row the spec names wrapped in a list where it stands, the list's other rows left as they are."""
+    groups = new_row_groups(spec)
+    for group in groups:
+        rows = resolve(sources[group[0].source], group[0].path)
+        if isinstance(rows, list):
+            found = new_rows_in(group, start, rows)
+            rows[:] = [[r] if any(r is f for f in found) else r for r in rows]
+    return None if groups else "no new row"
 
 
 def _put(holder: dict, key: str, value: Any) -> None:
@@ -456,8 +474,9 @@ def _replace(root: Any, path: str, make: Callable[[Any], Any]) -> bool:
     return True
 
 
-def _leaves(value: Any, path: str) -> Iterator[tuple[str, Any, Any]]:
-    """Each scalar under ``value``: its bench_env change path, rows named by their identity, and its holder and key."""
+def _leaves(value: Any, path: str, skip: set[str] = frozenset()) -> Iterator[tuple[str, Any, Any]]:
+    """Each scalar under ``value``: its bench_env change path, rows named by their identity, and its holder and key;
+    a row whose canonical form is in ``skip`` is passed over."""
     if isinstance(value, dict):
         for key in sorted(value, key=str):
             child = value[key]
@@ -466,11 +485,11 @@ def _leaves(value: Any, path: str) -> Iterator[tuple[str, Any, Any]]:
             if _is_scalar(child):
                 yield f"{path}.{key}", value, key
             else:
-                yield from _leaves(child, f"{path}.{key}")
+                yield from _leaves(child, f"{path}.{key}", skip)
     elif isinstance(value, list):
         for i, row in enumerate(value):
-            if isinstance(row, dict):
-                yield from _leaves(row, f"{path}[{identity(row) or i}]")
+            if isinstance(row, dict) and _canonical(row) not in skip:
+                yield from _leaves(row, f"{path}[{identity(row) or i}]", skip)
 
 
 def _unexpected_filter(expected_changes: list[str], mobilegym_root) -> Callable[[str, Any], bool]:
