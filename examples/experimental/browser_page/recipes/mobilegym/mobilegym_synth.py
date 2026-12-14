@@ -9,7 +9,8 @@ Runs in the sandbox beside ``mobilegym_adapter.py``, which calls it only for a r
 - ``synth``: ``{"apps": [...], "difficulty": "L1".."L4"}`` for a task with no MobileGym class (``task_id`` is then
   only a name); it needs ``instruction`` and an ``assert`` verifier.
 - ``verifier``: ``{"kind": "judge", "params": {...}}`` judges with the template's own ``check_goals`` under these
-  params; ``{"kind": "assert", "assertions": [...], "expected_changes": [...]}`` judges with the assertions below.
+  params; ``{"kind": "assert", "assertions": [...], "expected_changes": [...]}`` judges with the assertions below, its
+  expected changes in bench_env's path grammar or an assertion path's (``bench_change_path``).
   Either way bench_env's side-effect diff and the cookbook's reward formula apply.
 - ``reference``: true asks ``/task/reset`` for the task's reference oracle and probe states (C4's scenarios).
 
@@ -20,9 +21,10 @@ On the answer, ``eq`` matches the whole answer (a number alone, with at most a c
 (``wxid_test 是你的微信号``), holding no negation (``answer_eq``, ``answer_contains``);
 ``new_*`` ops count a row as new only by an identity absent at the start.
 
-A record sets up and judges only its task's apps (``check_scope``): its patches, assertions and expected changes name
-no other app, and its assertions read a view of the state holding only those apps, the foreground route when it is
-one of them, and the device-level ``OS_FIELDS`` (``scoped_roots``). The side-effect diff still reads the whole state.
+A record sets up and judges only its task's apps (``check_scope``): its patches and expected changes name no other app
+and its patches no ``os`` field but the device-level ``OS_FIELDS``, and its assertions read a view of the state holding
+only those apps, the foreground route when it is one of them, and the whole ``os`` state, where the OS keeps what apps
+write through it, such as Gallery's media store (``scoped_roots``). The side-effect diff still reads the whole state.
 """
 
 import json
@@ -47,8 +49,11 @@ OPS = (
     "new_contains_exactly_once",
     "any_of",
 )
-# an assertion path step that picks list rows by a field, as resolve reads it: contacts[name=Alice]
-SELECTOR = re.compile(r"^(?P<field>[^[]+)\[(?P<key>[^=]+)=(?P<value>[^]]+)\]$")
+# an assertion path's steps: a key, a row selector contacts[name=Alice], or a quoted literal key ["a.b"] holding dots
+_KEY = r'[^.\[\]"]+(?:\[[^="\]]+=[^\]]+\])?'
+_LITERAL = r'\["(?:[^"\\]|\\.)*"\]'
+_PATH = re.compile(rf"(?:{_KEY}|{_LITERAL})(?:\.{_KEY}|\.?{_LITERAL})*")
+_PATH_STEP = re.compile(rf'(?P<literal>{_LITERAL})|(?P<field>[^.\[\]"]+)(?:\[(?P<key>[^="\]]+)=(?P<value>[^\]]+)\])?')
 _RESAMPLE_TRIES = 16
 # the fields that name a list row, in the order a new row is told from an edited one
 ROW_IDS = ("id", "key")
@@ -74,7 +79,7 @@ _NUMBER_TEXT = r"-?\d+(?:,\d{3})*(?:\.\d+)?"
 # a number given alone: an optional count word or currency sign, the number, an optional unit (1, 1条, 共3个, ¥12.5)
 _NUMERIC_ANSWER = re.compile(rf"(?:共有|一共|总共|共)?\s*[¥$€£]?\s*(?P<number>{_NUMBER_TEXT})\s*{_UNIT}?")
 _UNIT_TAIL = re.compile(rf"\s*{_UNIT}?\s*")
-# device-level OS fields, which carry no app's identity or data except activeAppId, shown only for the task's own apps
+# device-level OS fields, which carry no app's identity or data except activeAppId; a start patch may write only these
 OS_FIELDS = ("activeAppId", "locale", "time", "location", "hardware", "settings")
 PATCH_KEYS = ("apps", "os")
 # MobileGymEnv.set_state's write, without the try/except that hides a failing patch
@@ -144,17 +149,17 @@ def _check_assertion_scope(assertion: dict, allowed: set[str]) -> None:
         for option in assertion["expected"]:
             _check_assertion_scope(option, allowed)
         return
-    source, head = assertion.get("source", "apps"), _head(assertion.get("path", ""))
-    if source == "apps" and head not in allowed:
+    steps = path_steps(assertion.get("path", ""))
+    head = (steps[0] if isinstance(steps[0], str) else steps[0][0]) if steps else ""
+    if assertion.get("source", "apps") == "apps" and head not in allowed:
         raise InvalidRecord(f"an apps assertion must start at one of the task's apps {sorted(allowed)}, not {head!r}")
-    if source == "os" and head not in OS_FIELDS:
-        raise InvalidRecord(f"an os assertion may read only {OS_FIELDS}, not {head!r}")
 
 
 def _change_app(path: str, apps: list[str]) -> str | None:
     """The app an expected change belongs to, resolved as bench_env's ``BaseTask`` evaluation does; None for ``os.``."""
     if path.startswith("os."):
         return None
+    path = bench_change_path(path)
     if path.startswith("apps."):
         return _head(path.removeprefix("apps."))
     return apps[0] if len(apps) == 1 else _head(path)
@@ -162,6 +167,12 @@ def _change_app(path: str, apps: list[str]) -> str | None:
 
 def _head(path: str) -> str:
     return path.split(".", 1)[0].split("[", 1)[0]
+
+
+def bench_change_path(path: str) -> str:
+    """An expected change in bench_env's own grammar (dotted, ``[]``, ``*``, ``field[key=value]``), where a key with dots
+    is spelled bare: an assertion path's ``["a.b"]`` literal step becomes ``.a.b``."""
+    return re.sub(rf"\.?({_LITERAL})", lambda m: "." + json.loads(m.group(1)[1:-1]), path).removeprefix(".")
 
 
 def _check_verifier(verifier: Any) -> None:
@@ -200,6 +211,10 @@ def _check_assertion(assertion: Any) -> None:
         raise InvalidRecord(f"assertion source must be one of {SOURCES}")
     if not isinstance(assertion.get("path", ""), str):
         raise InvalidRecord("assertion path must be a string")
+    try:
+        path_steps(assertion.get("path", ""))
+    except ValueError as e:
+        raise InvalidRecord(str(e)) from e
 
 
 def load_task(flow, record: dict):
@@ -284,22 +299,37 @@ def judge_task(task, record: dict):
         task.difficulty,
         record,
         checks=lambda input: [assertion_check(a, input, apps) for a in assertions],
-        expected_changes=verifier.get("expected_changes", []),
+        expected_changes=[bench_change_path(p) for p in verifier.get("expected_changes", [])],
     )
 
 
 # ---- assertions -----------------------------------------------------------------------------------------------
 
 
+def path_steps(path: str) -> list[str | tuple[str, str, str]]:
+    """``path``'s steps: a key, or ``(field, key, value)`` for a row selector. A ValueError if it is not a path."""
+    if path and _PATH.fullmatch(path) is None:
+        raise ValueError(
+            f'assertion path step of {path!r} is not a key, a row selector field[key=value] or ["literal"]'
+        )
+    return [
+        (
+            json.loads(step["literal"][1:-1])
+            if step["literal"]
+            else step["field"] if step["key"] is None else (step["field"], step["key"], step["value"])
+        )
+        for step in _PATH_STEP.finditer(path)
+    ]
+
+
 def resolve(root: Any, path: str) -> Any:
     current = root
-    for part in path.split(".") if path else []:
-        selector = SELECTOR.match(part)
-        if selector:
-            rows = current.get(selector.group("field")) if isinstance(current, dict) else None
+    for part in path_steps(path):
+        if isinstance(part, tuple):
+            field, key, value = part
+            rows = current.get(field) if isinstance(current, dict) else None
             if not isinstance(rows, list):
                 return None
-            key, value = selector.group("key"), selector.group("value")
             current = next((r for r in rows if isinstance(r, dict) and str(r.get(key)) == value), None)
         elif isinstance(current, dict):
             current = current.get(part)
@@ -430,7 +460,7 @@ def scoped_roots(input, apps: list[str]) -> dict[str, tuple[Any, Any]]:
         return {app: value for app, value in (state or {}).items() if app in allowed}
 
     def device(os_state):
-        view = {k: os_state[k] for k in OS_FIELDS if k in (os_state or {})}
+        view = dict(os_state or {})
         if view.get("activeAppId") not in allowed:
             view["activeAppId"] = None
         return view

@@ -17,6 +17,7 @@ import contextlib
 import dataclasses
 import shlex
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 from examples.experimental.browser_page.page_client import PageError
 from examples.experimental.browser_page.sandbox import SandboxSpec
@@ -59,6 +60,9 @@ class Screen:
     async def observe(self, action: Action | None) -> bytes:
         """The screen once it settled after ``action``, or at the start for None."""
         raise NotImplementedError
+
+    def end_episode(self, stop_reason: str, answer: str | None) -> None:
+        """How an episode that skips the verifier ended, for the evidence a MobileGym session saves."""
 
     async def _xdotool(self, *argv: str) -> None:
         command = f"DISPLAY={DISPLAY} " + shlex.join(["xdotool", *argv])
@@ -124,6 +128,9 @@ class ChromeScreen(Screen):
         except PageError as e:
             raise InfraAbort("X11ChromeObserveFailed", str(e)) from e
 
+    def end_episode(self, stop_reason: str, answer: str | None) -> None:
+        self.session.end_episode(stop_reason, answer)
+
 
 def _evidence(action: Action) -> dict:
     """The action's arguments as WebHarbor's evidence names them: a key press is ``key``, as Playwright MCP's."""
@@ -133,15 +140,19 @@ def _evidence(action: Action) -> dict:
 
 
 @contextlib.asynccontextmanager
-async def open_screen(task: Task, spec: SandboxSpec) -> AsyncIterator[Screen]:
-    """Boot and reset ``task``'s sandbox under ``spec``'s limits (its template is the task's); killed on exit."""
+async def open_screen(task: Task, spec: SandboxSpec, *, evidence: Path | None = None) -> AsyncIterator[Screen]:
+    """Boot and reset ``task``'s sandbox under ``spec``'s limits (its template is the task's); killed on exit.
+
+    ``evidence`` is the directory a MobileGym session saves its bundle trace in (``x11_chrome.session``)."""
     if isinstance(task, DesktopTask):
+        if evidence is not None:
+            raise ValueError("desktop evidence bundles are not captured yet")
         async with desktop.open_desktop_session(task, dataclasses.replace(spec, ttl_s=desktop.TTL_S)) as session:
             screen = DesktopScreen(session)
             await screen.block_terminals()
             yield screen
         return
-    async with x11_chrome.open_session(task, spec) as session:
+    async with x11_chrome.open_session(task, spec, evidence=evidence) as session:
         if isinstance(task, MobileGymTask):
             # MobileGym's own step limit for the task, when it is below the run's cap
             yield ChromeScreen(session, family="mobilegym", max_turns=min(TURN_CAPS["mobilegym"], session.max_steps))

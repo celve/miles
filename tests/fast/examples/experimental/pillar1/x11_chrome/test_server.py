@@ -141,3 +141,48 @@ async def test_mobilegym_hooks_run_on_the_app_page_until_it_closes(chrome):
             await client.task_reward({"id": "t"})
         await client.aclose()
         await app.close()
+
+
+async def test_mobilegym_snapshots_carry_the_frame_step_and_judged_episode(chrome, monkeypatch):
+    class Adapter:
+        async def reset_task(self, page, task):
+            return {}
+
+        async def reward(self, page, task):
+            return {"reward": 1.0}
+
+        async def snapshot(self, page, *, start=False):
+            return {"state": {"apps": {}, "os": {"start": start}}, "route": {}}
+
+    monkeypatch.setattr(server, "SETTLE_S", 0)
+    monkeypatch.setattr(server, "x11_screenshot", _png)
+    chrome.show("http://localhost/")
+    async with ClientSession() as http:
+        family = server.MobileGym(http, "http://localhost/")
+        family.page, family.adapter = cdp.Page(await cdp.connect(http, (await cdp.list_tabs(http))[0])), Adapter()
+        app = TestServer(server.build_app(family))
+        await app.start_server()
+        client = _Client(str(app.make_url("")))
+        await client.task_reset({"task_id": "t"})
+        await client.observe(None, {})
+        await client.observe("click", {"x": 1, "y": 2})
+        await client.observe("key", {"key": "Return"})
+        now = await client.snapshot()
+        assert (now["frame"], now["step"], now["episode"], now["state"]["os"]) == (2, 2, None, {"start": False})
+        episode = {"stop_reason": "COMPLETE", "steps": 2, "answer": None}
+        await client.task_reward({"task_id": "t", "episode": episode})
+        assert (await client.snapshot())["episode"] == episode
+        start = await client.snapshot(start=True)
+        assert (start["frame"], start["step"], start["episode"], start["state"]["os"]) == (
+            None,
+            0,
+            None,
+            {"start": True},
+        )
+        await client.task_reset({"task_id": "t"})
+        again = await client.snapshot()
+        assert (again["frame"], again["step"], again["episode"]) == (None, 0, None)
+        with pytest.raises(Exception, match="start must be a boolean"):
+            await client._json("POST", "/snapshot", {"start": "yes"})
+        await client.aclose()
+        await app.close()

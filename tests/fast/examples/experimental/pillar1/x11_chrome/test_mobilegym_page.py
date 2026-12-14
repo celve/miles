@@ -47,7 +47,8 @@ async def patch_on_guest_page(adapter, *replies):
         await ws.prepare(request)
         answers = iter(replies)
         async for message in ws:
-            await ws.send_json({"id": json.loads(message.data)["id"], **next(answers)})
+            if (answer := next(answers)) is not None:  # None: the page never answers
+                await ws.send_json({"id": json.loads(message.data)["id"], **answer})
         return ws
 
     app = web.Application()
@@ -83,3 +84,13 @@ async def test_a_patch_that_throws_is_the_records_fault_and_a_refused_command_is
     with pytest.raises(cdp.CdpError, match="Execution context was destroyed") as refused:
         await patch_on_guest_page(guest_adapter, READY, REFUSED)
     assert not isinstance(refused.value, guest_adapter.mobilegym_synth.InvalidRecord)
+
+
+async def test_a_patch_the_page_never_answers_is_a_timeout_not_the_records_fault(guest_adapter, monkeypatch):
+    real_call = cdp.Connection.call
+    monkeypatch.setattr(
+        cdp.Connection, "call", lambda self, method, timeout_s=30.0, **p: real_call(self, method, 0.2, **p)
+    )
+    with pytest.raises(TimeoutError) as unanswered:
+        await patch_on_guest_page(guest_adapter, READY, None)
+    assert not isinstance(unanswered.value, guest_adapter.mobilegym_synth.InvalidRecord)

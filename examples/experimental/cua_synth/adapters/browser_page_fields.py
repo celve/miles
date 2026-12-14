@@ -73,15 +73,10 @@ def path_fields(path: str) -> list[list[str]]:
     reads ``notes.notes.[].isPrivate`` and its selector's ``notes.notes.[].id``. A step it cannot read is a ValueError.
     """
     out, steps = [], []
-    for part in path.split(".") if path else []:
-        select = mobilegym_synth.SELECTOR.match(part)
-        if select:
-            steps = steps + [select.group("field"), "[]"]
-            out.append(steps + [select.group("key")])
-        elif "[" in part or "]" in part:
-            raise ValueError(
-                f"assertion path step {part!r} is not a key, a list index or a row selector field[key=value]"
-            )
+    for part in mobilegym_synth.path_steps(path):
+        if isinstance(part, tuple):
+            steps = steps + [part[0], "[]"]
+            out.append(steps + [part[1]])
         else:
             steps = steps + [part]
     return [steps] + out

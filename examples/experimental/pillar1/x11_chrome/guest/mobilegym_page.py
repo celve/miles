@@ -1,8 +1,6 @@
-"""MobileGym's phone, emulated on an ordinary Chrome page, and its recipe's adapter without a browser driver installed."""
+"""MobileGym's phone, emulated on an ordinary Chrome page, and its recipe's adapter."""
 
 import importlib
-import sys
-import types
 
 import cdp
 
@@ -19,16 +17,8 @@ async def emulate_phone(page: cdp.Page) -> None:
 
 
 def load_adapter():
-    """The recipe's ``mobilegym_adapter``, whose bench_env names a browser driver's types at import and never calls it.
-
-    ``mobilegym_synth`` blames the record for the driver's ``Error``, a page script that threw, which here is a
-    ``ScriptError``; any other DevTools failure stays the sandbox's."""
-    if "playwright.async_api" not in sys.modules:
-        names = ("async_playwright", "Browser", "BrowserContext", "Page", "Playwright")
-        api = types.ModuleType("playwright.async_api")
-        api.__dict__.update(dict.fromkeys(names, object))
-        api.Error = cdp.ScriptError
-        api.TimeoutError = type("TimeoutError", (cdp.ScriptError,), {})
-        sys.modules["playwright"] = types.ModuleType("playwright")
-        sys.modules["playwright.async_api"] = api
-    return importlib.import_module("mobilegym_adapter")
+    """The recipe's ``mobilegym_adapter``, whose stand-in for the browser driver takes a page script that threw on this
+    DevTools page (``ScriptError``) as the driver's ``Error``; any other DevTools failure stays the sandbox's."""
+    adapter = importlib.import_module("mobilegym_adapter")
+    adapter.install_playwright_stub(error=cdp.ScriptError)
+    return adapter

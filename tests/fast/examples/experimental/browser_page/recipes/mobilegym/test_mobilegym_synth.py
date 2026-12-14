@@ -177,7 +177,6 @@ def test_assertions_observe_only_the_tasks_apps(assertion):
         {"verifier": {"kind": "assert", "assertions": [{"path": "", "op": "nonempty"}]}},
         {"verifier": {"kind": "assert", "assertions": [{"path": "wechat.contacts", "op": "nonempty"}]}},
         {"verifier": {"kind": "assert", "assertions": [{"op": "any_of", "expected": [{"path": "wechat.x"}]}]}},
-        {"verifier": {"kind": "assert", "assertions": [{"source": "os", "path": "notifications", "op": "nonempty"}]}},
         {"verifier": {**FREE["verifier"], "expected_changes": ["apps.wechat.contacts"]}},
     ],
 )
@@ -188,6 +187,29 @@ def test_a_record_sets_up_and_judges_only_its_tasks_apps(change):
         mobilegym_synth.check_scope(record, ["notes"])
     mobilegym_synth.check_scope(FREE, ["notes"])
     mobilegym_synth.check_scope({**FREE, "patches": [{"os": {"hardware": {"wifi": False}}}]}, ["notes"])
+
+
+def test_an_assertion_reads_every_os_path_such_as_the_media_store_gallery_writes():
+    favorite = {"source": "os", "path": "providers.media.favorites", "op": "contains", "expected": "/sdcard/a.jpg"}
+    final = copy.deepcopy(STATE)
+    final["os"]["providers"] = {"media": {"favorites": ["/sdcard/a.jpg"]}}
+    assert mobilegym_synth.assertion_check(favorite, judge_input(STATE, final), ["gallery"])["passed"]
+    assert not mobilegym_synth.assertion_check(favorite, judge_input(STATE, STATE), ["gallery"])["passed"]
+    mobilegym_synth.check_scope({**FREE, "verifier": {"kind": "assert", "assertions": [favorite]}}, ["notes"])
+
+
+def test_an_os_key_with_dots_is_read_as_a_quoted_literal_and_a_malformed_path_is_refused():
+    path = 'services.alarm_manager.alarms["com.android.deskclock:a2"].enabled'
+    enabled = {"source": "os", "path": path, "op": "eq", "expected": True}
+    final = copy.deepcopy(STATE)
+    final["os"]["services"] = {"alarm_manager": {"alarms": {"com.android.deskclock:a2": {"enabled": True}}}}
+    assert mobilegym_synth.assertion_check(enabled, judge_input(STATE, final), ["clock"])["passed"]
+    assert not mobilegym_synth.assertion_check(enabled, judge_input(STATE, STATE), ["clock"])["passed"]
+    for bad in ('alarms["a2"', "alarms..x", "alarms."):
+        with pytest.raises(mobilegym_synth.InvalidRecord, match="path step"):
+            mobilegym_synth.check_record(
+                {**FREE, "verifier": {"kind": "assert", "assertions": [{**enabled, "path": bad}]}}
+            )
 
 
 def test_new_contains_finds_only_rows_the_episode_added():
@@ -448,3 +470,10 @@ async def test_start_patches_are_written_and_a_failing_one_is_the_records():
 def test_an_unknown_template_is_an_invalid_record(flow):
     with pytest.raises(mobilegym_synth.InvalidRecord, match="no MobileGym task"):
         mobilegym_synth.load_task(flow, {"task_id": "notes.NoSuchTask", "params": {}})
+
+
+def test_an_apps_assertion_starting_at_a_literal_key_is_scoped_by_that_key():
+    favorite = {"path": '["gallery"].favorites', "op": "nonempty"}
+    mobilegym_synth.check_scope({**FREE, "verifier": {"kind": "assert", "assertions": [favorite]}}, ["gallery"])
+    with pytest.raises(mobilegym_synth.InvalidRecord, match="must start at"):
+        mobilegym_synth.check_scope({**FREE, "verifier": {"kind": "assert", "assertions": [favorite]}}, ["notes"])
