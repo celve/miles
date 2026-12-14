@@ -317,8 +317,9 @@ def _check_deltas(spec: Spec, before: dict, after: dict) -> None:
 
 def _unneeded_structure(group: list[Entry], before: dict, after: dict, source: str, path: list) -> list:
     """The structure items the explorer added or removed that the spec's paragraphs do not need: a format only with the
-    document made or emptied, a slide only with a named paragraph on it."""
-    old, new = (snapshot_diff.resolve(state.get(source), path) for state in (before, after))
+    document made, a slide only with an added paragraph on it, and no removal, since a paragraph's removal never needs
+    its slide or its format gone (a file's deletion is a field entry)."""
+    old = snapshot_diff.resolve(before.get(source), path)
     out = []
     for change, items in _delta(before, after, source, path).items():
         named = [_target(e) for e in group if e.change == change]
@@ -326,10 +327,7 @@ def _unneeded_structure(group: list[Entry], before: dict, after: dict, source: s
         for item in items:
             if _paragraph(item):
                 continue
-            if "format" in item:
-                needed = not (new if change == "removed" else old)
-            else:
-                needed = str(item.get("slide")) in on
+            needed = change == "added" and (not old if "format" in item else str(item.get("slide")) in on)
             if not needed:
                 out.append(item)
     return out

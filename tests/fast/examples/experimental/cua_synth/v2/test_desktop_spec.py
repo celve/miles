@@ -213,6 +213,33 @@ def test_the_reordered_probe_swaps_two_unequal_paragraphs():
     assert desktop_spec._reordered(["files", [f"{D}/b.txt"]], {"files": {f"{D}/b.txt": "A\nA\n"}}).startswith("n/a")
 
 
+def test_removing_a_paragraph_never_licenses_removing_its_slide_or_its_documents_format():
+    trace, _ = loaded("writer-append-docx")
+    spec = Spec.model_validate({**SPECS["writer-new-docx"], "instruction": 'Remove "Draft report." from the report and save it.',
+                                "entries": [member(f"{D}/report.docx", "Draft report.", "removed")],
+                                "literals": [{"text": "Draft report.", "entry": 0}]})  # fmt: skip
+    with pytest.raises(SpecError, match="no paragraph the spec names needs"):
+        compile_spec(spec, trace.start, with_file(trace.last, f"{D}/report.docx", ""))
+    empty = with_file(trace.last, f"{D}/report.docx", desktop_spec.office_file([{"format": "docx"}]))
+    record = task_record(spec, compile_spec(spec, trace.start, empty), dict(trace.record))
+    assert scored(record, trace.start, empty) == 1.0
+    assert scored(record, trace.start, with_file(trace.last, f"{D}/report.docx", "")) == 0.0
+
+    deck = f"{D}/deck.pptx"
+    two = [{"format": "pptx"}, {"slide": 1}, "slide 1 title: Roadmap", {"slide": 2}, "slide 2 title: Appendix"]
+    start = with_file(Trace.load(FIXTURES / "impress-title-pptx").start, deck, desktop_spec.office_file(two))
+    end = Trace.load(FIXTURES / "impress-title-pptx").last
+    spec = Spec.model_validate({**SPECS["impress-title-pptx"], "instruction": 'Remove the title "Appendix" from slide two and save it.',
+                                "entries": [member(deck, "slide 2 title: Appendix", "removed")],
+                                "literals": [{"text": "Appendix", "entry": 0}]})  # fmt: skip
+    deleted = with_file(end, deck, desktop_spec.office_file(two[:3]))
+    with pytest.raises(SpecError, match="no paragraph the spec names needs"):
+        compile_spec(spec, start, deleted)
+    cleared = with_file(end, deck, desktop_spec.office_file(two[:4]))
+    record = task_record(spec, compile_spec(spec, start, cleared), dict(trace.record))
+    assert (scored(record, start, cleared), scored(record, start, deleted)) == (1.0, 0.0)
+
+
 def files_with(b, path, value):
     return {**b, "sources": {**b["sources"], "files": {**b["sources"]["files"], path: value}}}
 
