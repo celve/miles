@@ -204,15 +204,15 @@ TRACES: dict[str, tuple[dict, list, str | None, str | None]] = {
         "done",
         None,
     ),
-    "clock.enable_alarm_unclean": (
+    "clock.enable_alarm_side_effect": (
         record(
-            "enable_alarm_unclean",
+            "enable_alarm_side_effect",
             "clock",
             "Turn on the 5:00 alarm",
             [{"path": "clock.alarms[id=a2].enabled", "op": "eq", "expected": True}],
-            ["alarms"],
+            ["alarms[id=a2]", "os.services.alarm_manager"],
         ),
-        [click(495, 673)],
+        [click(495, 673), click(495, 521)],
         "done",
         None,
     ),
