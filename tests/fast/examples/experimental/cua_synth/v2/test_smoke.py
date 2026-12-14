@@ -14,6 +14,7 @@ import pytest
 from examples.experimental.browser_page.episode import _chat
 from examples.experimental.cua_synth.record import Verdict
 from examples.experimental.cua_synth.v2 import smoke
+from examples.experimental.cua_synth.v2.bundle import Bundle, TraceWriter
 from examples.experimental.pillar1 import agent, records
 from examples.experimental.pillar1.actions import FormatError, parse
 from examples.experimental.pillar1.run_pillar1_qwen3_8_27b import SOURCES
@@ -183,3 +184,54 @@ async def test_a_desktop_episode_checks_its_start_state_read_off_the_guest(monke
     case = smoke.CASES["desktop/no_op"]
     outcome = await smoke.run_case(case, loaded)
     assert outcome["start"] == start and outcome["ok"] is ok
+
+
+REPORT = {"reward": 0.5, "is_correct": False, "signals": {"passed": 1.0, "overdue": 1.0}}
+
+
+def _trace(path, *, steps=2, end="returned", episode=("MAX_STEPS", 2)):
+    writer = TraceWriter(path, family="mobilegym", record={"task_id": "t"})
+    state = {"state": {"apps": {}, "os": {}}, "route": {}}
+    writer.add(Bundle.from_snapshot("mobilegym", "start", state))
+    for step in range(1, steps + 1):
+        writer.add(Bundle.from_snapshot("mobilegym", "step", {**state, "step": step}))
+    if end is not None:
+        facts = None if episode is None else {"stop_reason": episode[0], "steps": episode[1], "answer": None}
+        writer.add(Bundle.from_snapshot("mobilegym", "end", {**state, "step": steps, "episode": facts}, {"exit": end}))
+    return path
+
+
+def _result(exit_status="max_turns", report=REPORT):
+    return {"exit_status": exit_status, "pillar1": {"details": json.dumps(report)}}
+
+
+@pytest.mark.parametrize(
+    "trace,result,aborted,offline,problem",
+    [
+        ({}, _result(), None, REPORT, None),
+        ({"end": None}, _result(), None, REPORT, "no end bundle"),
+        ({"episode": None}, _result(), None, REPORT, "end bundle's episode is None"),
+        ({"episode": ("COMPLETE", 2)}, _result(), None, REPORT, "not MAX_STEPS after 2 steps"),
+        ({"episode": ("MAX_STEPS", 1)}, _result(), None, REPORT, "not MAX_STEPS after 2 steps"),
+        ({}, _result(), None, {**REPORT, "reward": 0.0}, "scores differently offline"),
+        ({"end": "raised InfraAbort: VerifierError"}, None, "VerifierError: x", None, None),
+        ({}, None, "VerifierError: x", None, "does not record the abort"),
+    ],
+)
+async def test_an_episodes_trace_must_end_as_the_episode_did_and_score_offline_as_live(
+    monkeypatch, tmp_path, trace, result, aborted, offline, problem
+):
+    async def verify_trace(saved):
+        assert saved.start.kind == "start"
+        return offline
+
+    monkeypatch.setattr(smoke, "verify_trace", verify_trace)
+    facts, problems = await smoke.check_trace(_trace(tmp_path / "trace", **trace), result, aborted)
+    assert [p for p in problems if problem is None or problem not in p] == [] and bool(problems) == bool(problem)
+    if problem is None and aborted is None:
+        assert facts["end"]["episode"] == {"stop_reason": "MAX_STEPS", "steps": 2, "answer": None}
+
+
+async def test_a_missing_trace_is_a_problem_not_a_crash(tmp_path):
+    facts, problems = await smoke.check_trace(tmp_path / "none", _result(), None)
+    assert problems == ["no readable evidence trace"] and "error" in facts

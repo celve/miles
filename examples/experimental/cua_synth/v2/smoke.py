@@ -10,15 +10,18 @@ The two records (MobileGym WeChat, ``mobilegym-assert`` with a native ``apps`` +
 stand-in answers ``/v1/chat/completions`` with fixed replies (``None`` is the session's context-length refusal;
 ``filler`` answers every turn after them), and the case checks the episode's ``reward``, ``pillar1.state_success`` and
 ``pillar1.eligible``, or the ``InfraAbort`` that discards the sample. A pending record, beside an admitted one in a file
-whose manifest does not bind it, runs in S4 yet fails training import. Prints one JSON line per check and exits 1 on
-any mismatch. Needs the AgentENV variables (``E2B_API_URL``, ``E2B_SANDBOX_URL``, ``E2B_API_KEY_FILE``) and the
-MobileGym template this checkout builds (``python -m examples.experimental.pillar1.x11_chrome.templates mobilegym``).
+whose manifest does not bind it, runs in S4 yet fails training import. Every MobileGym episode saves its evidence
+trace under ``<out>/bundles/<case>``, whose end bundle must record how it exited and score offline as it did live.
+Prints one JSON line per check and exits 1 on any mismatch. Needs the AgentENV variables (``E2B_API_URL``,
+``E2B_SANDBOX_URL``, ``E2B_API_KEY_FILE``), ``MOBILEGYM_ROOT`` (a MobileGym checkout at the template's commit, for the
+offline scores) and the MobileGym template this checkout builds (``python -m examples.experimental.pillar1.x11_chrome.templates mobilegym``).
 """
 
 import argparse
 import asyncio
 import base64
 import contextlib
+import dataclasses
 import json
 import sys
 import threading
@@ -30,8 +33,11 @@ from types import SimpleNamespace
 
 from examples.experimental.cua_synth.runtime_catalog import RuntimeTaskRecord
 from examples.experimental.cua_synth.v2 import export_manifest
+from examples.experimental.cua_synth.v2.bundle import Trace
+from examples.experimental.cua_synth.v2.verify import verify_trace
 from examples.experimental.pillar1 import agent, records
 from examples.experimental.pillar1.x11 import open_screen
+from examples.experimental.pillar1.x11_chrome.session import STOP_REASONS
 
 from miles.rollout.agentic.errors import InfraAbort
 
@@ -358,12 +364,15 @@ def record_for(case: Case) -> RuntimeTaskRecord:
     return {"main": main, "pending": pending(main), "verifier_error": verifier_error(main)}[case.record]
 
 
-async def run_case(case: Case, loaded: Loaded) -> dict:
+async def run_case(case: Case, loaded: Loaded, bundles: Path | None = None) -> dict:
     """One episode through ``agent.run`` on its prompt row, and how it compares with ``case.expect``; a desktop
-    episode's start state is read off the guest after its reset (``observed_screen``)."""
+    episode's start state is read off the guest after its reset, and a MobileGym one saves its evidence trace under
+    ``bundles`` (``observed_screen``)."""
     source, row = loaded.row_for(case)
     start: dict = {}
     _START.set(start)
+    evidence = bundles / case.name if bundles is not None and case.substrate == "mobilegym" else None
+    _EVIDENCE.set(evidence)
     with ScriptedPolicy(case.replies, case.filler) as policy:
         try:
             result = await agent.run(policy.base_url, row["prompt"], metadata=row["metadata"])
@@ -378,6 +387,9 @@ async def run_case(case: Case, loaded: Loaded) -> dict:
         outcome["start"] = start
         if start.get("list") != LIST_START.decode() or GEDIT_WINDOW not in start.get("windows", ""):
             problems.append("the desktop did not start with the seeded list open in gedit")
+    if evidence is not None:
+        outcome["bundles"], found = await check_trace(evidence, result, aborted)
+        problems += found
     if isinstance(case.expect, str):
         outcome["aborted"] = aborted
         if aborted is None or not aborted.startswith(case.expect + ":"):
@@ -402,14 +414,52 @@ async def run_case(case: Case, loaded: Loaded) -> dict:
     return {**outcome, "ok": not problems, "problems": problems}
 
 
+async def check_trace(path: Path, result: dict | None, aborted: str | None) -> tuple[dict, list[str]]:
+    """What a MobileGym episode's saved trace holds, and how it falls short: a start bundle, one per action, and an end
+    bundle on every exit, the abort included, whose episode is how the agent ended and which scores offline as live."""
+    try:
+        trace = Trace.load(path)
+    except (OSError, ValueError) as e:
+        return {"error": f"{type(e).__name__}: {e}"}, ["no readable evidence trace"]
+    end = trace.end
+    episode = end.episode if end is not None else None
+    facts = {
+        "steps": len(trace.steps),
+        "end": None if end is None else {"step": end.step, "exit": end.meta.get("exit"), "episode": _asdict(episode)},
+        "errors": list(trace.errors),
+    }
+    problems = [f"capture failed: {e}" for e in trace.errors]
+    if end is None:
+        return facts, [*problems, "no end bundle"]
+    if aborted is not None:
+        if not str(end.meta.get("exit", "")).startswith("raised InfraAbort"):
+            problems.append(f"the end bundle does not record the abort: {end.meta.get('exit')!r}")
+        return facts, problems
+    stop_reason = STOP_REASONS[result["exit_status"]]
+    if episode is None or (episode.stop_reason, episode.steps) != (stop_reason, len(trace.steps)):
+        problems.append(f"the end bundle's episode is {episode}, not {stop_reason} after {len(trace.steps)} steps")
+    live = json.loads(result["pillar1"]["details"])
+    offline = await verify_trace(trace)
+    facts["offline"] = {k: offline[k] for k in ("reward", "is_correct", "signals")}
+    if facts["offline"] != {k: live[k] for k in ("reward", "is_correct", "signals")}:
+        problems.append("the saved trace scores differently offline than the live judge")
+    return facts, problems
+
+
+def _asdict(episode) -> dict | None:
+    return None if episode is None else dataclasses.asdict(episode)
+
+
 _START: ContextVar[dict] = ContextVar("start")
+_EVIDENCE: ContextVar[Path | None] = ContextVar("evidence", default=None)
 GEDIT_WINDOW = "list.txt (~/Desktop) - gedit"
 
 
 @contextlib.asynccontextmanager
 async def observed_screen(task, spec):
-    """``x11.open_screen``, which also reads a desktop's start state into the episode's ``_START`` before any turn."""
-    async with open_screen(task, spec) as screen:
+    """``x11.open_screen``, which also reads a desktop's start state into the episode's ``_START`` before any turn, and
+    has a MobileGym session save its evidence trace where ``_EVIDENCE`` says."""
+    async with open_screen(task, spec, evidence=_EVIDENCE.get()) as screen:
         if screen.family == "desktop":
             listed = await screen.session.run(f"cat {LIST_PATH}", user="root", timeout_s=60)
             windows = await screen.session.run("DISPLAY=:0 wmctrl -l", user="root", timeout_s=60)
@@ -453,7 +503,7 @@ async def _smoke(out: Path, names: list[str], concurrency: int) -> list[dict]:
 
     async def one(name: str) -> dict:
         async with gate:
-            outcome = await run_case(CASES[name], loaded)
+            outcome = await run_case(CASES[name], loaded, bundles=out / "bundles")
         print(json.dumps({k: v for k, v in outcome.items() if k != "details"}, ensure_ascii=False), flush=True)
         return outcome
 
