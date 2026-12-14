@@ -6,7 +6,8 @@ call under stage ``author`` and refuses a reply the compiler cannot compile agai
 refused reply is in the call log with its error.
 
     spec = author(generator, trace_dir, masks, brief)       # brief: the planner's CellBrief for the try
-    verifier = compile_spec(spec, Trace.load(trace_dir).start)
+    trace = Trace.load(trace_dir)
+    verifier = compile_spec(spec, trace.start, trace.last)
 """
 
 from __future__ import annotations
@@ -31,31 +32,40 @@ and changed the app; you see its screenshots, its actions and the exact state ch
 this change fulfils, and a spec of the change that fixed code turns into the task's checker.
 
 Rules:
-- The instruction asks for the change as a user would, naming records as the screen shows them. Every quoted text and
-  number in it is a literal; bind each in "literals" to the entry whose value or key it is. A literal bound to a key,
-  or to a "discovered" value, must have been shown on a screenshot; one the instruction sets is a "target".
+- The instruction asks for the change as a user would. Put every name, title or text it uses to set or find a record in
+  double quotes. Bind each quoted text and each number in "literals" to the entry it states: "to": "value" for the
+  value an entry sets or matches, "to": "key" for the key that names a row. A binding must equal what it binds (a
+  path may be named by its file name, an hour and minute key by "H:MM"). Every row entry has a key binding, and every
+  text or number an entry sets is bound or, for a setting's plain word value, written as that word.
 - One entry per changed field below. "required": the instruction asks for it. "incidental": a consequence the
-  instruction does not ask for (a mirror the system keeps, a clock stamp). "forbidden": the explorer did it but the
-  task must not. Any change you do not list is forbidden.
-- entity "field": the path is the field itself. "row": an existing row of the list at path, chosen by "key", the
-  natural key fields (a name, a title, a time), never a generated id; for data a user owns add the acting user's field.
-  "new_row": a field of a row the try added ("row" names it when several were added). "member": a value "added" to or
-  "removed" from a list of plain values.
+  instruction does not ask for (a mirror the system keeps). "forbidden": the explorer did it but the task must not.
+  Any change you do not list is forbidden, and a new row's unlisted fields must stay as the explorer left them. List
+  each field once: entries never overlap, and an incidental field is a single value or a record added or removed whole.
+- entity "field": the path is the field itself, with no row selector. "row": an existing row of the list at path,
+  chosen by "key", its natural key fields (a name, a title, a time), never a generated id; for data that several users
+  own, the key holds the acting user's field. "new_row": a field of a row the try added ("row" names it when several
+  were added). "member": a value "added" to or "removed" from a list of plain values.
 - value: {"target": <value>} for what the instruction sets, or {"discovered": "<apps|os>:<path>"} for a value copied
   from the start state, which must be on screen.
-- match: "exact"; "normalized" only for text the instruction leaves free in case or format; "any_of" with "options".
+- match: "exact"; "normalized" only for text the instruction leaves free in letter case; "any_of" with "options".
 - Never require a draft (text in a box that was not submitted, a field named *Draft).
 Reply with one JSON object only."""
 
 
 def author(
-    generator: Generator, trace_dir: Path, masks: Masks, brief: CellBrief, *, call_id: str | None = None
+    generator: Generator,
+    trace_dir: Path,
+    masks: Masks,
+    brief: CellBrief,
+    *,
+    actor: dict | None = None,
+    call_id: str | None = None,
 ) -> Spec:
     trace = Trace.load(trace_dir)
     app = app_of(brief.cell_id)
 
     def compiles(reply: AuthorReply) -> AuthorReply:
-        compile_spec(Spec.from_reply(reply, app), trace.start)
+        compile_spec(Spec.from_reply(reply, app), trace.start, trace.last, actor=actor)
         return reply
 
     reply = generator.ask(

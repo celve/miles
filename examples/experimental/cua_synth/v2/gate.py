@@ -4,13 +4,15 @@ Every score here is state success (D3): the verifier's ``is_correct`` under a co
 never decides it. The gate needs no sandbox:
 
 - ``verify(start, start) = 0`` and ``verify(start, explorer_end) = 1``;
-- each probe, a mutated copy of the explorer's end bundle, scores 0: per required entry a wrong value, the same value
-  on the wrong record and the entry undone with the rest kept (partial), then one collateral edit inside a changed list
-  and one change to a field the spec forbids;
+- each probe, a mutated copy of the explorer's end bundle, scores 0: per required entry a value no match admits, the
+  same value on another record, and the entry undone with the rest kept (partial); then one forbidden edit beside the
+  change (inside a changed list where there is one), one to each new row's unlisted fields, and one to a field the spec
+  forbids. A probe that does not apply is reported with its reason; one that applies but cannot be built fails;
 - each malformed copy of the end bundle scores 0 without raising.
 
-The static rules read the trace and its frame texts: every discovered value is shown whole on a screenshot, every
-seeded item is shown, and the trimmed trajectory takes at most 70% of the family's turn cap.
+What counts as forbidden comes from the spec's own compilation, never from the verifier under test. The static rules
+read the trace and its frame texts: every discovered value is shown whole on a screenshot, every seeded item is shown,
+and the trimmed trajectory takes at most 70% of the family's turn cap.
 
     report = await offline_gate(spec, record, trace.start, trace.last)
     checks = static_rules(spec, trace, load_frames(trace_dir), seeded=texts)
@@ -32,18 +34,25 @@ from examples.experimental.cua_synth.v2.bundle import Bundle, Episode, Trace
 from examples.experimental.cua_synth.v2.diff import Masks, diff, render, trim
 from examples.experimental.cua_synth.v2.frames import Frame, shown_on
 from examples.experimental.cua_synth.v2.spec import (
-    BENCH_ID_FIELDS,
+    BOOKKEEPING,
     Entry,
     Spec,
+    admitted,
     bench_path,
     compile_spec,
     discovered_texts,
+    frozen_fields,
+    group_of,
+    identity,
+    new_row_groups,
+    new_rows_in,
     row_of,
     value_of,
 )
 from examples.experimental.pillar1.x11 import TURN_CAPS
 
 MAX_TRAJECTORY_SHARE = 0.7
+NA = "n/a: "
 
 
 @dataclass(frozen=True)
@@ -70,9 +79,24 @@ class GateReport:
 
 @dataclass(frozen=True)
 class Probe:
+    """A mutated end bundle, or None with why: ``n/a: ...`` when the probe does not apply, else why it was not built."""
+
     name: str
-    bundle: Bundle
+    bundle: Bundle | None
     targets: tuple[str, ...] = ()  # the bench_env change paths it mutated, which the incidental step leaves alone
+    missing: str = ""
+
+    @property
+    def applies(self) -> bool:
+        return not self.missing.startswith(NA)
+
+
+@dataclass(frozen=True)
+class _Context:
+    spec: Spec
+    start: Bundle
+    end: Bundle
+    forbidden: Callable[[str, Any], bool]
 
 
 # ---- the offline gate -----------------------------------------------------------------------------------------
@@ -84,16 +108,18 @@ async def state_score(record: dict, start: Bundle, end: Bundle, *, mobilegym_roo
     return 1.0 if report["is_correct"] else 0.0
 
 
-async def offline_gate(spec: Spec, record: dict, start: Bundle, end: Bundle, *, mobilegym_root=None) -> GateReport:
-    cases = [("start_start", start, 0.0), ("start_end", end, 1.0)]
-    built = probes(spec, start, end, mobilegym_root)
-    cases += [(f"probe:{p.name}", p.bundle, 0.0) for p in built]
-    cases += [(f"malformed:{p.name}", p.bundle, 0.0) for p in malformed(spec, start, end)]
-    # every state has a field the spec forbids; finding none means the spec allows everything the probe could touch
-    checks = (
-        [] if any(p.name == "forbidden" for p in built) else [Check("probe:forbidden", False, "no field forbidden")]
-    )
-    for name, bundle, want in cases:
+async def offline_gate(
+    spec: Spec, record: dict, start: Bundle, end: Bundle, *, actor: dict | None = None, mobilegym_root=None
+) -> GateReport:
+    built = probes(spec, start, end, actor=actor, mobilegym_root=mobilegym_root)
+    cases = [("start_start", start, 0.0, ""), ("start_end", end, 1.0, "")]
+    cases += [(f"probe:{p.name}", p.bundle, 0.0, p.missing) for p in built]
+    cases += [(f"malformed:{p.name}", p.bundle, 0.0, "") for p in malformed(spec, start, end)]
+    checks = []
+    for name, bundle, want, missing in cases:
+        if bundle is None:
+            checks.append(Check(name, missing.startswith(NA), missing))
+            continue
         try:
             got = await state_score(record, start, bundle, mobilegym_root=mobilegym_root)
             checks.append(Check(name, got == want, f"scored {got}, wants {want}"))
@@ -105,124 +131,149 @@ async def offline_gate(spec: Spec, record: dict, start: Bundle, end: Bundle, *, 
 # ---- probes -------------------------------------------------------------------------------------------------
 
 
-def probes(spec: Spec, start: Bundle, end: Bundle, mobilegym_root=None) -> list[Probe]:
-    """The mutated end bundles a sound verifier scores 0; a mutation that leaves the end unchanged is skipped. What
-    counts as forbidden comes from the spec, never from the verifier under test."""
-    forbidden = _unexpected_filter(compile_spec(spec, start)["expected_changes"], mobilegym_root)
+def probes(spec: Spec, start: Bundle, end: Bundle, *, actor: dict | None = None, mobilegym_root=None) -> list[Probe]:
+    """Every probe of the spec, built on ``end`` or reported missing."""
+    expected = compile_spec(spec, start, end, actor=actor)["expected_changes"]
+    ctx = _Context(spec, start, end, _unexpected_filter(expected, mobilegym_root))
     out = []
     for i, entry in enumerate(spec.required()):
         for kind, mutate in (("wrong_value", _wrong_value), ("wrong_record", _wrong_record), ("partial", _partial)):
-            out.append(_probe(f"{kind}:{i}", end, lambda s, e=entry, m=mutate: m(e, spec, start, s)))
-    out.append(_probe("collateral", end, lambda s: _collateral(spec, start, s, forbidden)))
-    out.append(_probe("forbidden", end, lambda s: _forbidden(spec, s, forbidden)))
-    return [dataclasses.replace(p, targets=_targets(end, p.bundle)) for p in out if p is not None]
+            out.append(_probe(f"{kind}:{i}", end, lambda s, e=entry, m=mutate: m(e, ctx, s)))
+    out.append(_probe("collateral", end, lambda s: _collateral(ctx, s)))
+    for i, group in enumerate(new_row_groups(spec)):
+        if any(e.cls == "required" for e in group):
+            out.append(_probe(f"collateral_new_row:{i}", end, lambda s, g=group: _new_row_field(g, ctx, s)))
+    out.append(_probe("forbidden", end, lambda s: _forbidden(ctx, s)))
+    return out
 
 
-def _targets(end: Bundle, probe: Bundle) -> tuple[str, ...]:
-    return tuple(bench_path(c.source, c.path) for c in diff(end, probe) if c.resolvable)
-
-
-def _probe(name: str, end: Bundle, mutate: Callable[[dict], bool]) -> Probe | None:
+def _probe(name: str, end: Bundle, mutate: Callable[[dict], str | None]) -> Probe:
     sources = copy.deepcopy(dict(end.sources))
-    if not mutate(sources) or _canonical(sources) == _canonical(end.sources):
-        return None
-    return Probe(name, dataclasses.replace(end, sources=sources, meta={**end.meta, "probe": name}))
+    missing = mutate(sources)
+    if missing is None and _canonical(sources) == _canonical(end.sources):
+        missing = "the mutation left the end unchanged"
+    if missing is not None:
+        return Probe(name, None, missing=missing)
+    bundle = dataclasses.replace(end, sources=sources, meta={**end.meta, "probe": name})
+    return Probe(name, bundle, tuple(bench_path(c.source, c.path) for c in diff(end, bundle) if c.resolvable))
 
 
-def _wrong_value(entry: Entry, spec: Spec, start: Bundle, sources: dict) -> bool:
+def _wrong_value(entry: Entry, ctx: _Context, sources: dict) -> str | None:
+    values = admitted(entry, ctx.start)
     if entry.entity == "member":
+        if entry.change == "removed":
+            return NA + "a removed member has no value to get wrong"
         members = resolve(sources[entry.source], entry.path)
-        value = value_of(entry, start)
-        if entry.change == "removed" or not isinstance(members, list) or value not in members:
-            return False
-        members[members.index(value)] = _other(value)
-        return True
-    holder, key = _slot(entry, spec, start, sources)
+        if not isinstance(members, list) or values[0] not in members:
+            return "the end lacks the added member"
+        members[members.index(values[0])] = _outside(values, values[0])
+        return None
+    holder, key = _slot(entry, ctx, sources)
     if holder is None:
-        return False
-    holder[key] = _other(holder.get(key) if isinstance(holder, dict) else holder[key])
-    return True
+        return "the end lacks the entry's record"
+    wrong = _outside(values, holder.get(key))
+    if wrong is None:
+        return NA + "every value of the field is admitted"
+    holder[key] = wrong
+    return None
 
 
-def _wrong_record(entry: Entry, spec: Spec, start: Bundle, sources: dict) -> bool:
-    """The entry's value written to another row of the same list, its own row left as it started."""
+def _wrong_record(entry: Entry, ctx: _Context, sources: dict) -> str | None:
+    """The entry's value written to another row of the same list, its own row as it started (or never added)."""
     if entry.entity not in ("row", "new_row"):
-        return False
+        return NA + "a field or member names no record"
     rows = resolve(sources[entry.source], entry.path)
-    holder, key = _slot(entry, spec, start, sources)
+    holder, key = _slot(entry, ctx, sources)
     if holder is None or not isinstance(rows, list):
-        return False
-    value = holder.get(key)
-    other = next((r for r in rows if isinstance(r, dict) and r is not holder and r.get(key) != value), None)
-    if other is None:
-        return False
+        return "the end lacks the entry's record"
+    others = [r for r in rows if isinstance(r, dict) and r is not holder and identity(r) is not None]
+    if not others:
+        return NA + "the list holds no other record"
+    value = copy.deepcopy(holder.get(key))
     if entry.entity == "new_row":
         rows.remove(holder)
     else:
-        _restore(holder, key, row_of(entry, start)[0])
-    other[key] = value
-    return True
+        _restore(holder, key, row_of(entry, ctx.start)[0])
+    others[0][key] = value
+    return None
 
 
-def _partial(entry: Entry, spec: Spec, start: Bundle, sources: dict) -> bool:
+def _partial(entry: Entry, ctx: _Context, sources: dict) -> str | None:
     """This entry undone, every other change kept."""
     if entry.entity == "member":
         members = resolve(sources[entry.source], entry.path)
-        value = value_of(entry, start)
+        value = value_of(entry, ctx.start)
         if not isinstance(members, list):
-            return False
-        if entry.change == "added" and value in members:
-            members.remove(value)
-        elif entry.change == "removed":
+            return "the end lacks the member list"
+        if entry.change == "added":
+            members[:] = [m for m in members if m != value]
+        else:
             members.append(value)
-        return True
-    holder, key = _slot(entry, spec, start, sources)
+        return None
+    holder, key = _slot(entry, ctx, sources)
     if holder is None:
-        return False
+        return "the end lacks the entry's record"
     if entry.entity == "new_row":
         holder.pop(key, None)
     elif entry.entity == "row":
-        _restore(holder, key, row_of(entry, start)[0])
+        _restore(holder, key, row_of(entry, ctx.start)[0])
     else:
-        parent = resolve(start.sources[entry.source], _parent_path(entry.path))
+        parent = resolve(ctx.start.sources[entry.source], _parent_path(entry.path))
         _restore(holder, key, parent if isinstance(parent, dict) else {})
-    return True
+    return None
 
 
-def _collateral(spec: Spec, start: Bundle, sources: dict, forbidden: Callable[[str, Any], bool]) -> bool:
+def _collateral(ctx: _Context, sources: dict) -> str | None:
     """One forbidden edit beside the change: another member, a field of another row of a changed list, or a sibling
     field."""
-    for entry in spec.required():
+    for entry in ctx.spec.required():
         path = entry.path if entry.entity != "field" else _parent_path(entry.path)
         container = resolve(sources[entry.source], path)
         if entry.entity == "member" and isinstance(container, list):
-            container.append(_other(container[0] if container else "collateral"))
-            return True
+            container.append(_outside(container, container[0] if container else "collateral"))
+            return None
         if entry.entity in ("row", "new_row") and isinstance(container, list):
-            holder, _ = _slot(entry, spec, start, sources)
-            rows = [r for r in container if isinstance(r, dict) and r is not holder and _identity(r) is not None]
-            leaves = (leaf for r in rows for leaf in _leaves(r, f"{bench_path(entry.source, path)}[{_identity(r)}]"))
+            holder, _ = _slot(entry, ctx, sources)
+            base = bench_path(entry.source, path)
+            rows = [r for r in container if isinstance(r, dict) and r is not holder and identity(r) is not None]
+            leaves = (leaf for r in rows for leaf in _leaves(r, f"{base}[{identity(r)}]"))
         elif entry.entity == "field" and isinstance(container, dict):
             leaves = _leaves(container, bench_path(entry.source, path))
         else:
             continue
-        if _mutate_first(sources, leaves, forbidden):
-            return True
-    return False
+        if _mutate_first(leaves, ctx.forbidden):
+            return None
+    return NA + "no forbidden field beside the change"
 
 
-def _forbidden(spec: Spec, sources: dict, forbidden: Callable[[str, Any], bool]) -> bool:
+def _new_row_field(group: list[Entry], ctx: _Context, sources: dict) -> str | None:
+    """A new row's unlisted field changed: the row is added with content the instruction never asked for."""
+    rows = resolve(sources[group[0].source], group[0].path)
+    found = new_rows_in(group, ctx.start, rows)
+    if len(found) != 1:
+        return "the end lacks the new row"
+    frozen = frozen_fields(group, ctx.start, ctx.end)
+    free = [k for k in sorted(frozen) if k in found[0] and _is_scalar(found[0][k])]
+    if not free:
+        return NA + "the new row has no unlisted field"
+    found[0][free[0]] = _outside([found[0][free[0]]], found[0][free[0]])
+    return None
+
+
+def _forbidden(ctx: _Context, sources: dict) -> str | None:
     """A change to the first field of the task's own state that the spec does not allow."""
-    entry = spec.required()[0]
+    entry = ctx.spec.required()[0]
     head = path_steps(entry.path)[0]
     head = head[0] if isinstance(head, tuple) else head
-    return _mutate_first(sources, _leaves(sources[entry.source].get(head), f"{entry.source}.{head}"), forbidden)
+    if _mutate_first(_leaves(sources[entry.source].get(head), f"{entry.source}.{head}"), ctx.forbidden):
+        return None
+    return "no field of the task's state is forbidden"
 
 
-def _mutate_first(sources: dict, leaves: Iterator[tuple[str, Any]], forbidden: Callable[[str, Any], bool]) -> bool:
-    for path, value in leaves:
-        if forbidden(path, value):
-            _set_bench(sources, path, _other(value))
+def _mutate_first(leaves: Iterator[tuple[str, Any, Any]], forbidden: Callable[[str, Any], bool]) -> bool:
+    for path, holder, key in leaves:
+        if forbidden(path, holder[key]):
+            holder[key] = _outside([holder[key]], holder[key])
             return True
     return False
 
@@ -235,16 +286,13 @@ def malformed(spec: Spec, start: Bundle, end: Bundle) -> list[Probe]:
     entry = spec.required()[0]
     container = entry.path if entry.entity != "field" else _parent_path(entry.path)
 
-    def at(path: str, make: Callable[[Any], Any]) -> Callable[[dict], bool]:
-        def mutate(sources: dict) -> bool:
-            return _replace(sources[entry.source], path, make)
+    def at(path: str, make: Callable[[Any], Any]) -> Callable[[dict], str | None]:
+        return lambda sources: None if _replace(sources[entry.source], path, make) else "no such container"
 
-        return mutate
-
-    def top(key: str, value: Any) -> Callable[[dict], bool]:
+    def top(key: str, value: Any) -> Callable[[dict], None]:
         return lambda sources: _put(sources, key, value)
 
-    def app(value: Any) -> Callable[[dict], bool]:
+    def app(value: Any) -> Callable[[dict], None]:
         return lambda sources: _put(sources["apps"], spec.app, value)
 
     nest: Any = "x"
@@ -263,12 +311,11 @@ def malformed(spec: Spec, start: Bundle, end: Bundle) -> list[Probe]:
         "container_retyped": at(container, lambda v: {"0": v} if isinstance(v, list) else [v]),
         "values_wrapped": at(container, _wrap_values),
     }
-    return [p for name, mutate in cases.items() if (p := _probe(name, end, mutate)) is not None]
+    return [p for name, mutate in cases.items() if (p := _probe(name, end, mutate)).bundle is not None]
 
 
-def _put(holder: dict, key: str, value: Any) -> bool:
+def _put(holder: dict, key: str, value: Any) -> None:
     holder[key] = value
-    return True
 
 
 def _wrap_values(value: Any) -> Any:
@@ -325,7 +372,7 @@ def _seed_strings(value: Any) -> list[str]:
         out = []
         for row in value:
             if isinstance(row, dict):
-                named = [v for k, v in row.items() if isinstance(v, str) and len(v) >= 2 and k not in BENCH_ID_FIELDS]
+                named = [v for k, v in row.items() if isinstance(v, str) and len(v) >= 2 and k not in BOOKKEEPING]
                 out += named[:1]
             else:
                 out += _seed_strings(row)
@@ -336,40 +383,22 @@ def _seed_strings(value: Any) -> list[str]:
 # ---- state paths ---------------------------------------------------------------------------------------------
 
 
-def _slot(entry: Entry, spec: Spec, start: Bundle, sources: dict) -> tuple[Any, Any]:
-    """The container in ``sources`` holding the entry's value, and its key there; (None, None) when it is gone."""
+def _slot(entry: Entry, ctx: _Context, sources: dict) -> tuple[Any, Any]:
+    """The container in ``sources`` holding the entry's value and its key there, found as the compiled verifier finds
+    it: a row by its identity at the start, a new row by the values its match admits; (None, None) when it is gone."""
     root = sources[entry.source]
     if entry.entity == "field":
-        steps = path_steps(entry.path)
-        parent = resolve(root, _parent_path(entry.path))
-        last = steps[-1]
+        parent, last = resolve(root, _parent_path(entry.path)), path_steps(entry.path)[-1]
         return (parent, last) if isinstance(parent, dict) and isinstance(last, str) else (None, None)
     rows = resolve(root, entry.path)
     if not isinstance(rows, list):
         return None, None
     if entry.entity == "row":
-        hit = [r for r in rows if isinstance(r, dict) and all(r.get(k) == v for k, v in entry.key.items())]
-        return (hit[0], entry.field) if len(hit) == 1 else (None, None)
-    group = [
-        e
-        for e in spec.entries
-        if e.entity == "new_row" and (e.source, e.path, e.row) == (entry.source, entry.path, entry.row)
-    ]
-    want = {e.field: value_of(e, start) for e in group if e.cls == "required"}
-    before = _identities(resolve(start.sources[entry.source], entry.path))
-    for row in rows:
-        if isinstance(row, dict) and _identity(row) not in before and all(row.get(k) == v for k, v in want.items()):
-            return row, entry.field
-    return None, None
-
-
-def _identity(row: dict) -> str | None:
-    field = next((f for f in BENCH_ID_FIELDS if f in row), None)
-    return None if field is None else f"{field}={row[field]}"
-
-
-def _identities(rows: Any) -> set:
-    return {_identity(r) for r in rows if isinstance(r, dict)} - {None} if isinstance(rows, list) else set()
+        want = identity(row_of(entry, ctx.start)[0])
+        hit = [r for r in rows if isinstance(r, dict) and identity(r) == want]
+    else:
+        hit = new_rows_in(group_of(ctx.spec, entry), ctx.start, rows)
+    return (hit[0], entry.field) if len(hit) == 1 else (None, None)
 
 
 def _restore(holder: dict, key: str, original: dict) -> None:
@@ -386,9 +415,9 @@ def _parent_path(path: str) -> str:
     return render(keys)
 
 
-def _replace(root: dict, path: str, make: Callable[[Any], Any]) -> bool:
+def _replace(root: Any, path: str, make: Callable[[Any], Any]) -> bool:
     steps = path_steps(path)
-    if not steps:
+    if not steps or not isinstance(root, dict):
         return False
     parent = resolve(root, _parent_path(path)) if len(steps) > 1 else root
     last = steps[-1]
@@ -398,46 +427,25 @@ def _replace(root: dict, path: str, make: Callable[[Any], Any]) -> bool:
     return True
 
 
-def _leaves(value: Any, path: str) -> Iterator[tuple[str, Any]]:
-    """Each scalar under ``value`` with its bench_env change path, rows named by their identity."""
+def _leaves(value: Any, path: str) -> Iterator[tuple[str, Any, Any]]:
+    """Each scalar under ``value``: its bench_env change path, rows named by their identity, and its holder and key."""
     if isinstance(value, dict):
         for key in sorted(value, key=str):
-            if not str(key).startswith("_") and not set(str(key)) & set(".[]="):
-                yield from _leaves(value[key], f"{path}.{key}")
+            child = value[key]
+            if str(key).startswith("_"):
+                continue
+            if _is_scalar(child):
+                yield f"{path}.{key}", value, key
+            else:
+                yield from _leaves(child, f"{path}.{key}")
     elif isinstance(value, list):
         for i, row in enumerate(value):
             if isinstance(row, dict):
-                identity = _identity(row)
-                yield from _leaves(row, f"{path}[{identity}]" if identity else f"{path}[{i}]")
-    elif _is_scalar(value):
-        yield path, value
-
-
-def _set_bench(sources: dict, path: str, value: Any) -> None:
-    """Set the scalar at a path ``_leaves`` named."""
-    node: Any = sources
-    tokens = path.replace("[", ".[").split(".")
-    for token in tokens[:-1]:
-        node = _step_into(node, token)
-    last = tokens[-1]
-    if isinstance(node, list):
-        node[int(last[1:-1])] = value
-    else:
-        node[last] = value
-
-
-def _step_into(node: Any, token: str) -> Any:
-    if not token.startswith("["):
-        return node[token]
-    inner = token[1:-1]
-    if "=" not in inner:
-        return node[int(inner)]
-    field, value = inner.split("=", 1)
-    return next(r for r in node if isinstance(r, dict) and str(r.get(field)) == value)
+                yield from _leaves(row, f"{path}[{identity(row) or i}]")
 
 
 def _unexpected_filter(expected_changes: list[str], mobilegym_root) -> Callable[[str, Any], bool]:
-    """Whether bench_env's side-effect diff would flag a change at a path, given the verifier's expected changes."""
+    """Whether bench_env's side-effect diff would flag an edit at a path, given the spec's expected changes."""
     offline.load_adapter(mobilegym_root)._mobilegym()  # puts bench_env on the path
     from bench_env.task.base import BaseTask
     from bench_env.task.judge import StateComparator
@@ -445,8 +453,8 @@ def _unexpected_filter(expected_changes: list[str], mobilegym_root) -> Callable[
     expected = list(expected_changes) + list(BaseTask.always_ignore)
 
     def unexpected(path: str, value: Any) -> bool:
-        diff = {"path": path, "init": value, "curr": _other(value)}
-        return bool(StateComparator.filter_unexpected_changes([diff], expected))
+        edit = {"path": path, "init": value, "curr": _outside([value], value)}
+        return bool(StateComparator.filter_unexpected_changes([edit], expected))
 
     return unexpected
 
@@ -455,18 +463,23 @@ def _is_scalar(value: Any) -> bool:
     return isinstance(value, (bool, int, float, str))
 
 
-def _other(value: Any) -> Any:
-    if isinstance(value, bool):
-        return not value
-    if isinstance(value, (int, float)):
-        return value + 1
-    if isinstance(value, str):
-        return value + " x" if value else "x"
-    if isinstance(value, list):
-        return [*value, "x"]
-    if isinstance(value, dict):
-        return {**value, "_probe": 1}
-    return "x"
+def _outside(admitted_values: list, current: Any) -> Any:
+    """A value of ``current``'s kind that no admitted value equals; None when there is none, as for a boolean that
+    admits both."""
+    candidates: list[Any]
+    if isinstance(current, bool):
+        candidates = [not current, current]
+    elif isinstance(current, (int, float)):
+        candidates = [current + n for n in range(1, len(admitted_values) + 2)]
+    elif isinstance(current, str):
+        candidates = [f"{current} x" if current else "x", f"zz {current}", "zzz"]
+    elif isinstance(current, list):
+        candidates = [[*current, "x"]]
+    elif isinstance(current, dict):
+        candidates = [{**current, "_probe": 1}]
+    else:
+        candidates = ["x", 1]
+    return next((c for c in candidates if c not in admitted_values), None)
 
 
 def _canonical(value: Any) -> str:

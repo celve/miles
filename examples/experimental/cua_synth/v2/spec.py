@@ -3,21 +3,25 @@
 The author states the instruction and one entry per changed field. An entry names its entity, its class and, for a
 required one, the value the end state must hold and how to match it:
 
-- ``entity``: ``field`` (a path to one value), ``row`` (a field of the one existing list row its natural ``key`` selects;
-  for owned data the key includes the acting user's field), ``new_row`` (a field of a row the episode adds, rows told
-  apart by ``row``) or ``member`` (a value ``added`` to or ``removed`` from a flat list).
+- ``entity``: ``field`` (a path to one value, with no row selector), ``row`` (a field of the one existing list row its
+  natural ``key`` selects, never by a generated id; a row of owned data also by the acting user, ``actor``), ``new_row``
+  (a field of a row the episode adds, rows told apart by ``row``) or ``member`` (a value ``added`` to or ``removed`` from
+  a flat list).
 - ``class``: ``required`` (the instruction asks for it), ``incidental`` (allowed, not asked) or ``forbidden``. Every change
-  the spec does not allow is forbidden: bench_env's side-effect diff fails it.
+  the spec does not allow is forbidden: bench_env's side-effect diff fails it, and a new row's unlisted fields keep the
+  explorer's values. Entries never overlap, and an incidental field is a leaf or a subtree added or removed whole.
 - ``value``: ``target`` (a value the instruction sets, frozen here) or ``discovered`` (``<source>:<path>``, read from the
   start bundle at compile time).
-- ``match``: ``exact``, ``normalized`` (case-insensitive containment, for a string the instruction leaves free in format)
-  or ``any_of`` (``options``).
+- ``match``: ``exact``, ``normalized`` (any of a string's case variants) or ``any_of`` (``options``); members match
+  exactly.
 
-``literals`` bind each literal the instruction quotes to an entry's value or key; one bound to a key or a discovered
+``literals`` bind each quoted text or number of the instruction to the entry whose value or key it states, and must
+match it (a path also shows as its file name, an hour and minute key as ``H:MM``). A free-text target, and every row's
+key, is bound; a field's word-like target may instead appear as a whole word. A literal bound to a key or a discovered
 value must be shown on screen (``gate.visibility``).
 
     spec = Spec.from_reply(reply, app="notes")
-    verifier = compile_spec(spec, trace.start)      # {"kind": "assert", "assertions": [...], "expected_changes": [...]}
+    verifier = compile_spec(spec, trace.start, trace.last)  # {"kind": "assert", "assertions": [...], "expected_changes": [...]}
     record = task_record(spec, verifier, trace.record)
 """
 
@@ -26,6 +30,7 @@ from __future__ import annotations
 import itertools
 import json
 import re
+import unicodedata
 from typing import Any, Literal
 
 from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import (
@@ -37,18 +42,22 @@ from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import
 )
 from examples.experimental.cua_synth.adapters import browser_page_fields
 from examples.experimental.cua_synth.v2.bundle import Bundle
-from examples.experimental.cua_synth.v2.diff import AUTO_STAMPS
+from examples.experimental.cua_synth.v2.diff import AUTO_STAMPS, ID_FIELDS
 from pydantic import BaseModel, ConfigDict, Field
 
 SCHEMA = "cua_synth.v2.spec/1"
 # bench_env StateComparator._find_id_field: the first of these the list's first row holds names its rows
 BENCH_ID_FIELDS = ("id", "wxid", "mid", "uid", "bookId", "chatId", "contactId", "messageId", "key")
+# fields an app fills in itself on a new row; any other field of a new row keeps the explorer's value
+BOOKKEEPING = frozenset({*BENCH_ID_FIELDS, "createdAt", *AUTO_STAMPS})
+# a list whose rows hold one of these with several values keeps several users' data
+OWNER_FIELDS = ("owner", "ownerId", "userId", "authorId", "senderId", "sender", "accountId")
 MAX_ANY_OF = 16
 _SELECTOR_VALUE = re.compile(r"[^\]]+")
 _BARE = re.compile(r'[^.\[\]"=]+')
-# literals the instruction must bind: quoted spans and numbers
 _QUOTED = re.compile(r'"([^"]+)"|“([^”]+)”|「([^」]+)」|『([^』]+)』|《([^》]+)》|\'([^\']+)\'')
 _NUMBER = re.compile(r"\d+(?:[:.]\d+)*")
+_WORD = re.compile(r"\w+")
 
 
 class SpecError(ValueError):
@@ -67,7 +76,7 @@ class Entry(BaseModel):
     source: Literal["apps", "os"] = "apps"
     path: str = Field(description="a field's path, or the list a row or member lives in, e.g. notes.notes")
     entity: Literal["field", "row", "new_row", "member"] = "field"
-    role: str = Field(default="", description="which record, in words")
+    role: str = Field(default="", description="which record, in words, for the judge and the log")
     key: dict[str, Any] = Field(default_factory=dict, description="row: the natural key (and acting user) fields")
     row: str = Field(default="", description="new_row: which new row, when the episode adds several")
     field: str | None = Field(default=None, description="row and new_row: the field within the row")
@@ -133,97 +142,172 @@ def task_record(spec: Spec, verifier: dict, base: dict | None = None) -> dict:
 # ---- compiling --------------------------------------------------------------------------------------------------
 
 
-def compile_spec(spec: Spec, start: Bundle) -> dict:
-    """The ``mobilegym-assert`` verifier for ``spec``, its discovered values and row identities read from ``start``."""
-    check_spec(spec, start)
+def compile_spec(spec: Spec, start: Bundle, end: Bundle, *, actor: dict | None = None) -> dict:
+    """The ``mobilegym-assert`` verifier for ``spec``: discovered values and row identities read from ``start``, a new
+    row's unlisted fields from the explorer's ``end``, an owned row's user from ``actor``."""
+    check_spec(spec, start, end, actor=actor)
     assertions, expected = [], []
     counted: dict[str, int] = {}
-    for group in _new_rows(spec):
-        counted[bench_path(group[0].source, group[0].path)] = (
-            counted.get(bench_path(group[0].source, group[0].path), 0) + 1
-        )
-        required = [e for e in group if e.cls == "required"]
-        if required:
-            assertions.append(_new_row_assertion(required, start))
+    for group in new_row_groups(spec):
+        path = bench_path(group[0].source, group[0].path)
+        counted[path] = counted.get(path, 0) + 1
+        if any(e.cls == "required" for e in group):
+            assertions.append(_new_row_assertion(group, start, end))
     for entry in spec.entries:
-        if entry.entity == "new_row":
+        if entry.entity == "new_row" or entry.cls == "forbidden":
             continue
         if entry.cls == "required":
             assertions.append(_assertion(entry, start))
-        if entry.cls != "forbidden":
-            expected += allowed_changes(entry, start)
-            if entry.entity == "member" and entry.change == "added":
-                counted[bench_path(entry.source, entry.path)] = (
-                    counted.get(bench_path(entry.source, entry.path), 0) + 1
-                )
+        expected += allowed_changes(entry, start)
+        if entry.entity == "member" and entry.change == "added":
+            path = bench_path(entry.source, entry.path)
+            counted[path] = counted.get(path, 0) + 1
     expected += [f"{path}[+{n}]" for path, n in counted.items()]
     if not assertions:
         raise SpecError("a spec needs at least one required entry")
     return {"kind": "assert", "assertions": assertions, "expected_changes": list(dict.fromkeys(expected))}
 
 
-def check_spec(spec: Spec, start: Bundle) -> None:
-    """Raise ``SpecError`` for an entry the compiler cannot turn into a check of exactly what it names."""
+def check_spec(spec: Spec, start: Bundle, end: Bundle, *, actor: dict | None = None) -> None:
+    """Raise ``SpecError`` for a spec the compiler cannot turn into a check of exactly what it names."""
     fields = browser_page_fields.load({})
     for i, entry in enumerate(spec.entries):
         where = f"entry {i} ({entry.source}:{entry.path})"
-        try:
-            path_steps(entry.path)
-        except ValueError as e:
-            raise SpecError(f"{where}: {e}") from e
-        if entry.source == "apps" and _head(entry.path) != spec.app:
-            raise SpecError(f"{where}: an apps path starts at the task's app {spec.app!r}")
-        if entry.entity in ("row", "new_row") and not entry.field:
-            raise SpecError(f"{where}: a {entry.entity} entry names its field")
-        if entry.entity == "row":
-            row_of(entry, start)
-        if entry.cls != "required":
-            continue
-        if entry.value is None:
-            raise SpecError(f"{where}: a required entry states its value")
-        value_of(entry, start)
-        if entry.match == "any_of" and (len(entry.options) < 2 or value_of(entry, start) not in entry.options):
-            raise SpecError(f"{where}: any_of lists at least two options, the value among them")
-        if entry.match == "normalized" and (
-            not isinstance(value_of(entry, start), str) or entry.entity == "new_row" or len(entry.key) > 1
-        ):
-            raise SpecError(f"{where}: normalized matches a string field selected by at most one key field")
-        if entry.source == "apps" and browser_page_fields.reads_draft(fields, _field_steps(entry)):
-            raise SpecError(f"{where}: a draft (state the UI writes while typing) is never required")
+        _check_entry(entry, spec, start, end, actor, where)
+        if entry.cls == "required" and entry.source == "apps":
+            if browser_page_fields.reads_draft(fields, _field_steps(entry)):
+                raise SpecError(f"{where}: a draft (state the UI writes while typing) is never required")
+    _check_overlaps(spec, start)
+    for group in new_row_groups(spec):
+        if any(e.cls == "required" for e in group):
+            explorer_new_row(group, start, end)
+    _check_literals(spec, start)
+
+
+def _check_entry(entry: Entry, spec: Spec, start: Bundle, end: Bundle, actor: dict | None, where: str) -> None:
+    steps = _steps(entry.path, where)
+    if entry.source == "apps" and _name(steps[0]) != spec.app:
+        raise SpecError(f"{where}: an apps path starts at the task's app {spec.app!r}")
+    if entry.entity == "field" and any(isinstance(s, tuple) for s in steps):
+        raise SpecError(f"{where}: a field path selects no row; name a row by a row entry and its natural key")
+    if entry.entity in ("row", "new_row") and not entry.field:
+        raise SpecError(f"{where}: a {entry.entity} entry names its field")
+    if entry.entity == "row":
+        _check_key(entry, start, actor, where)
+    if entry.cls == "incidental" and entry.entity == "field" and _container_both(entry, start, end):
+        raise SpecError(f"{where}: an incidental field is a leaf or a subtree added or removed whole, not a container")
+    if entry.cls != "required":
+        return
+    if entry.value is None:
+        raise SpecError(f"{where}: a required entry states its value")
+    value = value_of(entry, start)
+    if entry.match == "any_of" and (len(entry.options) < 2 or value not in entry.options):
+        raise SpecError(f"{where}: any_of lists at least two options, the value among them")
+    if entry.match == "normalized" and not isinstance(value, str):
+        raise SpecError(f"{where}: normalized matches a string")
+    if entry.entity == "member" and entry.match != "exact":
+        raise SpecError(f"{where}: a member matches exactly")
+    if len(admitted(entry, start)) > MAX_ANY_OF:
+        raise SpecError(f"{where}: more than {MAX_ANY_OF} admitted values")
+
+
+def _check_key(entry: Entry, start: Bundle, actor: dict | None, where: str) -> None:
+    generated = [k for k in entry.key if _generated(k)]
+    if generated:
+        raise SpecError(f"{where}: a row is named by its natural key, not by the generated {generated}")
+    _, rows = row_of(entry, start)
+    owners = [f for f in OWNER_FIELDS if len({_canonical(r.get(f)) for r in rows if isinstance(r, dict)}) > 1]
+    for field in owners:
+        if actor is None or field not in actor:
+            raise SpecError(f"{where}: rows of several users ({field}) need the acting user, which was not given")
+        if entry.key.get(field) != actor[field]:
+            raise SpecError(f"{where}: an owned row's key holds the acting user's {field}={actor[field]!r}")
+
+
+def _check_overlaps(spec: Spec, start: Bundle) -> None:
+    scopes = [(e, entry_scope(e, start)) for e in spec.entries]
+    for (a, sa), (b, sb) in itertools.combinations(scopes, 2):
+        listed = {a.entity, b.entity} <= {"new_row", "member"} and sa == sb
+        if not listed and (under(sa, sb) or under(sb, sa)):
+            raise SpecError(f"entries {a.source}:{a.path} and {b.source}:{b.path} overlap; list each field once")
+
+
+def _check_literals(spec: Spec, start: Bundle) -> None:
+    literals = instruction_literals(spec.instruction)
     for b in spec.literals:
-        if b.text not in spec.instruction:
-            raise SpecError(f"literal {b.text!r} is not in the instruction")
+        if b.text not in literals:
+            raise SpecError(f"literal {b.text!r} is not a quoted text or number of the instruction")
         if not 0 <= b.entry < len(spec.entries):
             raise SpecError(f"literal {b.text!r} binds entry {b.entry}, which the spec lacks")
         entry = spec.entries[b.entry]
-        if b.to == "key" and not entry.key:
-            raise SpecError(f"literal {b.text!r} binds the key of entry {b.entry}, which has none")
-        if b.to == "value" and entry.value is None:
-            raise SpecError(f"literal {b.text!r} binds the value of entry {b.entry}, which has none")
-    unbound = [t for t in instruction_literals(spec.instruction) if not any(t in b.text for b in spec.literals)]
+        shown = key_displays(entry) if b.to == "key" else [d for v in _bindable(entry, start) for d in displays(v)]
+        if _norm(b.text) not in {_norm(d) for d in shown}:
+            raise SpecError(f"literal {b.text!r} does not state the {b.to} of entry {b.entry} (shown as {shown})")
+    bound = {b.text for b in spec.literals}
+    unbound = [t for t in literals if t not in bound]
     if unbound:
         raise SpecError(f"the instruction's literals {unbound} are bound to no entry")
+    words = {_norm(w) for w in _WORD.findall(spec.instruction)}
+    for index, entry in enumerate(spec.entries):
+        if entry.cls != "required":
+            continue
+        kinds = {b.to for b in spec.literals if b.entry == index}
+        if entry.entity == "row" and "key" not in kinds:
+            raise SpecError(f"required entry {index} names a row the instruction never names by its key")
+        if not _stated(entry, start) or "value" in kinds:
+            continue
+        word = entry.entity == "field" and any(_norm(str(v)) in words for v in admitted(entry, start))
+        if not word:
+            raise SpecError(
+                f"required entry {index} sets {value_of(entry, start)!r}, which the instruction never states"
+            )
 
 
 def instruction_literals(instruction: str) -> list[str]:
-    """The quoted spans and numbers in ``instruction``, each of which must be a target or a value shown on screen."""
+    """The quoted spans and numbers in ``instruction``, each of which must state a target or a value shown on screen."""
     quoted = [next(g for g in m.groups() if g) for m in _QUOTED.finditer(instruction)]
     rest = _QUOTED.sub(" ", instruction)
     return list(dict.fromkeys(quoted + _NUMBER.findall(rest)))
 
 
+def displays(value: Any) -> list[str]:
+    """How a value reads in an instruction: itself, and a path's file name."""
+    if isinstance(value, bool) or value is None or isinstance(value, (dict, list)):
+        return []
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    text = str(value)
+    return [text, text.rsplit("/", 1)[-1]] if "/" in text else [text]
+
+
+def key_displays(entry: Entry) -> list[str]:
+    """How a row's key reads: each key value, and ``H:MM`` for an hour and minute."""
+    out = [d for v in entry.key.values() for d in displays(v)]
+    hour, minute = entry.key.get("hour"), entry.key.get("minute")
+    if isinstance(hour, int) and isinstance(minute, int) and not isinstance(hour, bool):
+        out += [f"{hour}:{minute:02d}", f"{hour:02d}:{minute:02d}"]
+    return out
+
+
 def discovered_texts(spec: Spec, start: Bundle) -> list[str]:
-    """What the visibility rule must find on screen: literals bound to a key or to a discovered value, and each
-    discovered value itself."""
-    texts = []
-    for b in spec.literals:
-        entry = spec.entries[b.entry]
-        if b.to == "key" or (entry.value is not None and entry.value.discovered):
-            texts.append(b.text)
-    for entry in spec.entries:
+    """What the visibility rule must find on screen: literals bound to a key, and each discovered value as the
+    instruction states it (its own text when no literal binds it)."""
+    texts = [b.text for b in spec.literals if b.to == "key"]
+    for i, entry in enumerate(spec.entries):
         if entry.value is not None and entry.value.discovered:
-            texts.append(str(value_of(entry, start)))
+            bound = [b.text for b in spec.literals if b.entry == i and b.to == "value"]
+            texts += bound or [str(value_of(entry, start))]
     return list(dict.fromkeys(texts))
+
+
+def admitted(entry: Entry, start: Bundle) -> list[Any]:
+    """The values a required entry's match accepts."""
+    value = value_of(entry, start)
+    if entry.match == "any_of":
+        return list(entry.options)
+    if entry.match == "normalized" and isinstance(value, str):
+        return list(dict.fromkeys([value, value.lower(), value.upper(), value.capitalize(), value.title()]))
+    return [value]
 
 
 def value_of(entry: Entry, start: Bundle) -> Any:
@@ -258,7 +342,7 @@ def row_of(entry: Entry, start: Bundle) -> tuple[dict, list]:
     return hits[0], rows
 
 
-def _new_rows(spec: Spec) -> list[list[Entry]]:
+def new_row_groups(spec: Spec) -> list[list[Entry]]:
     groups: dict[tuple, list[Entry]] = {}
     for e in spec.entries:
         if e.entity == "new_row":
@@ -266,59 +350,114 @@ def _new_rows(spec: Spec) -> list[list[Entry]]:
     return list(groups.values())
 
 
-def _match(source: str, path: str, entry: Entry, value: Any) -> dict:
-    if value is None:
+def group_of(spec: Spec, entry: Entry) -> list[Entry]:
+    return next(g for g in new_row_groups(spec) if entry in g)
+
+
+def new_rows_in(group: list[Entry], start: Bundle, rows: Any) -> list[dict]:
+    """The rows of ``rows`` absent at the start whose required fields hold admitted values."""
+    if not isinstance(rows, list):
+        return []
+    before = identities(resolve(start.sources.get(group[0].source), group[0].path))
+    required = [e for e in group if e.cls == "required"]
+    return [
+        r
+        for r in rows
+        if isinstance(r, dict)
+        and identity(r) not in before
+        and all(e.field in r and r[e.field] in admitted(e, start) for e in required)
+    ]
+
+
+def explorer_new_row(group: list[Entry], start: Bundle, end: Bundle) -> dict:
+    found = new_rows_in(group, start, resolve(end.sources.get(group[0].source), group[0].path))
+    if len(found) != 1:
+        raise SpecError(
+            f"{group[0].path}: the explorer's end holds {len(found)} new rows matching row {group[0].row!r}"
+        )
+    return found[0]
+
+
+def frozen_fields(group: list[Entry], start: Bundle, end: Bundle) -> dict:
+    """A new row's fields no entry allows and the app does not fill in itself, at the explorer's values."""
+    listed = {e.field for e in group if e.cls != "forbidden"}
+    row = explorer_new_row(group, start, end)
+    return {k: v for k, v in row.items() if k not in listed and k not in BOOKKEEPING}
+
+
+def identity(row: dict) -> str | None:
+    field = next((f for f in BENCH_ID_FIELDS if f in row), None)
+    return None if field is None else f"{field}={row[field]}"
+
+
+def identities(rows: Any) -> set:
+    return {identity(r) for r in rows if isinstance(r, dict)} - {None} if isinstance(rows, list) else set()
+
+
+def _eq(source: str, path: str, values: list) -> dict:
+    if values == [None]:
         return {"source": source, "path": path, "op": "absent"}
-    if entry.match == "normalized":
-        return {"source": source, "path": path, "op": "contains", "expected": value}
-    if entry.match == "any_of":
-        options = [{"source": source, "path": path, "op": "eq", "expected": o} for o in entry.options]
-        return {"op": "any_of", "expected": options}
-    return {"source": source, "path": path, "op": "eq", "expected": value}
+    options = [{"source": source, "path": path, "op": "eq", "expected": v} for v in values]
+    return options[0] if len(options) == 1 else {"op": "any_of", "expected": options}
 
 
 def _assertion(entry: Entry, start: Bundle) -> dict:
-    value = value_of(entry, start)
+    values = admitted(entry, start)
     if entry.entity == "field":
-        return _match(entry.source, entry.path, entry, value)
+        return _eq(entry.source, entry.path, values)
     if entry.entity == "member":
         op = "contains" if entry.change == "added" else "not_contains"
-        return {"source": entry.source, "path": entry.path, "op": op, "expected": value}
+        return {"source": entry.source, "path": entry.path, "op": op, "expected": values[0]}
     # a row: a selector path for a one-field key, else a list match on every key field and the field itself
     if len(entry.key) == 1:
         ((k, v),) = entry.key.items()
         if _BARE.fullmatch(k) and _SELECTOR_VALUE.fullmatch(str(v)) and not isinstance(v, bool):
-            return _match(entry.source, f"{entry.path}[{k}={v}].{_step(entry.field)}", entry, value)
-    values = entry.options if entry.match == "any_of" else [value]
+            return _eq(entry.source, f"{entry.path}[{k}={v}].{_step(entry.field)}", values)
     options = [{"source": entry.source, "path": entry.path, "op": "contains",
                 "expected": {**entry.key, entry.field: v}} for v in values]  # fmt: skip
     return options[0] if len(options) == 1 else {"op": "any_of", "expected": options}
 
 
-def _new_row_assertion(group: list[Entry], start: Bundle) -> dict:
-    choices = [e.options if e.match == "any_of" else [value_of(e, start)] for e in group]
-    combos = list(itertools.islice(itertools.product(*choices), MAX_ANY_OF + 1))
+def _new_row_assertion(group: list[Entry], start: Bundle, end: Bundle) -> dict:
+    required = [e for e in group if e.cls == "required"]
+    frozen = frozen_fields(group, start, end)
+    combos = list(itertools.islice(itertools.product(*(admitted(e, start) for e in required)), MAX_ANY_OF + 1))
     if len(combos) > MAX_ANY_OF:
-        raise SpecError(f"{group[0].path}: a new row's any_of options make more than {MAX_ANY_OF} rows")
+        raise SpecError(f"{group[0].path}: a new row's admitted values make more than {MAX_ANY_OF} rows")
     first = group[0]
     options = [{"source": first.source, "path": first.path, "op": "new_contains_exactly_once",
-                "expected": {e.field: v for e, v in zip(group, combo, strict=True)}} for combo in combos]  # fmt: skip
+                "expected": {**frozen, **{e.field: v for e, v in zip(required, combo, strict=True)}}}
+               for combo in combos]  # fmt: skip
     return options[0] if len(options) == 1 else {"op": "any_of", "expected": options}
 
 
 def allowed_changes(entry: Entry, start: Bundle) -> list[str]:
-    """The bench_env ``expected_changes`` that allow ``entry``'s change (new rows and added members are counted apart)."""
+    """The bench_env ``expected_changes`` that allow ``entry``'s change; new rows and added members are counted apart."""
     base = bench_path(entry.source, entry.path)
     if entry.entity == "field":
         return [base]
+    if entry.entity == "new_row" or (entry.entity == "member" and entry.change == "added"):
+        return []
     if entry.entity == "member":
-        return [] if entry.change == "added" else [f"{base}[-={value_of(entry, start)}]"]
+        return [f"{base}[-={value_of(entry, start)}]"]
     row, rows = row_of(entry, start)
-    identity = next((f for f in BENCH_ID_FIELDS if rows and isinstance(rows[0], dict) and f in rows[0]), None)
-    selector = f"[{identity}={row[identity]}]" if identity and identity in row else f"[{rows.index(row)}]"
     # an edited row may move: apps keep lists sorted by state or by its clock stamp
     fields = [f for f in (entry.field, *sorted(AUTO_STAMPS)) if f == entry.field or f in row]
-    return [f"{base}{selector}.{f}" for f in fields] + [f"{base}._relative_order"]
+    return [f"{_row_path(entry, start)}.{f}" for f in fields] + [f"{base}._relative_order"]
+
+
+def entry_scope(entry: Entry, start: Bundle) -> str:
+    """The bench_env path an entry speaks for: a field, a row's field, or the list a new row or member goes into."""
+    if entry.entity == "row":
+        return f"{_row_path(entry, start)}.{entry.field}"
+    return bench_path(entry.source, entry.path)
+
+
+def _row_path(entry: Entry, start: Bundle) -> str:
+    row, rows = row_of(entry, start)
+    field = next((f for f in BENCH_ID_FIELDS if rows and isinstance(rows[0], dict) and f in rows[0]), None)
+    selector = f"[{field}={row[field]}]" if field and field in row else f"[{rows.index(row)}]"
+    return bench_path(entry.source, entry.path) + selector
 
 
 def bench_path(source: str, path: str) -> str:
@@ -329,13 +468,52 @@ def bench_path(source: str, path: str) -> str:
     return out
 
 
+def under(path: str, prefix: str) -> bool:
+    return path == prefix or path.startswith(prefix + ".") or path.startswith(prefix + "[")
+
+
+def _steps(path: str, where: str) -> list:
+    if not path:
+        raise SpecError(f"{where}: an entry names a path")
+    try:
+        return path_steps(path)
+    except ValueError as e:
+        raise SpecError(f"{where}: {e}") from e
+
+
+def _name(step: Any) -> str:
+    return step[0] if isinstance(step, tuple) else step
+
+
+def _generated(field: str) -> bool:
+    return field in ID_FIELDS or field.endswith("Id") or field.lower().endswith("_id") or field.lower() == "uuid"
+
+
+def _container_both(entry: Entry, start: Bundle, end: Bundle) -> bool:
+    before, after = (resolve(b.sources.get(entry.source), entry.path) for b in (start, end))
+    return isinstance(before, (dict, list)) and isinstance(after, (dict, list))
+
+
+def _stated(entry: Entry, start: Bundle) -> bool:
+    """Whether the instruction must state this entry's value: a target that is not a boolean."""
+    value = value_of(entry, start)
+    return entry.value.discovered is None and value is not None and not isinstance(value, bool)
+
+
+def _bindable(entry: Entry, start: Bundle) -> list:
+    return admitted(entry, start) if entry.value is not None else []
+
+
+def _norm(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", str(text)).casefold().split())
+
+
+def _canonical(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+
+
 def _step(name: str) -> str:
     return name if _BARE.fullmatch(name) else f"[{json.dumps(name, ensure_ascii=False)}]"
-
-
-def _head(path: str) -> str:
-    first = path_steps(path)[0]
-    return first[0] if isinstance(first, tuple) else first
 
 
 def _field_steps(entry: Entry) -> list[str]:

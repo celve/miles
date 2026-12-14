@@ -71,6 +71,7 @@ def _field(path, target, cls="required", source="apps", **kw):
     return {"class": cls, "source": source, "path": path, "entity": "field", "value": {"target": target}, **kw}
 
 
+PHOTO = "IMG_20260320_yiheyuan_wanshoushan.jpg"
 ALARM_MIRROR = 'services.alarm_manager.alarms["com.android.deskclock:{}"]'
 
 # trace id -> (app, fixture author reply, the texts its screens show)
@@ -134,18 +135,19 @@ CASES: dict[str, tuple[str, AuthorReply, tuple[str, ...]]] = {
     "gallery.favorite": (
         "gallery",
         reply(
-            "Add the Summer Palace photo to favorites",
+            f'Add the photo "{PHOTO}" to favorites',
             [
                 {
                     "class": "required",
                     "source": "os",
                     "path": "providers.media.favorites",
                     "entity": "member",
-                    "value": {"target": "/sdcard/DCIM/Camera/IMG_20260320_yiheyuan_wanshoushan.jpg"},
+                    "value": {"discovered": f"os:fileSystem.nodes[name={PHOTO}].path"},
                 }
             ],
+            [{"text": PHOTO, "entry": 0}],
         ),  # fmt: skip
-        (),
+        (PHOTO,),
     ),
     "clock.enable_alarm": (
         "clock",

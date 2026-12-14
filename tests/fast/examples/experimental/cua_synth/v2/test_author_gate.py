@@ -13,7 +13,7 @@ from examples.experimental.cua_synth.v2 import gate
 from examples.experimental.cua_synth.v2.bundle import Episode
 from examples.experimental.cua_synth.v2.frames import Text, load_frames
 from examples.experimental.cua_synth.v2.incidental import incidental_step
-from examples.experimental.cua_synth.v2.spec import Spec, compile_spec, task_record
+from examples.experimental.cua_synth.v2.spec import Spec, SpecError, compile_spec, task_record
 
 from tests.fast.examples.experimental.cua_synth.v2 import author_cases as cases
 
@@ -25,7 +25,7 @@ def candidate(trace_id, tmp_path, frames=(), reply=None):
     app, fixture, _ = cases.CASES.get(trace_id, (trace_id.split(".")[0], None, ()))
     trace = cases.load(trace_id, tmp_path, frames)
     spec = Spec.from_reply(reply or fixture, app)
-    record = task_record(spec, compile_spec(spec, trace.start), trace.record)
+    record = task_record(spec, compile_spec(spec, trace.start, trace.last), trace.record)
     return trace, spec, record
 
 
@@ -40,13 +40,31 @@ def test_each_parity_apps_fixture_reply_passes_the_offline_gate_on_its_real_trac
     report = run_gate(spec, record, trace.start, trace.last)
 
     assert report.passed, report.failed()
-    names = [c.name for c in report.checks]
-    assert names[:2] == ["start_start", "start_end"]
-    assert "probe:forbidden" in names
-    # both of the notes settings are required there, so nothing beside them is left to edit
-    assert ("probe:collateral" in names) is (trace_id != "notes.list_view_and_count")
-    assert {f"probe:{k}:0" for k in ("wrong_value", "partial")} <= set(names)
-    assert sum(n.startswith("malformed:") for n in names) >= 10
+    detail = {c.name: c.detail for c in report.checks}
+    assert list(detail)[:2] == ["start_start", "start_end"]
+    for i, _ in enumerate(spec.required()):
+        for kind in ("wrong_value", "partial"):
+            assert detail[f"probe:{kind}:{i}"] == "scored 0.0, wants 0.0"
+        assert detail[f"probe:wrong_record:{i}"].startswith(("scored", "n/a: "))
+    assert detail["probe:forbidden"] == "scored 0.0, wants 0.0"
+    assert sum(n.startswith("malformed:") for n in detail) >= 10
+
+
+@pytest.mark.parametrize("trace_id", ["notes.create", "notes.todo_done", "gallery.favorite", "clock.enable_alarm"])
+def test_a_verifier_that_passes_everything_fails_every_probe_and_malformed_check(trace_id, tmp_path):
+    trace, spec, record = candidate(trace_id, tmp_path)
+    everything = [f"apps.{spec.app}", *(f"os.{k}" for k in trace.start.sources["os"])]
+    record = {**record, "verifier": {"kind": "assert", "assertions": [{"path": f"{spec.app}.nope", "op": "absent"}],
+                                     "expected_changes": everything}}  # fmt: skip
+
+    report = run_gate(spec, record, trace.start, trace.last)
+
+    scored = [c for c in report.checks if c.detail.startswith("scored")]
+    probes = [c for c in scored if c.name.startswith("probe:")]
+    assert len(probes) >= 4 and not any(c.ok for c in probes)
+    # removing the apps tree is a side effect even this verifier does not allow
+    assert [c.name for c in scored if c.ok] == ["start_end", "malformed:no_apps", "malformed:apps_a_list"]
+    assert sum(c.name.startswith("malformed:") and not c.ok for c in scored) >= 8
 
 
 def test_the_parity_apps_are_all_covered():
@@ -56,7 +74,7 @@ def test_the_parity_apps_are_all_covered():
 @pytest.mark.parametrize("trace_id", ["notes.todo_done", "clock.enable_alarm", "contacts.star", "notes.create"])
 def test_a_wrong_record_with_the_same_value_scores_zero(trace_id, tmp_path):
     trace, spec, record = candidate(trace_id, tmp_path)
-    probes = {p.name: p for p in gate.probes(spec, trace.start, trace.last, ROOT)}
+    probes = {p.name: p for p in gate.probes(spec, trace.start, trace.last, mobilegym_root=ROOT)}
 
     score = asyncio.run(gate.state_score(record, trace.start, probes["wrong_record:0"].bundle, mobilegym_root=ROOT))
 
@@ -80,22 +98,6 @@ def test_the_gate_fails_a_verifier_that_the_start_already_satisfies(tmp_path):
     report = run_gate(spec, record, trace.start, trace.last)
 
     assert "start_start" in [c.name for c in report.failed()]
-
-
-def test_the_gate_fails_a_verifier_a_probe_or_malformed_state_passes(tmp_path):
-    # a hand-loosened verifier: any value of the view mode and any change in notes
-    trace, spec, record = candidate("notes.list_view", tmp_path)
-    record = copy.deepcopy(record)
-    record["verifier"] = {
-        "kind": "assert",
-        "assertions": [{"path": "notes.settings.notesViewMode", "op": "changed"}],
-        "expected_changes": ["apps.notes", "os"],
-    }
-
-    failed = {c.name for c in run_gate(spec, record, trace.start, trace.last).failed()}
-
-    assert {"probe:wrong_value:0", "probe:collateral", "probe:forbidden"} <= failed
-    assert "start_end" not in failed
 
 
 def test_a_malformed_bundle_that_makes_the_verifier_raise_fails_the_gate_without_stopping_it(tmp_path, monkeypatch):
@@ -207,7 +209,7 @@ def test_incidental_fields_come_only_from_completed_successes_that_differ(tmp_pa
 def test_the_incidental_step_never_loosens_a_required_or_probed_field(tmp_path):
     trace, spec, record = candidate("notes.list_view", tmp_path)
     masks, end = cases.masks("notes"), trace.last
-    probed = gate.probes(spec, trace.start, end, ROOT)
+    probed = gate.probes(spec, trace.start, end, mobilegym_root=ROOT)
     protected = [t for p in probed for t in p.targets]
     collateral = next(p for p in probed if p.name == "collateral")
     completed = {"r1": edited(end, notesViewMode="grid"), "r2": collateral.bundle}
@@ -223,7 +225,169 @@ def test_an_incidental_field_lets_the_success_that_differs_pass_and_the_probes_s
     trace, spec, _ = candidate("notes.list_view", tmp_path)
     other = edited(trace.last, showWordCount=False)
     new, _ = incidental_step(spec, trace.start, trace.last, {"r1": other}, held_out=(), masks=cases.masks("notes"))
-    record = task_record(new, compile_spec(new, trace.start), trace.record)
+    record = task_record(new, compile_spec(new, trace.start, trace.last), trace.record)
 
     assert asyncio.run(gate.state_score(record, trace.start, other, mobilegym_root=ROOT)) == 1.0
     assert run_gate(new, record, trace.start, trace.last).passed
+
+
+# ---- round 1 regressions: each builds its candidate from a real trace ----------------------------------------
+
+
+def score(record, trace, end):
+    return asyncio.run(gate.state_score(record, trace.start, end, mobilegym_root=ROOT))
+
+
+def new_note(**fields):
+    title = {"class": "required", "path": "notes.notes", "entity": "new_row", "field": "title",
+             "value": {"target": "Groceries"}}  # fmt: skip
+    return [{**title, **fields}, {"class": "required", "path": "notes.notes", "entity": "new_row", "field": "content",
+                                  "value": {"target": "milk"}}]  # fmt: skip
+
+
+def edited_new_note(trace, **fields):
+    sources = copy.deepcopy(dict(trace.last.sources))
+    row = next(r for r in sources["apps"]["notes"]["notes"] if r["title"] == "Groceries")
+    row.update(fields)
+    return dataclasses.replace(trace.last, sources=sources)
+
+
+@pytest.mark.parametrize("forbid", [False, True], ids=["unlisted", "explicitly forbidden"])
+def test_a_new_rows_other_fields_keep_the_explorers_values(forbid, tmp_path):
+    extra = [{"class": "forbidden", "path": "notes.notes", "entity": "new_row", "field": "folderId"}] if forbid else []
+    literals = [{"text": "Groceries", "entry": 0}, {"text": "milk", "entry": 1}]
+    reply = cases.reply('Add a note titled "Groceries" that says "milk"', new_note() + extra, literals)
+    trace, spec, record = candidate("notes.create", tmp_path, reply=reply)
+
+    assert score(record, trace, edited_new_note(trace, folderId="call")) == 0.0
+    report = run_gate(spec, record, trace.start, trace.last)
+    assert report.passed, report.failed()
+    assert {c.name: c.detail for c in report.checks}["probe:collateral_new_row:0"] == "scored 0.0, wants 0.0"
+
+
+@pytest.mark.parametrize(
+    "extra, error",
+    [
+        ([{"class": "incidental", "path": "notes.settings"}], "not a container"),
+        ([{"class": "forbidden", "path": "notes.settings"}], "overlap"),
+        ([{"class": "incidental", "path": "notes.settings.notesViewMode"}], "overlap"),
+    ],
+)
+def test_an_incidental_container_and_overlapping_entries_are_refused(extra, error, tmp_path):
+    view = {"class": "required", "path": "notes.settings.notesViewMode", "value": {"target": "list"}}
+
+    with pytest.raises(SpecError, match=error):
+        candidate("notes.list_view", tmp_path, reply=cases.reply("Show the notes as a single list", [view, *extra]))
+
+
+@pytest.mark.parametrize(
+    "instruction, literals, error",
+    [
+        ('Add a note titled "Medication" that says "milk"', [("Medication", 0), ("milk", 1)], "does not state"),
+        ('Add a note titled Medication that says "milk"', [("milk", 1)], "never states"),
+        ('Add a note titled "Groceries" that says "milk" by 5:00', [("Groceries", 0), ("milk", 1)], "bound to no"),
+        ('Add a note titled "Groceries" that says "milk" by 5:00', [("Groceries", 0), ("milk", 1), ("5:00", 1)],
+         "does not state"),
+    ],
+)  # fmt: skip
+def test_instruction_literals_must_state_what_they_bind(instruction, literals, error, tmp_path):
+    bindings = [{"text": text, "entry": entry} for text, entry in literals]
+
+    with pytest.raises(SpecError, match=error):
+        candidate("notes.create", tmp_path, reply=cases.reply(instruction, new_note(), bindings))
+
+
+@pytest.mark.parametrize("key_text, ok", [("5:00", True), ("05:00", True), ("6:00", False)])
+def test_a_rows_key_literal_must_read_as_its_key(key_text, ok, tmp_path):
+    entry = {"class": "required", "path": "clock.alarms", "entity": "row", "key": {"hour": 5, "minute": 0},
+             "field": "enabled", "value": {"target": True}}  # fmt: skip
+    mirror = {"class": "incidental", "source": "os", "path": cases.ALARM_MIRROR.format("a2")}
+    reply = cases.reply(
+        f"Turn on the {key_text} alarm", [entry, mirror], [{"text": key_text, "entry": 0, "to": "key"}]
+    )
+
+    if ok:
+        candidate("clock.enable_alarm", tmp_path, reply=reply)
+    else:
+        with pytest.raises(SpecError, match="does not state the key"):
+            candidate("clock.enable_alarm", tmp_path, reply=reply)
+
+
+@pytest.mark.parametrize(
+    "entry, error",
+    [
+        ({"entity": "row", "path": "notes.todos", "key": {"id": "xt_1"}, "field": "completed"}, "natural key"),
+        ({"entity": "field", "path": "notes.todos[id=xt_1].completed"}, "selects no row"),
+        ({"entity": "field", "path": ""}, "names a path"),
+    ],
+)
+def test_a_row_is_never_named_by_its_generated_id(entry, error, tmp_path):
+    entry = {"class": "required", "value": {"target": True}, **entry}
+
+    with pytest.raises(SpecError, match=error):
+        candidate("notes.todo_done", tmp_path, reply=cases.reply("Tick off the first to-do", [entry]))
+
+
+def test_any_of_values_get_every_probe_and_wrong_values_outside_every_option(tmp_path):
+    entries = new_note(match="any_of", options=["Pantry", "Groceries"], value={"target": "Pantry"})
+    literals = [{"text": "Groceries", "entry": 0}, {"text": "milk", "entry": 1}]
+    reply = cases.reply('Add a note titled "Groceries" that says "milk"', entries, literals)
+    trace, spec, record = candidate("notes.create", tmp_path, reply=reply)
+
+    report = run_gate(spec, record, trace.start, trace.last)
+
+    assert report.passed, report.failed()
+    detail = {c.name: c.detail for c in report.checks}
+    assert all(detail[f"probe:{k}:{i}"].startswith("scored") for k in ("wrong_value", "partial") for i in (0, 1))
+    assert score(record, trace, edited_new_note(trace, title="Pantry")) == 1.0
+
+
+def test_normalized_admits_letter_case_alone(tmp_path):
+    entry = {"class": "required", "path": "notes.settings.notesViewMode", "value": {"target": "list"},
+             "match": "normalized"}  # fmt: skip
+    trace, spec, record = candidate(
+        "notes.list_view", tmp_path, reply=cases.reply("Show the notes as a list", [entry])
+    )
+
+    def view(mode):
+        sources = copy.deepcopy(dict(trace.last.sources))
+        sources["apps"]["notes"]["settings"]["notesViewMode"] = mode
+        return dataclasses.replace(trace.last, sources=sources)
+
+    assert run_gate(spec, record, trace.start, trace.last).passed
+    assert [score(record, trace, view(m)) for m in ("List", "LIST", "list x", "checklist")] == [1.0, 1.0, 0.0, 0.0]
+
+
+def test_the_incidental_step_runs_on_a_create_task_and_keeps_its_rows_and_probes(tmp_path):
+    trace, spec, record = candidate("notes.create", tmp_path)
+    masks, end = cases.masks("notes"), trace.last
+    probed = gate.probes(spec, trace.start, end, mobilegym_root=ROOT)
+    protected = [t for p in probed for t in p.targets]
+    completed = {
+        "r1": edited(end, showWordCount=False),
+        "r2": edited_new_note(trace, folderId="call"),
+        "held": edited(end, notesViewMode="list"),
+    }
+
+    new, added = incidental_step(
+        spec, trace.start, end, completed, held_out={"held"}, masks=masks, protected=protected
+    )
+
+    assert added == ["apps.notes.settings.showWordCount"]
+    relaxed = task_record(new, compile_spec(new, trace.start, end), trace.record)
+    assert score(relaxed, trace, completed["r1"]) == 1.0
+    assert score(relaxed, trace, completed["r2"]) == 0.0
+    assert run_gate(new, relaxed, trace.start, end).passed
+
+
+def test_the_incidental_step_never_loosens_an_explicitly_forbidden_field(tmp_path):
+    view = {"class": "required", "path": "notes.settings.notesViewMode", "value": {"target": "list"}}
+    count = {"class": "forbidden", "path": "notes.settings.showWordCount"}
+    trace, spec, _ = candidate(
+        "notes.list_view", tmp_path, reply=cases.reply("Show the notes as a single list", [view, count])
+    )
+
+    _, added = incidental_step(spec, trace.start, trace.last, {"r1": edited(trace.last, showWordCount=False)},
+                               held_out=(), masks=cases.masks("notes"))  # fmt: skip
+
+    assert added == []
