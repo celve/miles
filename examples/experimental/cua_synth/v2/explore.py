@@ -13,7 +13,8 @@ against its cell with ``Planner.fail``:
 | --- | --- |
 | ``seed_invalid`` | a seeded start patch fails ``check_record`` or the scope check, or a text it must show is in no value it
 writes or already in the app's unseeded start |
-| ``seed_unseen`` | a seed's text never appears, untruncated and uncovered, in a frame of the trimmed trajectory |
+| ``seed_unseen`` | a seed's text never appears, untruncated and uncovered, in a frame of the trimmed trajectory before
+the explorer first types or presses a key |
 | ``empty`` | the masked change is navigation only (``diff.drop_reason``) |
 | ``second_app`` | an app other than the cell's may have written it (``diff.drop_reason``) |
 | ``too_deep`` | the trimmed trajectory takes more than 70% of the turn cap |
@@ -304,19 +305,30 @@ def max_depth(family: str) -> int:
 
 def assess(trace: Trace, masks: Masks, app: str, seeds: tuple[Seed, ...], frames: Path) -> Assessment:
     """The try's drop, if any, in ``DROPS`` order, with its trimmed depth and masked change; a seed counts as seen only
-    within the trimmed trajectory, whose frames the author gets."""
+    within the trimmed trajectory, whose frames the author gets, and before the explorer first types or presses a
+    key."""
     changes = material(diff(trace.start, trace.last), masks)
     paths = tuple(f"{c.source}:{c.path}" for c in changes)
     cut = trim(trace, masks)
     depth = len(trace.steps) if cut is None else cut
     last = _last_bundle(trace, cut).frame or 0
-    seen = {text: seen_on(frames, text, last) for seed in seeds for text in seed.shown}
+    witness = min(last, _before_input(trace))
+    seen = {text: seen_on(frames, text, witness) for seed in seeds for text in seed.shown}
     scope = drop_reason(trace, masks, [app])
     if any(frame is None for frame in seen.values()):
         drop = "seed_unseen"
     else:
         drop = scope or ("too_deep" if depth > max_depth(trace.family) else None)
     return Assessment(drop, scope, cut, depth, paths, seen, last)
+
+
+def _before_input(trace: Trace) -> int:
+    """The last frame before the explorer first types or presses a key: past it, a seed's text on screen may be text
+    the explorer wrote rather than the seeded record."""
+    for bundle in trace.steps:
+        if (bundle.meta.get("action") or {}).get("name") in ("type", "key"):
+            return (bundle.frame or 1) - 1
+    return trace.last.frame or 0
 
 
 def _last_bundle(trace: Trace, cut: int | None) -> Bundle:
@@ -369,8 +381,9 @@ SEARCH = ("搜索", "Search")  # the launcher's search capsule, by locale
 
 class MaskStore:
     """Each app's no-op masks, learned once per run from three episodes on fresh resets (left alone; left over a
-    minute; home and reopened through the launcher's search) and saved at ``<out>/masks/<app>.json``, the sandbox
-    seconds they took in its ``meta.setup_s``; the unseeded start of the first is the app's stock state."""
+    minute; home and reopened through the launcher's search) and saved at ``<out>/masks/<app>.json``, beside the app's
+    stock state (``<app>.stock.json``, the first run's unseeded start); every no-op run's sandbox seconds, failed
+    ones included, add up in ``setup_s.json``."""
 
     def __init__(self, out: Path, spec: SandboxSpec):
         self.dir, self.spec = out / "masks", spec
@@ -381,18 +394,20 @@ class MaskStore:
 
     def stock(self, app: str) -> dict:
         """The app's sources at an unseeded reset: its own store and the os store."""
-        start = Trace.load(self.dir / "noop" / app / "still").start
-        return {"app": start.sources["apps"].get(app), "os": start.sources["os"]}
+        return json.loads((self.dir / f"{app}.stock.json").read_text())
+
+    def setup_s(self) -> dict[str, float]:
+        path = self.dir / "setup_s.json"
+        return json.loads(path.read_text()) if path.exists() else {}
 
     async def get(self, cell: Cell, task: MobileGymTask) -> Masks:
         async with self._locks.setdefault(cell.app, asyncio.Lock()):
-            if self.path(cell.app).exists():
+            if self.path(cell.app).exists() and (self.dir / f"{cell.app}.stock.json").exists():
                 return Masks.from_dict(json.loads(self.path(cell.app).read_text()))
-            started = time.monotonic()
             runs = [await self._noop(cell, task, kind) for kind in ("still", "wait", "reopen")]
-            setup_s = round(time.monotonic() - started, 1)
-            masks = learn_masks(runs, family="mobilegym", app=cell.app, template=task.template, setup_s=setup_s)
-            self.dir.mkdir(parents=True, exist_ok=True)
+            masks = learn_masks(runs, family="mobilegym", app=cell.app, template=task.template)
+            stock = {"app": runs[0].start.sources["apps"].get(cell.app), "os": runs[0].start.sources["os"]}
+            (self.dir / f"{cell.app}.stock.json").write_text(json.dumps(stock, ensure_ascii=False))
             self.path(cell.app).write_text(json.dumps(masks.to_dict(), ensure_ascii=False, indent=1))
             return masks
 
@@ -400,13 +415,20 @@ class MaskStore:
         evidence = self.dir / "noop" / cell.app / kind
         if evidence.exists():
             shutil.rmtree(evidence)
-        async with x11_chrome.open_session(task, self.spec, evidence=evidence) as session:
-            await session.observe()
-            if kind == "wait":
-                await parity.act(session, "wait", {"seconds": parity.NOOP_WAIT_S})
-            elif kind == "reopen":
-                await reopen(session, cell)
-            await session.verify(None, "max_turns")
+        started = time.monotonic()
+        try:
+            async with x11_chrome.open_session(task, self.spec, evidence=evidence) as session:
+                await session.observe()
+                if kind == "wait":
+                    await parity.act(session, "wait", {"seconds": parity.NOOP_WAIT_S})
+                elif kind == "reopen":
+                    await reopen(session, cell)
+                await session.verify(None, "max_turns")
+        finally:
+            spent = self.setup_s()
+            spent[cell.app] = round(spent.get(cell.app, 0.0) + time.monotonic() - started, 1)
+            self.dir.mkdir(parents=True, exist_ok=True)
+            (self.dir / "setup_s.json").write_text(json.dumps(spent, sort_keys=True))
         trace = complete(evidence)
         return NoopRun(trace.start, trace.last, opened_app=kind == "reopen")
 
@@ -627,7 +649,7 @@ def report(*outs: Path) -> dict:
     """Per cell and overall: tries, the in-scope non-empty diff rate over episodes that ran (a non-empty masked change
     in the cell's app alone, whatever else dropped the try), diff size and trimmed depth over those, drop reasons, and
     explorer calls and sandbox seconds per try; ``setup`` lists apart each cell a harness gap kept from running, and
-    ``mask_setup_s`` each app's no-op runs, which no try's sandbox seconds include."""
+    ``mask_setup_s`` each app's no-op runs, failed ones included, which no try's sandbox seconds include."""
     rows = [json.loads(p.read_text()) for out in outs for p in sorted((Path(out) / "tries").glob("*/explore.json"))]
 
     def summary(rows: list[dict]) -> dict:
@@ -653,10 +675,13 @@ def report(*outs: Path) -> dict:
     for r in rows:
         cells.setdefault(r["cell_id"], []).append(r)
     setup = {r["cell_id"]: r["drop"] for r in rows if (r["drop"] or "").startswith("setup:")}
-    masks = [json.loads(p.read_text())["meta"] for out in outs for p in sorted((Path(out) / "masks").glob("*.json"))]
+    setup_s: dict[str, float] = {}
+    for out in outs:
+        for app, seconds in MaskStore(Path(out), SandboxSpec()).setup_s().items():
+            setup_s[app] = setup_s.get(app, 0.0) + seconds
     return {
         "overall": summary(rows),
-        "mask_setup_s": {m["app"]: m.get("setup_s") for m in masks},
+        "mask_setup_s": dict(sorted(setup_s.items())),
         "setup": dict(sorted(setup.items())),
         "cells": {c: summary(rs) for c, rs in sorted(cells.items())},
     }

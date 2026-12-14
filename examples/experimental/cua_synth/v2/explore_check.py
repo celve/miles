@@ -91,6 +91,11 @@ UNSEEN = Seed(
     ("预约体检",),
 )
 
+# the hidden to-do's text is the note the explorer then types: its own typing is no sighting of the seed
+TYPED = Seed(
+    {"apps": {"notes": {"todos": [{**UNSEEN.patch["apps"]["notes"]["todos"][0], "text": "Groceries"}, *STOCK_TODOS]}}},
+    ("Groceries",),
+)
 STOCK_TEXT = Seed(
     {
         "apps": {
@@ -130,6 +135,7 @@ CASES = {
         Case("second_app", [*NEW_NOTE, *TO_CLOCK, *ALARM_ON, DONE], "second_app"),
         Case("too_deep", [*[WAIT] * (explore.max_depth("mobilegym") - NOTE_DEPTH + 1), *NEW_NOTE, DONE], "too_deep"),
         Case("seed_unseen", [*NEW_NOTE, DONE], "seed_unseen", seeds=(UNSEEN,)),
+        Case("seed_typed_by_explorer", [*NEW_NOTE, DONE], "seed_unseen", seeds=(TYPED,)),
         # a seed whose text the stock notes already show proves nothing: the negative control of seed_unseen
         Case("seed_stock_text", [DONE], "seed_invalid", seeds=(STOCK_TEXT,)),
         Case(

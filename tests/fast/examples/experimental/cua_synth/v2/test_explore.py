@@ -34,6 +34,12 @@ BRIEF = CellBrief(
 SEEDED = Seed({"apps": {"notes": {"notes": [{"id": "s1", "title": "王小明的笔记"}]}}}, ("王小明的笔记",))
 
 
+def cached_masks(out: Path, app: str = "notes") -> None:
+    (out / "masks").mkdir(exist_ok=True)
+    (out / "masks" / f"{app}.json").write_text(json.dumps(Masks().to_dict()))
+    (out / "masks" / f"{app}.stock.json").write_text(json.dumps({"app": {}, "os": {}}))
+
+
 def planner(tmp_path) -> Planner:
     inv = Inventory(substrate="mobilegym", version=1, cells=(NOTES,))
     return Planner.open(tmp_path / "planner.json", [inv], {"notes": "train"}, run_seed="r")
@@ -90,8 +96,7 @@ def test_an_infra_failure_reruns_the_try_then_books_it(tmp_path, monkeypatch):
             return False
 
     monkeypatch.setattr(explore, "open_screen", lambda *a, **k: Broken())
-    (tmp_path / "masks").mkdir()
-    (tmp_path / "masks" / "notes.json").write_text(json.dumps(Masks().to_dict()))
+    cached_masks(tmp_path)
     p = planner(tmp_path)
     row = asyncio.run(Explorer(tmp_path, p, base_url="http://unused").run_try())
     assert len(opened) == explore.INFRA_RERUNS + 1 and len(row["infra"]) == explore.INFRA_RERUNS + 1
@@ -108,8 +113,7 @@ def test_an_incomplete_trace_is_rerun_then_booked_as_infra(tmp_path, monkeypatch
         return {"exit_status": "done", "pillar1": {"turns": 2, "actions": []}}
 
     monkeypatch.setattr(Explorer, "_episode", episode)
-    (tmp_path / "masks").mkdir()
-    (tmp_path / "masks" / "notes.json").write_text(json.dumps(Masks().to_dict()))
+    cached_masks(tmp_path)
     p = planner(tmp_path)
     row = asyncio.run(Explorer(tmp_path, p, base_url="http://unused").run_try())
     assert row["drop"] == "infra" and len(row["infra"]) == explore.INFRA_RERUNS + 1
@@ -143,12 +147,14 @@ def snapshot(notes, app="notes", step=0, frame=None, todos=()):
     return {"state": state, "route": {}, "step": step, "frame": frame}
 
 
-def record_trace(path: Path, steps: list[dict], frames: dict[int, list[str]] | None = None, stop="COMPLETE") -> Trace:
+def record_trace(
+    path: Path, steps: list[dict], frames: dict[int, list[str]] | None = None, stop="COMPLETE", actions=()
+) -> Trace:
     """A trace whose step ``i`` reaches ``steps[i-1]``; ``frames`` gives each frame's on-screen texts."""
     writer = TraceWriter(path, family="mobilegym", record={"task_id": "t"}, template="mobilegym-x11-x")
     writer.add(Bundle.from_snapshot("mobilegym", "start", snapshot([{"id": "n1", "title": "old"}])))
     for i, snap in enumerate(steps, 1):
-        meta = {"action": {"name": "click", "args": {"x": i, "y": i}}}
+        meta = {"action": {"name": dict(enumerate(actions, 1)).get(i, "click"), "args": {}}}
         writer.add(Bundle.from_snapshot("mobilegym", "step", {**snap, "step": i, "frame": i}, meta))
     end = {**(steps[-1] if steps else snapshot([{"id": "n1", "title": "old"}])), "step": len(steps)}
     end["episode"] = {"stop_reason": stop, "steps": len(steps), "answer": ""}
@@ -196,6 +202,44 @@ def test_a_seed_sighting_counts_only_within_the_trimmed_trajectory(tmp_path):
     trace = record_trace(tmp_path, [snapshot(NEW), snapshot(NEW), snapshot(NEW)], frames={3: ["王小明的笔记"]})
     a = assess(trace, Masks(), "notes", (SEEDED,), tmp_path / "frames")
     assert (a.drop, a.cut, a.last_frame, a.seen) == ("seed_unseen", 1, 1, {"王小明的笔记": None})
+
+
+def test_a_seed_text_first_on_screen_after_the_explorer_types_is_not_a_sighting(tmp_path):
+    typed = record_trace(
+        tmp_path / "typed", [snapshot(OLD), snapshot(NEW)], frames={2: ["王小明的笔记"]}, actions=("click", "type")
+    )
+    assert assess(typed, Masks(), "notes", (SEEDED,), tmp_path / "typed" / "frames").drop == "seed_unseen"
+    keyed = record_trace(
+        tmp_path / "keyed", [snapshot(OLD), snapshot(NEW)], frames={1: ["王小明的笔记"]}, actions=("key", "click")
+    )
+    assert assess(keyed, Masks(), "notes", (SEEDED,), tmp_path / "keyed" / "frames").drop == "seed_unseen"
+    before = record_trace(
+        tmp_path / "before", [snapshot(OLD), snapshot(NEW)], frames={1: ["王小明的笔记"]}, actions=("click", "type")
+    )
+    assert assess(before, Masks(), "notes", (SEEDED,), tmp_path / "before" / "frames").seen == {"王小明的笔记": 1}
+
+
+def test_no_op_runs_book_their_seconds_even_when_they_fail_and_a_mask_without_its_stock_is_relearned(
+    tmp_path, monkeypatch
+):
+    opened = []
+
+    class Broken:
+        async def __aenter__(self):
+            opened.append(1)
+            raise InfraAbort("SandboxCreateFailed", "no capacity")
+
+        async def __aexit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(explore.x11_chrome, "open_session", lambda *a, **k: Broken())
+    store = explore.MaskStore(tmp_path, explore.SandboxSpec())
+    (tmp_path / "masks").mkdir()
+    (tmp_path / "masks" / "notes.json").write_text(json.dumps(Masks().to_dict()))
+    with pytest.raises(InfraAbort):
+        asyncio.run(store.get(NOTES, None))
+    assert opened == [1] and set(store.setup_s()) == {"notes"}
+    assert explore.report(tmp_path)["mask_setup_s"] == store.setup_s()
 
 
 def test_an_unseen_seed_drops_a_try_that_also_changed_nothing_as_seed_unseen(tmp_path):
@@ -316,7 +360,7 @@ def test_the_report_counts_scope_over_episodes_that_ran(tmp_path):
     assert r["overall"]["tries"] == 4 and r["overall"]["drops"] == {"empty": 1, "infra": 1, "too_deep": 1}
     assert r["setup"] == {}
     (tmp_path / "masks").mkdir()
-    (tmp_path / "masks" / "notes.json").write_text(json.dumps(Masks(meta={"app": "notes", "setup_s": 99.0}).to_dict()))
+    (tmp_path / "masks" / "setup_s.json").write_text(json.dumps({"notes": 99.0}))
     assert explore.report(tmp_path)["mask_setup_s"] == {"notes": 99.0}
 
 
