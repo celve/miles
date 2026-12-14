@@ -24,6 +24,8 @@ Args:
         shot (each shot's conversation is its own). A window trains each shot as its own loss unit with REEL's per-shot
         credit (``credit.py``), so --global-batch-size counts shots: episodes x window size, one optimizer step per
         rollout. It needs REEL's reward (--judge), which drops a window without exactly one sample per shot.
+    --judge-payload-first: a window's judge calls put the shared window payload before each shot's clip, so the
+        judge's prefix cache holds it once per window (``reward._window_texts``); off asks as REEL's prompt orders it.
     --max-seq-len: where the session server cuts a shot's conversation.
     --model-dir, --data-dir, --output-dir: models, rows and the run's outputs; trajectories go to
         <output-dir>/<run-id>/episodes.
@@ -41,7 +43,14 @@ from pathlib import Path
 import typer
 import yaml
 
-from examples.reel.paths import RECORD_DIR_ENV_VAR, REEL_COMMIT, REEL_REPO, ROOT_ENV_VAR, WINDOW_SIZE
+from examples.reel.paths import (
+    PAYLOAD_FIRST_ENV_VAR,
+    RECORD_DIR_ENV_VAR,
+    REEL_COMMIT,
+    REEL_REPO,
+    ROOT_ENV_VAR,
+    WINDOW_SIZE,
+)
 from miles.utils.external_utils import command_utils
 from miles.utils.file_arg_utils import PSEUDO_FILE_PREFIX, resolve_file_arg
 
@@ -82,6 +91,7 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     reward_path: str | None = None
     scorer_config: str | None = None
     judge: str | None = None
+    judge_payload_first: bool = False
     window_size: int = 1
     num_rollout: int = 400
     rollout_batch_size: int = 4
@@ -114,6 +124,7 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
             self.scorer_config = scorer_config if inline else str(Path(scorer_config).resolve())
         if self.window_size > 1:
             self._check_window_scoring()
+        assert not self.judge_payload_first or self.window_size > 1, "--judge-payload-first orders a window's judge"
         if self.h3_gpus is None:
             self.h3_gpus = (
                 self.num_gpus_per_node - self.train_gpus - self.policy_gpus - self.zimage_gpus - self.judge_gpus
@@ -179,7 +190,8 @@ def execute(args: ScriptArgs):
         train_args=_train_args(args),
         num_gpus_per_node=args.num_gpus_per_node,
         megatron_model_type=MEGATRON_MODEL_TYPE,
-        extra_env_vars={ROOT_ENV_VAR: args.reel_dir, RECORD_DIR_ENV_VAR: f"{args.run_dir}/episodes"},
+        extra_env_vars={ROOT_ENV_VAR: args.reel_dir, RECORD_DIR_ENV_VAR: f"{args.run_dir}/episodes"}
+        | ({PAYLOAD_FIRST_ENV_VAR: "1"} if args.judge_payload_first else {}),
     )
 
 

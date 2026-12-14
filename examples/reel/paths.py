@@ -10,6 +10,8 @@ REEL_REPO = "https://github.com/xuhang07/REEL.git"
 REEL_COMMIT = "e9778ec114af1f2a0d565bf7d944be3c9b89ffee"
 ROOT_ENV_VAR = "REEL_DIR"
 RECORD_DIR_ENV_VAR = "REEL_RECORD_DIR"
+# "1" puts the window payload before each shot's clip in the judge prompt (``reward._judge_window``).
+PAYLOAD_FIRST_ENV_VAR = "REEL_JUDGE_PAYLOAD_FIRST"
 # The window rows ``prepare_data`` writes: REEL's preprocessor default, ``--window-size 4``.
 WINDOW_SIZE = 4
 

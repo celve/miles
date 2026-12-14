@@ -42,7 +42,8 @@ def window_answer(scores):
     """The judge's answer for the position its request names, from that position's (trajectory, video, memory)."""
 
     def answer(request) -> str:
-        position = int(re.match(r"target_episode_position=(\d+)", request["messages"][1]["content"][1]["text"])[1])
+        text = "\n".join(part.get("text", "") for part in request["messages"][1]["content"])
+        position = int(re.search(r"target_episode_position=(\d+)", text)[1])
         terms = dict(zip(("trajectory_quality", "video_quality", "memory_utility"), scores[position], strict=True))
         return json.dumps({"episode_position": position, **terms, "failure_tags": [], "rationale": "Matches."})
 
@@ -121,6 +122,65 @@ def test_one_judge_call_per_shot_each_on_its_own_clip_and_position(tmp_path, jud
         for p in range(4)
     ]
     assert all(request["max_tokens"] == 8192 for request in judge.requests)
+
+
+def _before_the_clip(request) -> str:
+    """The request as the judge's prompt begins: the system prompt and every user part before the clip."""
+    content = request["messages"][1]["content"]
+    clip = next(i for i, part in enumerate(content) if part["type"] == "video_url")
+    return json.dumps([request["messages"][0], content[:clip]])
+
+
+def _judged_window(tmp_path, make_judge, monkeypatch, *, payload_first: bool):
+    trajectory, scores = WINDOWS["window_four_shots_penalized"]
+    for position, shot in enumerate(trajectory["shots"]):
+        (tmp_path / f"clip{position}.mp4").write_bytes(cases.MP4_BYTES + bytes([position]))
+        shot["output_video_path"] = str(tmp_path / f"clip{position}.mp4")
+    trajectory["shot_video_paths"] = [shot["output_video_path"] for shot in trajectory["shots"]]
+    monkeypatch.setenv("REEL_JUDGE_PAYLOAD_FIRST", "1" if payload_first else "0")
+    judge = make_judge(window_answer(scores))
+    returns = score(judge, write_window(tmp_path, trajectory))
+    record = json.loads(reel.review_path(tmp_path / "trajectory.json").read_text())
+    requests = sorted(
+        judge.requests, key=lambda request: json.loads(window_answer(scores)(request))["episode_position"]
+    )
+    return returns, record, requests
+
+
+def test_payload_first_shares_everything_before_each_shots_clip(tmp_path, judge_factory, monkeypatch):  # noqa: F811
+    _, _, requests = _judged_window(tmp_path, judge_factory, monkeypatch, payload_first=True)
+
+    shared = {_before_the_clip(request) for request in requests}
+    assert len(requests) == 4 and len(shared) == 1
+    text = "".join(part["text"] for part in json.loads(shared.pop())[1])
+    assert len(json.loads(text[text.index("{") :])["shots"]) == 4
+
+
+def test_payload_first_only_moves_the_position_line(tmp_path, judge_factory, monkeypatch):  # noqa: F811
+    (tmp_path / "old").mkdir(), (tmp_path / "new").mkdir()
+    old = _judged_window(tmp_path / "old", judge_factory, monkeypatch, payload_first=False)
+    new = _judged_window(tmp_path / "new", judge_factory, monkeypatch, payload_first=True)
+
+    assert new[0] == old[0] and None not in new[0]
+    assert {k: v for k, v in new[1].items() if k not in ("trajectory_path", "clips")} == {
+        k: v for k, v in old[1].items() if k not in ("trajectory_path", "clips")
+    }
+    for position, (before, after) in enumerate(zip(old[2], new[2], strict=True)):
+        (clip, reels), (shared, clip_after, line) = before["messages"][1]["content"], after["messages"][1]["content"]
+        assert line["text"] == f"target_episode_position={position}"
+        assert (
+            reels["text"].replace(str(tmp_path / "old"), str(tmp_path / "new")) == line["text"] + "\n" + shared["text"]
+        )
+        assert clip["video_url"]["url"].replace("/old/", "/new/") == clip_after["video_url"]["url"]
+        assert before["messages"][0] == after["messages"][0]
+
+
+def test_an_unreadable_payload_order_stops_the_rollout(tmp_path, judge_factory, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("REEL_JUDGE_PAYLOAD_FIRST", "true")
+    trajectory, scores = WINDOWS["window_clean"]
+
+    with pytest.raises(NonRetryableError, match="REEL_JUDGE_PAYLOAD_FIRST is 'true'"):
+        score(judge_factory(window_answer(scores)), write_window(tmp_path, trajectory))
 
 
 def test_a_window_is_judged_once_whatever_order_its_samples_come_in(tmp_path, judge_factory):  # noqa: F811
