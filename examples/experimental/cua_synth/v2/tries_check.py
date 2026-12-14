@@ -294,7 +294,7 @@ async def run(out: Path) -> list[dict]:
 async def desktop_explore(out: Path) -> tuple[Path, list[dict]]:
     """The scripted explorer try on the gedit edit cell, through ``explore.Explorer`` on the desktop template."""
     cell = Inventory.load(INVENTORY_DIR / "desktop.json").cell(DESKTOP_CELL)
-    inv = Inventory(substrate="desktop", version=1, cells=(cell,))
+    inv = Inventory(substrate="desktop", version=1, cells=(cell.model_copy(update={"added_in": 1}),))
     planner = Planner.open(out / "planner.json", [inv], {cell.family: "train"}, run_seed="tries-check")
     with smoke.ScriptedPolicy(DESKTOP_SUCCESS) as model:
         row = await Explorer(out / "explore", planner, base_url=model.base_url).run_try()

@@ -655,7 +655,7 @@ class Explorer:
             return self._close(t, home, {**row, "drop": "seed_invalid", "error": str(e)})
         except MaskError as e:
             return self._close(t, home, {**row, "drop": APP_LAUNCH, "error": str(e)})
-        row["template"] = task.template
+        row["template"] = task.record.template
         bare = explore_task(explore_record(cell, brief), t)
         for attempt in range(INFRA_RERUNS + 1):
             try:

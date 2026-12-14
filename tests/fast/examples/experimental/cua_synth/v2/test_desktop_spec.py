@@ -396,3 +396,22 @@ def test_a_desktop_episode_end_is_what_the_gate_scores():
     trace, spec, record = compiled("gedit-grid-pref")
     assert trace.last.episode == Episode("COMPLETE", trace.last.episode.steps, "")
     assert scored(record, trace.start, trace.last) == 1.0
+
+
+def test_a_desktop_try_runs_through_the_explorer_and_keeps_its_trace(tmp_path, monkeypatch):
+    import shutil
+
+    async def episode(self, t, record, task, verifier, home, row, attempt):
+        assert record.reset["config"][1]["type"] == "launch" and task.record.template == desktop_spec.masks().template
+        shutil.copytree(FIXTURES / "gedit-append-save", home / "raw")
+        return {"exit_status": "done", "pillar1": {"turns": 6, "actions": []}}
+
+    monkeypatch.setattr(explore.Explorer, "_episode", episode)
+    cell = Inventory.load(INVENTORY_DIR / "desktop.json").cell("desktop/text_editor/text_editor/edit")
+    inv = Inventory(substrate="desktop", version=1, cells=(cell.model_copy(update={"added_in": 1}),))
+    p = explore.Planner.open(tmp_path / "planner.json", [inv], {"text_editor": "train"}, run_seed="r")
+    row = asyncio.run(explore.Explorer(tmp_path, p, base_url="http://unused").run_try())
+    assert (row["drop"], row["depth"], row["template"]) == (None, 5, desktop_spec.masks().template)
+    assert row["changes"] == [f'files:["{D}/list.txt"]']
+    kept = Trace.load(tmp_path / "tries" / explore._slug(row["try_id"]) / "trace")
+    assert kept.end is not None and p.state.tries[0].status == "pending"
