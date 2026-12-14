@@ -2,6 +2,7 @@
 (``reel_oracle.py``), scored through the shipped scorer config and a fake judge server. Needs ``REEL_DIR``."""
 
 import asyncio
+import copy
 import json
 import re
 from pathlib import Path
@@ -132,7 +133,7 @@ def _before_the_clip(request) -> str:
 
 
 def _judged_window(tmp_path, make_judge, monkeypatch, *, payload_first: bool):
-    trajectory, scores = WINDOWS["window_four_shots_penalized"]
+    trajectory, scores = copy.deepcopy(WINDOWS["window_four_shots_penalized"])
     for position, shot in enumerate(trajectory["shots"]):
         (tmp_path / f"clip{position}.mp4").write_bytes(cases.MP4_BYTES + bytes([position]))
         shot["output_video_path"] = str(tmp_path / f"clip{position}.mp4")
