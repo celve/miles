@@ -91,6 +91,26 @@ UNSEEN = Seed(
     ("预约体检",),
 )
 
+STOCK_TEXT = Seed(
+    {
+        "apps": {
+            "notes": {
+                "notes": [
+                    {
+                        "id": "xn_9",
+                        "title": "购物清单",
+                        "content": "王小明",
+                        "updatedAt": 1770229600000,
+                        "folderId": "unfiled",
+                    },
+                    *STOCK_NOTES,
+                ]
+            }
+        }
+    },
+    ("购物清单",),
+)
+
 
 @dataclass(frozen=True)
 class Case:
@@ -110,6 +130,8 @@ CASES = {
         Case("second_app", [*NEW_NOTE, *TO_CLOCK, *ALARM_ON, DONE], "second_app"),
         Case("too_deep", [*[WAIT] * (explore.max_depth("mobilegym") - NOTE_DEPTH + 1), *NEW_NOTE, DONE], "too_deep"),
         Case("seed_unseen", [*NEW_NOTE, DONE], "seed_unseen", seeds=(UNSEEN,)),
+        # a seed whose text the stock notes already show proves nothing: the negative control of seed_unseen
+        Case("seed_stock_text", [DONE], "seed_invalid", seeds=(STOCK_TEXT,)),
         Case(
             "seed_invalid",
             [DONE],

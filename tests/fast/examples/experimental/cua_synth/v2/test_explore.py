@@ -98,22 +98,40 @@ def test_an_infra_failure_reruns_the_try_then_books_it(tmp_path, monkeypatch):
     assert row["drop"] == "infra" and p.state.tries[0].reason == "infra"
 
 
-def test_an_app_whose_icon_is_not_found_is_booked_as_a_setup_gap_once_and_reported_apart(tmp_path, monkeypatch):
+def test_an_incomplete_trace_is_rerun_then_booked_as_infra(tmp_path, monkeypatch):
+    async def episode(self, t, record, task, verifier, home, row, attempt):
+        record_trace(home / "raw", [snapshot(NEW)])
+        (home / "raw" / "end.json.gz").unlink()
+        body = json.loads((home / "raw" / "trace.json").read_text())
+        body |= {"bundles": body["bundles"][:-1], "errors": ["end capture after the episode returned: timeout"]}
+        (home / "raw" / "trace.json").write_text(json.dumps(body))
+        return {"exit_status": "done", "pillar1": {"turns": 2, "actions": []}}
+
+    monkeypatch.setattr(Explorer, "_episode", episode)
+    (tmp_path / "masks").mkdir()
+    (tmp_path / "masks" / "notes.json").write_text(json.dumps(Masks().to_dict()))
+    p = planner(tmp_path)
+    row = asyncio.run(Explorer(tmp_path, p, base_url="http://unused").run_try())
+    assert row["drop"] == "infra" and len(row["infra"]) == explore.INFRA_RERUNS + 1
+    assert all("IncompleteTrace" in line for line in row["infra"])
+
+
+def test_an_app_the_launcher_cannot_reopen_is_booked_as_a_setup_gap_once_and_reported_apart(tmp_path, monkeypatch):
     learned = []
 
     async def no_icon(self, cell, task):
         learned.append(cell.app)
-        return explore.icon(cell, {"texts": []})
+        return explore._centre({"texts": []}, explore.app_names(cell), "a search result")
 
     monkeypatch.setattr(explore.MaskStore, "get", no_icon)
     weather = NOTES.model_copy(update={"family": "weather", "app": "weather", "app_name": "Weather (天气)"})
     inv = Inventory(substrate="mobilegym", version=1, cells=(weather,))
     p = Planner.open(tmp_path / "planner.json", [inv], {"weather": "train"}, run_seed="r")
     row = asyncio.run(Explorer(tmp_path, p, base_url="http://unused").run_try())
-    assert (row["drop"], learned, row["infra"]) == ("setup:app_icon", ["weather"], [])
-    assert p.state.tries[0].reason == "setup:app_icon"
+    assert (row["drop"], learned, row["infra"]) == ("setup:app_launch", ["weather"], [])
+    assert p.state.tries[0].reason == "setup:app_launch"
     r = explore.report(tmp_path)
-    assert r["setup"] == {weather.id: "setup:app_icon"} and r["overall"]["ran"] == 0
+    assert r["setup"] == {weather.id: "setup:app_launch"} and r["overall"]["ran"] == 0
 
 
 # ---- assessing a trace -----------------------------------------------------------------------------------------
@@ -125,7 +143,7 @@ def snapshot(notes, app="notes", step=0, frame=None, todos=()):
     return {"state": state, "route": {}, "step": step, "frame": frame}
 
 
-def record_trace(path: Path, steps: list[dict], frames: dict[int, list[str]] | None = None) -> Trace:
+def record_trace(path: Path, steps: list[dict], frames: dict[int, list[str]] | None = None, stop="COMPLETE") -> Trace:
     """A trace whose step ``i`` reaches ``steps[i-1]``; ``frames`` gives each frame's on-screen texts."""
     writer = TraceWriter(path, family="mobilegym", record={"task_id": "t"}, template="mobilegym-x11-x")
     writer.add(Bundle.from_snapshot("mobilegym", "start", snapshot([{"id": "n1", "title": "old"}])))
@@ -133,7 +151,7 @@ def record_trace(path: Path, steps: list[dict], frames: dict[int, list[str]] | N
         meta = {"action": {"name": "click", "args": {"x": i, "y": i}}}
         writer.add(Bundle.from_snapshot("mobilegym", "step", {**snap, "step": i, "frame": i}, meta))
     end = {**(steps[-1] if steps else snapshot([{"id": "n1", "title": "old"}])), "step": len(steps)}
-    end["episode"] = {"stop_reason": "COMPLETE", "steps": len(steps), "answer": ""}
+    end["episode"] = {"stop_reason": stop, "steps": len(steps), "answer": ""}
     writer.add(Bundle.from_snapshot("mobilegym", "end", {**end, "frame": len(steps)}))
     (path / "frames").mkdir(exist_ok=True)
     for n in range(len(steps) + 1):
@@ -174,6 +192,27 @@ def test_a_change_first_reached_past_seventy_percent_of_the_cap_is_too_deep(tmp_
     assert (a.drop, a.depth) == (None, cap)
 
 
+def test_a_seed_sighting_counts_only_within_the_trimmed_trajectory(tmp_path):
+    trace = record_trace(tmp_path, [snapshot(NEW), snapshot(NEW), snapshot(NEW)], frames={3: ["王小明的笔记"]})
+    a = assess(trace, Masks(), "notes", (SEEDED,), tmp_path / "frames")
+    assert (a.drop, a.cut, a.last_frame, a.seen) == ("seed_unseen", 1, 1, {"王小明的笔记": None})
+
+
+def test_an_unseen_seed_drops_a_try_that_also_changed_nothing_as_seed_unseen(tmp_path):
+    trace = record_trace(tmp_path, [snapshot(OLD, app="settings")])
+    a = assess(trace, Masks(), "notes", (SEEDED,), tmp_path / "frames")
+    assert (a.drop, a.scope) == ("seed_unseen", "empty")
+
+
+def test_a_seed_shows_only_text_it_writes_and_the_stock_state_lacks():
+    stock = {"app": {"notes": [{"id": "xn_1", "title": "购物清单"}]}, "os": {}}
+    assert SEEDED.problem(stock) is None
+    stock_title = Seed(SEEDED.patch, ("购物清单",))
+    assert stock_title.problem(stock) == "'购物清单' is in no value the seed writes"
+    also_stock = Seed({"apps": {"notes": {"notes": [{"id": "s1", "title": "购物清单"}]}}}, ("购物清单",))
+    assert also_stock.problem(stock) == "'购物清单' is already in the unseeded start state"
+
+
 def test_a_seed_never_shown_untruncated_drops_the_try_first(tmp_path):
     trace = record_trace(tmp_path, [snapshot(NEW)], frames={0: ["王小明的…"], 1: ["其他"]})
     frames = tmp_path / "frames"
@@ -189,17 +228,18 @@ def test_a_seed_never_shown_untruncated_drops_the_try_first(tmp_path):
 
 
 def test_the_trimmed_trace_ends_on_the_trimmed_step_with_its_frames(tmp_path):
-    trace = record_trace(tmp_path / "raw", [snapshot(OLD), snapshot(NEW), snapshot(NEW)])
+    trace = record_trace(tmp_path / "raw", [snapshot(OLD), snapshot(NEW), snapshot(NEW)], stop="MAX_STEPS")
     cut = write_trimmed(trace, 2, tmp_path / "raw", tmp_path / "trace")
     assert [b.step for b in cut.steps] == [1, 2] and len(cut.actions) == 2
     assert cut.end.sources == trace.steps[1].sources and cut.end.frame == 2
     assert (cut.end.episode.stop_reason, cut.end.episode.steps, cut.end.meta["trimmed_from"]) == ("COMPLETE", 2, 3)
-    assert "action" not in cut.end.meta
+    assert "action" not in cut.end.meta and cut.end.meta["raw_episode"]["stop_reason"] == "MAX_STEPS"
     assert sorted(p.name for p in (tmp_path / "trace" / "frames").iterdir()) == [
         f"{n}{s}" for n in range(3) for s in (".json", ".png")
     ]
     whole = write_trimmed(trace, None, tmp_path / "raw", tmp_path / "whole")
     assert len(whole.steps) == 3 and whole.end.sources == trace.end.sources
+    assert whole.end.episode == trace.end.episode and whole.end.episode.stop_reason == "MAX_STEPS"
 
 
 @pytest.mark.skipif(
@@ -224,13 +264,29 @@ def test_a_trimmed_trace_scores_offline(tmp_path):
 # ---- the home-screen icon and the report ---------------------------------------------------------------------------
 
 
-def test_the_reopen_taps_the_app_label_by_either_half_of_its_name():
-    frame = {"texts": [{"text": "笔记", "box": [300, 700, 340, 720], "truncated": False}]}
-    assert explore.icon(NOTES, frame) == (320, 710)
-    phone = NOTES.model_copy(update={"app": "contacts", "app_name": "Phone (电话)"})
-    assert explore.icon(phone, {"texts": []}) == explore.parity.APP_ICONS["contacts"]
+def test_the_reopen_taps_a_search_result_by_either_half_of_the_app_name():
+    names = explore.app_names(NOTES.model_copy(update={"app_name": "Phone (电话)"}))
+    assert names == ("Phone", "Phone (电话)", "电话")
+    frame = {"texts": [{"text": "电话", "box": [300, 700, 340, 720], "truncated": False}]}
+    assert explore._centre(frame, names, "x") == {"x": 320, "y": 710}
     with pytest.raises(explore.MaskError):
-        explore.icon(NOTES.model_copy(update={"app": "x", "app_name": "X"}), {"texts": []})
+        explore._centre({"texts": [{**frame["texts"][0], "truncated": True}]}, names, "x")
+
+
+def test_the_call_log_names_each_screenshot_by_its_frame():
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,xx"}}
+    messages = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": [{"type": "text", "text": "Task: t"}, image]},
+        {"role": "assistant", "content": "Action: wait(seconds=1)"},
+        {"role": "user", "content": [image]},
+    ]
+    refs = explore._image_refs(messages)
+    assert (
+        refs[1]["content"][1]["text"] == "<image frames/0.png>"
+        and refs[3]["content"][0]["text"] == "<image frames/1.png>"
+    )
+    assert explore._usage('{"usage": {"prompt_tokens": 9}}') == {"prompt_tokens": 9} and explore._usage("oops") == {}
 
 
 def test_the_report_counts_scope_over_episodes_that_ran(tmp_path):
@@ -259,6 +315,9 @@ def test_the_report_counts_scope_over_episodes_that_ran(tmp_path):
     assert r["cells"]["c2"]["ran"] == 0 and r["cells"]["c2"]["in_scope_nonempty_rate"] is None
     assert r["overall"]["tries"] == 4 and r["overall"]["drops"] == {"empty": 1, "infra": 1, "too_deep": 1}
     assert r["setup"] == {}
+    (tmp_path / "masks").mkdir()
+    (tmp_path / "masks" / "notes.json").write_text(json.dumps(Masks(meta={"app": "notes", "setup_s": 99.0}).to_dict()))
+    assert explore.report(tmp_path)["mask_setup_s"] == {"notes": 99.0}
 
 
 def test_a_desktop_cell_is_refused_until_its_bundles_exist():
