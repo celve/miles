@@ -4,6 +4,7 @@ import json
 
 import httpx
 import pytest
+from examples.experimental.cua_synth import generator as generator_module
 from examples.experimental.cua_synth.calls import CallLog, read_calls
 from examples.experimental.cua_synth.fidelity import FidelityVerdict
 from examples.experimental.cua_synth.generator import (
@@ -147,29 +148,38 @@ def _post_answering(monkeypatch, answer):
     monkeypatch.setattr(httpx, "post", post)
 
 
+_ENGINE_ERROR = {"error": {"message": "out of KV cache"}, "usage": {"prompt_tokens": 7, "completion_tokens": 0}}
+
+
 @pytest.mark.parametrize(
-    "answer, reached, response",
+    "answer, reached, response, tokens",
     [
-        ((500, {"text": "engine overloaded"}), True, "engine overloaded"),
-        ((200, {"text": "<html>proxy</html>"}), True, "<html>proxy</html>"),
-        (httpx.ConnectError("refused"), False, None),
-        (httpx.ReadTimeout("slow"), None, None),
+        ((500, {"text": json.dumps(_ENGINE_ERROR)}), True, json.dumps(_ENGINE_ERROR), 7),
+        ((200, {"text": '{"usage": {"prompt_tokens": 7}}'}), True, '{"usage": {"prompt_tokens": 7}}', 7),
+        ((500, {"text": "engine overloaded"}), None, "engine overloaded", 0),
+        ((200, {"text": "<html>proxy</html>"}), None, "<html>proxy</html>", 0),
+        (httpx.ConnectError("refused"), False, None, 0),
+        (httpx.ReadTimeout("slow"), None, None, 0),
     ],
 )
 def test_a_failed_call_is_logged_with_what_came_back_and_booked_by_whether_it_reached_the_engine(
-    tmp_path, monkeypatch, answer, reached, response
+    tmp_path, monkeypatch, answer, reached, response, tokens
 ):
     _post_answering(monkeypatch, answer)
+    clock = iter([0.0, 3600.0])
+    monkeypatch.setattr(generator_module.time, "monotonic", lambda: next(clock))
     ledger, log = CostLedger(gpus={"m": 8}), CallLog(tmp_path / "calls.jsonl")
     with pytest.raises((ReplyError, httpx.TransportError)):
         Generator(ChatClient(base_url="http://x/v1", model="m"), ledger, log).ask(
             [{"role": "user", "content": "q"}], _Answer
         )
     [call] = read_calls(tmp_path / "calls.jsonl")
-    assert call.reply is None and call.response == response and call.error and call.stage == "generate"
+    assert call.reply is None and call.response == response
+    assert call.error and call.stage == "generate" and call.prompt_tokens == tokens
     cost = ledger.to_dict()["m"]
-    assert (cost["calls"], cost["failed"], cost["unknown_usage"]) == (1, 1, int(reached is None))
-    assert (ledger._spans != []) is bool(reached)
+    assert (cost["calls"], cost["failed"], cost["unknown_usage"], cost["prompt_tokens"]) == (
+        1, 1, int(reached is None), tokens)  # fmt: skip
+    assert ledger.total_gpu_hours == pytest.approx(8.0 if reached else 0.0)
 
 
 def test_the_logged_response_keeps_fields_beside_the_content(tmp_path, monkeypatch):

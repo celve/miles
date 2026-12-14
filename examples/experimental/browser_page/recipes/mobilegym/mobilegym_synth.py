@@ -56,10 +56,10 @@ _WORD = re.compile(r"[A-Za-z0-9_]")
 _NUMBER = re.compile(r"(?<![A-Za-z0-9_.])-?\d+(?:,\d{3})*(?:\.\d+)?(?![A-Za-z0-9_]|\.\d)")
 _CLAUSE = re.compile(r"[,，。;；!！?？:：\n]|(?<!\d)\.|\.(?!\d)")
 _NEGATION = re.compile(r"不|没|未|非|无(?!论)|别|\bnot\b|\bno\b|n't|\bnever\b")
-# An identifier named as the subject of a possessive predicate ("wxid_test 是你的微信号"), the only copula form taken.
+# The one copula form taken: the rest of the answer names the token by a possessive phrase, "wxid_test 是你的微信号".
 _IDENTITY = re.compile(
-    r"\s*(?:是|\bis\b)\s*(?:你的|您的|我的|他的|她的|它的|你们的|我们的|他们的|对方的|\byour\b|\bmy\b|\bhis\b|\bher\b"
-    r"|\btheir\b|\bour\b|\bits\b)"
+    r"\s*(?:是|is)\s*(?:你的|您的|我的|他的|她的|它的|你们的|我们的|他们的|对方的|(?:your|my|his|her|their|our|its)\b)"
+    r"[^,，。;；!！?？:：\n]*"
 )
 _UNSURE = re.compile(r"[或还而但吗呢吧错假误]|\b(?:or|nor|but|and|wrong|false|incorrect|untrue|mistaken)\b")
 _QUOTES = "\"'“”‘’「」『』《》()（）[]【】"
@@ -389,8 +389,9 @@ def answer_eq(answer: str, expected: Any) -> bool:
 
 def answer_contains(answer: str, expected: Any) -> bool:
     """A clause of the answer ends in *expected* (a whole token; a number may take a unit), or names a non-numeric
-    *expected* as the subject of a plain possessive predicate (``wxid_test 是你的微信号``), and holds no negation."""
-    question = str(answer).rstrip().endswith(("?", "？"))
+    *expected* as the subject of a possessive phrase that is all the rest of an answer asking nothing
+    (``wxid_test 是你的微信号``), and holds no negation."""
+    question = "?" in str(answer) or "？" in str(answer)
     text, number = _norm(answer), _numeric(expected)
     if number is not None:
         spans = [m.span() for m in _NUMBER.finditer(text) if _number(m.group()) == number]
@@ -410,18 +411,14 @@ def _whole(text: str, start: int, end: int) -> bool:
 
 def _asserted(text: str, start: int, end: int, number: bool, question: bool = False) -> bool:
     """``text[start:end]`` ends its clause, past a unit for a number (超出预算是错误判断 and 1以下 do not), or, not a
-    number, is the subject of a possessive predicate holding no negation, conjunction or doubt and not asked as a
-    question (wxid_test 是你的微信号); and nothing earlier in the clause negates it (没有超出预算)."""
+    number in an answer that asks nothing, is named by a possessive phrase holding no negation or doubt that runs to
+    the end of the answer (wxid_test 是你的微信号, not wxid_test 是你的昵称，不是微信号); and nothing earlier in the
+    clause negates it (没有超出预算)."""
     rest = text[end:]
     tail = _UNIT_TAIL.match(rest).end() if number else len(rest) - len(rest.lstrip())
     if tail < len(rest) and not _CLAUSE.match(rest, tail):
-        identity = None if number else _IDENTITY.match(rest, tail)
-        if identity is None:
-            return False
-        stop = _CLAUSE.search(rest, identity.end())
-        predicate = rest[identity.end() : stop.start() if stop else len(rest)]
-        asked = stop.group() in "?？" if stop else question
-        if not predicate.strip() or _NEGATION.search(predicate) or _UNSURE.search(predicate) or asked:
+        identity = None if number or question else _IDENTITY.fullmatch(rest, tail)
+        if identity is None or _NEGATION.search(identity.group()) or _UNSURE.search(identity.group()):
             return False
     return not _NEGATION.search(_CLAUSE.split(text[:start])[-1])
 

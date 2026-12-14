@@ -7,6 +7,7 @@ Example (self-hosted generator, fake substrate):
 """
 
 import argparse
+import contextlib
 import importlib
 import json
 import logging
@@ -21,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
-from examples.experimental.cua_synth.calls import CallLog, new_call_id
+from examples.experimental.cua_synth.calls import bound_log, new_call_id
 from examples.experimental.cua_synth.fidelity import Fidelity
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.generator import ChatClient, CostLedger, Generator, InvalidCandidate, prompt_hash
@@ -257,10 +258,9 @@ def run(
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     books = _Books(out_dir, split_file, substrate)
-    unlogged = [g for g in (generator, fidelity and fidelity.generator) if g is not None and g.log is None]
-    log = CallLog(out_dir / "calls.jsonl")
-    for g in unlogged:  # the run's own calls.jsonl unless the caller gave a log; unbound again at the end
-        g.log = log
+    generators = [g for g in (generator, fidelity and fidelity.generator) if g]
+    logs = contextlib.ExitStack()
+    logs.enter_context(bound_log(generators, out_dir / "calls.jsonl"))
     workers = _Pool(concurrency, books.take)
     start, failure, drain_failure = time.monotonic(), None, None
     try:
@@ -298,10 +298,8 @@ def run(
             drain_failure = e
             logger.error("recording submitted work after %r also failed", failure, exc_info=True)
     books.close()
-    log.close()
-    for g in unlogged:
-        g.log = None
-    ledger = generator.ledger if generator is not None else CostLedger()
+    logs.close()
+    ledger = CostLedger.combined([g.ledger for g in generators])
     summary = _summary(
         substrate.name, strategy.name, count, books.counts, books.causes, ledger, time.monotonic() - start
     )

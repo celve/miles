@@ -27,11 +27,24 @@ class Completion(BaseModel):
 
 
 class ReplyError(RuntimeError):
-    """The server answered, but with an error status or a body that holds no reply; `raw` keeps that body."""
+    """The server answered, but with an error status or a body that holds no reply; `raw` keeps that body. Only a
+    JSON body (`from_engine`) shows the model server itself answered; an HTML page or plain text may be a proxy's."""
 
     def __init__(self, error: str, raw: str, status: int):
         super().__init__(error)
         self.raw, self.status = raw, status
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            body = None
+        self.from_engine = isinstance(body, dict)
+        usage = (body.get("usage") if self.from_engine else None) or {}
+        self.prompt_tokens, self.completion_tokens = _count(usage, "prompt_tokens"), _count(usage, "completion_tokens")
+
+
+def _count(usage: dict, name: str) -> int:
+    value = usage.get(name, 0) if isinstance(usage, dict) else 0
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
 class InvalidCandidate(ValueError):
@@ -136,15 +149,28 @@ class CostLedger:
             self._spans.append((model, key or model, start, start + wall_s))
 
     def add_failed(
-        self, model: str, wall_s: float, *, reached: bool | None, key: str | None = None, start: float | None = None
+        self,
+        model: str,
+        wall_s: float,
+        *,
+        reached: bool | None,
+        key: str | None = None,
+        start: float | None = None,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
     ) -> None:
-        """A call with no usable reply: one that `reached` the server books its time, one that never did books none,
-        and one that may have (`reached=None`, a dropped or timed-out connection) is counted as unknown usage."""
+        """A call with no usable reply: one that `reached` the engine books its time and any tokens it reported, one
+        that never did books none, and one that may have (`reached=None`: a timeout, a dropped connection, a page not
+        from the engine) is counted as unknown usage."""
         start = time.monotonic() - wall_s if start is None else start
+        p_in, p_out = self.prices.get(model, (0.0, 0.0))
         with self._lock:
             cost = self.models.setdefault(key or model, ModelCost())
             cost.calls += 1
             cost.failed += 1
+            cost.prompt_tokens += prompt_tokens
+            cost.completion_tokens += completion_tokens
+            cost.usd += (prompt_tokens * p_in + completion_tokens * p_out) / 1e6
             self._model_of[key or model] = model
             if reached is None:
                 cost.unknown_usage += 1
@@ -183,6 +209,27 @@ class CostLedger:
                 )
                 for key, cost in self.models.items()
             }
+
+    @classmethod
+    def combined(cls, ledgers: list["CostLedger"]) -> "CostLedger":
+        """One ledger booking every call of *ledgers* (each counted once), so a run's generators share its totals."""
+        distinct = list({id(ledger): ledger for ledger in ledgers}.values())
+        if len(distinct) == 1:
+            return distinct[0]
+        out = cls(
+            {m: p for ledger in distinct for m, p in ledger.prices.items()},
+            {m: n for ledger in distinct for m, n in ledger.gpus.items()},
+        )
+        for ledger in distinct:
+            with ledger._lock:
+                out._spans += ledger._spans
+                out._model_of |= ledger._model_of
+                for key, cost in ledger.models.items():
+                    mine = out.models.setdefault(key, ModelCost())
+                    for field in ("calls", "failed", "unknown_usage", "prompt_tokens", "completion_tokens"):
+                        setattr(mine, field, getattr(mine, field) + getattr(cost, field))
+                    mine.wall_s, mine.usd = mine.wall_s + cost.wall_s, mine.usd + cost.usd
+        return out
 
     @property
     def total_usd(self) -> float:
@@ -300,8 +347,14 @@ class Generator:
             completion = self.client.complete(messages)
         except Exception as e:
             wall_s = time.monotonic() - start
-            self.ledger.add_failed(self.client.model, wall_s, reached=_reached(e), key=key, start=start)
-            received = {"response": e.raw, "status": e.status} if isinstance(e, ReplyError) else {}
+            received = {}
+            if isinstance(e, ReplyError):
+                received = {"response": e.raw, "status": e.status, "prompt_tokens": e.prompt_tokens,
+                            "completion_tokens": e.completion_tokens}  # fmt: skip
+            self.ledger.add_failed(
+                self.client.model, wall_s, reached=_reached(e), key=key, start=start,
+                prompt_tokens=received.get("prompt_tokens", 0), completion_tokens=received.get("completion_tokens", 0),
+            )  # fmt: skip
             self._write(call.model_copy(update={"wall_s": wall_s, "error": _cause(e), **received}))
             raise
         wall_s = time.monotonic() - start
@@ -331,9 +384,9 @@ def _cause(e: BaseException) -> str:
 
 
 def _reached(e: BaseException) -> bool | None:
-    """Whether a failed call reached the server: yes with a reply, no when it never connected, else unknown."""
+    """Whether a failed call reached the engine: yes with a JSON body, no when it never connected, else unknown."""
     if isinstance(e, ReplyError):
-        return True
+        return True if e.from_engine else None
     if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.UnsupportedProtocol)):
         return False
     return None

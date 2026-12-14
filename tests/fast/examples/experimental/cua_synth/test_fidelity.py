@@ -3,6 +3,7 @@
 import json
 
 import pytest
+from examples.experimental.cua_synth.calls import read_calls
 from examples.experimental.cua_synth.fake import FakeSubstrate, checks, set_ops
 from examples.experimental.cua_synth.fidelity import ADVERSARY_SYSTEM, JUDGE_SYSTEM, Fidelity
 from examples.experimental.cua_synth.generator import Completion, CostLedger, Generator
@@ -11,7 +12,7 @@ from examples.experimental.cua_synth.regate import regate
 from examples.experimental.cua_synth.runner import main, run
 from examples.experimental.cua_synth.splits import assign_splits
 from examples.experimental.cua_synth.strategies.two_app_handoff import _ask
-from examples.experimental.cua_synth.strategy import FIDELITY_RULES, ZeroShot, candidate_prompt
+from examples.experimental.cua_synth.strategy import FIDELITY_RULES, Request, ZeroShot, candidate_prompt
 
 PHONE, CITY = ["contacts", "alice", "phone"], ["contacts", "alice", "city"]
 INSTRUCTION = "Change Alice's phone number to 999 and leave everything else as it is."
@@ -90,7 +91,9 @@ def test_the_adversary_never_sees_the_verifier_or_the_probes_but_sees_the_author
         "near_misses": [{**NEAR_MISSES["near_misses"][0], "requirement_id": "A1"}, NEAR_MISSES["near_misses"][1]],
     }
     client = Routed(near=[reply])
-    gate = _fidelity(client, near_misses=True).gate(FakeSubstrate(), _record(LOOSE, requirements=["Alice's phone is 999"]))
+    gate = _fidelity(client, near_misses=True).gate(
+        FakeSubstrate(), _record(LOOSE, requirements=["Alice's phone is 999"])
+    )
     prompt = client.prompts[ADVERSARY_SYSTEM][0][1]["content"]
     assert not _shown(LOOSE.source, prompt) and "bob_phone" not in prompt
     assert INSTRUCTION in prompt and "- A1: Alice's phone is 999" in prompt
@@ -306,6 +309,29 @@ def test_regate_measures_the_judge_even_where_near_misses_reject(tmp_path):
         ("rejected", True), ("admitted", False)]  # fmt: skip
     assert [json.loads(line)["id"] for line in (tmp_path / "rows.jsonl").read_text().splitlines()] == [
         r["id"] for r in rows]  # fmt: skip
+    calls = read_calls(tmp_path / "calls.jsonl")
+    assert sorted(c.stage for c in calls) == ["judge", "judge", "near_misses", "near_misses"] and gen.log is None
+
+
+class _Built:
+    name = "built"
+
+    def requests(self, substrate, worlds, count, rng):
+        cand = Candidate.model_validate_json(_candidate(TIGHT))
+        yield Request(world_id=worlds[0].id, messages=[], strategy="built", candidate=cand)
+
+
+@pytest.mark.parametrize("with_generator", [True, False], ids=["own_ledger", "fidelity_only"])
+def test_the_summary_books_a_fidelity_generator_on_its_own_ledger(tmp_path, with_generator):
+    sub = FakeSubstrate({"crm-a": FakeSubstrate().worlds["crm-a"]})
+    gen = Generator(Routed(generate=[_candidate(TIGHT)]), CostLedger(gpus={"routed": 8})) if with_generator else None
+    judge = Fidelity(Generator(Routed(judge=[AGREE]), CostLedger(gpus={"routed": 8})), judge=True)
+    summary = run(substrate=sub, strategy=ZeroShot() if with_generator else _Built(), generator=gen, count=1,
+                  out_dir=tmp_path / "run", split_file=assign_splits(sub.list_worlds(), held_out_fraction=0, seed="s"),
+                  fidelity=judge)  # fmt: skip
+    assert summary["admitted"] == 1 and summary["cost"]["routed judge"]["calls"] == 1
+    assert summary["cost"]["routed judge"]["gpu_hours"] > 0 and summary["total_gpu_hours"] > 0
+    assert [c.stage for c in read_calls(tmp_path / "run" / "calls.jsonl")][-1] == "judge"
 
 
 def test_generation_prompts_carry_the_fidelity_rules():

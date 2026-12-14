@@ -3,6 +3,8 @@
 import json
 import threading
 import uuid
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -54,6 +56,22 @@ class CallLog:
             if self._file is not None:
                 self._file.close()
                 self._file = None
+
+
+@contextmanager
+def bound_log(generators: Iterable, path: Path | str) -> Iterator[CallLog]:
+    """For the block, logs every call of each generator (anything with a `log`) that has no log of its own to one
+    `CallLog` at *path*; a log the caller set is left alone."""
+    unlogged = list({id(g): g for g in generators if g is not None and g.log is None}.values())
+    log = CallLog(path)
+    for g in unlogged:
+        g.log = log
+    try:
+        yield log
+    finally:
+        log.close()
+        for g in unlogged:
+            g.log = None
 
 
 def read_calls(path: Path | str) -> list[ModelCall]:

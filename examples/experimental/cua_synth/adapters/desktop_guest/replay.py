@@ -23,20 +23,46 @@ SERVER = "http://127.0.0.1:5000"
 CHROMIUM = "http://127.0.0.1:9222"
 SCREEN = {"SCREEN_WIDTH": 1920, "SCREEN_HEIGHT": 1080}
 LOG = "/tmp/cua_synth-launched.log"
-# The step types both modes replay; the host refuses any other before a sandbox is made.
-STEP_TYPES = frozenset(
-    {
-        "download",
-        "chrome_open_tabs",
-        "sleep",
-        "execute",
-        "command",
-        "launch",
-        "open",
-        "activate_window",
-        "close_window",
-    }
-)
+# Each step type both modes replay, with the parameters they read unguarded and those parameters' JSON types.
+STEP_PARAMS = {
+    "download": {"files": list},
+    "chrome_open_tabs": {"urls_to_open": list},
+    "sleep": {"seconds": (int, float, str)},
+    "execute": {"command": (str, list)},
+    "command": {"command": (str, list)},
+    "launch": {"command": (str, list)},
+    "open": {"path": str},
+    "activate_window": {"window_name": str},
+    "close_window": {"window_name": str},
+}
+
+
+def step_problem(step):
+    """Why replay cannot run *step* whatever the guest does, or None; the host checks every step with it too."""
+    kind = step.get("type") if isinstance(step, dict) else None
+    if not isinstance(kind, str) or kind not in STEP_PARAMS:
+        return f"type {kind!r} is not one of {sorted(STEP_PARAMS)}"
+    params = step.get("parameters", {})
+    if not isinstance(params, dict):
+        return "parameters are not an object"
+    for name, types in STEP_PARAMS[kind].items():
+        if not isinstance(params.get(name), types):
+            return f"{kind} needs a {name!r} parameter"
+    if kind == "sleep":
+        try:
+            float(params["seconds"])
+        except ValueError:
+            return f"sleep seconds {params['seconds']!r} is not a number"
+    if isinstance(params.get("command"), list) and not all(isinstance(a, str) for a in params["command"]):
+        return f"{kind} command is a string or a list of strings"
+    if kind == "download" and not all(
+        isinstance(f, dict) and isinstance(f.get("path"), str) and isinstance(f.get("url"), str)
+        for f in params["files"]
+    ):
+        return "each download file needs a path and a url"
+    if kind == "chrome_open_tabs" and not all(isinstance(u, str) for u in params["urls_to_open"]):
+        return "urls_to_open is a list of strings"
+    return None
 
 
 def placeholders(command):
@@ -209,6 +235,10 @@ def main() -> int:
     os.chdir(os.path.expanduser("~"))
     with open(LOG, "ab") as log:
         for i, s in enumerate(steps):
+            problem = step_problem(s)
+            if problem is not None:
+                print(json.dumps({"ok": False, "index": i, "error": problem}), flush=True)
+                return 1
             started = time.time()
             params = s.get("parameters", {})
             try:

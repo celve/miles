@@ -302,8 +302,15 @@ def test_sandbox_create_failure_is_infra():
         ({"config": [], "files": {"a": "not base64!"}}, "not base64"),
         ({"files": ["a"]}, "object of base64 strings"),
         ({"config": "launch vlc"}, "list of setup step objects"),
-        ({"config": [{"type": "googledrive"}]}, "has type 'googledrive'"),
+        ({"config": ["launch vlc"]}, "step 0: type None"),
+        ({"config": [{"type": "googledrive"}]}, "type 'googledrive' is not one of"),
+        ({"config": [{"type": []}]}, "type [] is not one of"),
         ({"config": [{"type": "launch", "parameters": ["vlc"]}]}, "parameters are not an object"),
+        ({"config": [{"type": "execute", "parameters": {}}]}, "execute needs a 'command' parameter"),
+        ({"config": [{"type": "launch", "parameters": {"command": ["vlc", 1]}}]}, "a list of strings"),
+        ({"config": [{"type": "download", "parameters": {"files": [{"path": "a"}]}}]}, "a path and a url"),
+        ({"config": [{"type": "sleep", "parameters": {"seconds": "soon"}}]}, "not a number"),
+        ({"config": [{"type": "open", "parameters": {"path": 3}}]}, "open needs a 'path' parameter"),
         ({"setup": []}, "only config and files"),
     ],
 )
@@ -724,6 +731,7 @@ def test_replay_runs_steps_in_direct_mode(tmp_path):
     )
     lines = [json.loads(line) for line in out.stdout.splitlines()]
     assert out.returncode == 1 and [line["ok"] for line in lines] == [True, True, True, False]
+    assert "type 'teleport' is not one of" in lines[3]["error"]
     assert lines[0]["sha256"] == {"./seed.txt": hashlib.sha256(b"seed").hexdigest()}
     assert (home / "out-1920.txt").read_text() == "seed"
 
