@@ -1,0 +1,417 @@
+"""The spec compiler (design §3 S3, D6): what each entry compiles to, what it refuses, and the compiled matchers fuzzed
+against MobileGym's own assertion code."""
+
+import copy
+import random
+import types
+
+import pytest
+from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import assertion_check
+from examples.experimental.cua_synth.v2 import spec as spec_module
+from examples.experimental.cua_synth.v2.bundle import Bundle
+from examples.experimental.cua_synth.v2.spec import (
+    AuthorReply,
+    Spec,
+    SpecError,
+    compile_spec,
+    displays,
+    instruction_literals,
+    key_displays,
+)
+
+ROWS = [
+    {"id": "t1", "text": "Gym", "owner": "me", "done": False},
+    {"id": "t2", "text": "Gym", "owner": "ann", "done": False},
+    {"id": "t3", "text": "Read", "owner": "me", "done": True, "updatedAt": 5},
+]
+START = {
+    "apps": {
+        "todo": {"items": ROWS, "settings": {"theme": "light", "font": "Sans"}, "titleDraft": ""},
+        "other": {"x": 1},
+    },
+    "os": {"providers": {"media": {"favorites": ["/a.jpg"]}}},
+}
+NEW_ROWS = [{"id": "n1", "text": "Swim", "owner": "me", "list": "home"}, {"id": "n2", "text": "Run"}]
+END = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": ROWS + NEW_ROWS}}}
+ME = {"owner": "me"}
+# the todo app's declared row fields, as browser_page_fields reads a real app's store type
+TODO_FIELDS = {"todo": {"items": [{"id": "string", "text": "string", "owner": "string", "ownerId": "string",
+                                   "done": "boolean", "list": "string", "tags": "string[]", "color": "string",
+                                   "updatedAt": "number"}]}}  # fmt: skip
+
+
+@pytest.fixture(autouse=True)
+def todo_fields(monkeypatch):
+    monkeypatch.setattr(spec_module, "_app_fields", lambda: TODO_FIELDS)
+
+
+def bundle(state=START) -> Bundle:
+    return Bundle("mobilegym", "start", {"apps": state["apps"], "os": state["os"], "route": {}}, 0)
+
+
+def entry(path, value=None, cls="required", **kw):
+    return {"class": cls, "path": path, **({"value": {"target": value}} if value is not None else {}), **kw}
+
+
+def spec(entries, instruction=None, literals=None, app="todo", actor=None) -> Spec:
+    """A spec whose instruction quotes and binds every required target, option and row key, unless they are given."""
+    if instruction is None:
+        quoted, literals = [], []
+        for i, e in enumerate(entries):
+            target = (e.get("value") or {}).get("target")
+            if e["class"] != "required":
+                continue
+            if e.get("entity") == "row":
+                text = next((str(v) for v in e.get("key", {}).values()), "row")
+                quoted, literals = quoted + [text], literals + [{"text": text, "entry": i, "to": "key"}]
+            for value in e.get("options") or ([target] if target is not None else []):
+                if not isinstance(value, bool):
+                    quoted, literals = quoted + [str(value)], literals + [{"text": str(value), "entry": i}]
+        instruction = "Do it: " + ", ".join(f'"{q}"' for q in dict.fromkeys(quoted))
+    reply = AuthorReply.model_validate({"instruction": instruction, "entries": entries, "literals": literals or []})
+    return Spec.from_reply(reply, app, actor)
+
+
+def compiled(entries, end=END, actor=ME, start=START, **kw):
+    return compile_spec(spec(entries, actor=actor, **kw), bundle(start), bundle(end))
+
+
+def test_a_field_compiles_to_eq_and_its_exact_path():
+    assert compiled([entry("todo.settings.theme", "dark")]) == {
+        "kind": "assert",
+        "assertions": [{"source": "apps", "path": "todo.settings.theme", "op": "eq", "expected": "dark"}],
+        "expected_changes": ["apps.todo.settings.theme"],
+    }
+
+
+def test_an_owned_row_by_its_natural_key_and_the_acting_user_compiles_to_a_list_match_and_its_identity():
+    verifier = compiled([entry("todo.items", True, entity="row", key={"text": "Gym"}, field="done")])
+
+    assert verifier["assertions"] == [
+        {
+            "source": "apps",
+            "path": "todo.items",
+            "op": "contains",
+            "expected": {"text": "Gym", "owner": "me", "done": True},
+        }
+    ]
+    assert verifier["expected_changes"] == ["apps.todo.items[id=t1].done", "apps.todo.items._relative_order"]
+
+
+@pytest.mark.parametrize(
+    "key, actor, error",
+    [
+        ({"text": "Read"}, None, "need the acting user"),
+        ({"text": "Read"}, {}, "need the acting user"),
+        ({"text": "Gym", "owner": "ann"}, ME, "owner fields"),
+        ({"text": "Gym"}, {"owner": "bob"}, "selects 0 rows"),
+    ],
+)
+def test_an_owned_row_is_named_with_the_acting_user_or_refused(key, actor, error):
+    with pytest.raises(SpecError, match=error):
+        compiled([entry("todo.items", True, entity="row", key=key, field="done")], actor=actor)
+
+
+def test_an_owner_id_field_constrains_the_row_without_being_its_key():
+    rows = [{"id": "a", "text": "Gym", "ownerId": "u1"}, {"id": "b", "text": "Gym", "ownerId": "u2"}]
+    state = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": rows}}}
+    gym = [entry("todo.items", True, entity="row", key={"text": "Gym"}, field="done")]
+
+    verifier = compiled(gym, start=state, end=state, actor={"ownerId": "u2"})
+
+    assert verifier["assertions"][0]["expected"] == {"text": "Gym", "ownerId": "u2", "done": True}
+    assert verifier["expected_changes"][0] == "apps.todo.items[id=b].done"
+
+
+def test_a_row_by_one_key_field_uses_a_selector_and_allows_its_clock_stamp():
+    rows = [{k: v for k, v in r.items() if k != "owner"} for r in ROWS]
+    state = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": rows}}}
+    s = spec([entry("todo.items", False, entity="row", key={"text": "Read"}, field="done")])
+
+    verifier = compile_spec(s, bundle(state), bundle(state))
+
+    assert verifier["assertions"][0]["path"] == "todo.items[text=Read].done"
+    assert "apps.todo.items[id=t3].updatedAt" in verifier["expected_changes"]
+
+
+def test_a_new_row_matches_exactly_once_with_its_other_fields_pinned_or_unset_and_a_counted_addition():
+    entries = [
+        entry("todo.items", "Swim", entity="new_row", field="text"),
+        entry("todo.items", "me", entity="new_row", field="owner"),
+    ]
+
+    verifier = compiled(entries)
+
+    once = [a for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once"]
+    assert [a["expected"] for a in once] == [{"list": "home", "text": "Swim", "owner": "me"}]
+    absent = {a["path"] for a in verifier["assertions"] if a["op"] == "absent"}
+    assert absent == {f"todo.items[text=Swim].{f}" for f in ("color", "done", "ownerId", "tags")}
+    assert verifier["expected_changes"] == ["apps.todo.items[+1]"]
+
+
+@pytest.mark.parametrize(
+    "extra, error",
+    [
+        (entry("todo.items", "Run", entity="new_row", field="text", row="b"), "at most one new row"),
+        (entry("todo.items", "Run", entity="member"), "new row or members"),
+    ],
+)
+def test_a_list_takes_one_new_row(extra, error):
+    with pytest.raises(SpecError, match=error):
+        compiled([entry("todo.items", "Swim", entity="new_row", field="text"), extra])
+
+
+def test_a_boolean_is_never_an_any_of_option_by_way_of_one():
+    options = [entry("todo.settings.theme", True, match="any_of", options=[1, "dark"])]
+
+    with pytest.raises(SpecError, match="the value among them"):
+        compiled(
+            options, instruction='Use 1 or "dark"', literals=[{"text": "1", "entry": 0}, {"text": "dark", "entry": 0}]
+        )
+
+
+def test_an_incidental_new_row_field_is_not_frozen():
+    entries = [
+        entry("todo.items", "Swim", entity="new_row", field="text"),
+        entry("todo.items", cls="incidental", entity="new_row", field="list"),
+    ]
+
+    assert compiled(entries)["assertions"][0]["expected"] == {"owner": "me", "text": "Swim"}
+
+
+def test_members_compile_to_contains_and_not_contains():
+    entries = [
+        entry("providers.media.favorites", "/b.jpg", source="os", entity="member"),
+        entry("providers.media.favorites", "/a.jpg", source="os", entity="member", change="removed"),
+    ]
+
+    verifier = compiled(entries)
+
+    assert [a["op"] for a in verifier["assertions"]] == ["contains", "not_contains"]
+    assert verifier["expected_changes"] == [
+        "os.providers.media.favorites[-=/a.jpg]",
+        "os.providers.media.favorites[+1]",
+    ]
+
+
+def test_incidental_entries_are_allowed_and_forbidden_ones_and_unlisted_ones_are_not():
+    entries = [
+        entry("todo.settings.theme", "dark"),
+        entry("todo.settings.font", cls="incidental"),
+        entry("todo.titleDraft", cls="forbidden"),
+    ]
+
+    verifier = compiled(entries)
+
+    assert len(verifier["assertions"]) == 1
+    assert verifier["expected_changes"] == ["apps.todo.settings.theme", "apps.todo.settings.font"]
+
+
+def test_a_discovered_value_is_read_from_the_start_and_frozen():
+    copied = {
+        "class": "required",
+        "path": "todo.settings.font",
+        "value": {"discovered": "apps:todo.items[id=t3].text"},
+    }
+
+    assert compiled([copied])["assertions"][0]["expected"] == "Read"
+
+
+@pytest.mark.parametrize(
+    "entries, error",
+    [
+        ([], "at least one required entry"),
+        ([entry("todo.settings.theme")], "states its value"),
+        ([entry("other.x", 2)], "starts at the task's app"),
+        ([entry("", 2)], "names a path"),
+        (
+            [entry("providers.media.favorites", True, source="os", entity="row", key={"a": 1}, field="x")],
+            "selects 0 rows",
+        ),
+        ([entry("todo.items", True, entity="row", key={"text": "Nope"}, field="done")], "selects 0 rows"),
+        ([entry("todo.items", True, entity="row", key={"id": "t3"}, field="done")], "generated"),
+        ([entry("todo.items[id=t3].done", True)], "selects no row"),
+        ([entry("todo.items", True, entity="row", field="done")], "natural key"),
+        ([entry("todo.settings.theme", True, entity="row", key={"a": 1}, field="x")], "not a list"),
+        ([entry("todo.items", "x", entity="new_row")], "names its field"),
+        ([entry("todo.items", "Nope", entity="new_row", field="text")], "holds 0 new rows"),
+        ([entry("todo.titleDraft", "milk")], "draft"),
+        ([entry("todo.settings.theme", "dark", match="any_of", options=["dark"])], "at least two options"),
+        ([entry("todo.settings.theme", "dark", match="any_of", options=["a", "b"])], "the value among them"),
+        ([entry("todo.settings.theme", "dark", match="normalized")], "normalized is refused"),
+        (
+            [
+                entry(
+                    "providers.media.favorites",
+                    "/b.jpg",
+                    source="os",
+                    entity="member",
+                    match="any_of",
+                    options=["/b.jpg", "/c.jpg"],
+                )
+            ],
+            "matches exactly",
+        ),
+        (
+            [
+                {
+                    "class": "required",
+                    "path": "todo.settings.font",
+                    "value": {"discovered": "apps:todo.items[id=t3].text"},
+                    "match": "any_of",
+                    "options": ["Read", "Sans"],
+                }
+            ],
+            "matches exactly",
+        ),
+        (
+            [{"class": "required", "path": "todo.settings.font", "value": {"discovered": "apps:todo.items[id=t3]"}}],
+            "text or a number",
+        ),
+        (
+            [
+                entry("todo.items", "Swim", entity="new_row", field="text"),
+                entry("todo.items", cls="forbidden", entity="new_row", field="nope"),
+            ],
+            "not fields of this list's rows",
+        ),
+        (
+            [
+                entry("todo.items", "Swim", entity="new_row", field="text"),
+                entry("todo.items", cls="forbidden", entity="new_row", field="list", row="b"),
+            ],
+            "one it requires",
+        ),
+        ([{"class": "required", "path": "todo.settings.font", "value": {"discovered": "apps:todo.nope"}}], "nothing"),
+        ([{"class": "required", "path": "todo.settings.font", "value": {"discovered": "todo.items"}}], "<apps|os>"),
+        ([entry("todo.settings.theme", "dark"), entry("todo.settings", cls="incidental")], "not a container"),
+        ([entry("todo.settings.theme", "dark"), entry("todo.settings", cls="forbidden")], "overlap"),
+        ([entry("todo.settings.theme", "dark"), entry("todo.settings.theme", cls="forbidden")], "overlap"),
+    ],
+)
+def test_the_compiler_refuses_what_it_cannot_check_exactly(entries, error):
+    with pytest.raises(SpecError, match=error):
+        compiled(entries)
+
+
+THEME = [entry("todo.settings.theme", "dark")]
+
+
+@pytest.mark.parametrize(
+    "instruction, literals, error",
+    [
+        ('Set the theme to "dark"', [], r"\['dark'\] are bound to no entry"),
+        ("Set the theme to dark", [{"text": "dark", "entry": 0}], "not a quoted text or number"),
+        ('Set the theme to "dark" at 5:00', [{"text": "dark", "entry": 0}, {"text": "5:00", "entry": 0}], "does not state"),
+        ('Set the theme to "black"', [{"text": "black", "entry": 0}], "does not state the value"),
+        ('Set the theme to "dark"', [{"text": "dark", "entry": 3}], "lacks"),
+        ('Set the theme to "dark"', [{"text": "dark", "entry": 0, "to": "key"}], "does not state the key"),
+        ("Make it nicer", [], "never states"),
+    ],
+)  # fmt: skip
+def test_an_instructions_literals_state_exactly_what_they_bind(instruction, literals, error):
+    with pytest.raises(SpecError, match=error):
+        compiled(THEME, instruction=instruction, literals=literals)
+
+
+def test_every_any_of_option_is_stated():
+    options = [entry("todo.settings.theme", "dark", match="any_of", options=["dark", "black"])]
+
+    with pytest.raises(SpecError, match="admits 'black'"):
+        compiled(options, instruction='Use the "dark" theme', literals=[{"text": "dark", "entry": 0}])
+    compiled(options, instruction="Use the dark or black theme", literals=[])
+
+
+def test_a_new_rows_list_or_object_field_is_declined():
+    end = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"],
+                                                      "items": ROWS + [{"id": "n1", "text": "Swim", "tags": []}]}}}  # fmt: skip
+
+    with pytest.raises(SpecError, match=r"\['tags'\] hold lists or objects"):
+        compiled([entry("todo.items", "Swim", entity="new_row", field="text")], end=end)
+
+
+@pytest.mark.parametrize("instruction", ["Use the dark theme", 'Use the "DARK" theme'])
+def test_a_fields_word_value_may_appear_unquoted_and_a_quoted_one_binds_in_any_case(instruction):
+    literals = [{"text": "DARK", "entry": 0}] if '"' in instruction else []
+
+    compiled(THEME, instruction=instruction, literals=literals)
+
+
+def test_a_row_needs_its_key_named():
+    gym = [entry("todo.items", True, entity="row", key={"text": "Gym"}, field="done")]
+
+    with pytest.raises(SpecError, match="never names by its key"):
+        compiled(gym, instruction="Tick it off", literals=[])
+    compiled(gym, instruction='Tick off "Gym"', literals=[{"text": "Gym", "entry": 0, "to": "key"}])
+
+
+def test_literal_display_forms():
+    assert instruction_literals("Rename 「旧」 to 'new' and call 13800138000") == ["旧", "new", "13800138000"]
+    assert displays("/sdcard/DCIM/a.jpg") == ["/sdcard/DCIM/a.jpg", "a.jpg"]
+    assert displays(True) == [] and displays(5.0) == ["5"]
+    row = types.SimpleNamespace(key={"hour": 7, "minute": 5})
+    assert key_displays(row) == ["7", "5", "7:05", "07:05"]
+
+
+def test_a_spec_round_trips_through_its_versioned_dict():
+    s = spec(THEME)
+
+    body = s.to_dict()
+
+    assert body["schema"] == "cua_synth.v2.spec/1" and body["entries"][0]["class"] == "required"
+    assert Spec.model_validate(body) == s
+
+
+# ---- the compiled matchers, fuzzed against mobilegym_synth.assertion_check ------------------------------------
+
+
+def judge(start, end):
+    return types.SimpleNamespace(
+        apps_init=start["apps"], apps=end["apps"], os_init=start["os"], os=end["os"],
+        init_obs=types.SimpleNamespace(route={}), route={}, answer="",
+    )  # fmt: skip
+
+
+def passes(verifier, start, end):
+    return all(assertion_check(a, judge(start, end), ["todo"])["passed"] for a in verifier["assertions"])
+
+
+def with_theme(value):
+    return {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "settings": {"theme": value}}}}
+
+
+VALUES = [True, False, 0, 1, 2.5, "", "Dark", "dark", "DARK", "dark mode", "darker", "light", "ｄａｒｋ", None, [], {}]
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_fuzzed_field_matchers_pass_exactly_the_values_their_mode_allows(seed):
+    rng = random.Random(seed)
+    exact = compiled(THEME)
+    anyof = compiled([entry("todo.settings.theme", "dark", match="any_of", options=["dark", "black"])])
+    for value in rng.sample(VALUES + ["black", "Black"], 12):
+        end = with_theme(value)
+        assert passes(exact, START, end) is (value == "dark"), value
+        assert passes(anyof, START, end) is (value in ("dark", "black")), value
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_fuzzed_row_and_new_row_matchers_follow_the_selected_row_only(seed):
+    rng = random.Random(seed)
+    row = compiled([entry("todo.items", True, entity="row", key={"text": "Gym"}, field="done")])
+    new = compiled([entry("todo.items", "Swim", entity="new_row", field="text")])
+    for _ in range(20):
+        rows = copy.deepcopy(ROWS)
+        target, other = rng.choice([(0, 1), (0, 2), (1, 0)])
+        rows[target]["done"] = rng.choice([True, False, 1, "true"])
+        swim = {"owner": "me", "list": rng.choice(["home", "work"])}
+        added = rng.choice([[], [{"id": "n1", "text": "Swim", **swim}], [{"id": "t1x", "text": "swim", **swim}],
+                            [{"id": "n1", "text": "Swim", **swim}, {"id": "n2", "text": "Swim", **swim}]])  # fmt: skip
+        if rng.random() < 0.3:
+            rows[other]["text"] = "Swim"
+        end = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": rows + added}}}
+        want_row = rows[0]["done"] == True and rows[0]["text"] == "Gym"  # noqa: E712  MobileGym matches by ==
+        # an old row renamed Swim is the full verifier's side-effect failure; here it shadows the new row's selector
+        renamed = any(r["text"] == "Swim" for r in rows)
+        want_new = sum(r["text"] == "Swim" and r["list"] == "home" for r in added) == 1 and not renamed
+        assert passes(row, START, end) is want_row, (rows, added)
+        assert passes(new, START, end) is want_new, (rows, added)
