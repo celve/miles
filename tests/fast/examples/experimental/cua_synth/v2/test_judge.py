@@ -29,9 +29,7 @@ def test_the_judge_sees_the_instruction_answer_diff_and_key_frames_never_the_ver
     r = rollout(tmp_path, 0)
     j, chat = judge(tmp_path)
 
-    verdict = j.label(
-        Evidence.of_trace("Tick off the to-do", r.trace_dir, MASKS), MASKS, context={"state": "policy:0"}
-    )
+    verdict = j.label(Evidence.of_trace("Tick off the to-do", r.trace_dir, MASKS), MASKS, context={"state": "policy:0"})
 
     sent = chat.requests[0]
     assert set(sent["body"]) == {"request", "final_answer", "changes", "screenshots", "reply_schema"}
@@ -186,6 +184,8 @@ def test_evaluation_refuses_a_judge_not_frozen_on_the_development_half(tmp_path,
                                   ("glm-judge", url, "sha256:other")):  # fmt: skip
         with pytest.raises(ValueError, match="changed since it was frozen"):
             calibrate.check_frozen(frozen, model, endpoint, mask, evaluation)
+    with pytest.raises(ValueError, match="changed since it was frozen"):
+        calibrate.check_frozen(frozen, "glm-judge", url, masks, evaluation, max_tokens=16384)
     with pytest.raises(ValueError, match="development half"):
         calibrate.check_frozen(frozen, "glm-judge", url, masks, dev)
     monkeypatch.setattr(calibrate, "prompt_digest", lambda: "sha256:edited")
@@ -259,3 +259,28 @@ def test_the_calibration_cli_prints_the_report_against_an_endpoint(tmp_path, cap
     printed = capsys.readouterr().out
     assert printed.count("frames     overall") == 2
     assert json.loads((tmp_path / "out" / "report-eval.json").read_text())["split"] == "eval"
+
+
+def test_a_reply_with_no_verdict_is_an_abstention_listed_apart_not_a_stopped_run(tmp_path):
+    items = calibrate.load_manifest(calibration_set(tmp_path))
+    j, chat = judge(tmp_path, calibration_judge)
+    answered = chat.complete
+
+    def complete(messages):
+        if not chat.requests:
+            chat.requests.append({"spent": True})
+            return fx.Completion(
+                text="I need to think about this more carefully, the", prompt_tokens=10, completion_tokens=5
+            )
+        return answered(messages)
+
+    chat.complete = complete
+    result, rows = calibrate.calibrate(j, items, lambda trace: MASKS)
+
+    first = rows["frames"][0]
+    assert first["verdict"] == "cant_tell" and first["reason"].startswith("invalid reply") and first["call_id"] is None
+    assert result["invalid_replies"] == {"frames": [first["rollout"]], "diff_only": []}
+    assert len(rows["frames"]) == len(rows["diff_only"]) == len(items)
+    assert "replies with no valid verdict, counted as abstentions: {'frames': 1, 'diff_only': 0}" in calibrate.render(
+        result
+    )
