@@ -27,11 +27,10 @@ def families(inventories: list[Inventory]) -> set[str]:
 
 
 def check(splits: dict[str, str], inventories: list[Inventory]) -> None:
-    """Refuse a policy that leaves an inventory family unsplit or puts a fixed holdout in train."""
-    fams = families(inventories)
-    if missing := sorted(fams - set(splits)):
+    """Refuse a policy that leaves an inventory family unsplit or puts a fixed holdout in train, inventory or not."""
+    if missing := sorted(families(inventories) - set(splits)):
         raise SplitPolicyError(f"families with no split in the split policy: {missing[:10]}")
-    if trained := sorted(f for f in fams & FIXED_HELD_OUT if splits[f] != "held_out"):
+    if trained := sorted(f for f in FIXED_HELD_OUT if splits.get(f, "held_out") != "held_out"):
         raise SplitPolicyError(f"{trained} must stay held out (D7)")
 
 

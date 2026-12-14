@@ -1,16 +1,17 @@
 """Derive the MobileGym coverage inventory from the app's UI, not from verifier keys (design §6).
 
-A cell is demonstrated by one of two kinds of evidence, each read without a live run:
+A cell is demonstrated only by an audit: a reviewed reading of the pinned MobileGym source, in
+`inventory/mobilegym_audit.json`, naming the line where the UI writes the app's state for that operation and what it
+writes. Three readings without a live run only propose the (app, operation) pairs to audit:
 
-- **template**: one of MobileGym's own single-app `operate` or `hybrid` templates, from the probed catalog
-  (`adapters/browser_page_catalog.json`), by the leading verbs of its name (`CreateFolderAndMoveNote`: create,
-  organize), with `settings` for a switch whose criteria or expected changes sit under `settings`. Benchmark
-  test-split templates are left out, as v1 kept them from generators; `query` and two-app templates are the deferred
-  cell types, and route-only ones change nothing.
-- **audit**: a reviewed reading of the app source, in `inventory/mobilegym_audit.json`, naming the line where the UI
-  writes the app's state and what it writes. Keyword matches over each app's `navigation.declaration.ts` (Chinese
-  words in `SCREEN_WORDS`) and `handleXxx` handlers (`NAME_WORDS`) only propose the (app, operation) pairs to audit;
-  derivation stops while a proposal has no verdict, or a verdict names no proposal.
+- MobileGym's own single-app `operate` and `hybrid` templates in the probed catalog (`adapters/browser_page_catalog.json`),
+  by the leading verbs of the name (`CreateFolderAndMoveNote`: create, organize; a switch verb: edit and settings).
+  Benchmark test-split templates are left out, as v1 kept them from generators; `query` and two-app templates are the
+  deferred cell types, and route-only ones change nothing.
+- each app's `navigation.declaration.ts`, by the Chinese words in `SCREEN_WORDS`;
+- each app's `handleXxx` UI handlers, by `NAME_WORDS`.
+
+Derivation stops while a proposal has no verdict, or a verdict names no proposal.
 
 An app is in scope when the page server's state snapshot holds it (the catalog's `apps`), since S2 can diff no other;
 `NOT_USER_APPS` hold no user data to change, and names about input mechanics or view controls (`MECHANICS`) propose
@@ -122,28 +123,22 @@ def nav_entries(text: str) -> list[tuple[str, str]]:
     ]
 
 
-def _under_settings(template: dict, app: str) -> bool:
-    keys = [*(template.get("criteria") or {}), *(template.get("expected_changes") or [])]
-    prefix = f"apps.{app}."
-    return any((k[len(prefix) :] if k.startswith(prefix) else k).startswith("settings") for k in keys)
-
-
-def template_operations(name: str, app: str, *, settings_keys: bool) -> set[str]:
-    """The operations of a template name's leading verb and each verb after "And" or "Then"."""
+def template_operations(name: str, app: str) -> set[str]:
+    """The operations a template name's leading verb and each verb after "And" or "Then" propose."""
     words = [w for w in name_words(name) if w not in (app.replace("_", ""), "task")]
     verbs = [w for i, w in enumerate(words) if i == 0 or words[i - 1] in ("and", "then")]
     ops = set()
     for v in verbs:
         if v in SETTING_VERBS:
-            ops.add("settings" if settings_keys else "edit")
+            ops |= {"edit", "settings"}
         elif v in NAME_WORDS:
             ops.add(NAME_WORDS[v])
     return ops
 
 
-def template_evidence(catalog: dict) -> tuple[dict[tuple[str, str], set[Evidence]], dict[str, list[str]]]:
-    """(app, operation) -> evidence from the catalog's templates, and the templates left out by reason."""
-    found: dict[tuple[str, str], set[Evidence]] = defaultdict(set)
+def template_proposals(catalog: dict) -> tuple[dict[tuple[str, str], set[str]], dict[str, list[str]]]:
+    """(app, operation) -> the templates proposing it, and the templates left out by reason."""
+    found: dict[tuple[str, str], set[str]] = defaultdict(set)
     left: dict[str, list[str]] = defaultdict(list)
     for world in catalog["worlds"].values():
         for t in world["templates"]:
@@ -157,12 +152,11 @@ def template_evidence(catalog: dict) -> tuple[dict[tuple[str, str], set[Evidence
             elif set(t.get("criteria") or {}) == {"route"}:
                 left["route only"].append(tid)
             else:
-                app = t["apps"][0]
-                ops = template_operations(tid.split(".", 1)[1], app, settings_keys=_under_settings(t, app))
+                ops = template_operations(tid.split(".", 1)[1], t["apps"][0])
                 if not ops:
                     left["no operation verb"].append(tid)
                 for op in ops:
-                    found[(app, op)].add(Evidence(source="template", ref=tid))
+                    found[(t["apps"][0], op)].add(f"template {tid}")
     return found, {k: sorted(v) for k, v in sorted(left.items())}
 
 
@@ -192,28 +186,34 @@ def proposals(app_dir: Path, app: str) -> dict[str, set[str]]:
     return found
 
 
-def derive(catalog: dict, src: Path, audit: list[dict]) -> Inventory:
+def all_proposals(catalog: dict, src: Path) -> tuple[dict[tuple[str, str], set[str]], dict, dict]:
+    """Every proposed (app, operation) in scope with what proposed it, the templates left out, and the manifests."""
     in_scope = sorted(set(catalog["apps"]) - NOT_USER_APPS)
     apps = manifests(src)
     if missing := [a for a in in_scope if a not in apps]:
         raise ValueError(f"apps in the catalog with no manifest in {src}: {missing}")
-    by_template, left_out = template_evidence(catalog)
-    evidence: dict[tuple[str, str], set[Evidence]] = defaultdict(set)
-    for (app, op), ev in by_template.items():
+    by_template, left_out = template_proposals(catalog)
+    found: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for (app, op), refs in by_template.items():
         if app in in_scope:
-            evidence[(app, op)] |= ev
-    proposed = {(app, op) for app in in_scope for op in proposals(apps[app][0], app)}
-    to_audit = proposed - set(evidence)
+            found[(app, op)] |= refs
+    for app in in_scope:
+        for op, refs in proposals(apps[app][0], app).items():
+            found[(app, op)] |= refs
+    return found, left_out, apps
+
+
+def derive(catalog: dict, src: Path, audit: list[dict]) -> Inventory:
+    proposed, left_out, apps = all_proposals(catalog, src)
     verdicts = {tuple(v["cell"].split("/")): v for v in audit}
-    if unaudited := sorted(to_audit - set(verdicts)):
+    if unaudited := sorted(set(proposed) - set(verdicts)):
         raise ValueError(f"proposed cells with no audit verdict: {['/'.join(c) for c in unaudited]}")
-    if stale := sorted(set(verdicts) - to_audit):
+    if stale := sorted(set(verdicts) - set(proposed)):
         raise ValueError(f"audit verdicts for cells nothing proposes: {['/'.join(c) for c in stale]}")
-    for key, v in verdicts.items():
-        if v["verdict"] == "keep":
-            evidence[key].add(Evidence(source="audit", ref=f"{v['source']}: {v['change']}"))
     cells = []
-    for (app, op), ev in sorted(evidence.items()):
+    for (app, op), v in sorted(verdicts.items()):
+        if v["verdict"] != "keep":
+            continue
         _, zh, en = apps[app]
         cells.append(
             Cell(
@@ -222,10 +222,11 @@ def derive(catalog: dict, src: Path, audit: list[dict]) -> Inventory:
                 app=app,
                 app_name=en if en == zh else f"{en} ({zh})",
                 operation=op,
-                evidence=tuple(sorted(ev, key=lambda e: (e.source, e.ref))),
+                evidence=(Evidence(source="audit", ref=f"{v['source']}: {v['change']}"),),
                 added_in=1,
             )
         )
+    in_scope = sorted({app for app, _ in proposed} | (set(catalog["apps"]) - NOT_USER_APPS))
     derived_from = {
         "method": "examples/experimental/cua_synth/v2/derive_mobilegym.py",
         "mobilegym_commit": mobilegym_template.MOBILEGYM_COMMIT,
@@ -237,6 +238,7 @@ def derive(catalog: dict, src: Path, audit: list[dict]) -> Inventory:
             "apps_without_cells": sorted(set(in_scope) - {c.app for c in cells}),
             "templates_left_out": {k: len(v) for k, v in left_out.items()},
             "templates_without_a_verb": left_out.get("no operation verb", []),
+            "proposed": len(proposed),
             "audit_dropped": sorted(v["cell"] for v in audit if v["verdict"] == "drop"),
         },
     }
@@ -244,16 +246,9 @@ def derive(catalog: dict, src: Path, audit: list[dict]) -> Inventory:
 
 
 def audit_todo(catalog: dict, src: Path) -> dict[str, list[str]]:
-    """The proposed cells no template demonstrates, each with what proposed it: what the audit file must cover."""
-    in_scope = sorted(set(catalog["apps"]) - NOT_USER_APPS)
-    apps = manifests(src)
-    by_template, _ = template_evidence(catalog)
-    todo = {}
-    for app in in_scope:
-        for op, refs in proposals(apps[app][0], app).items():
-            if (app, op) not in by_template:
-                todo[f"{app}/{op}"] = sorted(refs)
-    return dict(sorted(todo.items()))
+    """Every proposed cell with what proposed it: what the audit file must cover."""
+    proposed, _, _ = all_proposals(catalog, src)
+    return {f"{app}/{op}": sorted(refs) for (app, op), refs in sorted(proposed.items())}
 
 
 def main() -> None:

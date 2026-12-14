@@ -1,5 +1,7 @@
-"""Design §6: the inventory is versioned, grows only by a new version, and its MobileGym cells come from the app's
-UI (templates, screens, handlers), not from verifier keys."""
+"""Design §6: the inventory is versioned, grows only by a new version, and a MobileGym cell enters it only through
+an audited line of the app's UI source; templates, screens and handlers merely propose cells."""
+
+import json
 
 import pytest
 
@@ -56,16 +58,12 @@ def test_a_demonstrated_cell_needs_evidence():
         _cell(evidence=())
 
 
-def test_template_names_map_by_their_leading_verbs_and_switches_go_by_their_keys():
-    assert derive.template_operations("CreateFolderAndMoveNote", "notes", settings_keys=False) == {
-        "create",
-        "organize",
-    }
-    assert derive.template_operations("ChangeViewMode", "notes", settings_keys=True) == {"settings"}
-    assert derive.template_operations("ToggleAlarm", "clock", settings_keys=False) == {"edit"}
-    assert derive.template_operations("DeleteSeededOwnPost", "reddit", settings_keys=False) == {"delete"}
-    assert derive.template_operations("Reddit_UpvoteAnyComment", "reddit", settings_keys=False) == {"social"}
-    assert derive.template_operations("ConfigureLanguageAndFastPay", "alipay", settings_keys=True) == {"settings"}
+def test_template_names_propose_by_their_leading_verbs_and_switches_propose_edit_and_settings():
+    assert derive.template_operations("CreateFolderAndMoveNote", "notes") == {"create", "organize"}
+    assert derive.template_operations("ChangeViewMode", "notes") == {"edit", "settings"}
+    assert derive.template_operations("DeleteSeededOwnPost", "reddit") == {"delete"}
+    assert derive.template_operations("Reddit_UpvoteAnyComment", "reddit") == {"social"}
+    assert derive.template_operations("ConfigureLanguageAndFastPay", "alipay") == {"edit", "settings"}
 
 
 def test_handler_names_propose_operations_and_gestures_propose_nothing():
@@ -122,10 +120,11 @@ def test_templates_left_out_are_test_split_queries_cross_app_and_route_only():
             }
         }
     }
-    found, left = derive.template_evidence(catalog)
-    assert {k: sorted(e.ref for e in v) for k, v in found.items()} == {
-        ("notes", "create"): ["notes.CreateNewNote"],
-        ("notes", "settings"): ["notes.ChangeViewMode"],
+    found, left = derive.template_proposals(catalog)
+    assert {k: sorted(v) for k, v in found.items()} == {
+        ("notes", "create"): ["template notes.CreateNewNote"],
+        ("notes", "edit"): ["template notes.ChangeViewMode"],
+        ("notes", "settings"): ["template notes.ChangeViewMode"],
     }
     assert left == {
         "benchmark test split": ["notes.DeleteTodo"],
@@ -147,58 +146,47 @@ def _source(tmp_path):
 CATALOG = {"apps": {"notes": {}}, "worlds": {"notes": {"templates": [_template("notes.CreateNewNote")]}}}
 
 
+def _verdict(cell, verdict="drop", source="x", change="x"):
+    return {"cell": cell, "verdict": verdict, "source": source, "change": change}
+
+
 def test_a_proposal_enters_the_inventory_only_through_a_keep_verdict(tmp_path):
     src = _source(tmp_path)
     assert derive.audit_todo(CATALOG, src) == {
+        "notes/create": ["template notes.CreateNewNote"],
         "notes/delete": ["handler system/Notes/NotesApp.tsx:handleDeleteNote"],
         "notes/organize": ["screen notes:notes.trash"],
     }
     audit = [
-        {
-            "cell": "notes/delete",
-            "verdict": "keep",
-            "source": "system/Notes/NotesApp.tsx:1",
-            "change": "removes a note",
-        },
-        {"cell": "notes/organize", "verdict": "drop", "source": "notes:notes.trash", "change": "opens a page"},
+        _verdict("notes/create"),
+        _verdict("notes/delete", "keep", "system/Notes/NotesApp.tsx:1", "removes a note"),
+        _verdict("notes/organize", "drop", "notes:notes.trash", "opens a page"),
     ]
     inv = derive.derive(CATALOG, src, audit)
-    assert {c.operation: [e.source for e in c.evidence] for c in inv.cells} == {
-        "create": ["template"],
-        "delete": ["audit"],
-    }
+    assert [(c.operation, c.evidence) for c in inv.cells] == [
+        ("delete", (Evidence(source="audit", ref="system/Notes/NotesApp.tsx:1: removes a note"),))
+    ]
     assert inv.cells[0].app_name == "Notes (笔记)"
 
 
 def test_derivation_stops_on_an_unaudited_proposal_or_a_stale_verdict(tmp_path):
     src = _source(tmp_path)
     with pytest.raises(ValueError, match="no audit verdict: \\['notes/organize'\\]"):
-        derive.derive(CATALOG, src, [{"cell": "notes/delete", "verdict": "drop", "source": "x", "change": "x"}])
-    stale = [
-        {"cell": f"notes/{op}", "verdict": "drop", "source": "x", "change": "x"}
-        for op in ("delete", "organize", "edit")
-    ]
+        derive.derive(CATALOG, src, [_verdict("notes/create"), _verdict("notes/delete")])
+    stale = [_verdict(f"notes/{op}") for op in ("create", "delete", "organize", "edit")]
     with pytest.raises(ValueError, match="nothing proposes: \\['notes/edit'\\]"):
         derive.derive(CATALOG, src, stale)
 
 
-def test_the_committed_mobilegym_inventory_rests_on_templates_and_audited_source():
+def test_the_committed_mobilegym_inventory_rests_on_audited_source():
     inv = Inventory.load(INVENTORY_DIR / "mobilegym.json")
     assert inv.substrate == "mobilegym" and inv.version == 1
     assert all(c.family == c.app and c.basis == "demonstrated" for c in inv.cells)
-    assert all({e.source for e in c.evidence} <= {"template", "audit"} and c.evidence for c in inv.cells)
+    assert all([e.source for e in c.evidence] == ["audit"] for c in inv.cells)
     assert "mobilegym/gallery/gallery/create" not in {c.id for c in inv.cells}
     assert not {c.app for c in inv.cells} & derive.NOT_USER_APPS
-    test_split = {
-        t["task_id"] for w in _catalog()["worlds"].values() for t in w["templates"] if t["mobilegym_split"] == "test"
-    }
-    assert not {e.ref for c in inv.cells for e in c.evidence if e.source == "template"} & test_split
-
-
-def _catalog() -> dict:
-    import json
-
-    return json.loads(derive.CATALOG.read_text())
+    keeps = {v["cell"] for v in json.loads(derive.AUDIT.read_text()) if v["verdict"] == "keep"}
+    assert {f"{c.app}/{c.operation}" for c in inv.cells} == keeps
 
 
 def test_the_committed_desktop_stub_is_provisional_and_matches_its_builder():

@@ -39,12 +39,12 @@ Operation = Literal["create", "edit", "delete", "organize", "settings", "communi
 
 
 class Evidence(BaseModel):
-    """What shows the UI can do it: an app's own task template, an audited line of the app source that writes its
-    state, or an operation the explorer reached (`ref` names the try)."""
+    """What shows the UI can do it: an audited line of the app source that writes its state, or an operation the
+    explorer reached (`ref` names the try)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    source: Literal["template", "audit", "explorer"]
+    source: Literal["audit", "explorer"]
     ref: str = Field(min_length=1)
 
 

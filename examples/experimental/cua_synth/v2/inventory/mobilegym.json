@@ -61,12 +61,15 @@
     "x.SearchAndBookmark",
     "x.SearchMultipleKeywordsAndInteract"
    ],
+   "proposed": 111,
    "audit_dropped": [
     "bilibili/communicate",
     "calendar/social",
+    "clock/organize",
     "clock/settings",
     "ebay/create",
     "ebay/delete",
+    "ebay/edit",
     "ebay/transact",
     "map/communicate",
     "map/edit",
@@ -78,7 +81,10 @@
     "spotify/communicate",
     "spotify/edit",
     "tencent_meeting/organize",
+    "tencent_meeting/social",
     "tencent_meeting/transact",
+    "weather/edit",
+    "wechat/social",
     "wechat/transact",
     "wechat_reading/communicate",
     "x/edit"
@@ -96,8 +102,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "alipay.SendMessageToContact"
+     "source": "audit",
+     "ref": "apps/Alipay/pages/ChatPage.tsx:79: handleSend calls sendChatMessage, which appends a self-sent message to chatHistory and updates conversations; the chat is reached from Messages or a contact profile"
     }
    ],
    "added_in": 1
@@ -144,8 +150,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "payment.AlipayChangePaymentPasswordThenPay"
+     "source": "audit",
+     "ref": "apps/Alipay/pages/BillDetailPage.tsx:248: the remark textarea's onBlur calls updateTransferRecord to set the note on an existing seeded bill record in transferRecords (the templates themselves are settings tasks)"
     }
    ],
    "added_in": 1
@@ -160,16 +166,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "alipay.ConfigureLanguageAndFastPay"
-    },
-    {
-     "source": "template",
-     "ref": "alipay.DisableAllNotifications"
-    },
-    {
-     "source": "template",
-     "ref": "alipay.EnableDarkMode"
+     "source": "audit",
+     "ref": "apps/Alipay/pages/DarkModeSettingsPage.tsx:70: the dark option calls setSettings to set settings.general.darkMode.mode to 'dark'"
     }
    ],
    "added_in": 1
@@ -184,8 +182,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "payment.AlipayChangePaymentPasswordThenPay"
+     "source": "audit",
+     "ref": "apps/Alipay/pages/TransferAmountPage.tsx:93: after password entry, handlePaymentSuccess calls recordTransfer with a negative delta, lowering the balance or card and adding a transfer record; the proposed CashierPage handler only closes a dialog, and the cashier is reached only through an ACTION_PAY intent"
     }
    ],
    "added_in": 1
@@ -232,16 +230,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "bilibili.SetBirthdayTask"
-    },
-    {
-     "source": "template",
-     "ref": "bilibili.UpdateNicknameTask"
-    },
-    {
-     "source": "template",
-     "ref": "bilibili.UpdateSignTask"
+     "source": "audit",
+     "ref": "apps/Bilibili/pages/ProfileEditNamePage.tsx:14: handleSave calls updateUser({name}) to change the user's nickname in the store; the proposed handlers (search input, play toggle) are UI mechanics"
     }
    ],
    "added_in": 1
@@ -288,8 +278,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "bilibili.SubscribeTask"
+     "source": "audit",
+     "ref": "apps/Bilibili/pages/UserProfilePage.tsx:93: the follow button calls toggleFollow, adding the uploader to user.followingList"
     }
    ],
    "added_in": 1
@@ -320,16 +310,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "calendar.CreateBirthdayEvent"
-    },
-    {
-     "source": "template",
-     "ref": "calendar.CreateEvent"
-    },
-    {
-     "source": "template",
-     "ref": "calendar.CreateEventWithReminder"
+     "source": "audit",
+     "ref": "system/Calendar/pages/CalendarNewEventPage.tsx:210: saving a new event calls createEvent, which prepends the event to the events list"
     }
    ],
    "added_in": 1
@@ -344,8 +326,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "calendar.DeleteEvent"
+     "source": "audit",
+     "ref": "system/Calendar/pages/CalendarEventDetailPage.tsx:160: the confirm-delete button calls deleteEvent, removing the event from events (the app seeds no events, so one has to exist first)"
     }
    ],
    "added_in": 1
@@ -376,8 +358,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "calendar.ToggleShowWeekNumber"
+     "source": "audit",
+     "ref": "system/Calendar/pages/CalendarSettingsPage.tsx:179: the switch calls updateSettings({showWeekNumber}) to write the calendar settings"
     }
    ],
    "added_in": 1
@@ -392,12 +374,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "clock.AddAlarm"
-    },
-    {
-     "source": "template",
-     "ref": "clock.AddWorldCity"
+     "source": "audit",
+     "ref": "system/Clock/ClockApp.tsx:156: saving from the add-alarm editor calls saveAlarm, which prepends the new alarm to alarms; handleOpenAddAlarm itself only opens the editor"
     }
    ],
    "added_in": 1
@@ -412,12 +390,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "clock.DeleteAlarm"
-    },
-    {
-     "source": "template",
-     "ref": "clock.RemoveWorldCity"
+     "source": "audit",
+     "ref": "system/Clock/ClockApp.tsx:189: handleDeleteSelected calls deleteAlarms, removing the selected alarms from the store"
     }
    ],
    "added_in": 1
@@ -432,24 +406,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "clock.SetAlarmRepeat"
-    }
-   ],
-   "added_in": 1
-  },
-  {
-   "substrate": "mobilegym",
-   "family": "clock",
-   "app": "clock",
-   "app_name": "Clock (时钟)",
-   "operation": "organize",
-   "kind": "edit",
-   "basis": "demonstrated",
-   "evidence": [
-    {
-     "source": "template",
-     "ref": "clock.ReorganizeWorldClock"
+     "source": "audit",
+     "ref": "system/Clock/ClockApp.tsx:156: saving from AlarmEditModal or the editor in edit mode calls saveAlarm, which replaces the existing alarm in alarms; the proposed selection handlers only change useState"
     }
    ],
    "added_in": 1
@@ -512,8 +470,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "ebay.SwitchTheme"
+     "source": "audit",
+     "ref": "apps/Ebay/pages/SettingsPage.tsx:37: handleThemeSelect calls updateSettings({themeId}) to write settings.themeId"
     }
    ],
    "added_in": 1
@@ -656,12 +614,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "notes.AddNewTodo"
-    },
-    {
-     "source": "template",
-     "ref": "notes.CreateNewNote"
+     "source": "audit",
+     "ref": "system/Notes/pages/NoteEditorPage.tsx:182: autosave in a new note calls addNote, adding the note to notes"
     }
    ],
    "added_in": 1
@@ -708,12 +662,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "notes.PinNote"
-    },
-    {
-     "source": "template",
-     "ref": "notes.RestoreFromTrash"
+     "source": "audit",
+     "ref": "system/Notes/pages/NotesListPage.tsx:268: handleBatchStick calls updateNote({pinned}) on the selected notes to pin or unpin them"
     }
    ],
    "added_in": 1
@@ -728,8 +678,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "notes.ChangeViewMode"
+     "source": "audit",
+     "ref": "system/Notes/pages/SettingsPage.tsx:63: the grid option calls updateSettings({notesViewMode: 'grid'}) to write the Notes settings"
     }
    ],
    "added_in": 1
@@ -792,12 +742,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "redbook.DMFollowedUser"
-    },
-    {
-     "source": "template",
-     "ref": "redbook.ReplyToFeedNoteFirstComment"
+     "source": "audit",
+     "ref": "apps/RedBook/pages/ChatPage.tsx:124: handleSend calls sendMessage, appending a message to the chat with that user in chats"
     }
    ],
    "added_in": 1
@@ -812,8 +758,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "redbook.PublishNoteWithTitleAndContent"
+     "source": "audit",
+     "ref": "apps/RedBook/pages/publish/PublishTextFinalPage.tsx:17: handlePublish calls addNote, adding a new published note with its title and content"
     }
    ],
    "added_in": 1
@@ -860,12 +806,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "redbook.CollectSearchNote"
-    },
-    {
-     "source": "template",
-     "ref": "redbook.UncollectFirstCollectedNote"
+     "source": "audit",
+     "ref": "apps/RedBook/pages/DetailPage.tsx:722: the collect button calls toggleCollect, adding or removing the note in user.collectedNotes (favoriting it); the chat pin toggle is only useState"
     }
    ],
    "added_in": 1
@@ -896,8 +838,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "redbook.LikeFirstFeedNote"
+     "source": "audit",
+     "ref": "apps/RedBook/pages/DetailPage.tsx:706: the like button calls toggleLike, adding the note to user.likedNotes; followUser at DetailPage.tsx:319 also writes the store"
     }
    ],
    "added_in": 1
@@ -912,8 +854,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "reddit.Reddit_SendChatMessage"
+     "source": "audit",
+     "ref": "apps/Reddit/pages/ChatThreadPage.tsx:102: the send action calls sendChatMessage, appending a message from me to chatThreads[username]"
     }
    ],
    "added_in": 1
@@ -928,8 +870,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "reddit.Reddit_AddCommentToPost"
+     "source": "audit",
+     "ref": "apps/Reddit/pages/CreatePage.tsx:234: the Post button's handlePost calls createPost, which adds a new user post to apps.reddit.posts and user.postIds"
     }
    ],
    "added_in": 1
@@ -944,16 +886,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "reddit.Reddit_DeepThreadReplyAndDeleteSeedMessage"
-    },
-    {
-     "source": "template",
-     "ref": "reddit.Reddit_DeleteSeededOwnComment"
-    },
-    {
-     "source": "template",
-     "ref": "reddit.Reddit_DeleteSeededOwnPost"
+     "source": "audit",
+     "ref": "apps/Reddit/pages/PostCommentsPage.tsx:791: the delete-confirm button calls deleteOwnComment, which removes the user's own comment from comments and user.commentIds"
     }
    ],
    "added_in": 1
@@ -968,8 +902,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "reddit.Reddit_EditSeededOwnComment"
+     "source": "audit",
+     "ref": "apps/Reddit/pages/CommentEditPage.tsx:50: submitting the comment edit calls editComment, which rewrites the body of the user's existing comment in the store"
     }
    ],
    "added_in": 1
@@ -1000,12 +934,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "reddit.Reddit_UpvoteAnyComment"
-    },
-    {
-     "source": "template",
-     "ref": "reddit.Reddit_UpvoteSpecificFeedPost"
+     "source": "audit",
+     "ref": "apps/Reddit/pages/HomePage.tsx:210: the feed upvote button calls votePost, which records the vote in user.postVotes"
     }
    ],
    "added_in": 1
@@ -1036,16 +966,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "sms.FindAndReplySendersByKeyword"
-    },
-    {
-     "source": "template",
-     "ref": "sms.ReplyToConversation"
-    },
-    {
-     "source": "template",
-     "ref": "sms.ReplyToLatestUnread"
+     "source": "audit",
+     "ref": "system/Sms/components/ConversationDetailPage.tsx:97: handleSend calls sendMessage, which inserts an outgoing message into the OS SMS provider (content://sms/messages)"
     }
    ],
    "added_in": 1
@@ -1076,8 +998,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "sms.DeleteConversation"
+     "source": "audit",
+     "ref": "system/Sms/components/ConversationListPage.tsx:182: the long-press menu's Delete item calls deleteConversation, which deletes the conversation from the OS SMS provider"
     }
    ],
    "added_in": 1
@@ -1092,8 +1014,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "sms.MarkAllConversationsRead"
+     "source": "audit",
+     "ref": "system/Sms/components/ConversationListPage.tsx:193: the long-press menu's Pin/Unpin item calls pinConversation, which sets isPinned on the conversation in the OS SMS provider (the proposing template, mark-all-read, is not organize)"
     }
    ],
    "added_in": 1
@@ -1108,8 +1030,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "sms.ToggleMainSetting"
+     "source": "audit",
+     "ref": "system/Sms/components/SettingsPage.tsx:49: a settings toggle calls updateSettings, which patches apps.sms.settings"
     }
    ],
    "added_in": 1
@@ -1124,12 +1046,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "spotify.CreateNewPlaylist"
-    },
-    {
-     "source": "template",
-     "ref": "spotify.LikeAndAddToPlaylist"
+     "source": "audit",
+     "ref": "apps/Spotify/pages/CreatePage.tsx:46: submitting the playlist name calls createPlaylist, which prepends a new playlist to customPlaylists"
     }
    ],
    "added_in": 1
@@ -1176,8 +1094,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "spotify.TogglePrivacy"
+     "source": "audit",
+     "ref": "apps/Spotify/pages/settings/PrivacyPage.tsx:32: the private-session toggle calls updateSettings('privacy', ...), which patches settings.privacy"
     }
    ],
    "added_in": 1
@@ -1192,12 +1110,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "spotify.FollowAndPlayArtist"
-    },
-    {
-     "source": "template",
-     "ref": "spotify.LikeAndAddToPlaylist"
+     "source": "audit",
+     "ref": "apps/Spotify/pages/ArtistPage.tsx:260: the artist Follow button calls toggleFollowArtist, which adds or removes the artist in followedArtists"
     }
    ],
    "added_in": 1
@@ -1212,16 +1126,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "tencent_meeting.ChatInMeeting"
-    },
-    {
-     "source": "template",
-     "ref": "tencent_meeting.ChatWithSpecificUser"
-    },
-    {
-     "source": "template",
-     "ref": "tencent_meeting.ShareScreenAndConfirm"
+     "source": "audit",
+     "ref": "apps/TencentMeeting/pages/MeetingPage.tsx:136: the in-meeting chat send calls sendChatMessage, which appends a message to activeMeeting.chatMessages in the store; this record is cleared when the meeting ends"
     }
    ],
    "added_in": 1
@@ -1252,8 +1158,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "tencent_meeting.JoinMeetingAndRename"
+     "source": "audit",
+     "ref": "apps/TencentMeeting/pages/EditMeetingPage.tsx:517: the edit page's Complete button calls updateScheduledMeeting, which rewrites the existing scheduled meeting's title, time and settings"
     }
    ],
    "added_in": 1
@@ -1268,24 +1174,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "tencent_meeting.ConfigPrivacySettings"
-    }
-   ],
-   "added_in": 1
-  },
-  {
-   "substrate": "mobilegym",
-   "family": "tencent_meeting",
-   "app": "tencent_meeting",
-   "app_name": "Tencent Meeting (腾讯会议)",
-   "operation": "social",
-   "kind": "edit",
-   "basis": "demonstrated",
-   "evidence": [
-    {
-     "source": "template",
-     "ref": "tencent_meeting.JoinMeetingAndRename"
+     "source": "audit",
+     "ref": "apps/TencentMeeting/pages/SettingsPage.tsx:134: a settings toggle (darkModeFollow) calls updateSettings, which patches apps.tencent_meeting.settings"
     }
    ],
    "added_in": 1
@@ -1332,12 +1222,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "weather.SwitchTempUnit"
-    },
-    {
-     "source": "template",
-     "ref": "weather.SwitchWindUnit"
+     "source": "audit",
+     "ref": "apps/Weather/pages/WeatherSettingsPage.tsx:83: picking a unit option calls the setter, which writes settings.tempUnit, windUnit or pressureUnit to the weather store"
     }
    ],
    "added_in": 1
@@ -1400,16 +1286,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "wechat.SetFriendChatOnly"
-    },
-    {
-     "source": "template",
-     "ref": "wechat.SetPatText"
-    },
-    {
-     "source": "template",
-     "ref": "wechat.SetSignature"
+     "source": "audit",
+     "ref": "apps/Wechat/pages/me/profile/Name.tsx:27: the profile-name Save action calls updateUser, which overwrites user.name"
     }
    ],
    "added_in": 1
@@ -1440,40 +1318,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "wechat.EnableDarkMode"
-    },
-    {
-     "source": "template",
-     "ref": "wechat.SetAddMeSearch"
-    },
-    {
-     "source": "template",
-     "ref": "wechat.ToggleFriendConfirmation"
-    },
-    {
-     "source": "template",
-     "ref": "wechat.ToggleMobileAutoPlayMomentsVideo"
-    },
-    {
-     "source": "template",
-     "ref": "wechat.ToggleStrangerViewMoments"
-    }
-   ],
-   "added_in": 1
-  },
-  {
-   "substrate": "mobilegym",
-   "family": "wechat",
-   "app": "wechat",
-   "app_name": "WeChat (微信)",
-   "operation": "social",
-   "kind": "edit",
-   "basis": "demonstrated",
-   "evidence": [
-    {
-     "source": "template",
-     "ref": "wechat.BlacklistContact"
+     "source": "audit",
+     "ref": "apps/Wechat/pages/settings/DarkMode.tsx:35: the dark-mode Save action calls updateSettings, which writes settings.general.darkMode and followSystem"
     }
    ],
    "added_in": 1
@@ -1488,8 +1334,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "wechat_reading.AddBookToShelf"
+     "source": "audit",
+     "ref": "apps/WechatReading/pages/BookDetailPage.tsx:233: the Add-to-shelf button calls addToBookshelf, which prepends a new ShelfItem to shelf and seeds bookProgress"
     }
    ],
    "added_in": 1
@@ -1504,8 +1350,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "wechat_reading.EditProfileName"
+     "source": "audit",
+     "ref": "apps/WechatReading/pages/EditProfilePage.tsx:15: the nickname input's handleUpdate calls updateUserProfile, which overwrites user.name in the store as the user types"
     }
    ],
    "added_in": 1
@@ -1600,12 +1446,8 @@
    "basis": "demonstrated",
    "evidence": [
     {
-     "source": "template",
-     "ref": "x.SetAudiencePrivacyBundle"
-    },
-    {
-     "source": "template",
-     "ref": "x.SetPushNotificationMix"
+     "source": "audit",
+     "ref": "apps/X/pages/SettingsPrivacyAudiencePage.tsx:47: the protect-posts switch calls updateSettings, which patches settings.privatePosts, and settings is in the persisted allowlist"
     }
    ],
    "added_in": 1

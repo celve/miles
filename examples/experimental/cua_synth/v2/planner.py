@@ -34,7 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 ChangeSignature = NewType("ChangeSignature", str)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # 2: tries close in order (`closed_seq`); a version-1 state is refused
 STUCK_AFTER = 5
 SATURATED_AT = 5
 MEMORY_SIZE = 10
@@ -134,6 +134,9 @@ class Planner:
             raise PlannerError("two inventories for one substrate")
         if path.exists():
             state = PlannerState.model_validate_json(path.read_text())
+            if state.schema_version != SCHEMA_VERSION:
+                raise PlannerError(f"{path} is planner state version {state.schema_version}, not {SCHEMA_VERSION}")
+            cls._check_splits(state.splits, list(state.inventories.values()))
             given = {"run_seed": run_seed, "splits": splits, "allow_provisional": allow_provisional, "base": base}
             saved = {
                 "run_seed": state.run_seed,
@@ -144,10 +147,7 @@ class Planner:
             if changed := [k for k in given if given[k] != saved[k]]:
                 raise PlannerError(f"{path} was started with other {', '.join(changed)}")
             return cls(path, state)
-        try:
-            split_policy.check(splits, inventories)
-        except split_policy.SplitPolicyError as e:
-            raise PlannerError(str(e)) from e
+        cls._check_splits(splits, inventories)
         state = PlannerState(
             run_seed=run_seed,
             splits=splits,
@@ -158,6 +158,13 @@ class Planner:
         planner = cls(path, state)
         planner._save()
         return planner
+
+    @staticmethod
+    def _check_splits(splits: dict[str, str], inventories: list[Inventory]) -> None:
+        try:
+            split_policy.check(splits, inventories)
+        except split_policy.SplitPolicyError as e:
+            raise PlannerError(str(e)) from e
 
     def _save(self) -> None:
         tmp = self.path.with_name(f".{self.path.name}.tmp")

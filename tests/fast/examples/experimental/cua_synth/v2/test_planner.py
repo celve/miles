@@ -79,6 +79,37 @@ def test_a_policy_that_trains_on_calc_or_vscode_is_refused(tmp_path):
         Planner.open(tmp_path / "s.json", [desktop], all_train.families, run_seed="r", allow_provisional=True)
 
 
+def _chrome_only() -> Inventory:
+    return Inventory(substrate="desktop", version=1, cells=tuple(c for c in stub().cells if c.family == "chrome"))
+
+
+def test_a_policy_that_trains_on_calc_is_refused_even_when_the_inventory_has_no_calc(tmp_path):
+    with pytest.raises(PlannerError, match="must stay held out"):
+        Planner.open(tmp_path / "s.json", [_chrome_only()], {"chrome": "train", "calc": "train"}, run_seed="r")
+
+
+def test_a_reached_calc_operation_is_never_handed_out(tmp_path):
+    splits = {"chrome": "train", "calc": "held_out"}
+    p = Planner.open(tmp_path / "s.json", [_chrome_only()], splits, run_seed="r", allow_provisional=True)
+    t, _ = p.next_try()
+    p.add_operation(try_id=t.id, substrate="desktop", family="calc", app="calc", app_name="Calc", operation="edit")
+    picked = {p.next_try()[0].cell_id.split("/")[1] for _ in range(8)}
+    assert picked == {"chrome"}
+
+
+def test_resume_rechecks_the_saved_policy_and_refuses_an_old_state(tmp_path):
+    path = tmp_path / "s.json"
+    splits = {"chrome": "train", "calc": "held_out"}
+    Planner.open(path, [_chrome_only()], splits, run_seed="r")
+    saved = json.loads(path.read_text())
+    path.write_text(json.dumps({**saved, "splits": {**splits, "calc": "train"}}))
+    with pytest.raises(PlannerError, match="must stay held out"):
+        Planner.open(path, [_chrome_only()], {**splits, "calc": "train"}, run_seed="r")
+    path.write_text(json.dumps({**saved, "schema_version": 1}))
+    with pytest.raises(PlannerError, match="state version 1"):
+        Planner.open(path, [_chrome_only()], splits, run_seed="r")
+
+
 def test_a_family_missing_from_the_split_policy_refuses_the_planner(tmp_path):
     with pytest.raises(PlannerError, match="no split"):
         _open(tmp_path, _inv(_cell("gallery")))
