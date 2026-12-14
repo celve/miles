@@ -61,6 +61,7 @@ from examples.experimental.cua_synth.runtime_catalog import RuntimeTaskRecord
 from examples.experimental.cua_synth.v2 import parity, split_policy
 from examples.experimental.cua_synth.v2.bundle import Bundle, BundleError, Episode, Trace, TraceWriter
 from examples.experimental.cua_synth.v2.diff import (
+    NAVIGATION,
     Key,
     Masks,
     NoopRun,
@@ -88,8 +89,6 @@ INFRA_RERUNS = 2
 SANDBOX_TTL_S = 1200
 APP_LAUNCH = "setup:app_launch"
 DROPS = ("seed_invalid", "seed_unseen", "empty", "second_app", "too_deep", "infra", APP_LAUNCH)
-# drops of a try that never ran an episode, so it counts toward no rate
-NOT_RUN = ("seed_invalid", "infra", APP_LAUNCH)
 
 # Every text node and filled field on the page, with its box in X11 screen pixels (the page is the whole --app
 # window, scaled by the device scale factor); text that is hidden, fully clipped, covered by another layer at its
@@ -177,12 +176,19 @@ class Seed:
     patch: dict
     shown: tuple[str, ...]
 
+    def __post_init__(self):
+        shown = self.shown
+        if not isinstance(self.patch, dict) or not isinstance(shown, tuple) or not shown:
+            raise ValueError(f"a seed is a patch and at least one text it shows, not {self.patch!r}, {shown!r}")
+        if not all(isinstance(t, str) and t.strip() for t in shown):
+            raise ValueError(f"a seed's texts are non-blank strings, not {shown!r}")
+
     @classmethod
     def from_dict(cls, body: dict) -> Seed:
         shown = body.get("shown")
-        if not isinstance(body.get("patch"), dict) or not shown or not all(isinstance(t, str) and t for t in shown):
+        if not isinstance(shown, list):
             raise ValueError(f'a seed is {{"patch": {{...}}, "shown": ["text", ...]}}, not {body!r}')
-        return cls(body["patch"], tuple(shown))
+        return cls(body.get("patch"), tuple(shown))
 
     def problem(self, written: list[str], unseeded: dict) -> str | None:
         """Why a sighting of ``shown`` would not show the seeded row: a text that is not one of the values ``written``
@@ -209,11 +215,19 @@ def _strings(value) -> list[str]:
     return [s for v in value for s in _strings(v)] if isinstance(value, list) else []
 
 
-def seed_row(seeded: Bundle, unseeded: Bundle, reset: Masks) -> tuple[tuple[str, tuple[Key, ...]], list[str]]:
-    """The one list row a seed patch added or edited, as ``(source, keys)``, and the strings it wrote there: the
-    seeded start against the unseeded one, less what differs between resets. ``ValueError`` when the patch changed
-    anything else, since a second record it writes could stand in for this one on screen."""
-    changes = material(diff(unseeded, seeded), reset)
+def seed_row(
+    patch: dict, seeded: Bundle, unseeded: Bundle, reset: Masks
+) -> tuple[tuple[str, tuple[Key, ...]], list[str]]:
+    """The one list row ``patch`` added or edited, as ``(source, keys)``, and the strings it wrote there: the seeded
+    start against the unseeded one, where every difference under a path the patch writes is the patch's and only the
+    rest may be reset drift. ``ValueError`` when the patch changed anything else, since a second record it writes
+    could stand in for this one on screen."""
+    writes = _written(patch)
+    changes = [
+        c
+        for c in NAVIGATION.apply(diff(unseeded, seeded))
+        if not reset.covers(c) or any(c.source == src and c.keys[: len(k)] == k for src, k in writes)
+    ]
     rows = {_row(c.source, c.keys) for c in changes}
     where = [f"{c.source}:{c.path} ({c.kind})" for c in changes][:6]
     if len(rows) != 1 or None in rows:
@@ -222,6 +236,14 @@ def seed_row(seeded: Bundle, unseeded: Bundle, reset: Masks) -> tuple[tuple[str,
     if any(c.kind == "removed" and c.keys == row[1] for c in changes):
         raise ValueError(f"the seed removes the row {where}")
     return row, [s for c in changes for s in _strings(c.after)]
+
+
+def _written(patch: dict, path: tuple[str, ...] = ()) -> list[tuple[str, tuple[str, ...]]]:
+    """Each ``(source, keys)`` a patch replaces whole: a list or a value; a dict merges key by key."""
+    out = []
+    for k, v in patch.items():
+        out += _written(v, (*path, k)) if isinstance(v, dict) else [(path[0], (*path[1:], k)) if path else (k, ())]
+    return out
 
 
 def _row(source: str, keys: tuple[Key, ...]) -> tuple[str, tuple[Key, ...]] | None:
@@ -603,23 +625,17 @@ class Explorer:
             "actions": episode["pillar1"]["actions"],
             "steps": len(trace.steps),
         }
+        a = assess(trace, masks, cell.app, seed, home / "raw" / "frames", stock["frame"])
+        row |= {"depth": a.depth, "changes": list(a.changes), "seen": a.seen, "scope": a.scope, "drop": a.drop}
         if seed is not None:
             unseeded, reset = self.masks.unseeded(cell.app)
             try:
-                (source, keys), written = seed_row(trace.start, unseeded, reset)
+                (source, keys), written = seed_row(seed.patch, trace.start, unseeded, reset)
                 row["seed_row"] = f"{source}:{render(keys)}"
                 if why := seed.problem(written, unseeded.sources):
                     raise ValueError(why)
             except ValueError as e:
                 return self._close(t, home, {**row, "drop": "seed_invalid", "error": str(e)})
-        a = assess(trace, masks, cell.app, seed, home / "raw" / "frames", stock["frame"])
-        row |= {
-            "depth": a.depth,
-            "changes": list(a.changes),
-            "seen": a.seen,
-            "scope": a.scope,
-            "drop": a.drop,
-        }
         if a.drop is None:
             write_trimmed(trace, a.cut, home / "raw", home / "trace")
         return self._close(t, home, row)
@@ -707,14 +723,15 @@ def _usage(body: str | None) -> dict:
 
 
 def report(*outs: Path) -> dict:
-    """Per cell and overall: tries, the in-scope non-empty diff rate over episodes that ran (a non-empty masked change
-    in the cell's app alone, whatever else dropped the try), diff size and trimmed depth over those, drop reasons, and
+    """Per cell and overall: tries, the in-scope non-empty diff rate over episodes that ran (an ``exit_status``, a
+    ``seed_invalid`` found after the episode included; a non-empty masked change in the cell's app alone, whatever else
+    dropped the try), diff size and trimmed depth over those, drop reasons, and
     explorer calls and sandbox seconds per try; ``setup`` lists apart each cell a harness gap kept from running, and
     ``mask_setup_s`` each app's no-op runs, failed ones included, which no try's sandbox seconds include."""
     rows = [json.loads(p.read_text()) for out in outs for p in sorted((Path(out) / "tries").glob("*/explore.json"))]
 
     def summary(rows: list[dict]) -> dict:
-        ran = [r for r in rows if r["drop"] not in NOT_RUN]
+        ran = [r for r in rows if "exit_status" in r]
         scoped = [r for r in ran if r["scope"] is None]
 
         def mean(values):

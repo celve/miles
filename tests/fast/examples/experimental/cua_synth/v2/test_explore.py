@@ -97,6 +97,28 @@ def test_the_explorer_seeds_are_read_only_and_loaded_one_per_cell(tmp_path):
         explore.load_seeds(path)
 
 
+@pytest.mark.parametrize("shown", [(), ("",), (" ",), "王小明的笔记", ("王小明的笔记", None)])
+def test_a_seed_without_a_text_to_show_is_refused_however_it_is_made(shown):
+    with pytest.raises(ValueError):
+        Seed(SEEDED.patch, shown)
+    with pytest.raises(ValueError):
+        Seed.from_dict({"patch": SEEDED.patch, "shown": list(shown) if isinstance(shown, tuple) else shown})
+
+
+def test_the_probe_cli_hands_its_seeds_file_to_the_explorer(tmp_path, monkeypatch):
+    handed = []
+
+    async def probe(explorer, tries, concurrency):
+        handed.append(dict(explorer.seeds))
+        return []
+
+    monkeypatch.setattr(explore, "probe", probe)
+    seeds = tmp_path / "seeds.json"
+    seeds.write_text(json.dumps({NOTES.id: {"patch": SEEDED.patch, "shown": list(SEEDED.shown)}}))
+    explore.main(["probe", str(tmp_path / "out"), "--base-url", "http://unused", "--seeds", str(seeds)])
+    assert handed == [{NOTES.id: SEEDED}]
+
+
 def test_an_infra_failure_reruns_the_try_then_books_it(tmp_path, monkeypatch):
     opened = []
 
@@ -338,13 +360,21 @@ NOTE = {"id": "xn_9", "title": "周末聚餐", "content": "王小明"}
 TODO = {"id": "xt_9", "text": "王小明"}
 
 
-def seeded_explorer(tmp_path, monkeypatch, start: dict, shown: tuple[str, ...], frame0: list[str]):
-    """An explorer over a cached Notes setup (three no-op resets a clock apart) whose one try starts at ``start`` with
-    ``frame0`` on screen and adds a note; the seed's patch is not read past the record checks."""
+def seeded_explorer(
+    tmp_path, monkeypatch, start: dict, shown: tuple[str, ...], frame0: list[str], drift=False, patch=None
+):
+    """An explorer over a cached Notes setup (three no-op resets a clock apart, each to-do's text drifting with it
+    when ``drift``) whose one try starts at ``start`` with ``frame0`` on screen and adds a note; the seed's patch
+    writes ``start``'s lists that differ from the stock ones unless ``patch`` is given."""
     cached_masks(tmp_path)
     for n, kind in enumerate(("still", "wait", "reopen")):
-        bare = snapshot(STOCK, todos=STOCK_TODOS, now=n)
+        todos = [{**t, "text": f"{t['text']} {n}"} for t in STOCK_TODOS] if drift else STOCK_TODOS
+        bare = snapshot(STOCK, todos=todos, now=n)
         record_trace(tmp_path / "masks" / "noop" / "notes" / kind, [bare], start=bare)
+    lists = start["state"]["apps"]["notes"]
+    if patch is None:
+        written = {k: lists[k] for k, stock in (("notes", STOCK), ("todos", STOCK_TODOS)) if lists[k] != stock}
+        patch = {"apps": {"notes": written or {"notes": lists["notes"]}}}
 
     async def episode(self, t, record, task, verifier, home, row, attempt):
         added = {**start, "state": json.loads(json.dumps(start["state"]))}
@@ -354,8 +384,7 @@ def seeded_explorer(tmp_path, monkeypatch, start: dict, shown: tuple[str, ...], 
 
     monkeypatch.setattr(Explorer, "_episode", episode)
     p = planner(tmp_path)
-    seed = Seed({"apps": {"notes": {"notes": [NOTE, *STOCK]}}}, shown)
-    return p, Explorer(tmp_path, p, base_url="http://unused", seeds={NOTES.id: seed})
+    return p, Explorer(tmp_path, p, base_url="http://unused", seeds={NOTES.id: Seed(patch, shown)})
 
 
 def test_a_seed_that_adds_one_row_shown_on_the_start_screen_is_kept(tmp_path, monkeypatch):
@@ -396,6 +425,23 @@ def test_a_seed_that_writes_other_than_one_row_or_shows_text_outside_it_is_dropp
     assert row["drop"] == "seed_invalid" and why in row["error"]
     assert (p.state.tries[0].status, p.state.tries[0].reason) == ("failed", "seed_invalid")
     assert not (tmp_path / "tries" / explore._slug(row["try_id"]) / "trace").exists()
+    assert explore.report(tmp_path)["overall"]["ran"] == 1
+
+
+def test_a_second_record_written_where_resets_drift_still_counts(tmp_path, monkeypatch):
+    hidden = [{**STOCK_TODOS[0], "text": "周末聚餐"}]
+    start = snapshot([NOTE, *STOCK], todos=hidden)
+    _, ex = seeded_explorer(tmp_path, monkeypatch, start, ("周末聚餐",), ["周末聚餐"], drift=True)
+    row = asyncio.run(ex.run_try())
+    assert row["drop"] == "seed_invalid" and "apps:notes.todos[id=xt_1].text" in row["error"]
+
+
+def test_reset_drift_outside_what_the_seed_writes_is_not_its_record(tmp_path, monkeypatch):
+    start = snapshot([NOTE, *STOCK], todos=[{**STOCK_TODOS[0], "text": "明天去车站 7"}])
+    patch = {"apps": {"notes": {"notes": [NOTE, *STOCK]}}}
+    _, ex = seeded_explorer(tmp_path, monkeypatch, start, ("周末聚餐",), ["周末聚餐"], drift=True, patch=patch)
+    row = asyncio.run(ex.run_try())
+    assert (row["drop"], row["seed_row"]) == (None, "apps:notes.notes[id=xn_9]")
 
 
 def test_a_seeded_value_the_unseeded_start_screen_shows_is_unseen(tmp_path, monkeypatch):
@@ -480,9 +526,33 @@ def test_the_call_log_names_each_screenshot_by_its_frame():
 
 def test_the_report_counts_scope_over_episodes_that_ran(tmp_path):
     rows = [
-        {"try_id": "a", "cell_id": "c1", "drop": None, "scope": None, "changes": ["x", "y"], "depth": 4},
-        {"try_id": "b", "cell_id": "c1", "drop": "too_deep", "scope": None, "changes": ["x"], "depth": 16},
-        {"try_id": "c", "cell_id": "c1", "drop": "empty", "scope": "empty", "changes": [], "depth": 0},
+        {
+            "try_id": "a",
+            "cell_id": "c1",
+            "exit_status": "done",
+            "drop": None,
+            "scope": None,
+            "changes": ["x", "y"],
+            "depth": 4,
+        },
+        {
+            "try_id": "b",
+            "cell_id": "c1",
+            "exit_status": "done",
+            "drop": "too_deep",
+            "scope": None,
+            "changes": ["x"],
+            "depth": 16,
+        },
+        {
+            "try_id": "c",
+            "cell_id": "c1",
+            "exit_status": "done",
+            "drop": "empty",
+            "scope": "empty",
+            "changes": [],
+            "depth": 0,
+        },
         {"try_id": "d", "cell_id": "c2", "drop": "infra", "changes": []},
     ]
     for row in rows:
