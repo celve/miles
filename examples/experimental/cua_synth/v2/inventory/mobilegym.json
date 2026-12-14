@@ -1,0 +1,5371 @@
+{
+ "schema_version": 1,
+ "substrate": "mobilegym",
+ "version": 1,
+ "derived_from": {
+  "method": "examples/experimental/cua_synth/v2/derive_mobilegym.py",
+  "mobilegym_commit": "5fbd3f34be0e9780ae4b1e9d5089963ddbd05d38",
+  "catalog": "examples/experimental/cua_synth/adapters/browser_page_catalog.json",
+  "catalog_template": "mobilegym-54503997d7",
+  "report": {
+   "apps": [
+    "alipay",
+    "bilibili",
+    "browser",
+    "calendar",
+    "clock",
+    "contacts",
+    "ebay",
+    "file_manager",
+    "gallery",
+    "map",
+    "notes",
+    "railway12306",
+    "redbook",
+    "reddit",
+    "settings",
+    "sms",
+    "spotify",
+    "tencent_meeting",
+    "weather",
+    "wechat",
+    "wechat_reading",
+    "x"
+   ],
+   "apps_without_cells": [],
+   "templates_left_out": {
+    "benchmark test split": 254,
+    "cross-app (deferred)": 23,
+    "no operation verb": 17,
+    "query (deferred)": 52,
+    "route only": 4
+   },
+   "templates_without_a_verb": [
+    "bilibili.FavVideoAndCountTask",
+    "ebay.SearchFirstResult",
+    "ebay.SortSearchResults",
+    "notes.PrivateNotesWorkflow",
+    "notes.TodoBatchWorkflow",
+    "payment.TransferToContactWithNote",
+    "railway12306.CheckIdVerificationStatus",
+    "railway12306.OpenServicePhone",
+    "reddit.Reddit_OpenLinksOutsideApp",
+    "reddit.Reddit_TurnOffMatureContentButKeepUnblurred",
+    "tencent_meeting.StartFastMeeting",
+    "weather.ConditionalAction",
+    "weather.OpenDailyForecast",
+    "wechat.ScenicPhotoToMomentsWithPhrase",
+    "wechat.StarAndRestrictFriend",
+    "x.SearchAndBookmark",
+    "x.SearchMultipleKeywordsAndInteract"
+   ]
+  }
+ },
+ "cells": [
+  {
+   "substrate": "mobilegym",
+   "family": "alipay",
+   "app": "alipay",
+   "app_name": "Alipay (支付宝)",
+   "operation": "communicate",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Alipay/pages/ChatPage.tsx:handleSend"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:chat.base"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:string"
+    },
+    {
+     "source": "template",
+     "ref": "alipay.SendMessageToContact"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "alipay",
+   "app": "alipay",
+   "app_name": "Alipay (支付宝)",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "alipay:bankCards.add.open"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:bankCards.add.verify.done"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:bankCards.add.verify.doneReturnMulti"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:bankCards.add.verify.doneReturnRecharge"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:bank_cards.add.base"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:bank_cards.verify.base"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "alipay",
+   "app": "alipay",
+   "app_name": "Alipay (支付宝)",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Alipay/components/PaymentPasswordModal.tsx:handleDelete"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Alipay/components/RechargePaymentModal.tsx:handleDelete"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Alipay/components/SimplePaymentPasswordModal.tsx:handleDelete"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Alipay/pages/BillSearchPage.tsx:handleClear"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Alipay/pages/CashierPage.tsx:handleDelete"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "alipay",
+   "app": "alipay",
+   "app_name": "Alipay (支付宝)",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "template",
+     "ref": "payment.AlipayChangePaymentPasswordThenPay"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "alipay",
+   "app": "alipay",
+   "app_name": "Alipay (支付宝)",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "alipay:clipboard.allowRead.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:language.save.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:settings.base"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:settings.general.clipboard.base"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:settings.general.clipboard.open"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:settings.general.darkMode.open"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:settings.general.fontSize.open"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:settings.general.language.open"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:settings.general.open"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:settings.general.speedMode.open"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:settings.homeManage.activityAmbience.open"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:settings.homeManage.voiceFloat.open"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:settings.open"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:settings.payment.bank_cards.base"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:settings.payment.base"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:settings.payment.fastPay.open"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:settings.payment.open"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:settings.payment.order.open"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:settings.visualRefresh.toggle"
+    },
+    {
+     "source": "template",
+     "ref": "alipay.ConfigureLanguageAndFastPay"
+    },
+    {
+     "source": "template",
+     "ref": "alipay.DisableAllNotifications"
+    },
+    {
+     "source": "template",
+     "ref": "alipay.EnableDarkMode"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "alipay",
+   "app": "alipay",
+   "app_name": "Alipay (支付宝)",
+   "operation": "transact",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Alipay/pages/CashierPage.tsx:handleContinuePay"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:bill.tab.transfer"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:fastPay.disable.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:fastPay.disableConfirm.open"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:fastPay.easterEgg.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:fastPay.enabled.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:fastPay.payOrder.open"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:pay.base"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:pay.open"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:pay.transfer.base"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:scan.pay"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:settings.payment.fastPay.base"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:settings.payment.fastPay.modal.disableFastPayConfirm"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:settings.payment.fastPay.open"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:transfer.open"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:transfer.success.base"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:transfer.success.done"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:transfer.success.open"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:transferAmount.note.select.borrow"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:transferAmount.note.select.buy"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:transferAmount.note.select.living"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:transferAmount.note.select.rent"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:transferAmount.note.select.repay"
+    },
+    {
+     "source": "screen",
+     "ref": "alipay:transferAmount.note.select.thanks"
+    },
+    {
+     "source": "template",
+     "ref": "alipay.ConfigureLanguageAndFastPay"
+    },
+    {
+     "source": "template",
+     "ref": "payment.AlipayChangePaymentPasswordThenPay"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "bilibili",
+   "app": "bilibili",
+   "app_name": "Bilibili (哔哩哔哩)",
+   "operation": "communicate",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.message.replyAt.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.message.replyAt.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:video.comment"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "bilibili",
+   "app": "bilibili",
+   "app_name": "Bilibili (哔哩哔哩)",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Bilibili/pages/VideoDetailPage.tsx:handleCreateFolderFromSheet"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:favCreate.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:favCreate.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.message.fan.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.message.fan.open"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "bilibili",
+   "app": "bilibili",
+   "app_name": "Bilibili (哔哩哔哩)",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Bilibili/pages/SchoolInfoPage.tsx:handleDelete"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "bilibili",
+   "app": "bilibili",
+   "app_name": "Bilibili (哔哩哔哩)",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Bilibili/pages/UserRelationPage.tsx:handleSearchChange"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Bilibili/pages/VideoDetailPage.tsx:handleTogglePlay"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:profileEdit.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:profileEdit.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:profileEditName.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:profileEditName.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:profileEditSign.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:profileEditSign.open"
+    },
+    {
+     "source": "template",
+     "ref": "bilibili.SetBirthdayTask"
+    },
+    {
+     "source": "template",
+     "ref": "bilibili.UpdateNicknameTask"
+    },
+    {
+     "source": "template",
+     "ref": "bilibili.UpdateSignTask"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "bilibili",
+   "app": "bilibili",
+   "app_name": "Bilibili (哔哩哔哩)",
+   "operation": "organize",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Bilibili/pages/VideoDetailPage.tsx:handleSeekMove"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:favCreate.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:favCreate.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:favFolderDetail.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:favFolderDetail.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:favorites.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:favorites.tab.all"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:favorites.tab.article"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:favorites.tab.folders"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:favorites.tab.switch"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:favorites.tab.video"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:favoritesDetail.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:favoritesDetail.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:space.tab.fav"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:video.intro.fav.longPress"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:video.intro.fav.toggle"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "bilibili",
+   "app": "bilibili",
+   "app_name": "Bilibili (哔哩哔哩)",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.avatarEntry.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.avatarEntry.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.chase.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.chase.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.harass.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.harass.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.message.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.message.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.offline.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.offline.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.other.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.other.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.other.watermark.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.other.watermark.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.playback.autoplay.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.playback.autoplay.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.playback.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.playback.danmaku.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.playback.danmaku.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.playback.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.playback.other.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.playback.other.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.playback.pip.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.playback.pip.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.playback.portrait.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.playback.portrait.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.playback.quality.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.playback.quality.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.push.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.push.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.recommend.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.recommend.open"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "bilibili",
+   "app": "bilibili",
+   "app_name": "Bilibili (哔哩哔哩)",
+   "operation": "social",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Bilibili/pages/UserProfilePage.tsx:handleUnfollow"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Bilibili/pages/UserRelationPage.tsx:handleUnfollow"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Bilibili/pages/VideoDetailPage.tsx:handleCoinClick"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Bilibili/pages/VideoDetailPage.tsx:handleCoinSubmit"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Bilibili/pages/VideoDetailPage.tsx:handleLikeCancel"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Bilibili/pages/VideoDetailPage.tsx:handleLikeEnd"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Bilibili/pages/VideoDetailPage.tsx:handleLikeStart"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:following.recommendUp.follow.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:following.tab.all"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:following.tab.switch"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:following.tab.video"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:recentLikes.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:recentLikes.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:search.user.follow.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:search.user.menu.close"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:search.user.menu.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.message.unfollow.base"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:settings.message.unfollow.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:tab.following"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:user.dynamic.follow.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:user.dynamic.like.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:user.home.follow.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:user.menu"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:user.menu.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:user.shop.follow.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:user.suggestionsPanel"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:user.works.follow.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:userRelation.menu"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:userRelation.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:userRelation.tab.follow"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:video.coinDialog.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:video.intro.coin.open"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:video.intro.coinDialog"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:video.intro.coinDialog.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:video.intro.follow.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:video.intro.like.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "bilibili:video.intro.suggestionsPanel"
+    },
+    {
+     "source": "template",
+     "ref": "bilibili.SubscribeTask"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "browser",
+   "app": "browser",
+   "app_name": "Browser (浏览器)",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "system/Browser/BrowserApp.tsx:handleNewTab"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "calendar",
+   "app": "calendar",
+   "app_name": "Calendar (日历)",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "calendar:calendar.newEvent.base"
+    },
+    {
+     "source": "screen",
+     "ref": "calendar:new-event.open"
+    },
+    {
+     "source": "template",
+     "ref": "calendar.CreateBirthdayEvent"
+    },
+    {
+     "source": "template",
+     "ref": "calendar.CreateEvent"
+    },
+    {
+     "source": "template",
+     "ref": "calendar.CreateEventWithReminder"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "calendar",
+   "app": "calendar",
+   "app_name": "Calendar (日历)",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "template",
+     "ref": "calendar.DeleteEvent"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "calendar",
+   "app": "calendar",
+   "app_name": "Calendar (日历)",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "calendar:calendar.eventEdit.base"
+    },
+    {
+     "source": "screen",
+     "ref": "calendar:event.edit"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "calendar",
+   "app": "calendar",
+   "app_name": "Calendar (日历)",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "calendar:calendar.settings.base"
+    },
+    {
+     "source": "screen",
+     "ref": "calendar:settings.open"
+    },
+    {
+     "source": "template",
+     "ref": "calendar.ToggleShowWeekNumber"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "calendar",
+   "app": "calendar",
+   "app_name": "Calendar (日历)",
+   "operation": "social",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "calendar:calendar.subscription.base"
+    },
+    {
+     "source": "screen",
+     "ref": "calendar:subscription.open"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "clock",
+   "app": "clock",
+   "app_name": "Clock (时钟)",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "system/Clock/ClockApp.tsx:handleOpenAddAlarm"
+    },
+    {
+     "source": "template",
+     "ref": "clock.AddAlarm"
+    },
+    {
+     "source": "template",
+     "ref": "clock.AddWorldCity"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "clock",
+   "app": "clock",
+   "app_name": "Clock (时钟)",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "system/Clock/ClockApp.tsx:handleDeleteSelected"
+    },
+    {
+     "source": "handler",
+     "ref": "system/Clock/ClockApp.tsx:handleWorldClockDeleteSelected"
+    },
+    {
+     "source": "template",
+     "ref": "clock.DeleteAlarm"
+    },
+    {
+     "source": "template",
+     "ref": "clock.RemoveWorldCity"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "clock",
+   "app": "clock",
+   "app_name": "Clock (时钟)",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "system/Clock/ClockApp.tsx:handleOpenEditAlarm"
+    },
+    {
+     "source": "handler",
+     "ref": "system/Clock/ClockApp.tsx:handleSelectionToggle"
+    },
+    {
+     "source": "handler",
+     "ref": "system/Clock/ClockApp.tsx:handleToggleAlarm"
+    },
+    {
+     "source": "handler",
+     "ref": "system/Clock/ClockApp.tsx:handleToggleSelectAll"
+    },
+    {
+     "source": "handler",
+     "ref": "system/Clock/ClockApp.tsx:handleWorldClockSelectionToggle"
+    },
+    {
+     "source": "handler",
+     "ref": "system/Clock/ClockApp.tsx:handleWorldClockToggleSelectAll"
+    },
+    {
+     "source": "template",
+     "ref": "clock.SetAlarmRepeat"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "clock",
+   "app": "clock",
+   "app_name": "Clock (时钟)",
+   "operation": "organize",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "template",
+     "ref": "clock.ReorganizeWorldClock"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "clock",
+   "app": "clock",
+   "app_name": "Clock (时钟)",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "system/Clock/pages/AlarmEditModal.tsx:handleMoreSettings"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "contacts",
+   "app": "contacts",
+   "app_name": "Phone (电话)",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "contacts:contact.new.open"
+    },
+    {
+     "source": "screen",
+     "ref": "contacts:contactNew.base"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "contacts",
+   "app": "contacts",
+   "app_name": "Phone (电话)",
+   "operation": "organize",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "contacts:contacts.favorites.off"
+    },
+    {
+     "source": "screen",
+     "ref": "contacts:contacts.favorites.on"
+    },
+    {
+     "source": "screen",
+     "ref": "contacts:phoneContacts.favorites"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "contacts",
+   "app": "contacts",
+   "app_name": "Phone (电话)",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "contacts:contactsSettings.base"
+    },
+    {
+     "source": "screen",
+     "ref": "contacts:dialerSettings.base"
+    },
+    {
+     "source": "screen",
+     "ref": "contacts:phonePref.base"
+    },
+    {
+     "source": "screen",
+     "ref": "contacts:settings.open.business"
+    },
+    {
+     "source": "screen",
+     "ref": "contacts:settings.open.calls"
+    },
+    {
+     "source": "screen",
+     "ref": "contacts:settings.open.contacts"
+    },
+    {
+     "source": "screen",
+     "ref": "contacts:settings.page.open"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "ebay",
+   "app": "ebay",
+   "app_name": "eBay",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "ebay:item.addToCart"
+    },
+    {
+     "source": "screen",
+     "ref": "ebay:item.addToWatchlist"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "ebay",
+   "app": "ebay",
+   "app_name": "eBay",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "ebay:search.history.clear"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "ebay",
+   "app": "ebay",
+   "app_name": "eBay",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Ebay/pages/SettingsPage.tsx:handleThemeSelect"
+    },
+    {
+     "source": "screen",
+     "ref": "ebay:me.settings.open"
+    },
+    {
+     "source": "screen",
+     "ref": "ebay:settings.base"
+    },
+    {
+     "source": "template",
+     "ref": "ebay.SwitchTheme"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "ebay",
+   "app": "ebay",
+   "app_name": "eBay",
+   "operation": "transact",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "ebay:item.buyNow"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "file_manager",
+   "app": "file_manager",
+   "app_name": "Files (文件)",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "system/FileManager/components/TransferSheet.tsx:handleCreateFolder"
+    },
+    {
+     "source": "handler",
+     "ref": "system/FileManager/pages/FolderPage.tsx:handleNewFolder"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:browse.modal.transfer.newFolder.open"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:browse.select.modal.transfer.newFolder"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:folder.modal.newFolder"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:folder.modal.newFolder.open"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:folder.modal.transfer.newFolder.open"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:folder.select.modal.transfer.newFolder"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:recent.modal.transfer.newFolder.open"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:recent.select.modal.transfer.newFolder"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "file_manager",
+   "app": "file_manager",
+   "app_name": "Files (文件)",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "system/FileManager/pages/BrowseHomePage.tsx:handleDelete"
+    },
+    {
+     "source": "handler",
+     "ref": "system/FileManager/pages/FolderPage.tsx:handleDeleteClick"
+    },
+    {
+     "source": "handler",
+     "ref": "system/FileManager/pages/RecentPage.tsx:handleDelete"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:browse.modal.delete.open"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:browse.select.modal.delete"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:folder.modal.delete.open"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:folder.select.modal.delete"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:recent.modal.delete.open"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:recent.select.modal.delete"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "file_manager",
+   "app": "file_manager",
+   "app_name": "Files (文件)",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "system/FileManager/pages/BrowseHomePage.tsx:handleRenameClick"
+    },
+    {
+     "source": "handler",
+     "ref": "system/FileManager/pages/FolderPage.tsx:handleRenameClick"
+    },
+    {
+     "source": "handler",
+     "ref": "system/FileManager/pages/RecentPage.tsx:handleRenameClick"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:browse.modal.rename"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:browse.modal.rename.open"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:browse.modal.rename.open.fromBase"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:folder.modal.rename"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:folder.modal.rename.open"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:folder.modal.rename.open.fromBase"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:recent.modal.rename"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:recent.modal.rename.open"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:recent.modal.rename.open.fromBase"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "file_manager",
+   "app": "file_manager",
+   "app_name": "Files (文件)",
+   "operation": "organize",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "file_manager:browse.modal.transfer.newFolder.open"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:browse.modal.transfer.open"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:browse.select.modal.transfer"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:browse.select.modal.transfer.newFolder"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:folder.modal.transfer.newFolder.open"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:folder.modal.transfer.open"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:folder.select.modal.transfer"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:folder.select.modal.transfer.newFolder"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:recent.modal.transfer.newFolder.open"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:recent.modal.transfer.open"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:recent.select.modal.transfer"
+    },
+    {
+     "source": "screen",
+     "ref": "file_manager:recent.select.modal.transfer.newFolder"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "gallery",
+   "app": "gallery",
+   "app_name": "Gallery (相册)",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "system/Gallery/GalleryApp.tsx:handleBatchDelete"
+    },
+    {
+     "source": "handler",
+     "ref": "system/Gallery/GalleryApp.tsx:handleDelete"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "gallery",
+   "app": "gallery",
+   "app_name": "Gallery (相册)",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "gallery:gallery.photo.intent.modal.rename"
+    },
+    {
+     "source": "screen",
+     "ref": "gallery:gallery.photo.modal.rename"
+    },
+    {
+     "source": "screen",
+     "ref": "gallery:photo.intent.modal.rename.open"
+    },
+    {
+     "source": "screen",
+     "ref": "gallery:photo.modal.rename.open"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "gallery",
+   "app": "gallery",
+   "app_name": "Gallery (相册)",
+   "operation": "organize",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "system/Gallery/GalleryApp.tsx:handleBatchFavorite"
+    },
+    {
+     "source": "handler",
+     "ref": "system/Gallery/GalleryApp.tsx:handleToggleFavorite"
+    },
+    {
+     "source": "screen",
+     "ref": "gallery:favorites.open"
+    },
+    {
+     "source": "screen",
+     "ref": "gallery:gallery.favorites.base"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "map",
+   "app": "map",
+   "app_name": "Maps (地图)",
+   "operation": "communicate",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Map/MapApp.tsx:handleMessage"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "map",
+   "app": "map",
+   "app_name": "Maps (地图)",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Map/pages/ExplorePage.tsx:handleBaseMapTypeChange"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "map",
+   "app": "map",
+   "app_name": "Maps (地图)",
+   "operation": "organize",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Map/pages/ExplorePage.tsx:handleSwapRoute"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "map",
+   "app": "map",
+   "app_name": "Maps (地图)",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Map/pages/AppDisplayPage.tsx:handleThemeSave"
+    },
+    {
+     "source": "screen",
+     "ref": "map:settings.app-display.base"
+    },
+    {
+     "source": "screen",
+     "ref": "map:settings.base"
+    },
+    {
+     "source": "screen",
+     "ref": "map:settings.getting-around.base"
+    },
+    {
+     "source": "screen",
+     "ref": "map:settings.getting-around.open"
+    },
+    {
+     "source": "screen",
+     "ref": "map:settings.nav.base"
+    },
+    {
+     "source": "screen",
+     "ref": "map:settings.nav.open"
+    },
+    {
+     "source": "screen",
+     "ref": "map:settings.notifications.base"
+    },
+    {
+     "source": "screen",
+     "ref": "map:settings.notifications.open"
+    },
+    {
+     "source": "screen",
+     "ref": "map:settings.offline-maps.base"
+    },
+    {
+     "source": "screen",
+     "ref": "map:settings.offline-maps.open"
+    },
+    {
+     "source": "screen",
+     "ref": "map:settings.open"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "notes",
+   "app": "notes",
+   "app_name": "Notes (笔记)",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "notes:string"
+    },
+    {
+     "source": "template",
+     "ref": "notes.AddNewTodo"
+    },
+    {
+     "source": "template",
+     "ref": "notes.CreateNewNote"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "notes",
+   "app": "notes",
+   "app_name": "Notes (笔记)",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "system/Notes/pages/NotesListPage.tsx:handleBatchDelete"
+    },
+    {
+     "source": "template",
+     "ref": "notes.RestoreFromTrash"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "notes",
+   "app": "notes",
+   "app_name": "Notes (笔记)",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "system/Notes/pages/TodoListPage.tsx:handleDraftChange"
+    },
+    {
+     "source": "screen",
+     "ref": "notes:notes.editor.base"
+    },
+    {
+     "source": "screen",
+     "ref": "notes:string"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "notes",
+   "app": "notes",
+   "app_name": "Notes (笔记)",
+   "operation": "organize",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "system/Notes/pages/NotesListPage.tsx:handleBatchHide"
+    },
+    {
+     "source": "handler",
+     "ref": "system/Notes/pages/NotesListPage.tsx:handleBatchStick"
+    },
+    {
+     "source": "screen",
+     "ref": "notes:notes.trash.base"
+    },
+    {
+     "source": "screen",
+     "ref": "notes:trash.open"
+    },
+    {
+     "source": "template",
+     "ref": "notes.PinNote"
+    },
+    {
+     "source": "template",
+     "ref": "notes.RestoreFromTrash"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "notes",
+   "app": "notes",
+   "app_name": "Notes (笔记)",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "notes:notes.settings.base"
+    },
+    {
+     "source": "screen",
+     "ref": "notes:settings.open"
+    },
+    {
+     "source": "template",
+     "ref": "notes.ChangeViewMode"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "railway12306",
+   "app": "railway12306",
+   "app_name": "Railway 12306 (铁路12306)",
+   "operation": "communicate",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Railway12306/pages/auth/RegisterVerifyPage.tsx:handleSendSms"
+    },
+    {
+     "source": "screen",
+     "ref": "railway12306:invoice.emailSettings"
+    },
+    {
+     "source": "screen",
+     "ref": "railway12306:invoiceEmail.base"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "railway12306",
+   "app": "railway12306",
+   "app_name": "Railway 12306 (铁路12306)",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Railway12306/pages/auth/RegisterPage.tsx:handleConfirmRegister"
+    },
+    {
+     "source": "screen",
+     "ref": "railway12306:addInvoiceHeader.base"
+    },
+    {
+     "source": "screen",
+     "ref": "railway12306:addPassenger.alert"
+    },
+    {
+     "source": "screen",
+     "ref": "railway12306:addPassenger.base"
+    },
+    {
+     "source": "screen",
+     "ref": "railway12306:invoice.addHeader"
+    },
+    {
+     "source": "screen",
+     "ref": "railway12306:passengers.addPassenger"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "railway12306",
+   "app": "railway12306",
+   "app_name": "Railway 12306 (铁路12306)",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Railway12306/pages/PassengerListPage.tsx:handleToggle"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Railway12306/pages/QueryResultPage.tsx:handleToggleStops"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Railway12306/pages/auth/RegisterPage.tsx:handleChange"
+    },
+    {
+     "source": "screen",
+     "ref": "railway12306:account.changePhone"
+    },
+    {
+     "source": "screen",
+     "ref": "railway12306:account.editProfile"
+    },
+    {
+     "source": "screen",
+     "ref": "railway12306:changePassword.base"
+    },
+    {
+     "source": "screen",
+     "ref": "railway12306:changePhone.base"
+    },
+    {
+     "source": "screen",
+     "ref": "railway12306:editProfile.base"
+    },
+    {
+     "source": "screen",
+     "ref": "railway12306:settings.changePassword"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "railway12306",
+   "app": "railway12306",
+   "app_name": "Railway 12306 (铁路12306)",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "railway12306:invoice.emailSettings"
+    },
+    {
+     "source": "screen",
+     "ref": "railway12306:invoiceEmail.base"
+    },
+    {
+     "source": "screen",
+     "ref": "railway12306:my.settings"
+    },
+    {
+     "source": "screen",
+     "ref": "railway12306:notificationSettings.base"
+    },
+    {
+     "source": "screen",
+     "ref": "railway12306:settings.base"
+    },
+    {
+     "source": "screen",
+     "ref": "railway12306:settings.notificationSettings"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "railway12306",
+   "app": "railway12306",
+   "app_name": "Railway 12306 (铁路12306)",
+   "operation": "transact",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "railway12306:travel.goHome"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "redbook",
+   "app": "redbook",
+   "app_name": "RedNote (小红书)",
+   "operation": "communicate",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/RedBook/pages/ChatPage.tsx:handleSend"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/RedBook/pages/DetailPage.tsx:handleReply"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/RedBook/pages/DetailPage.tsx:handleSendComment"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:chat.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:chat.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:chat.settings.blacklist.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:chat.settings.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:chat.settings.pinned.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:chatSettings.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:me.tab.comments"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:me.tab.comments.menu.drawer"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:me.tab.comments.modal.publish"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:message.comments.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:messageComments.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:note.comment.item.like.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:note.comment.reply.cancel"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:note.comment.reply.start"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:note.comment.sortMenu.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:note.comment.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:noteDetail.modal.share"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.notification.comment.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.notification.private.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.notification.private.strangers.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.messagePermission.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.messagePermission.select.default"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.messagePermission.select.following"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.messagePermission.select.mutual"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.messagePermission.select.none"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.onlyFollowComment.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.showChatStatus.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settingsNotificationPrivate.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settingsPrivacyMessagePermission.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:string"
+    },
+    {
+     "source": "template",
+     "ref": "redbook.DMFollowedUser"
+    },
+    {
+     "source": "template",
+     "ref": "redbook.ReplyToFeedNoteFirstComment"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "redbook",
+   "app": "redbook",
+   "app_name": "RedNote (小红书)",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/RedBook/pages/EditProfilePage.tsx:handleImageUpload"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/RedBook/pages/publish/PublishTextFinalPage.tsx:handlePublish"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:addFriend.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:addFriend.open.fromDrawer"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:home.modal.publish.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:home.tab.city.menu.drawer"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:home.tab.city.modal.publish"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:home.tab.discover.modal.publish"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:home.tab.follow.modal.publish"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:market.modal.publish"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:market.modal.publish.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:me.modal.publish.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:me.tab.collects.modal.publish"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:me.tab.comments.modal.publish"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:me.tab.likes.modal.publish"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:me.tab.notes.collection.modal.publish"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:me.tab.notes.private.modal.publish"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:me.tab.notes.public.modal.publish"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:message.followers.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:message.modal.publish"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:message.modal.publish.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:messageFollowers.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:publish.text.final.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:publish.text.finish"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:publish.text.open.fromSheet"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:publish.text.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:publishTextFinal.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.general.preUpload.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.notification.newFollow.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.open.fromAddFriend"
+    },
+    {
+     "source": "template",
+     "ref": "redbook.PublishNoteWithTitleAndContent"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "redbook",
+   "app": "redbook",
+   "app_name": "RedNote (小红书)",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "redbook:search.clear"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "redbook",
+   "app": "redbook",
+   "app_name": "RedNote (小红书)",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/RedBook/pages/EditProfilePage.tsx:handleUpdate"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/RedBook/pages/SearchPage.tsx:handleTabChange"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:editProfile.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:editProfile.open"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "redbook",
+   "app": "redbook",
+   "app_name": "RedNote (小红书)",
+   "operation": "organize",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "redbook:chat.settings.pinned.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:me.tab.collects"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:me.tab.collects.menu.drawer"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:me.tab.collects.modal.publish"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:message.likes.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:messageLikes.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:note.comment.sortMenu.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:note.item.collect.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.general.mobileDownload.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.general.mobileNetwork.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.notification.likeCollect.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.collect.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.collect.public.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.findMe.hideNotesNearby.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.findMe.hideNotesVisualSearch.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.followList.hideFollowers.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.followList.hideFollowing.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settingsPrivacyCollect.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:user.page.tab.select.collects"
+    },
+    {
+     "source": "template",
+     "ref": "redbook.CollectSearchNote"
+    },
+    {
+     "source": "template",
+     "ref": "redbook.SearchCollectAndReportAuthor"
+    },
+    {
+     "source": "template",
+     "ref": "redbook.UncollectFirstCollectedNote"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "redbook",
+   "app": "redbook",
+   "app_name": "RedNote (小红书)",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "redbook:chat.settings.blacklist.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:chat.settings.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:chatSettings.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.general.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.general.preUpload.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.notification.banner.messages.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.notification.banner.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.notification.content.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.notification.content.select.none"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.notification.live.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.notification.live.reminder.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.notification.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.notification.other.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.notification.other.topicRec.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.notification.private.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.notification.private.strangers.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.notification.storeNotif.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.notification.user.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.notification.user.select.none"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.open.fromAddFriend"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.open.fromDrawer"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.collect.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.collect.public.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.comment.location.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.comment.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.onlineStatus.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.onlineStatus.select.closed"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.recommendPeople.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settingsGeneral.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settingsNotification.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settingsNotificationBanner.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settingsNotificationContent.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settingsNotificationLive.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settingsNotificationOther.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settingsNotificationPrivate.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settingsNotificationUser.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settingsPrivacy.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settingsPrivacyCollect.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settingsPrivacyComment.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settingsPrivacyOnlineStatus.base"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "redbook",
+   "app": "redbook",
+   "app_name": "RedNote (小红书)",
+   "operation": "social",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "redbook:chat.settings.blacklist.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:followList.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:followList.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:home.follow.userFollow.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:home.tab.city.menu.drawer"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:home.tab.follow"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:home.tab.follow.menu.drawer"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:home.tab.follow.modal.publish"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:message.followers.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:messageFollowers.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:note.comment.item.like.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:note.detail.authorFollow.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:note.item.like.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.notification.follow.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.notification.follow.unreadReminder.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.notification.follow.updates.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.notification.newFollow.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.followList.hideFollowers.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.followList.hideFollowing.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.followList.open"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.messagePermission.select.following"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.messagePermission.select.mutual"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.onlyFollowAt.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.onlyFollowComment.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settings.privacy.onlyFollowDanmaku.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settingsNotificationFollow.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:settingsPrivacyFollowList.base"
+    },
+    {
+     "source": "screen",
+     "ref": "redbook:user.page.follow.toggle"
+    },
+    {
+     "source": "template",
+     "ref": "redbook.LikeFirstFeedNote"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "reddit",
+   "app": "reddit",
+   "app_name": "Reddit",
+   "operation": "communicate",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "reddit:chat.drawer.open"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:chat.fab.create"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:chat.new.open"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:chat.thread.open"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:chat.threads.menu.drawer"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:chat.welcome.explore"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:chatNew.base"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:chatThread.base"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:chatThread.message.menu.delete"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:chatThread.message.menu.reply"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:chatThread.message.menu.share"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:chatThread.message.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:chatThread.reply.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:comment.reply.open"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:commentEdit.post.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:commentReply.base"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:commentReply.post.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:homeFeed.item.share"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:post.comments.open"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:postComments.base"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:postComments.comment.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:postComments.item.more.open"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:postComments.item.share"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:postComments.item.vote.select.down"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:postComments.item.vote.select.up"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:selectCommunity.base"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.chatMessageNotifications.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.commentReplyNotifications.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.defaultCommentSort.select.best"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.defaultCommentSort.select.controversial"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.defaultCommentSort.select.new"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.defaultCommentSort.select.top"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:tab.chat"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:userProfile.about"
+    },
+    {
+     "source": "template",
+     "ref": "reddit.Reddit_AddCommentToPost"
+    },
+    {
+     "source": "template",
+     "ref": "reddit.Reddit_DeepThreadReplyAndDeleteSeedMessage"
+    },
+    {
+     "source": "template",
+     "ref": "reddit.Reddit_DeleteSeededOwnComment"
+    },
+    {
+     "source": "template",
+     "ref": "reddit.Reddit_EditSeededOwnComment"
+    },
+    {
+     "source": "template",
+     "ref": "reddit.Reddit_SendChatMessage"
+    },
+    {
+     "source": "template",
+     "ref": "reddit.Reddit_UpvoteAnyComment"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "reddit",
+   "app": "reddit",
+   "app_name": "Reddit",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Reddit/pages/CreatePage.tsx:handlePost"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Reddit/pages/HomePage.tsx:handlePostClick"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:chat.fab.create"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:chat.new.open"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:chat.threads.menu.drawer"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:chatNew.base"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:communities.menu.drawer"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:create.base"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:drawer.create.open"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:tab.create"
+    },
+    {
+     "source": "template",
+     "ref": "reddit.Reddit_AddCommentToPost"
+    },
+    {
+     "source": "template",
+     "ref": "reddit.Reddit_DeleteSeededOwnPost"
+    },
+    {
+     "source": "template",
+     "ref": "reddit.Reddit_UpvoteSpecificFeedPost"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "reddit",
+   "app": "reddit",
+   "app_name": "Reddit",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Reddit/pages/SearchPage.tsx:handleClearSearch"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:chatThread.message.menu.delete"
+    },
+    {
+     "source": "template",
+     "ref": "reddit.Reddit_DeepThreadReplyAndDeleteSeedMessage"
+    },
+    {
+     "source": "template",
+     "ref": "reddit.Reddit_DeleteSeededOwnComment"
+    },
+    {
+     "source": "template",
+     "ref": "reddit.Reddit_DeleteSeededOwnPost"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "reddit",
+   "app": "reddit",
+   "app_name": "Reddit",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "reddit:comment.edit.open"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:commentEdit.base"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:commentEdit.post.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:commentReply.post.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:editProfile.base"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:editProfile.bio.input"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:editProfile.displayName.input"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:editProfile.save.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:profile.about"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:profile.edit.open"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.defaultMarkdown.toggle"
+    },
+    {
+     "source": "template",
+     "ref": "reddit.Reddit_EditSeededOwnComment"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "reddit",
+   "app": "reddit",
+   "app_name": "Reddit",
+   "operation": "organize",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "reddit:settings.defaultCommentSort.select.best"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.defaultCommentSort.select.controversial"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.defaultCommentSort.select.new"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.defaultCommentSort.select.top"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.rememberPerPostSort.toggle"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "reddit",
+   "app": "reddit",
+   "app_name": "Reddit",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "reddit:editProfile.save.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:profile.settings.open"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.allowCookies.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.autoplayVideo.select.always"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.autoplayVideo.select.never"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.autoplayVideo.select.wifi"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.base"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.blurNSFW.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.chatMessageNotifications.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.commentReplyNotifications.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.communityAlerts.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.defaultCommentSort.select.best"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.defaultCommentSort.select.controversial"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.defaultCommentSort.select.new"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.defaultCommentSort.select.top"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.defaultMarkdown.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.homeFeedRecommendations.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.inboxNotifications.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.mentionNotifications.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.openLinks.select.defaultBrowser"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.openLinks.select.inApp"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.personalizedAds.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.quietAudio.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.reduceAnimations.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.rememberPerPostSort.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.savedImageAttribution.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.showCommunityStyles.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.showNSFW.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.showOnlineStatus.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.textSize.select.default"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.textSize.select.extraLarge"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.textSize.select.large"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.textSize.select.small"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.theme.select.auto"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.theme.select.dark"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.theme.select.light"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.trendingNotifications.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.upvoteNotifications.toggle"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "reddit",
+   "app": "reddit",
+   "app_name": "Reddit",
+   "operation": "social",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "reddit:homeFeed.item.vote.select.down"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:homeFeed.item.vote.select.up"
+    },
+    {
+     "source": "screen",
+     "ref": "reddit:settings.upvoteNotifications.toggle"
+    },
+    {
+     "source": "template",
+     "ref": "reddit.Reddit_UpvoteAnyComment"
+    },
+    {
+     "source": "template",
+     "ref": "reddit.Reddit_UpvoteSpecificFeedPost"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "settings",
+   "app": "settings",
+   "app_name": "Settings (设置)",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "settings:page.open"
+    },
+    {
+     "source": "screen",
+     "ref": "settings:search.open"
+    },
+    {
+     "source": "screen",
+     "ref": "settings:settings.main.base"
+    },
+    {
+     "source": "screen",
+     "ref": "settings:settings.page.base"
+    },
+    {
+     "source": "screen",
+     "ref": "settings:settings.search.base"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "sms",
+   "app": "sms",
+   "app_name": "Messages (短信)",
+   "operation": "communicate",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "system/Sms/components/ConversationDetailPage.tsx:handleSend"
+    },
+    {
+     "source": "handler",
+     "ref": "system/Sms/components/ConversationListPage.tsx:handleNewMessage"
+    },
+    {
+     "source": "handler",
+     "ref": "system/Sms/components/NewMessagePage.tsx:handleSend"
+    },
+    {
+     "source": "screen",
+     "ref": "sms:conversation.open.fromNew"
+    },
+    {
+     "source": "template",
+     "ref": "sms.FindAndReplySendersByKeyword"
+    },
+    {
+     "source": "template",
+     "ref": "sms.ReplyToConversation"
+    },
+    {
+     "source": "template",
+     "ref": "sms.ReplyToLatestUnread"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "sms",
+   "app": "sms",
+   "app_name": "Messages (短信)",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "system/Sms/components/ConversationListPage.tsx:handleNewMessage"
+    },
+    {
+     "source": "screen",
+     "ref": "sms:compose.open"
+    },
+    {
+     "source": "screen",
+     "ref": "sms:sms.new.base"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "sms",
+   "app": "sms",
+   "app_name": "Messages (短信)",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "template",
+     "ref": "sms.DeleteConversation"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "sms",
+   "app": "sms",
+   "app_name": "Messages (短信)",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "system/Sms/components/NewMessagePage.tsx:handleRecipientChange"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "sms",
+   "app": "sms",
+   "app_name": "Messages (短信)",
+   "operation": "organize",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "template",
+     "ref": "sms.MarkAllConversationsRead"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "sms",
+   "app": "sms",
+   "app_name": "Messages (短信)",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "system/Sms/components/ConversationListPage.tsx:handleSettings"
+    },
+    {
+     "source": "screen",
+     "ref": "sms:settings.5g.open"
+    },
+    {
+     "source": "screen",
+     "ref": "sms:settings.advanced.open"
+    },
+    {
+     "source": "screen",
+     "ref": "sms:settings.free-network.open"
+    },
+    {
+     "source": "screen",
+     "ref": "sms:settings.open"
+    },
+    {
+     "source": "screen",
+     "ref": "sms:settings.placeholder.open"
+    },
+    {
+     "source": "screen",
+     "ref": "sms:sms.settings.advanced.base"
+    },
+    {
+     "source": "screen",
+     "ref": "sms:sms.settings.base"
+    },
+    {
+     "source": "screen",
+     "ref": "sms:sms.settings.fiveG.base"
+    },
+    {
+     "source": "screen",
+     "ref": "sms:sms.settings.freeNetwork.base"
+    },
+    {
+     "source": "screen",
+     "ref": "sms:sms.settings.placeholder.base"
+    },
+    {
+     "source": "template",
+     "ref": "sms.ToggleMainSetting"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "spotify",
+   "app": "spotify",
+   "app_name": "Spotify",
+   "operation": "communicate",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "spotify:track.share.invoke"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "spotify",
+   "app": "spotify",
+   "app_name": "Spotify",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Spotify/components/AddToPlaylistSheet.tsx:handleCreateNew"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Spotify/pages/CreatePage.tsx:handleCreate"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Spotify/pages/LibraryPage.tsx:handleAddArtists"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Spotify/pages/WhatsNewPage.tsx:handleAdd"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:auth.signup.name.base"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:auth.signup.name.open"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:auth.signup.password.base"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:auth.signup.password.open"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:create.menu"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:create.menu.library"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:create.naming"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:create.naming.directOpen"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:create.naming.open"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:create.open"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:create.playlist.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:library.addArtist.artist.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:library.addArtist.open"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:library.addArtist.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:library.create.open"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:library.sheet.addArtist"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:playlist.sheet.addPlaylist"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:settings.content.createButton.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:string"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:whatsNew.base"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:whatsNew.open"
+    },
+    {
+     "source": "template",
+     "ref": "spotify.CreateNewPlaylist"
+    },
+    {
+     "source": "template",
+     "ref": "spotify.LikeAndAddToPlaylist"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "spotify",
+   "app": "spotify",
+   "app_name": "Spotify",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "spotify:playlist.track.remove"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "spotify",
+   "app": "spotify",
+   "app_name": "Spotify",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Spotify/components/Sidebar.tsx:handleSwitch"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "spotify",
+   "app": "spotify",
+   "app_name": "Spotify",
+   "operation": "organize",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "spotify:settings.dataSaver.downloadCellular.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:settings.quality.cellular.select.auto"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:settings.quality.cellular.select.high"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:settings.quality.cellular.select.low"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:settings.quality.cellular.select.normal"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:settings.quality.cellular.select.veryHigh"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "spotify",
+   "app": "spotify",
+   "app_name": "Spotify",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "spotify:player.timer.set"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:settings.account.open"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:settings.base"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:settings.notifications.open"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:settings.open"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:settings.playback.open"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:settings.privacy.open"
+    },
+    {
+     "source": "template",
+     "ref": "spotify.TogglePrivacy"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "spotify",
+   "app": "spotify",
+   "app_name": "Spotify",
+   "operation": "social",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Spotify/components/AddToPlaylistSheet.tsx:handleLike"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:artist.follow.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:likedSongs.addPlaylist.open"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:likedSongs.base"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:likedSongs.open"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:likedSongs.sheet.addPlaylist"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:likedSongs.sheet.trackMenu"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:likedSongs.trackMenu.open"
+    },
+    {
+     "source": "screen",
+     "ref": "spotify:track.like.toggle"
+    },
+    {
+     "source": "template",
+     "ref": "spotify.FollowAndPlayArtist"
+    },
+    {
+     "source": "template",
+     "ref": "spotify.LikeAndAddToPlaylist"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "tencent_meeting",
+   "app": "tencent_meeting",
+   "app_name": "Tencent Meeting (腾讯会议)",
+   "operation": "communicate",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/TencentMeeting/pages/MeetingPage.tsx:handleSendMessage"
+    },
+    {
+     "source": "screen",
+     "ref": "tencent_meeting:meeting.chat.open"
+    },
+    {
+     "source": "screen",
+     "ref": "tencent_meeting:meeting.dialog.chat"
+    },
+    {
+     "source": "template",
+     "ref": "tencent_meeting.ChatInMeeting"
+    },
+    {
+     "source": "template",
+     "ref": "tencent_meeting.ChatWithSpecificUser"
+    },
+    {
+     "source": "template",
+     "ref": "tencent_meeting.ShareScreenAndConfirm"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "tencent_meeting",
+   "app": "tencent_meeting",
+   "app_name": "Tencent Meeting (腾讯会议)",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/TencentMeeting/pages/HistoryMeetingsPage.tsx:handleClear"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "tencent_meeting",
+   "app": "tencent_meeting",
+   "app_name": "Tencent Meeting (腾讯会议)",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/TencentMeeting/pages/EditMeetingPage.tsx:handleDateChange"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/TencentMeeting/pages/EditMeetingPage.tsx:handleHourChange"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/TencentMeeting/pages/EditMeetingPage.tsx:handleMinuteChange"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/TencentMeeting/pages/EditMeetingPage.tsx:handlePasswordToggle"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/TencentMeeting/pages/JoinMeetingPage.tsx:handleMeetingIdChange"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/TencentMeeting/pages/MeetingDetailPage.tsx:handleEditMeeting"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/TencentMeeting/pages/ScheduleRegularMeetingPage.tsx:handleDateChange"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/TencentMeeting/pages/ScheduleRegularMeetingPage.tsx:handleDayChange"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/TencentMeeting/pages/ScheduleRegularMeetingPage.tsx:handleHourChange"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/TencentMeeting/pages/ScheduleRegularMeetingPage.tsx:handleMinuteChange"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/TencentMeeting/pages/ScheduleRegularMeetingPage.tsx:handleMonthChange"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/TencentMeeting/pages/ScheduleRegularMeetingPage.tsx:handlePasswordToggle"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/TencentMeeting/pages/ScheduleRegularMeetingPage.tsx:handleUnitChange"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/TencentMeeting/pages/ScheduleRegularMeetingPage.tsx:handleYearChange"
+    },
+    {
+     "source": "screen",
+     "ref": "tencent_meeting:editMeeting.base"
+    },
+    {
+     "source": "screen",
+     "ref": "tencent_meeting:meeting.detail.edit.open"
+    },
+    {
+     "source": "screen",
+     "ref": "tencent_meeting:meeting.edit.complete"
+    },
+    {
+     "source": "template",
+     "ref": "tencent_meeting.JoinMeetingAndRename"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "tencent_meeting",
+   "app": "tencent_meeting",
+   "app_name": "Tencent Meeting (腾讯会议)",
+   "operation": "organize",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "tencent_meeting:settings.video.hideNonVideo.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "tencent_meeting:settings.video.hideSelf.toggle"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "tencent_meeting",
+   "app": "tencent_meeting",
+   "app_name": "Tencent Meeting (腾讯会议)",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "tencent_meeting:me.settings.open"
+    },
+    {
+     "source": "screen",
+     "ref": "tencent_meeting:profile.settings.open"
+    },
+    {
+     "source": "screen",
+     "ref": "tencent_meeting:settings.account_security.open"
+    },
+    {
+     "source": "screen",
+     "ref": "tencent_meeting:settings.base"
+    },
+    {
+     "source": "screen",
+     "ref": "tencent_meeting:settings.general.darkModeFollow.toggle"
+    },
+    {
+     "source": "template",
+     "ref": "tencent_meeting.ConfigPrivacySettings"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "tencent_meeting",
+   "app": "tencent_meeting",
+   "app_name": "Tencent Meeting (腾讯会议)",
+   "operation": "social",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/TencentMeeting/pages/JoinMeetingPage.tsx:handleJoinMeeting"
+    },
+    {
+     "source": "template",
+     "ref": "tencent_meeting.JoinMeetingAndRename"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "tencent_meeting",
+   "app": "tencent_meeting",
+   "app_name": "Tencent Meeting (腾讯会议)",
+   "operation": "transact",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "tencent_meeting:settings.account_security.open"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "weather",
+   "app": "weather",
+   "app_name": "Weather (天气)",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Weather/pages/WeatherCityPreviewPage.tsx:handleAdd"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "weather",
+   "app": "weather",
+   "app_name": "Weather (天气)",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Weather/pages/WeatherCitySearchPage.tsx:handleClearHistory"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "weather",
+   "app": "weather",
+   "app_name": "Weather (天气)",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "weather:settings.open"
+    },
+    {
+     "source": "screen",
+     "ref": "weather:settings.pressureUnit.select.inhg"
+    },
+    {
+     "source": "screen",
+     "ref": "weather:weather.privacy.base"
+    },
+    {
+     "source": "screen",
+     "ref": "weather:weather.settings.base"
+    },
+    {
+     "source": "template",
+     "ref": "weather.SwitchTempUnit"
+    },
+    {
+     "source": "template",
+     "ref": "weather.SwitchWindUnit"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "wechat",
+   "app": "wechat",
+   "app_name": "WeChat (微信)",
+   "operation": "communicate",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Wechat/pages/chat/ChatDetail.tsx:handleSend"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Wechat/pages/chat/SelectFile.tsx:handleSend"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Wechat/pages/share/ShareForwardPage.tsx:handleSend"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:chat.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:chat.mediaPicker.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:chat.mediaPicker.base.send"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:chat.mediaPicker.menu.albums"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:chat.mediaPicker.menu.preview"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:chat.mediaPicker.preview.send"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:chat.pat.send"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:chat.preview.image"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:chat.selectFile.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:chat.selectFile.send"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:chatInfo.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:chatInfo.item.sticky.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:chatSearch.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:friendPermissionsDetail.permissionMode.select.all"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:friendPermissionsDetail.permissionMode.select.chatOnly"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:home.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:home.menu.plus"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.chat.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.chat.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.chat.sendButton.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.general.media.imageSearch.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.general.translation.autoTranslate.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:share.confirm.send"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:share.create.back"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:share.forward.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:share.forward.close"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:share.forward.createChat"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:share.forward.search.input"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:share.forward.target.select"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:string"
+    },
+    {
+     "source": "template",
+     "ref": "wechat.SetFriendChatOnly"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "wechat",
+   "app": "wechat",
+   "app_name": "WeChat (微信)",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "wechat:addFriend.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:plusMenu.addFriend.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:postMoment.mediaPicker.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:profile.address.add.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:profile.invoice.add.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.privacy.addMe.addByCard.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.privacy.addMe.addByGroup.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.privacy.addMe.addByOther.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.privacy.addMe.addByQrCode.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.privacy.addMe.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.privacy.addMe.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:share.forward.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:share.forward.createChat"
+    },
+    {
+     "source": "template",
+     "ref": "wechat.SetAddMeSearch"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "wechat",
+   "app": "wechat",
+   "app_name": "WeChat (微信)",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Wechat/pages/contacts/FaceToFaceGroup.tsx:handleDelete"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Wechat/pages/pay/PaymentConfirmationPage.tsx:handlePasswordDelete"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:chat.selectFile.selected.remove"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:faceToFace.pin.delete.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:securityCenter.deleteAccount.dataWarning.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:wechat.pay.delete"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "wechat",
+   "app": "wechat",
+   "app_name": "WeChat (微信)",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Wechat/pages/chat/ChatInfo.tsx:handleToggleAlert"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Wechat/pages/chat/ChatInfo.tsx:handleToggleMuted"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Wechat/pages/chat/ChatInfo.tsx:handleToggleSticky"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Wechat/pages/contacts/FriendSettings.tsx:handleToggleStar"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Wechat/pages/me/general/Address.tsx:handleChange"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Wechat/pages/settings/AccessibilityDetail.tsx:handleToggleState"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:camera.editImage.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:editImage.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:profile.name.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:profile.name.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:profile.name.submit"
+    },
+    {
+     "source": "template",
+     "ref": "wechat.SetFriendChatOnly"
+    },
+    {
+     "source": "template",
+     "ref": "wechat.SetPatText"
+    },
+    {
+     "source": "template",
+     "ref": "wechat.SetSignature"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "wechat",
+   "app": "wechat",
+   "app_name": "WeChat (微信)",
+   "operation": "organize",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Wechat/pages/contacts/FriendPermissionsDetail.tsx:handleToggleHideMy"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/Wechat/pages/contacts/FriendPermissionsDetail.tsx:handleToggleHideTheir"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:chat.selectFile.tab.favorites"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:chatInfo.item.sticky.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.accessibility.broadcast.sticky.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.accessibility.tencentNews.sticky.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.accessibility.wechatSports.sticky.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.general.media.mobileAutoPlay.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.general.media.mobileVoiceQuality.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:string"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "wechat",
+   "app": "wechat",
+   "app_name": "WeChat (微信)",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "wechat:friendSettings.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:me.settings.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:pay.settings.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:paymentSettings.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:profile.gender.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:profile.gender.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:profile.gender.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:security.more.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.chat.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.chat.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.chat.sendButton.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.general.darkMode.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.general.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.notifications.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.notifications.sound.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.security.more.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:string"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:wechatSports.privacy.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:wechatSports.privacy.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:wechatSports.privacy.recvLikeMsg.toggle"
+    },
+    {
+     "source": "template",
+     "ref": "wechat.EnableDarkMode"
+    },
+    {
+     "source": "template",
+     "ref": "wechat.SetAddMeSearch"
+    },
+    {
+     "source": "template",
+     "ref": "wechat.ToggleFriendConfirmation"
+    },
+    {
+     "source": "template",
+     "ref": "wechat.ToggleMobileAutoPlayMomentsVideo"
+    },
+    {
+     "source": "template",
+     "ref": "wechat.ToggleStrangerViewMoments"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "wechat",
+   "app": "wechat",
+   "app_name": "WeChat (微信)",
+   "operation": "social",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "wechat:friendSettings.item.blacklist.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:friendSettings.menu.blacklistConfirm"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:friendSettings.menu.blacklistConfirm.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.privacy.blacklist.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:settings.privacy.blacklist.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:string"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:subscription.cancel.confirm"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:subscription.detail.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat:wechatSports.privacy.recvLikeMsg.toggle"
+    },
+    {
+     "source": "template",
+     "ref": "wechat.BlacklistContact"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "wechat",
+   "app": "wechat",
+   "app_name": "WeChat (微信)",
+   "operation": "transact",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/Wechat/pages/pay/PaymentConfirmationPage.tsx:handlePay"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "wechat_reading",
+   "app": "wechat_reading",
+   "app_name": "WeRead (微信读书)",
+   "operation": "communicate",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.notifications.notifyActivityWelfare.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.privacy.rejectStrangerMsg.toggle"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "wechat_reading",
+   "app": "wechat_reading",
+   "app_name": "WeRead (微信读书)",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "wechat_reading:bookLists.addBooks.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:bookLists.addBooks.open"
+    },
+    {
+     "source": "template",
+     "ref": "wechat_reading.AddBookToShelf"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "wechat_reading",
+   "app": "wechat_reading",
+   "app_name": "WeRead (微信读书)",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/WechatReading/components/LocalizedReaderUI.tsx:handleBrightnessChange"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/WechatReading/components/LocalizedReaderUI.tsx:handleProgressChange"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/WechatReading/pages/EditProfilePage.tsx:handleUpdate"
+    },
+    {
+     "source": "handler",
+     "ref": "apps/WechatReading/pages/settings/DarkModePage.tsx:handleSystemToggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:bookLists.edit.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:bookLists.edit.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:editProfile.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:profile.edit.introduction.input"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:profile.edit.name.input"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:profile.edit.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:profile.edit.signature.input"
+    },
+    {
+     "source": "template",
+     "ref": "wechat_reading.EditProfileName"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "wechat_reading",
+   "app": "wechat_reading",
+   "app_name": "WeRead (微信读书)",
+   "operation": "organize",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "wechat_reading:bookLists.collected"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.privacy.hideVipGlobal.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.reader.hideThought.toggle"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "wechat_reading",
+   "app": "wechat_reading",
+   "app_name": "WeRead (微信读书)",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.autoDownload.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.autoDownload.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.darkMode.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.darkMode.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.darkMode.select.dark"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.notifications.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.notifications.notifyActivityWelfare.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.notifications.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.pageTurn.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.pageTurnStyle.select.cover"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.privacy.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.privacy.closeReadingRank.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.privacy.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.privacy.profile.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.profilePrivacy.base"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.profilePrivacy.visibility.select.all"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.reader.mixAudio.toggle"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "wechat_reading",
+   "app": "wechat_reading",
+   "app_name": "WeRead (微信读书)",
+   "operation": "social",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "wechat_reading:following.followers"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:following.following"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:following.item.unfollow.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:following.open.followers"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:following.open.following"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:following.tab.switch"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.notifications.notifyNewFollower.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.privacy.rejectStrangerMsg.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.privacy.requireFollowRequest.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:settings.profilePrivacy.visibility.select.follower"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:user.modal.unfollow.open"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:userProfile.item.follow.toggle"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:userProfile.item.unfollow.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:userProfile.modal.unfollow"
+    },
+    {
+     "source": "screen",
+     "ref": "wechat_reading:wechatFriends.item.follow.toggle"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "x",
+   "app": "x",
+   "app_name": "X",
+   "operation": "communicate",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/X/pages/ChatPage.tsx:handleSend"
+    },
+    {
+     "source": "screen",
+     "ref": "x:chat.base"
+    },
+    {
+     "source": "screen",
+     "ref": "x:chat.message.input"
+    },
+    {
+     "source": "screen",
+     "ref": "x:chat.message.send"
+    },
+    {
+     "source": "screen",
+     "ref": "x:grok.message.send"
+    },
+    {
+     "source": "screen",
+     "ref": "x:home.following.post.share"
+    },
+    {
+     "source": "screen",
+     "ref": "x:home.foryou.post.share"
+    },
+    {
+     "source": "screen",
+     "ref": "x:post.item.share"
+    },
+    {
+     "source": "screen",
+     "ref": "x:profile.post.share"
+    },
+    {
+     "source": "screen",
+     "ref": "x:reply.base"
+    },
+    {
+     "source": "screen",
+     "ref": "x:reply.content.input"
+    },
+    {
+     "source": "screen",
+     "ref": "x:reply.post.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "x:search.entertainment.post.share"
+    },
+    {
+     "source": "screen",
+     "ref": "x:search.foryou.post.share"
+    },
+    {
+     "source": "screen",
+     "ref": "x:search.news.post.share"
+    },
+    {
+     "source": "screen",
+     "ref": "x:search.sports.post.share"
+    },
+    {
+     "source": "screen",
+     "ref": "x:search.trending.post.share"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.privacy.chat.base"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.privacy.chat.open"
+    },
+    {
+     "source": "screen",
+     "ref": "x:string"
+    },
+    {
+     "source": "screen",
+     "ref": "x:userProfile.post.share"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "x",
+   "app": "x",
+   "app_name": "X",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "handler",
+     "ref": "apps/X/pages/ComposePage.tsx:handlePost"
+    },
+    {
+     "source": "screen",
+     "ref": "x:compose.base"
+    },
+    {
+     "source": "screen",
+     "ref": "x:compose.open"
+    },
+    {
+     "source": "screen",
+     "ref": "x:compose.post.submit"
+    },
+    {
+     "source": "screen",
+     "ref": "x:grok.chat.new"
+    },
+    {
+     "source": "screen",
+     "ref": "x:grok.file.attach"
+    },
+    {
+     "source": "screen",
+     "ref": "x:grok.quick.createImage"
+    },
+    {
+     "source": "screen",
+     "ref": "x:reply.post.submit"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "x",
+   "app": "x",
+   "app_name": "X",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "x:grok.quick.editImage"
+    },
+    {
+     "source": "screen",
+     "ref": "x:reply.base"
+    },
+    {
+     "source": "screen",
+     "ref": "x:string"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "x",
+   "app": "x",
+   "app_name": "X",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "x:settings.account.base"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.account.open"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.base"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.notifications.base"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.notifications.open"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.notifications.preferences.base"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.notifications.preferences.open"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.notifications.preferences.push.base"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.notifications.preferences.push.open"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.open"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.privacy.audience.open"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.privacy.chat.open"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.privacy.findContacts.open"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.privacy.space.open"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.privacy.yourPosts.open"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.seen.explore.base"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.seen.explore.open"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.seen.open"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.timeline.base"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.timeline.homeTags.base"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.timeline.homeTags.open"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.timeline.interactions.base"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.timeline.interactions.open"
+    },
+    {
+     "source": "screen",
+     "ref": "x:settings.timeline.open"
+    },
+    {
+     "source": "template",
+     "ref": "x.SetAudiencePrivacyBundle"
+    },
+    {
+     "source": "template",
+     "ref": "x.SetPushNotificationMix"
+    }
+   ],
+   "added_in": 1
+  },
+  {
+   "substrate": "mobilegym",
+   "family": "x",
+   "app": "x",
+   "app_name": "X",
+   "operation": "social",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "screen",
+     "ref": "x:connections.tab.followers"
+    },
+    {
+     "source": "screen",
+     "ref": "x:connections.tab.following"
+    },
+    {
+     "source": "screen",
+     "ref": "x:home.feed.tab.toFollowing"
+    },
+    {
+     "source": "screen",
+     "ref": "x:home.following.post.like"
+    },
+    {
+     "source": "screen",
+     "ref": "x:home.following.user.follow"
+    },
+    {
+     "source": "screen",
+     "ref": "x:home.foryou.post.like"
+    },
+    {
+     "source": "screen",
+     "ref": "x:home.foryou.user.follow"
+    },
+    {
+     "source": "screen",
+     "ref": "x:home.tab.following"
+    },
+    {
+     "source": "screen",
+     "ref": "x:home.tab.following.menu.drawer"
+    },
+    {
+     "source": "screen",
+     "ref": "x:post.item.like"
+    },
+    {
+     "source": "screen",
+     "ref": "x:profile.post.like"
+    },
+    {
+     "source": "screen",
+     "ref": "x:profile.user.follow"
+    },
+    {
+     "source": "screen",
+     "ref": "x:search.entertainment.post.like"
+    },
+    {
+     "source": "screen",
+     "ref": "x:search.entertainment.user.follow"
+    },
+    {
+     "source": "screen",
+     "ref": "x:search.foryou.post.like"
+    },
+    {
+     "source": "screen",
+     "ref": "x:search.foryou.user.follow"
+    },
+    {
+     "source": "screen",
+     "ref": "x:search.news.post.like"
+    },
+    {
+     "source": "screen",
+     "ref": "x:search.news.user.follow"
+    },
+    {
+     "source": "screen",
+     "ref": "x:search.post.like"
+    },
+    {
+     "source": "screen",
+     "ref": "x:search.sports.post.like"
+    },
+    {
+     "source": "screen",
+     "ref": "x:search.sports.user.follow"
+    },
+    {
+     "source": "screen",
+     "ref": "x:search.trending.post.like"
+    },
+    {
+     "source": "screen",
+     "ref": "x:search.trending.user.follow"
+    },
+    {
+     "source": "screen",
+     "ref": "x:status.post.like"
+    },
+    {
+     "source": "screen",
+     "ref": "x:string"
+    },
+    {
+     "source": "screen",
+     "ref": "x:user.item.follow"
+    },
+    {
+     "source": "screen",
+     "ref": "x:userProfile.post.like"
+    },
+    {
+     "source": "screen",
+     "ref": "x:userProfile.user.follow"
+    }
+   ],
+   "added_in": 1
+  }
+ ],
+ "history": []
+}

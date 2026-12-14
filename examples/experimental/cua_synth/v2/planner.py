@@ -1,0 +1,336 @@
+"""The coverage planner: the only source of explorer goals (design §6, D5).
+
+It picks the eligible cell with the fewest accepted distinct workflows, where a workflow is an accepted task's
+`ChangeSignature`, an opaque key the dedup piece computes. Ties go to fewer pending tries, then fewer tries, then the
+cell id. A cell is not eligible when its family is held out by the split policy, its kind is deferred, it is
+provisional outside a probe, it is `stuck` (`STUCK_AFTER` failed tries since its last accept or human release), or it
+is saturated (one signature holds `SATURATED_AT` accepted tasks), so it stops counting as uncovered.
+
+Every try gets its reset seed when it is handed out, derived from the run seed, cell and attempt and never from a
+record id, and the try is saved before the explorer sees it. All state lives in one JSON file, rewritten atomically
+after every change, so reopening the file resumes the run.
+"""
+
+import hashlib
+import os
+import random
+import threading
+from pathlib import Path
+from typing import Literal, NewType
+
+from examples.experimental.cua_synth.v2.inventory import (
+    SUPPORTED_KINDS,
+    Cell,
+    CellKind,
+    Evidence,
+    Inventory,
+    Operation,
+    cell_id,
+)
+from examples.experimental.pillar1.x11 import TURN_CAPS
+from pydantic import BaseModel, ConfigDict, Field
+
+ChangeSignature = NewType("ChangeSignature", str)
+
+SCHEMA_VERSION = 1
+STUCK_AFTER = 5
+SATURATED_AT = 5
+MEMORY_SIZE = 10
+N_VALUE_SEEDS = 3
+DEPTHS = (3, 6, 9, 12)  # GUI steps asked of the explorer, deeper as a cell's distinct workflows grow
+MAX_DEPTH_SHARE = 0.7  # S3.4 drops a trimmed trajectory over 70% of the turn cap
+VALUE_SEEDS = {
+    "mobilegym": (
+        "王小明",
+        "李华",
+        "周末聚餐",
+        "项目周报",
+        "体检预约",
+        "下午三点",
+        "上海虹桥",
+        "128",
+        "生日快乐",
+        "读书笔记",
+    ),
+    "desktop": ("Quarterly review", "Maria Chen", "Budget 2027", "Lisbon", "42", "Release notes", "Team offsite"),
+    "webharbor": ("Maria Chen", "Lisbon", "Blue running shoes", "42", "Weekend trip"),
+}
+
+Ineligible = Literal["held_out", "deferred", "provisional", "stuck", "saturated"]
+
+
+class PlannerError(ValueError):
+    pass
+
+
+class Try(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str
+    cell_id: str
+    attempt: int = Field(ge=0)
+    seed: int = Field(ge=0, lt=2**32)
+    inventory_version: int
+    status: Literal["pending", "accepted", "failed"] = "pending"
+    signature: ChangeSignature | None = None
+    summary: str | None = None
+    reason: str | None = None
+
+
+class CellBrief(BaseModel):
+    """What the explorer is told about its cell: no seeds of other tasks, parents or learner traces (D5)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    try_id: str
+    cell_id: str
+    wording: str
+    memory: tuple[str, ...]  # concrete changes already accepted in the cell, newest last
+    value_seeds: tuple[str, ...]
+    depth_target: int
+
+
+class PlannerState(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: int = SCHEMA_VERSION
+    run_seed: str
+    splits: dict[str, Literal["train", "held_out"]]
+    allow_provisional: bool
+    base_digests: dict[str, str]  # substrate -> digest of the inventory the run started from
+    inventories: dict[str, Inventory]
+    tries: list[Try] = Field(default_factory=list)
+    released_at: dict[str, int] = Field(default_factory=dict)  # cell -> its try count when a human released it
+
+
+def try_seed(run_seed: str, cell: str, attempt: int) -> int:
+    return int.from_bytes(hashlib.sha256(f"{run_seed}\0{cell}\0{attempt}".encode()).digest()[:4], "big")
+
+
+class Planner:
+    def __init__(self, path: Path, state: PlannerState):
+        self.path = Path(path)
+        self.state = state
+        self._lock = threading.Lock()
+
+    @classmethod
+    def open(
+        cls,
+        path: Path,
+        inventories: list[Inventory],
+        splits: dict[str, str],
+        *,
+        run_seed: str,
+        allow_provisional: bool = False,
+    ) -> "Planner":
+        """Resume the run saved at `path`, refusing other inputs than it started from, or start one there."""
+        path = Path(path)
+        base = {inv.substrate: inv.digest() for inv in inventories}
+        if len(base) != len(inventories):
+            raise PlannerError("two inventories for one substrate")
+        if path.exists():
+            state = PlannerState.model_validate_json(path.read_text())
+            given = {"run_seed": run_seed, "splits": splits, "allow_provisional": allow_provisional, "base": base}
+            saved = {
+                "run_seed": state.run_seed,
+                "splits": state.splits,
+                "allow_provisional": state.allow_provisional,
+                "base": state.base_digests,
+            }
+            if changed := [k for k in given if given[k] != saved[k]]:
+                raise PlannerError(f"{path} was started with other {', '.join(changed)}")
+            return cls(path, state)
+        families = {c.family for inv in inventories for c in inv.cells}
+        if missing := sorted(families - set(splits)):
+            raise PlannerError(f"families with no split in the split policy: {missing[:10]}")
+        state = PlannerState(
+            run_seed=run_seed,
+            splits=splits,
+            allow_provisional=allow_provisional,
+            base_digests=base,
+            inventories={inv.substrate: inv for inv in inventories},
+        )
+        planner = cls(path, state)
+        planner._save()
+        return planner
+
+    def _save(self) -> None:
+        tmp = self.path.with_name(f".{self.path.name}.tmp")
+        tmp.write_text(self.state.model_dump_json(indent=1))
+        os.replace(tmp, self.path)
+
+    def cells(self) -> list[Cell]:
+        return [c for inv in self.state.inventories.values() for c in inv.cells]
+
+    def _cell(self, cid: str) -> Cell:
+        for c in self.cells():
+            if c.id == cid:
+                return c
+        raise KeyError(cid)
+
+    def _tries(self, cid: str) -> list[Try]:
+        return [t for t in self.state.tries if t.cell_id == cid]
+
+    def _try(self, try_id: str) -> tuple[int, Try]:
+        for i, t in enumerate(self.state.tries):
+            if t.id == try_id:
+                return i, t
+        raise KeyError(try_id)
+
+    def _counts(self, cid: str) -> dict:
+        tries = self._tries(cid)
+        accepted = [t for t in tries if t.status == "accepted"]
+        last_accept = max((i for i, t in enumerate(tries) if t.status == "accepted"), default=-1)
+        since = max(last_accept + 1, self.state.released_at.get(cid, 0))
+        per_signature: dict[str, int] = {}
+        for t in accepted:
+            per_signature[t.signature] = per_signature.get(t.signature, 0) + 1
+        return {
+            "tries": len(tries),
+            "pending": sum(t.status == "pending" for t in tries),
+            "failed_since_accept": sum(t.status == "failed" for t in tries[since:]),
+            "accepted": len(accepted),
+            "distinct": len(per_signature),
+            "most_instances": max(per_signature.values(), default=0),
+        }
+
+    def ineligible(self, cell: Cell) -> Ineligible | None:
+        if self.state.splits[cell.family] == "held_out":
+            return "held_out"
+        if cell.kind not in SUPPORTED_KINDS:
+            return "deferred"
+        if cell.basis == "provisional" and not self.state.allow_provisional:
+            return "provisional"
+        n = self._counts(cell.id)
+        if n["failed_since_accept"] >= STUCK_AFTER:
+            return "stuck"
+        if n["most_instances"] >= SATURATED_AT:
+            return "saturated"
+        return None
+
+    def next_try(self) -> tuple[Try, CellBrief] | None:
+        """Hand out the next try, saved with its frozen seed before it is returned; None when no cell is eligible."""
+        with self._lock:
+            ranked = []
+            for c in self.cells():
+                if self.ineligible(c) is None:
+                    n = self._counts(c.id)
+                    ranked.append(((n["distinct"], n["pending"], n["tries"], c.id), c))
+            if not ranked:
+                return None
+            cell = min(ranked, key=lambda r: r[0])[1]
+            attempt = len(self._tries(cell.id))
+            t = Try(
+                id=f"{cell.id}@{attempt}",
+                cell_id=cell.id,
+                attempt=attempt,
+                seed=try_seed(self.state.run_seed, cell.id, attempt),
+                inventory_version=self.state.inventories[cell.substrate].version,
+            )
+            self.state.tries.append(t)
+            self._save()
+            return t, self._brief(cell, t)
+
+    def _brief(self, cell: Cell, t: Try) -> CellBrief:
+        accepted = [x.summary for x in self._tries(cell.id) if x.status == "accepted" and x.summary]
+        distinct = self._counts(cell.id)["distinct"]
+        pool = VALUE_SEEDS[cell.substrate]
+        return CellBrief(
+            try_id=t.id,
+            cell_id=cell.id,
+            wording=cell.wording,
+            memory=tuple(accepted[-MEMORY_SIZE:]),
+            value_seeds=tuple(random.Random(t.seed).sample(pool, N_VALUE_SEEDS)),
+            depth_target=min(DEPTHS[min(distinct, len(DEPTHS) - 1)], int(TURN_CAPS[cell.substrate] * MAX_DEPTH_SHARE)),
+        )
+
+    def brief(self, try_id: str) -> CellBrief:
+        """The brief of a try already handed out, as it reads now (its seed, and so its values, never change)."""
+        _, t = self._try(try_id)
+        return self._brief(self._cell(t.cell_id), t)
+
+    def _close(self, try_id: str, **update) -> Try:
+        with self._lock:
+            i, t = self._try(try_id)
+            if t.status != "pending":
+                raise PlannerError(f"{try_id} is already {t.status}")
+            self.state.tries[i] = done = t.model_copy(update=update)
+            self._save()
+            return done
+
+    def accept(self, try_id: str, signature: ChangeSignature, summary: str) -> Try:
+        """Book an admitted task; `summary` is the concrete change, shown to later tries of the cell."""
+        if not signature:
+            raise PlannerError("an accepted try needs its change signature")
+        return self._close(try_id, status="accepted", signature=signature, summary=summary)
+
+    def fail(self, try_id: str, reason: str) -> Try:
+        return self._close(try_id, status="failed", reason=reason)
+
+    def release_stuck(self, cid: str) -> None:
+        """A human reviewed a stuck cell: failures before now no longer count toward `STUCK_AFTER`."""
+        with self._lock:
+            self._cell(cid)
+            self.state.released_at[cid] = len(self._tries(cid))
+            self._save()
+
+    def add_operation(
+        self,
+        *,
+        try_id: str,
+        substrate: str,
+        family: str,
+        app: str,
+        app_name: str,
+        operation: Operation,
+        kind: CellKind = "edit",
+    ) -> Cell:
+        """Record an operation a try reached: a new cell in the next inventory version, or a provisional cell made
+        demonstrated; a demonstrated cell already listed is returned as it is."""
+        with self._lock:
+            self._try(try_id)
+            if family not in self.state.splits:
+                raise PlannerError(f"family {family!r} has no split in the split policy")
+            inv = self.state.inventories[substrate]
+            cid = cell_id(substrate, family, app, operation, kind)
+            evidence = Evidence(source="explorer", ref=try_id)
+            if not inv.has(cid):
+                cell = Cell(
+                    substrate=substrate,
+                    family=family,
+                    app=app,
+                    app_name=app_name,
+                    operation=operation,
+                    kind=kind,
+                    evidence=(evidence,),
+                    added_in=inv.version + 1,
+                )
+                inv = inv.with_cell(cell, reason=f"reached by {try_id}")
+            elif inv.cell(cid).basis == "provisional":
+                inv = inv.demonstrated(cid, evidence, reason=f"reached by {try_id}")
+            else:
+                return inv.cell(cid)
+            self.state.inventories[substrate] = inv
+            self._save()
+            return inv.cell(cid)
+
+    def report(self) -> dict:
+        """Supported, attempted, accepted and stuck cells apart, with every cell's counts and status."""
+        cells = {}
+        for c in self.cells():
+            cells[c.id] = {"status": self.ineligible(c) or "open", **self._counts(c.id)}
+        supported = [i for i, v in cells.items() if v["status"] not in ("held_out", "deferred", "provisional")]
+        by_status: dict[str, list[str]] = {}
+        for i, v in cells.items():
+            by_status.setdefault(v["status"], []).append(i)
+        return {
+            "inventory_versions": {s: inv.version for s, inv in self.state.inventories.items()},
+            "supported": len(supported),
+            "attempted": sum(cells[i]["tries"] > 0 for i in supported),
+            "accepted": sum(cells[i]["accepted"] > 0 for i in supported),
+            "stuck": sorted(by_status.get("stuck", [])),
+            "saturated": sorted(by_status.get("saturated", [])),
+            "not_supported": {s: len(by_status.get(s, [])) for s in ("held_out", "deferred", "provisional")},
+            "tries": {s: sum(t.status == s for t in self.state.tries) for s in ("pending", "accepted", "failed")},
+            "cells": cells,
+        }
