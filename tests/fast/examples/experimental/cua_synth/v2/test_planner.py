@@ -301,3 +301,11 @@ def test_the_brief_carries_the_cell_memory_values_and_a_capped_depth(tmp_path):
     assert brief.depth_target == 12
     fresh = Planner.open(tmp_path / "fresh.json", [_inv(_cell("notes"))], SPLITS, run_seed="r")
     assert fresh.next_try()[1].depth_target == 3
+
+
+def test_the_memory_keeps_the_latest_accepts_in_the_order_they_closed(tmp_path):
+    p = _only(tmp_path)
+    first, second = p.next_try()[0], p.next_try()[0]
+    p.accept(second.id, "s1", "accepted first")
+    p.accept(first.id, "s2", "accepted second")
+    assert p.next_try()[1].memory == ("accepted first", "accepted second")
