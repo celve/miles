@@ -117,14 +117,15 @@ class FakeTries(Tries):
         trace = Trace.load(Path(candidate.explorer))
         n = len([p for p in base.iterdir() if p.name.isdigit()])
         plan = self.plans[trace.record["task_id"]]
-        if not (base.parent / "s4.json").exists():
+        attempts = json.loads((base.parent / pipeline.S4_ATTEMPTS).read_text())
+        if "rollouts" not in attempts:  # S4's own run, after an interrupted one's rollouts
             phase, record = actor.role, None
-            ran: set[str] = set()
+            ran = set(attempts["before"])
         else:  # S5's extra episodes, on the final record
             phase = "confirm" if actor.role == "policy" else "extra_solver"
             spec = Spec.model_validate(candidate.spec)
             record = task_record(spec, compile_spec(spec, trace.start, trace.last), trace.record)
-            ran = set(json.loads((base.parent / pipeline.S4_ATTEMPTS).read_text())["rollouts"])
+            ran = set(attempts["rollouts"])
         done = [p for p in base.iterdir() if p.name.isdigit() and p.name not in ran
                 and json.loads((p / "rollout.json").read_text())["actor"] == actor.role]  # fmt: skip
         edit, reward = plan[phase][len(done)]
@@ -273,7 +274,10 @@ def test_a_run_killed_mid_try_finishes_it_from_disk(tmp_path, where):
     assert again.explorer.explored == [] and again.planner.state.tries[0].status == "accepted"
     home = tmp_path / "candidates" / cid(t.id)
     assert again.tries.episodes == (5 if where != "s5" else 0)
-    assert (home / "rollouts.aside-0").is_dir() == (where == "s4")
+    s4 = next(json.loads(line) for line in (tmp_path / "log" / f"{cid(t.id)}.jsonl").open() if '"s4"' in line)
+    attempts, interrupted = ([int(r["rollout_id"]) for r in s4[k]] for k in ("attempts", "interrupted"))
+    assert len(attempts) == 5 and bool(interrupted) == (where == "s4")
+    assert min(attempts) > max(interrupted, default=-1)  # a rerun numbers after the killed run's rollouts
     assert len(records.load_cua_synth([tmp_path / "emit" / "train.jsonl"])) == 1
     judged = [c for c in read_calls(home / pipeline.S5_CALLS) if c.stage == "judge"]
     assert pipeline.report(tmp_path)["cost"]["calls"]["judge"] == len(judged) > (3 if where == "s5" else 0)
@@ -304,20 +308,73 @@ def test_a_run_killed_right_after_the_planner_booked_a_try_writes_its_row_and_lo
     assert events[0] == "try" and events[-2:] == ["result", "cost"]
 
 
-def test_a_half_written_s4_summary_or_extra_rollout_is_set_aside_and_redone(tmp_path):
-    plans = plan_of(notes__todo_done=ADMITTED)
+def killed_in_s5(tmp_path, plans):
     with pytest.raises(Killed):
         go(make(tmp_path, ["notes.todo_done"], plans, judge_kill=True), 1)
-    home = tmp_path / "candidates" / cid(_slug(make(tmp_path, [], plans).planner.state.tries[0].id))
+    return tmp_path / "candidates" / cid(make(tmp_path, [], plans).planner.state.tries[0].id)
+
+
+def test_a_half_written_s4_summary_reruns_s4(tmp_path):
+    plans = plan_of(notes__todo_done=ADMITTED)
+    home = killed_in_s5(tmp_path, plans)
     (home / "s4.json").write_text('{"schema": "cua_synth.v2.s4/1", "lab')
+
+    again = make(tmp_path, [], plans)
+    (row,) = go(again, 0)
+
+    assert row["stage"] == "emitted" and again.tries.episodes == 5
+    assert (home / "s4.json.aside-0").exists()
+
+
+def test_a_half_written_extra_rollout_beside_a_whole_s4_summary_is_set_aside(tmp_path):
+    plans = plan_of(notes__todo_done=ADMITTED)
+    home = killed_in_s5(tmp_path, plans)
     (home / "rollouts" / "9").mkdir()
     (home / "rollouts" / "9" / "rollout.json").write_text('{"schema"')
 
     again = make(tmp_path, [], plans)
     (row,) = go(again, 0)
 
-    assert row["stage"] == "emitted" and again.tries.episodes == 5
-    assert (home / "rollouts.aside-0" / "9" / "rollout.json").exists()
+    assert row["stage"] == "emitted" and again.tries.episodes == 0
+    assert (home / "rollouts.torn" / "9-0" / "rollout.json").exists()
+
+
+def test_a_half_written_funnel_row_or_call_log_line_is_mended_on_restart(tmp_path):
+    plans = plan_of(notes__todo_done=ADMITTED)
+    go(make(tmp_path, ["notes.todo_done", "notes.todo_done"], plans), 2)
+    dup = make(tmp_path, [], plans).planner.state.tries[1]
+    (tmp_path / "tries" / _slug(dup.id) / "funnel.json").write_text('{"try_id": "mob')
+    with (tmp_path / "calls.jsonl").open("a") as log:
+        log.write('{"call_id": "half')
+
+    go(make(tmp_path, [], plans), 0)
+
+    row = json.loads((tmp_path / "tries" / _slug(dup.id) / "funnel.json").read_text())
+    assert (row["stage"], row["reason"]) == ("dedup", "dedup:duplicate")
+    assert (tmp_path / "calls.jsonl.torn").read_text() == '{"call_id": "half\n'
+    assert pipeline.report(tmp_path)["cost"]["calls"]["author"] == 2
+
+
+def test_an_explorer_drop_cut_off_before_its_row_keeps_the_planners_try_in_its_log(tmp_path):
+    p = make(tmp_path, [], {})
+    t, _ = p.planner.next_try()
+    p.planner.fail(t.id, "empty")  # the explorer books its drop, then the run dies before explore.json
+
+    go(make(tmp_path, [], {}), 0)
+
+    row = json.loads((tmp_path / "tries" / _slug(t.id) / "funnel.json").read_text())
+    assert (row["stage"], row["reason"], row["not_run"]) == ("explore", "empty", None)
+    (event, *_) = [json.loads(line) for line in (tmp_path / "log" / f"{cid(t.id)}.jsonl").open()]
+    assert (event["event"], event["seed"], event["inventory_version"]) == ("try", t.seed, t.inventory_version)
+
+
+def test_a_known_operation_missing_from_the_inventory_is_added_from_the_spec(tmp_path):
+    p = make(tmp_path, ["notes.create"], plan_of(notes__create=UNSOLVED))
+
+    (row,) = go(p, 1)
+
+    assert row["stage"] == "s5"  # lost after the static rules, yet what it reached is recorded
+    assert "mobilegym/notes/notes/create" in {c.id for c in p.planner.cells()}
 
 
 def test_a_task_s5_finds_unsolved_by_the_policy_asks_the_solver_on_the_final_verifier(tmp_path):

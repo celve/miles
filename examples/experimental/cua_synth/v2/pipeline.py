@@ -76,7 +76,7 @@ STAGES = (*funnel.STAGES, "dedup", "s4", "s5", "emit")
 EMITTED = "emitted"
 FILES = {"trainable": "train.jsonl", "reserve": "reserve.jsonl"}  # easy is logged, not emitted
 S5_CALLS = "calls.s5.jsonl"
-S4_ATTEMPTS = "s4_attempts.json"  # every rollout directory S4 made, infra attempts included
+S4_ATTEMPTS = "s4_attempts.json"  # {before, rollouts}: the rollout dirs before S4's last run and after it
 HELD_OUT = "held_out"
 
 
@@ -127,7 +127,7 @@ class Pipeline(funnel.Funnel):
         cand = Candidate.from_authored(
             cid, spec, compile_spec(spec, trace.start, trace.last), home / "trace", split=split
         )
-        k = dedup.key(spec, cell, cand.record.reset)
+        k = dedup.key(spec, cell, cand.record.reset, trace.start)
         self.discover(row["try_id"], cell, k.operation)
         state = {"schema": SCHEMA, "try_id": row["try_id"], "cell_id": row["cell_id"], "row": out, "key": _key(k)}
         if verdict := self.index.check(cid, k):
@@ -143,12 +143,17 @@ class Pipeline(funnel.Funnel):
         chome = self.candidate_home(slug)
         cand = Candidate.load(chome)
         s4 = _read(chome / "s4.json")
+        attempts = _read(chome / S4_ATTEMPTS) or {}
         if s4 is None or s4.get("record_digest") != _digest(cand):
-            for stale in ("rollouts", "s4.json", S4_ATTEMPTS):
-                _aside(chome / stale)
+            # an interrupted run's rollouts stay where they are under their own numbers; S4 numbers its new ones after
+            _aside(chome / "s4.json")
+            attempts = {"before": _numbered(chome / "rollouts")}
+            _write_json(chome / S4_ATTEMPTS, attempts)
             s4 = await self.tries.run(cand)
-        if not (chome / S4_ATTEMPTS).exists():  # S5's extra episodes start only once this is written
-            _write_json(chome / S4_ATTEMPTS, {"rollouts": sorted(_numbered(chome / "rollouts"), key=int)})
+        if "rollouts" not in attempts:  # S5's extra episodes start only once this is written
+            _write_json(
+                chome / S4_ATTEMPTS, {"before": attempts.get("before", []), "rollouts": _numbered(chome / "rollouts")}
+            )
         # an unsolved S4 still goes to S5, whose judge and incidental step may turn a scored-0 episode into a success
         if s4["label"] == "held" and s4["reason"] != "unsolved":
             return self.close(slug, "s4", f"s4:{s4['reason']}", s4.get("error"))
@@ -160,7 +165,9 @@ class Pipeline(funnel.Funnel):
     async def s5(self, slug: str, cand: Candidate) -> admit.Outcome:
         chome, explorer_dir = self.candidate_home(slug), Path(cand.explorer)
         _set_aside_torn(chome / "rollouts")
-        ran = s4_rollouts(chome)
+        for stale in ("s5.json", HELD_OUT):  # this pass writes its own; a kill mid-pass leaves neither stale
+            _aside(chome / stale)
+        ran, s4_dirs = s4_rollouts(chome), set(json.loads((chome / S4_ATTEMPTS).read_text())["rollouts"])
         spec, masks = Spec.model_validate(cand.spec), self.masks_of(cand)
         generator = Generator(self.judge, self.ledger, CallLog(chome / S5_CALLS))
         try:
@@ -181,8 +188,10 @@ class Pipeline(funnel.Funnel):
             )  # fmt: skip
             final.save(chome / "final")
             want = s5.record["verifier"]
-            confirm = await self._extra(final, "policy", 1, want, ran) if "confirm" in outcome.needs else []
-            solver = await self._extra(final, "solver", SOLVER_TRIES, want, ran) if "solver" in outcome.needs else []
+            confirm = await self._extra(final, "policy", 1, want, s4_dirs) if "confirm" in outcome.needs else []
+            solver = (
+                await self._extra(final, "solver", SOLVER_TRIES, want, s4_dirs) if "solver" in outcome.needs else []
+            )
             outcome = await s5.resume(confirm=confirm, solver=solver)
             if outcome.status == "pending":
                 return admit.Outcome("held", f"still pending after the extra rollouts: {list(outcome.needs)}")
@@ -193,8 +202,8 @@ class Pipeline(funnel.Funnel):
     async def _extra(
         self, final: Candidate, role: str, count: int, verifier: dict, ran: set[str]
     ) -> list[admit.Rollout]:
-        """``count`` valid rollouts of ``role`` on the final record, numbered after S4's in ``rollouts/``: those an
-        interrupted run saved on the same ``verifier`` first, then new ones."""
+        """``count`` valid rollouts of ``role`` on the final record, numbered after every S4 attempt in ``rollouts/``
+        (``ran``): those an interrupted run saved on the same ``verifier`` first, then new ones."""
         path = self.candidate_home(final.id) / "rollouts"
 
         def saved() -> list[admit.Rollout]:
@@ -208,14 +217,14 @@ class Pipeline(funnel.Funnel):
     def emit(self, slug: str, cand: Candidate, outcome: admit.Outcome) -> dict:
         state = json.loads((self.candidate_home(slug) / "pipeline.json").read_text())
         cell = self.explorer.cell(state["cell_id"])
-        k = dedup.key(outcome.spec, cell, cand.record.reset)
+        trace = Trace.load(Path(cand.explorer))
+        k = dedup.key(outcome.spec, cell, cand.record.reset, trace.start)
         if k.instance != state["key"]["instance"]:  # S5 changes no frozen entry; a final key that differs is a bug
             return self.close(
                 slug, "emit", "emit:key_changed", {"claimed": state["key"]["instance"], "final": k.instance}
             )
         if verdict := self.index.check(candidate_id(slug), k, accepted_only=True):
             return self.close(slug, "emit", f"emit:{verdict}", _holders(self.index, candidate_id(slug), k))
-        trace = Trace.load(Path(cand.explorer))
         final = Candidate.from_authored(
             cand.id, outcome.spec, compile_spec(outcome.spec, trace.start, trace.last), Path(cand.explorer),
             split=cand.record.split,
@@ -280,16 +289,18 @@ class Pipeline(funnel.Funnel):
     # ---- resume -----------------------------------------------------------------------------------------------
 
     def reconcile(self) -> None:
-        """Finish the bookkeeping a kill cut short on tries the planner already closed: a written result is booked
-        again, a loss booked before its funnel row gets that row back from the planner's reason, and every try's log
-        and the emitted files are rewritten."""
+        """Finish the bookkeeping a kill cut short: a call log's half-written last line is cut off; on tries the
+        planner already closed, a written result is booked again, a loss whose funnel row is missing or half-written
+        gets it back from the planner's reason, and every log and the emitted files are rewritten."""
+        for path in [*_call_logs(self.out), *self.out.glob("tries/*/calls.jsonl")]:
+            _mend_tail(path)
         for t in list(self.planner.state.tries):
             if t.status == "pending":
                 continue
             slug = explore._slug(t.id)
             if (self.candidate_home(slug) / "result.json").exists():
                 self.book(slug)
-            elif not (self.explorer.out / "tries" / slug / "funnel.json").exists():
+            elif _read(self.explorer.out / "tries" / slug / "funnel.json") is None:
                 self._recover_row(t, slug)
             write_log(self.out, slug)
         rebuild(self.out)
@@ -381,10 +392,10 @@ def write_log(out: Path, slug: str) -> Path:
     out = Path(out)
     home, chome = out / "tries" / slug, out / "candidates" / candidate_id(slug)
     explored = _read(home / "explore.json") or {}
-    try_id = explored.get("try_id") or (_read(chome / "pipeline.json") or {}).get("try_id")
     events: list[dict] = []
     planner = _read(out / "planner.json") or {}
-    t = next((x for x in planner.get("tries", []) if x["id"] == try_id), None)
+    t = next((x for x in planner.get("tries", []) if explore._slug(x["id"]) == slug), None)
+    try_id = t and t["id"]
     if t is not None:
         events.append({"event": "try", "try_id": t["id"], "cell_id": t["cell_id"], "attempt": t["attempt"],
                        "seed": t["seed"], "inventory_version": t["inventory_version"], "status": t["status"],
@@ -406,11 +417,13 @@ def write_log(out: Path, slug: str) -> Path:
         events.append({"event": "dedup", "verdict": None, "key": state["key"], "candidate": _rel(chome, out)})
     _set_aside_torn(chome / "rollouts")
     rows = _rollouts(chome / "rollouts")
-    attempts = set((_read(chome / S4_ATTEMPTS) or {}).get("rollouts", []))
+    attempts = _read(chome / S4_ATTEMPTS) or {}
+    s4_dirs, before = set(attempts.get("rollouts", [])), set(attempts.get("before", []))
     if (s4 := _read(chome / "s4.json")) is not None:
-        events.append({"event": "s4", **s4, "attempts": [r for r in rows if r["rollout_id"] in attempts]})
+        events.append({"event": "s4", **s4, "attempts": [r for r in rows if r["rollout_id"] in s4_dirs - before],
+                       "interrupted": [r for r in rows if r["rollout_id"] in before]})  # fmt: skip
     if (s5 := _read(chome / "s5.json")) is not None:
-        extra = [r for r in rows if attempts and r["rollout_id"] not in attempts]
+        extra = [r for r in rows if s4_dirs and r["rollout_id"] not in s4_dirs]
         events.append({"event": "s5", **s5, "extra": extra, "held_out": _read(chome / HELD_OUT / "held_out.json")})
     if (result := _read(chome / "result.json")) is not None:
         events.append({"event": "result", **result})
@@ -488,7 +501,7 @@ def report(out: Path) -> dict:
     """Funnel counts by stage and reason, ``not_run`` apart; labels; calls per role, sandbox-seconds and GPU-hours,
     in all and per admitted and per trainable task; the planner's coverage."""
     out = Path(out)
-    rows = [json.loads(p.read_text()) for p in sorted((out / "tries").glob("*/funnel.json"))]
+    rows = [r for p in sorted((out / "tries").glob("*/funnel.json")) if (r := _read(p)) is not None]
     results = [json.loads(p.read_text()) for p in sorted((out / "candidates").glob("*/result.json"))]
     stages, remaining = {}, len(rows)
     for stage in STAGES:
@@ -563,7 +576,24 @@ def stage_of(reason: str | None) -> str:
 
 
 def _numbered(folder: Path) -> list[str]:
-    return [p.name for p in folder.iterdir() if p.name.isdigit()] if folder.is_dir() else []
+    return sorted((p.name for p in folder.iterdir() if p.name.isdigit()), key=int) if folder.is_dir() else []
+
+
+def _mend_tail(path: Path) -> None:
+    """Cut a JSONL file's half-written last line (a kill mid-append) into ``<file>.torn``, so appends start clean."""
+    data = path.read_bytes() if path.exists() else b""
+    if not data or data.endswith(b"\n"):
+        return
+    head, _, last = data.rpartition(b"\n")
+    try:
+        json.loads(last)
+        path.write_bytes(data + b"\n")
+        return
+    except ValueError:
+        pass
+    with path.with_name(path.name + ".torn").open("ab") as torn:
+        torn.write(last + b"\n")
+    path.write_bytes(head + b"\n" if head else b"")
 
 
 def _set_aside_torn(folder: Path) -> None:
@@ -588,8 +618,7 @@ def _save_held_out(chome: Path, s5: admit.S5) -> None:
         else:
             entry["rollout"] = state.rollout.rollout_id
         states.append(entry)
-    if states:
-        _write_json(out / "held_out.json", {"held_out": s5.log.get("held_out"), "states": states})
+    _write_json(out / "held_out.json", {"held_out": s5.log.get("held_out"), "states": states})
 
 
 def candidate_id(slug: str) -> str:

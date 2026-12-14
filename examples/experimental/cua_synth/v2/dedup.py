@@ -4,16 +4,17 @@ A task's **signature** names its workflow: (family, app, operation, cell kind, a
 canonical path, entity, field and change kind). Row selectors and list indices in a path become ``*``, so generated
 ids, row positions and the record a task names never split a workflow; the author's free-text role and the
 instruction's wording are left out. Its **instance key** adds what makes one task of that workflow concrete: each
-required entry's exact path, natural key and target or discovered value, and the reset (``record.reset``). Only what
-S3 freezes goes in: the author's new-row label (the compiler allows one new row per list), match modes and options,
-which S5's repair may change, are left out, so the final spec keys as the frozen one does.
+required entry's scope and value resolved on the start state as the compiler resolves them (a row by its identity, a
+discovered value by what it reads), and the reset (``record.reset``). Only what S3 freezes goes in: the author's new-row
+label (the compiler allows one new row per list), match modes and options, which S5's repair may change, are left out,
+so the final spec keys as the frozen one does.
 
 Against the candidates still pending and those accepted, a new candidate is a ``duplicate`` when its instance key is
 already held, and over the ``instance_cap`` when its signature already holds ``MAX_INSTANCES`` instances.
 
 The operation is what the spec alone shows (``operation_of``), never the goal the planner handed out: every required
-change under an app's ``settings`` is ``settings``, every one a removed member is ``delete``; anything else, a new row
-included (a note, a message, a post and a payment are all new rows), is ``unclassified``.
+change under an app's ``settings``, or every one of a shape ``OPERATIONS`` maps, names one operation; anything else is
+``unclassified`` (a new row may be a note, a message, a post or a payment).
 """
 
 from __future__ import annotations
@@ -25,9 +26,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from examples.experimental.cua_synth.v2.bundle import Bundle
 from examples.experimental.cua_synth.v2.inventory import Cell, Operation
 from examples.experimental.cua_synth.v2.planner import SATURATED_AT, ChangeSignature
-from examples.experimental.cua_synth.v2.spec import Entry, Spec
+from examples.experimental.cua_synth.v2.spec import Entry, Spec, entry_scope, value_of
 
 SCHEMA = "cua_synth.v2.dedup/1"
 # the planner stops counting a cell as uncovered at this many accepted tasks of one signature; instances stop there too
@@ -51,16 +53,29 @@ def change_kind(entry: Entry) -> str:
     return "set"
 
 
+# (app, list path, field or None for a new row) -> operation, each from the MobileGym inventory's evidence for the cell
+OPERATIONS: dict[tuple[str, str, str | None], Operation] = {
+    ("notes", "notes.notes", None): "create",  # NoteEditorPage.tsx:182 addNote
+    ("notes", "notes.notes", "title"): "edit",  # NoteEditorPage.tsx:188 updateNote title and content
+    ("notes", "notes.notes", "content"): "edit",
+    ("notes", "notes.notes", "pinned"): "organize",  # NotesListPage.tsx:268 updateNote({pinned})
+    ("notes", "notes.notes", "trashedAt"): "delete",  # NotesListPage.tsx:282 sets trashedAt
+}
+
+
+def shape(entry: Entry) -> tuple[str, str | None]:
+    """The list an entry's change lands in and the field it sets: ``notes.notes[id=x].pinned`` is (notes.notes, pinned)."""
+    if entry.entity == "new_row":
+        return entry.path, None
+    if entry.entity == "row":
+        return entry.path, entry.field
+    head, _, field = canonical_path(entry.path).rpartition("[*].")
+    return (head, field) if head else (entry.path, None)
+
+
 def operation_of(spec: Spec) -> Operation | None:
     """The operation every required entry shows the same way, or None."""
-    shown = set()
-    for e in spec.required():
-        if _setting(e):
-            shown.add("settings")
-        elif e.entity == "member" and e.change == "removed":
-            shown.add("delete")
-        else:
-            shown.add(None)
+    shown = {"settings" if _setting(e) else OPERATIONS.get((spec.app, *shape(e))) for e in spec.required()}
     return shown.pop() if len(shown) == 1 else None
 
 
@@ -81,13 +96,13 @@ class Key:
         return self.signature.removeprefix("sha256:")[:12], self.instance.removeprefix("sha256:")[:12]
 
 
-def key(spec: Spec, cell: Cell, reset: dict | None) -> Key:
+def key(spec: Spec, cell: Cell, reset: dict | None, start: Bundle) -> Key:
     operation = operation_of(spec) or UNCLASSIFIED
     required = spec.required()
     workflow = [[e.source, canonical_path(e.path), e.entity, e.field, change_kind(e)] for e in required]
     signature = {"family": cell.family, "app": spec.app, "operation": operation, "kind": cell.kind,
                  "entries": sorted(workflow, key=_canonical)}  # fmt: skip
-    concrete = [[e.source, e.path, e.entity, e.field, change_kind(e), e.key, e.value and e.value.model_dump()]
+    concrete = [[e.entity, entry_scope(e, start, spec.actor), e.field, change_kind(e), value_of(e, start)]
                 for e in required]  # fmt: skip
     instance = {"signature": signature, "entries": sorted(concrete, key=_canonical), "reset": reset or {}}
     return Key(ChangeSignature(_digest(signature)), _digest(instance), operation, {"signature": signature,
