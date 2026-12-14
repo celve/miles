@@ -62,7 +62,7 @@ PLAN = {
     "authored": {"policy": ["success"] + ["no_op"] * 3},
 }
 UTILITY = {"trainable": ["success"] + ["no_op"] * 7, "reserve": ["format"] + ["no_op"] * 7}
-# The author's spec for the smoke's WeChat change: the photo and the post time are the app's to fill.
+# The author's spec for the smoke's WeChat change: the photo is the app's to fill (a new row's list field is unpinnable).
 AUTHORED = {
     "app": "wechat",
     "instruction": f"关闭微信的加好友验证，再把颐和园万寿山的照片发到朋友圈，配文为'{smoke.CAPTION}'",
@@ -76,7 +76,6 @@ AUTHORED = {
             "value": {"target": smoke.CAPTION},
         },
         {"class": "incidental", "path": "wechat.moments", "entity": "new_row", "field": "images"},
-        {"class": "incidental", "path": "wechat.moments", "entity": "new_row", "field": "timestamp"},
     ],
     "literals": [{"text": smoke.CAPTION, "entry": 1}],
 }
@@ -152,7 +151,7 @@ async def check_rollouts(tries: Tries, c: Candidate, name: str, role: str, scrip
         trace = tries.home(c.id) / "rollouts" / row["rollout_id"] / "trace"
         problems = []
         if script in (INFRA, STALL):
-            cause = "ReadTimeout" if script == STALL else "503"
+            cause = "no reply within" if script == STALL else "503"
             error = str(row["infra_error"])
             if row["valid"] or not error.startswith("ModelCallFailed") or cause not in error:
                 problems.append(f"expected a {cause} infra attempt, got valid={row['valid']} {row['infra_error']!r}")

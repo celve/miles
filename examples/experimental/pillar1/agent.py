@@ -153,8 +153,8 @@ async def run(
     """One episode; ``prompt`` is the record's instruction, which the episode shows as its family resets it.
 
     cua_synth S4 alone passes the rest (training never does): ``evidence``, a directory for the session's bundle trace
-    and each screenshot the model was shown, as ``frames/<n>.png``; ``request_timeout_s``, the deadline of each chat
-    request, past which it fails as ``ModelCallFailed``; ``on_call``, told of each chat request as it ends."""
+    and each screenshot the model was shown, as ``frames/<n>.png``; ``request_timeout_s``, the wall-clock deadline of each
+    chat request, past which it fails as ``ModelCallFailed``; ``on_call``, told of each chat request as it ends."""
     config = Config.from_env()
     record = record_of(metadata or {})
     try:
@@ -171,13 +171,18 @@ async def run(
         async with (
             # only an S4 call names evidence, so a screen opener that takes none still serves training
             open_screen(task, spec, **({} if evidence is None else {"evidence": evidence})) as screen,
-            httpx.AsyncClient(base_url=base_url, timeout=request_timeout_s) as policy,
+            httpx.AsyncClient(base_url=base_url, timeout=None) as policy,
         ):
             if evidence is not None:
                 screen = FramedScreen(screen, Path(evidence) / "frames")
 
             async def chat(messages: list[dict], first: bool) -> dict | None:
-                return await _chat(policy, messages, request_kwargs or {}, first=first)
+                try:
+                    # the whole request, a response that keeps trickling included
+                    async with asyncio.timeout(request_timeout_s):
+                        return await _chat(policy, messages, request_kwargs or {}, first=first)
+                except TimeoutError as e:
+                    raise InfraAbort("ModelCallFailed", f"chat request: no reply within {request_timeout_s} s") from e
 
             if on_call is not None:
                 chat = _told(chat, policy, on_call)

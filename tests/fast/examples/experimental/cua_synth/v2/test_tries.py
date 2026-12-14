@@ -324,25 +324,46 @@ async def test_each_chat_request_of_a_rollout_is_logged_with_its_screens_named_b
     assert "base64" not in json.dumps([c.model_dump() for c in calls])
 
 
-def test_a_logged_call_counts_the_tokens_the_server_reported():
-    assert tries._usage('{"usage": {"prompt_tokens": 7, "completion_tokens": 3}}') == {
-        "prompt_tokens": 7,
-        "completion_tokens": 3,
-    }
-    assert tries._usage("not json") == tries._usage(None) == {}
+@pytest.mark.parametrize(
+    "body,tokens",
+    [
+        ('{"usage": {"prompt_tokens": 7, "completion_tokens": 3}}', (7, 3)),
+        ('{"usage": {"prompt_tokens": "7", "completion_tokens": true}}', (0, 0)),
+        ('{"usage": [1]}', (0, 0)),
+        ("[1]", (0, 0)),
+        ("not json", (0, 0)),
+        (None, (0, 0)),
+    ],
+)
+def test_a_logged_call_counts_only_the_tokens_the_server_reported_as_counts(body, tokens):
+    assert tries._tokens(body) == tokens
 
 
-class StalledEndpoint:
-    """Reads a whole chat request and never answers it before the client's deadline."""
+BAD_USAGE = b'{"error": "upstream unavailable", "usage": [1]}'
 
-    def __init__(self):
+
+class MisbehavingEndpoint:
+    """Reads each chat request whole, then never answers (``stall``), answers a byte every 50 ms for 2 s (``trickle``)
+    or answers 503 with a malformed ``usage`` (``bad_usage``)."""
+
+    def __init__(self, mode):
         endpoint = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 self.rfile.read(int(self.headers["Content-Length"]))
                 endpoint.requests += 1
-                time.sleep(2)
+                if mode == "stall":
+                    time.sleep(2)
+                    return
+                body = BAD_USAGE if mode == "bad_usage" else b"x" * 40
+                self.send_response(503 if mode == "bad_usage" else 200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                for i in range(len(body) if mode == "trickle" else 1):
+                    self.wfile.write(body[i : i + 1] if mode == "trickle" else body)
+                    self.wfile.flush()
+                    time.sleep(0.05 if mode == "trickle" else 0)
 
             def log_message(self, *args):
                 pass
@@ -359,15 +380,27 @@ class StalledEndpoint:
         self.server.server_close()
 
 
-async def test_a_stalled_model_request_through_agent_run_is_infra_rerun_then_held(fake_sandbox, tmp_path):
-    with StalledEndpoint() as endpoint:
+@pytest.mark.parametrize("mode", ["stall", "trickle", "bad_usage"])
+async def test_a_model_request_that_stalls_trickles_or_fails_oddly_is_logged_rerun_then_held(fake_sandbox, tmp_path, mode):
+    started = time.monotonic()
+    with MisbehavingEndpoint(mode) as endpoint:
         policy = Actor("policy", endpoint.base_url, "ck", timeout_s=0.2)
         summary = await Tries(tmp_path, policy, Actor("solver", endpoint.base_url, "ck")).run(candidate())
     rows = tries.load_rollouts(tmp_path / "candidates" / "c1")
     assert (summary["label"], summary["reason"], summary["reruns"], len(rows)) == ("held", "infra", 3, 7)
-    assert endpoint.requests == 7 and all(
-        r["infra_error"].startswith("ModelCallFailed: chat request: ReadTimeout") for r in rows
-    )
+    assert endpoint.requests == 7 and time.monotonic() - started < 7 * 1.0
+    assert all(r["infra_error"].startswith("ModelCallFailed: chat request:") for r in rows)
+    calls = read_calls(tmp_path / "candidates" / "c1" / tries.CALLS)
+    assert sorted(c.context["rollout"] for c in calls) == [f"rollouts/{n}" for n in range(7)]
+    assert all(c.error.startswith("ModelCallFailed") and c.prompt_tokens == 0 for c in calls)
+    if mode == "bad_usage":
+        assert {(c.status, c.response) for c in calls} == {(503, BAD_USAGE.decode())}
+
+
+@pytest.mark.parametrize("timeout_s", [float("inf"), float("nan"), -1.0])
+def test_an_actor_needs_a_finite_positive_deadline(timeout_s):
+    with pytest.raises(ValueError, match="finite and positive"):
+        Actor("policy", POLICY, "ck", timeout_s=timeout_s)
 
 
 # ---- the live check's scripted endpoint ----

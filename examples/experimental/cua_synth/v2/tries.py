@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -115,8 +116,8 @@ class Actor:
     def __post_init__(self):
         if reserved := sorted(RESERVED_REQUEST_KEYS & set(self.request_kwargs)):
             raise ValueError(f"the {self.role}'s request options may not set {reserved}")
-        if not self.timeout_s > 0:
-            raise ValueError(f"the {self.role}'s request timeout must be positive, not {self.timeout_s}")
+        if not (math.isfinite(self.timeout_s) and self.timeout_s > 0):
+            raise ValueError(f"the {self.role}'s request timeout must be finite and positive, not {self.timeout_s}")
 
     @property
     def model(self) -> str:
@@ -326,7 +327,7 @@ def _call_log(log: CallLog, actor: Actor, candidate_id: str, dest: Path) -> Call
     def write(call: agent.ChatCall) -> None:
         nonlocal turns
         turns += 1
-        usage = _usage(call.response)
+        prompt_tokens, completion_tokens = _tokens(call.response)
         log.write(
             ModelCall(
                 stage=stage,
@@ -335,8 +336,8 @@ def _call_log(log: CallLog, actor: Actor, candidate_id: str, dest: Path) -> Call
                 reply=(call.reply or {}).get("content"),
                 response=call.response,
                 status=call.status,
-                prompt_tokens=usage.get("prompt_tokens") or 0,
-                completion_tokens=usage.get("completion_tokens") or 0,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
                 wall_s=call.wall_s,
                 error=call.error,
                 context={
@@ -363,11 +364,15 @@ def image_refs(messages: list[dict]) -> list[dict]:
     return out
 
 
-def _usage(body: str | None) -> dict:
+def _tokens(body: str | None) -> tuple[int, int]:
+    """The prompt and completion tokens the server's ``usage`` reported, 0 for any it did not report as a count."""
     try:
-        return json.loads(body or "{}").get("usage") or {}
+        usage = json.loads(body or "{}").get("usage")
     except (ValueError, AttributeError):
-        return {}
+        usage = None
+    usage = usage if isinstance(usage, dict) else {}
+    counts = [usage.get(k) for k in ("prompt_tokens", "completion_tokens")]
+    return tuple(c if isinstance(c, int) and not isinstance(c, bool) and c >= 0 else 0 for c in counts)
 
 
 def runnable(record: RuntimeTaskRecord) -> str | None:
