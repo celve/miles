@@ -565,6 +565,25 @@ def test_an_explicitly_forbidden_stamp_is_pinned(tmp_path):
     assert asyncio.run(gate.state_score(record, later.start, later.last, mobilegym_root=ROOT)) == 0.0
 
 
+@pytest.mark.parametrize("titles", [["Groceries"], ["Groceries", "Pantry"]], ids=["one title", "alternative titles"])
+def test_a_stamp_a_later_edit_sets_on_a_new_row_varies_but_must_be_present(titles, tmp_path):
+    # Notes trashes a note by stamping trashedAt, so a note created and trashed in one episode ends with one
+    trace = cases.load("notes.create", tmp_path)
+    now = trace.last.sources["os"]["time"]["timestamp"]
+    title = {"match": "any_of", "options": titles} if len(titles) > 1 else {}
+    literals = [{"text": t, "entry": 0} for t in titles] + [{"text": "milk", "entry": 1}]
+    named = " or ".join(f'"{t}"' for t in titles)
+    reply = cases.reply(f'Add a note titled {named} that says "milk", then delete it', new_note(**title), literals)
+    spec = Spec.from_reply(reply, "notes")
+    explorer = edited_new_note(trace, trashedAt=now)
+    record = task_record(spec, compile_spec(spec, trace.start, explorer), trace.record)
+
+    assert run_gate(spec, record, trace.start, explorer).passed
+    for t in titles:
+        assert score(record, trace, edited_new_note(trace, title=t, trashedAt=now + 50_000)) == 1.0
+    assert score(record, trace, edited_new_note(trace, title=titles[-1])) == 0.0
+
+
 def test_a_user_set_time_near_the_clock_stays_pinned(tmp_path):
     # Notes sets alarmAt from the reminder the user picks; a wrong reminder must fail even if the right one was "now"
     trace = cases.load("notes.create", tmp_path)
