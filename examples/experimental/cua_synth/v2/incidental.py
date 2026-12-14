@@ -5,8 +5,9 @@ A pure function, no model call, run by S5 before any repair. It diffs every roll
 its own start, since each episode ran from its own reset, leaving out the reserved held-out positive and negative, and
 allows a field only where such an episode changed it to something the explorer's own change does not hold, no entry of
 the spec speaks for it already (so a required field stays exact and an explicitly forbidden one stays forbidden), no
-probe or the negative targets it, and its reset did not seed it differently from the explorer's. A field that varies
-between resets, such as a directory id stamped from the clock, is reset noise: it is logged, never allowed. A row a
+probe or the negative targets it, and no considered rollout's reset seeded it differently from the explorer's. Such a
+field, like a directory id stamped from the clock, is reset noise for the whole candidate: never allowed, whichever
+rollout changed it, and logged by rollout. A row a
 rollout added and a container changed in place are never allowed this way: the first's identity is generated afresh
 each run, and the second would allow every field beneath it.
 
@@ -42,25 +43,24 @@ def incidental_step(
     held_out: Collection[str],
     masks: Masks,
     protected: Collection[str] = (),
-) -> tuple[Spec, list[str], list[str]]:
-    """``spec`` with an incidental entry per field the step allows, those fields' bench_env change paths, and the paths
-    refused as reset noise.
+) -> tuple[Spec, list[str], dict[str, list[str]]]:
+    """``spec`` with an incidental entry per field the step allows, those fields' bench_env change paths, and per rollout
+    the changed paths refused as reset noise.
 
     ``completed`` maps rollout ids to the ``(start, end)`` bundles of the episodes the judge called completed;
     ``protected`` holds the change paths the probes (``gate.Probe.targets``) and the independent negative target."""
     compile_spec(spec, start, explorer_end)
     spoken = [entry_scope(e, start, spec.actor) for e in spec.entries]
     explorer = {(c.source, c.keys): _canonical(c.after) for c in material(diff(start, explorer_end), masks)}
+    considered = {rid: pair for rid, pair in sorted(completed.items()) if rid not in held_out}
+    seeded = {(c.source, c.keys) for own_start, _ in considered.values() for c in diff(start, own_start)}
     added: dict[str, Entry] = {}
-    noise: set[str] = set()
-    for rollout_id, (own_start, end) in sorted(completed.items()):
-        if rollout_id in held_out:
-            continue
-        seeded = [(c.source, c.keys) for c in diff(start, own_start)]
+    noise: dict[str, list[str]] = {}
+    for rollout_id, (own_start, end) in considered.items():
         for change in material(diff(own_start, end), masks):
             path = bench_path(change.source, change.path) if change.resolvable else None
             if any(source == change.source and _overlap(keys, change.keys) for source, keys in seeded):
-                noise.add(path or f"{change.source}:{change.path}")
+                noise.setdefault(rollout_id, []).append(path or f"{change.source}:{change.path}")
                 continue
             if (
                 path is None
@@ -75,8 +75,8 @@ def incidental_step(
             if _compiles(spec, [*added.values(), entry], start, explorer_end):
                 added[path] = entry
     if not added:
-        return spec, [], sorted(noise)
-    return _with(spec, list(added.values())), list(added), sorted(noise)
+        return spec, [], noise
+    return _with(spec, list(added.values())), list(added), noise
 
 
 def _with(spec: Spec, entries: list[Entry]) -> Spec:

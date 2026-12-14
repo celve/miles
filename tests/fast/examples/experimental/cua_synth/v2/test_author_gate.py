@@ -223,8 +223,27 @@ def test_a_field_its_reset_seeded_differently_is_reset_noise_never_incidental(tm
                                         masks=cases.masks("notes"))  # fmt: skip
 
     assert added == ["apps.notes.settings.showWordCount"]
-    assert noise == ["os.fileSystem.nodes[id=root].modifiedAt"]
+    assert noise == {"r1": ["os.fileSystem.nodes[id=root].modifiedAt"]}
     assert [e.cls for e in new.entries] == ["required", "incidental"]
+
+
+def test_a_reset_varying_field_is_refused_even_for_a_rollout_from_the_explorers_reset(tmp_path):
+    trace, spec, _ = candidate("notes.list_view", tmp_path)
+
+    def touched(bundle):
+        root = next(r for r in bundle.sources["os"]["fileSystem"]["nodes"] if r["id"] == "root")
+        root["modifiedAt"] += 1000
+        return bundle
+
+    later = (s5_cases.other_reset(trace.start), touched(s5_cases.other_reset(trace.last)))
+    same = (trace.start, touched(edited(trace.last, showWordCount=False)))
+
+    new, added, noise = incidental_step(spec, trace.start, trace.last, {"r1": later, "r2": same}, held_out=(),
+                                        masks=cases.masks("notes"))  # fmt: skip
+
+    assert added == ["apps.notes.settings.showWordCount"]
+    root = "os.fileSystem.nodes[id=root].modifiedAt"
+    assert noise == {"r1": [root], "r2": [root]}
 
 
 def test_the_incidental_step_never_loosens_a_required_or_probed_field(tmp_path):

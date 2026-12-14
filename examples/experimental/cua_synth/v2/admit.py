@@ -15,7 +15,8 @@ the layout agreed with S4):
    from the incidental step, the loop and repair, and scored once, after the last repair. With no negative at all the
    candidate is held.
 3. ``incidental.incidental_step`` over the other judge-completed rollouts, each diffed against its own reset, every
-   probe's and the negative's targets protected and the fields its reset seeded differently logged as reset noise.
+   probe's and the negative's targets protected and any field one of their resets seeded differently refused as reset
+   noise, logged by rollout.
 4. Verifier and judge are compared on state alone over every decided state but the held-out ones; while they disagree,
    at most ``rounds`` (0–2) repairs. A change, incidental or repaired, stands only when it compiles, passes the gate
    (S3.4) and leaves every original probe of the frozen spec at 0; then every visible state is re-scored. Disagreement

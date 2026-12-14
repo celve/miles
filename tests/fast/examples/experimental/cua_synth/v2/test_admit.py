@@ -377,7 +377,7 @@ def test_a_sole_positive_that_shaped_the_verifier_needs_a_fresh_confirming_rollo
     outcome = run(s5)
 
     assert log(tmp_path)["incidental"] == {"completed": ["0"], "added": ["apps.notes.settings.showWordCount"],
-                                           "contributors": ["0"], "reset_noise": []}  # fmt: skip
+                                           "contributors": ["0"], "reset_noise": {}}  # fmt: skip
     assert (outcome.status, outcome.needs) == ("pending", ("confirm",))
     confirmed = asyncio.run(s5.resume(confirm=[fx.write_rollout(tmp_path / "more", 4, SUCCESS, record=s5.record)]))
     assert (confirmed.status, confirmed.label) == ("admitted", "trainable")
