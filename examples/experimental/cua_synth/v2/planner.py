@@ -1,8 +1,9 @@
 """The coverage planner: the only source of explorer goals (design §6, D5).
 
 It picks the eligible cell with the fewest accepted distinct workflows, where a workflow is an accepted task's
-`ChangeSignature`, an opaque key the dedup piece computes. Ties go to fewer pending tries, then fewer tries, then the
-cell id. A cell is not eligible when its family is held out by the split policy, its kind is deferred, it is
+`ChangeSignature`, an opaque key the dedup piece computes. Ties go to the app with the fewest tries, so a run spreads
+over apps before it goes deep in one, then to fewer pending tries, then fewer tries, then an order shuffled by the run
+seed. A cell is not eligible when its family is held out by the split policy, its kind is deferred, it is
 provisional outside a probe, it is saturated (one signature holds `SATURATED_AT` accepted tasks), so it stops counting
 as uncovered, or it is `stuck`: `STUCK_AFTER` failures in a row, in the order tries close, with no accept between.
 A stuck cell stays stuck, whatever its pending tries return, until a human releases it.
@@ -88,7 +89,7 @@ class CellBrief(BaseModel):
     try_id: str
     cell_id: str
     wording: str
-    memory: tuple[str, ...]  # concrete changes already accepted in the cell, newest last
+    memory: tuple[str, ...]  # concrete changes already accepted in the cell, in the order they closed, newest last
     value_seeds: tuple[str, ...]
     depth_target: int
 
@@ -228,11 +229,16 @@ class Planner:
     def next_try(self) -> tuple[Try, CellBrief] | None:
         """Hand out the next try, saved with its frozen seed before it is returned; None when no cell is eligible."""
         with self._lock:
+            app_of = {c.id: (c.substrate, c.app) for c in self.cells()}
+            app_tries: dict[tuple[str, str], int] = {}
+            for t in self.state.tries:
+                app_tries[app_of[t.cell_id]] = app_tries.get(app_of[t.cell_id], 0) + 1
             ranked = []
             for c in self.cells():
                 if self.ineligible(c) is None:
                     n = self._counts(c.id)
-                    ranked.append(((n["distinct"], n["pending"], n["tries"], c.id), c))
+                    key = (n["distinct"], app_tries.get(app_of[c.id], 0), n["pending"], n["tries"], self._rank(c.id))
+                    ranked.append((key, c))
             if not ranked:
                 return None
             cell = min(ranked, key=lambda r: r[0])[1]
@@ -248,8 +254,12 @@ class Planner:
             self._save()
             return t, self._brief(cell, t)
 
+    def _rank(self, cid: str) -> bytes:
+        return hashlib.sha256(f"{self.state.run_seed}\0order\0{cid}".encode()).digest()
+
     def _brief(self, cell: Cell, t: Try) -> CellBrief:
-        accepted = [x.summary for x in self._tries(cell.id) if x.status == "accepted" and x.summary]
+        closed = sorted((x for x in self._tries(cell.id) if x.status == "accepted"), key=lambda x: x.closed_seq)
+        accepted = [x.summary for x in closed if x.summary]
         distinct = self._counts(cell.id)["distinct"]
         pool = VALUE_SEEDS[cell.substrate]
         return CellBrief(

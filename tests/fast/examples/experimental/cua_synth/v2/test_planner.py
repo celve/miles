@@ -6,7 +6,7 @@ import json
 import pytest
 from examples.experimental.cua_synth.splits import assign_splits
 from examples.experimental.cua_synth.substrate import World
-from examples.experimental.cua_synth.v2.inventory import Cell, Evidence, Inventory
+from examples.experimental.cua_synth.v2.inventory import INVENTORY_DIR, Cell, Evidence, Inventory
 from examples.experimental.cua_synth.v2.planner import Planner, PlannerError, try_seed
 from examples.experimental.cua_synth.v2.stub_desktop import stub
 
@@ -34,14 +34,10 @@ def _cells_of(planner: Planner, n: int) -> list[str]:
     return [planner.next_try()[0].cell_id for _ in range(n)]
 
 
-def test_ties_spread_over_cells_by_pending_then_id(tmp_path):
-    p = _open(tmp_path)
-    assert _cells_of(p, 4) == [
-        "mobilegym/clock/clock/create",
-        "mobilegym/notes/notes/create",
-        "mobilegym/sms/sms/create",
-        "mobilegym/clock/clock/create",
-    ]
+def test_ties_go_to_the_app_with_fewest_tries_then_a_seeded_order(tmp_path):
+    picked = _cells_of(_open(tmp_path), 4)
+    assert sorted(picked[:3]) == [f"mobilegym/{a}/{a}/create" for a in ("clock", "notes", "sms")]
+    assert picked[3] == picked[0]
 
 
 def test_the_cell_with_fewest_accepted_distinct_workflows_goes_first(tmp_path):
@@ -52,8 +48,43 @@ def test_the_cell_with_fewest_accepted_distinct_workflows_goes_first(tmp_path):
         t, _ = p.next_try()
         picked.append(t.cell_id.split("/")[1])
         p.fail(t.id, "x") if outcome is None else p.accept(t.id, outcome, "s")
-    # A failed sms still beats cells with a workflow; a repeated signature in notes adds no workflow.
-    assert picked == ["clock", "notes", "sms", "sms", "clock", "notes", "notes"]
+    # A failed third app still beats cells with a workflow; a repeated signature in the second adds no workflow.
+    first, second, third = picked[:3]
+    assert picked == [first, second, third, third, first, second, second]
+
+
+MOBILEGYM = Inventory.load(INVENTORY_DIR / "mobilegym.json")
+ALL_TRAIN = {c.family: "train" for c in MOBILEGYM.cells}
+
+
+@pytest.mark.parametrize("close", [False, True])
+def test_fifty_tries_touch_every_app_twice_before_any_app_gets_a_third(tmp_path, close):
+    p = Planner.open(tmp_path / "state.json", [MOBILEGYM], ALL_TRAIN, run_seed="r")
+    per_app = dict.fromkeys({c.app for c in MOBILEGYM.cells}, 0)
+    for _ in range(50):
+        t, _ = p.next_try()
+        app = t.cell_id.split("/")[2]
+        per_app[app] += 1
+        assert per_app[app] < 3 or min(per_app.values()) >= 2, (app, per_app)
+        if close:
+            p.fail(t.id, "x")
+    assert min(per_app.values()) == 2 and max(per_app.values()) == 3
+
+
+def test_ties_break_by_the_run_seed_not_the_cell_id(tmp_path):
+    apps = ("alipay", "bilibili", "clock", "notes", "sms", "x")
+    inv = _inv(*(_cell(a) for a in apps))
+    splits = dict.fromkeys(apps, "train")
+    orders = [
+        [
+            t.cell_id
+            for t in (Planner.open(tmp_path / f"{s}.json", [inv], splits, run_seed=s).next_try()[0] for _ in apps)
+        ]
+        for s in ("r", "s")
+    ]
+    assert orders[0] != orders[1]
+    assert sorted(orders[0]) == sorted(orders[1]) == [f"mobilegym/{a}/{a}/create" for a in apps]
+    assert orders[0] != sorted(orders[0])
 
 
 def test_held_out_families_are_never_picked(tmp_path):
@@ -245,6 +276,15 @@ def test_resume_continues_and_refuses_other_inputs(tmp_path):
         _open(tmp_path, _inv(_cell("notes"), _cell("clock")))
 
 
+def test_a_resumed_run_picks_what_the_uninterrupted_run_picks(tmp_path):
+    whole = Planner.open(tmp_path / "whole.json", [MOBILEGYM], ALL_TRAIN, run_seed="r")
+    expected = _cells_of(whole, 30)
+    first = Planner.open(tmp_path / "split.json", [MOBILEGYM], ALL_TRAIN, run_seed="r")
+    head = _cells_of(first, 15)
+    resumed = Planner.open(tmp_path / "split.json", [MOBILEGYM], ALL_TRAIN, run_seed="r")
+    assert head + _cells_of(resumed, 15) == expected
+
+
 def test_a_try_closes_once(tmp_path):
     p = _only(tmp_path)
     t, _ = p.next_try()
@@ -301,3 +341,11 @@ def test_the_brief_carries_the_cell_memory_values_and_a_capped_depth(tmp_path):
     assert brief.depth_target == 12
     fresh = Planner.open(tmp_path / "fresh.json", [_inv(_cell("notes"))], SPLITS, run_seed="r")
     assert fresh.next_try()[1].depth_target == 3
+
+
+def test_the_memory_keeps_the_latest_accepts_in_the_order_they_closed(tmp_path):
+    p = _only(tmp_path)
+    first, second = p.next_try()[0], p.next_try()[0]
+    p.accept(second.id, "s1", "accepted first")
+    p.accept(first.id, "s2", "accepted second")
+    assert p.next_try()[1].memory == ("accepted first", "accepted second")
