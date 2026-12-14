@@ -172,7 +172,10 @@ async def _end_capture(session: DesktopSession) -> AsyncIterator[None]:
     finally:
         if session.evidence is not None and session.start is not None:
             try:
-                end = session.judged or await session.capture("end", episode=session._exit, exit=how)
+                if session.judged is not None:
+                    end = dataclasses.replace(session.judged, meta={**session.judged.meta, "exit": how})
+                else:
+                    end = await session.capture("end", episode=session._exit, exit=how)
                 session.evidence.add(end)
             except Exception as e:
                 session.evidence.error(f"end capture after the episode {how}: {type(e).__name__}: {e}"[:1000])

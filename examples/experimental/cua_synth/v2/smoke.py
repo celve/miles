@@ -9,17 +9,20 @@ The two records (MobileGym WeChat, ``mobilegym-assert`` with a native ``apps`` +
 ``prepare`` emits for ``--cua-synth-catalog``. Each case runs one written prompt row through ``agent.run``: the scripted
 stand-in answers ``/v1/chat/completions`` with fixed replies (``None`` is the session's context-length refusal;
 ``filler`` answers every turn after them), and the case checks the episode's ``reward``, ``pillar1.state_success`` and
-``pillar1.eligible``, or the ``InfraAbort`` that discards the sample; a desktop case also checks the evidence trace it
-saved under a fresh ``<out>/traces/run-*``, early exits included (``bundle_check``). A pending record, beside an admitted one in a file
-whose manifest does not bind it, runs in S4 yet fails training import. Prints one JSON line per check and exits 1 on
-any mismatch. Needs the AgentENV variables (``E2B_API_URL``, ``E2B_SANDBOX_URL``, ``E2B_API_KEY_FILE``) and the
-MobileGym template this checkout builds (``python -m examples.experimental.pillar1.x11_chrome.templates mobilegym``).
+``pillar1.eligible``, or the ``InfraAbort`` that discards the sample. A pending record, beside an admitted one in a file
+whose manifest does not bind it, runs in S4 yet fails training import. Every episode saves its evidence trace under
+a new ``<out>/bundles/run-*/<substrate>/<case>``, whose end bundle must record how it exited (a desktop one after
+the settle step) and score offline as it did live. Prints one JSON line per check and exits 1 on any mismatch. Needs the AgentENV variables (``E2B_API_URL``,
+``E2B_SANDBOX_URL``, ``E2B_API_KEY_FILE``), ``MOBILEGYM_ROOT`` (a MobileGym checkout at the template's commit, for the
+offline scores) and the MobileGym template this checkout builds
+(``python -m examples.experimental.pillar1.x11_chrome.templates mobilegym``).
 """
 
 import argparse
 import asyncio
 import base64
 import contextlib
+import dataclasses
 import json
 import sys
 import tempfile
@@ -366,16 +369,18 @@ def record_for(case: Case) -> RuntimeTaskRecord:
     return {"main": main, "pending": pending(main), "verifier_error": verifier_error(main)}[case.record]
 
 
-async def run_case(case: Case, loaded: Loaded, traces: Path | None = None) -> dict:
+async def run_case(case: Case, loaded: Loaded, bundles: Path | None = None) -> dict:
     """One episode through ``agent.run`` on its prompt row, and how it compares with ``case.expect``; a desktop
-    episode's start state is read off the guest after its reset (``observed_screen``), and with ``traces`` its evidence
-    bundles are saved there and checked (``bundle_check``)."""
+    episode's start state is read off the guest after its reset, and every episode saves its evidence trace under
+    ``bundles/<substrate>/<case>`` (``observed_screen``)."""
     source, row = loaded.row_for(case)
     start: dict = {}
     _START.set(start)
-    evidence = traces / case.substrate / case.name if traces is not None and case.substrate == "desktop" else None
+    evidence = bundles / case.substrate / case.name if bundles is not None else None
     if evidence is not None and evidence.exists():
-        raise FileExistsError(f"{evidence} holds an earlier trace, which could pass for an episode that saved none")
+        # an earlier run's trace there would pass for this episode's capture
+        problems = [f"{evidence} already exists; each episode saves its evidence into a new directory"]
+        return {"check": f"{case.substrate}/{case.name}", "row": source, "ok": False, "problems": problems}
     _EVIDENCE.set(evidence)
     with ScriptedPolicy(case.replies, case.filler) as policy:
         try:
@@ -391,6 +396,9 @@ async def run_case(case: Case, loaded: Loaded, traces: Path | None = None) -> di
         outcome["start"] = start
         if start.get("list") != LIST_START.decode() or GEDIT_WINDOW not in start.get("windows", ""):
             problems.append("the desktop did not start with the seeded list open in gedit")
+    if evidence is not None:
+        outcome["bundles"], found = await check_trace(evidence, result, aborted)
+        problems += found
     if isinstance(case.expect, str):
         outcome["aborted"] = aborted
         if aborted is None or not aborted.startswith(case.expect + ":"):
@@ -412,33 +420,56 @@ async def run_case(case: Case, loaded: Loaded, traces: Path | None = None) -> di
         want = getattr(case.expect, field)
         if want is not None and getattr(got, field) != want:
             problems.append(f"{field}: expected {want!r}, got {getattr(got, field)!r}")
-    if evidence is not None:
-        outcome["bundle"], found = await bundle_check(evidence, got, record_for(case))
-        problems += found
     return {**outcome, "ok": not problems, "problems": problems}
 
 
-async def bundle_check(evidence: Path, got: Expect, record: RuntimeTaskRecord) -> tuple[dict, list[str]]:
-    """A desktop episode's saved trace, early exits included: a start and an end bundle, the end one settled, with the
-    exit's stop reason, scored offline as the guest scored it live."""
-    trace = Trace.load(evidence)
+async def check_trace(path: Path, result: dict | None, aborted: str | None) -> tuple[dict, list[str]]:
+    """What an episode's saved trace holds, and how it falls short: a start bundle, one per action on MobileGym, and an
+    end bundle on every exit, the abort included, whose episode is how the agent ended and which scores offline as
+    live; a desktop end bundle is also settled."""
+    try:
+        trace = Trace.load(path)
+    except (OSError, ValueError) as e:
+        return {"error": f"{type(e).__name__}: {e}"}, ["no readable evidence trace"]
     end = trace.end
-    if end is None:
-        return {"bundles": len(trace.steps) + 1, "errors": list(trace.errors)}, ["no end bundle was saved"]
-    offline = await verify_trace(trace, record.model_dump(mode="json"))
+    episode = end.episode if end is not None else None
     facts = {
-        "stop_reason": end.episode.stop_reason if end.episode else None,
-        "settle": end.meta.get("settle"),
-        "offline": offline,
+        "steps": len(trace.steps),
+        "end": None if end is None else {"step": end.step, "exit": end.meta.get("exit"), "episode": _asdict(episode)},
+        "errors": list(trace.errors),
     }
-    problems = []
-    if facts["stop_reason"] != STOP_REASONS[got.exit_status]:
-        problems.append(f"end bundle stop reason {facts['stop_reason']!r} for a {got.exit_status} exit")
-    if not (facts["settle"] or {}).get("stable"):
-        problems.append("the end bundle was not settled")
-    if (offline["raw_score"], offline["success"]) != (got.raw, got.state_success):
-        problems.append(f"offline score {offline} differs from the live one")
+    problems = [f"capture failed: {e}" for e in trace.errors]
+    if end is None:
+        return facts, [*problems, "no end bundle"]
+    if aborted is not None:
+        if not str(end.meta.get("exit", "")).startswith("raised InfraAbort"):
+            problems.append(f"the end bundle does not record the abort: {end.meta.get('exit')!r}")
+        return facts, problems
+    stop_reason = STOP_REASONS[result["exit_status"]]
+    desktop = trace.family == "desktop"
+    # a desktop trace keeps no per-step state, so its steps are the actions the episode took
+    steps = sum(not a.startswith("done(") for a in result["pillar1"]["actions"]) if desktop else len(trace.steps)
+    if episode is None or (episode.stop_reason, episode.steps) != (stop_reason, steps):
+        problems.append(f"the end bundle's episode is {episode}, not {stop_reason} after {steps} steps")
+    if desktop and not (end.meta.get("settle") or {}).get("stable"):
+        problems.append(f"the end bundle was not settled: {end.meta.get('settle')}")
+    if episode is None:
+        return facts, problems
+    live = json.loads(result["pillar1"]["details"])
+    offline = await verify_trace(trace)
+    if desktop:
+        facts["offline"] = {k: offline[k] for k in ("raw_score", "success")}
+        live = {"raw_score": live.get("raw_score"), "success": result["pillar1"]["state_success"]}
+    else:
+        facts["offline"] = {k: offline[k] for k in ("reward", "is_correct", "signals")}
+        live = {k: live[k] for k in ("reward", "is_correct", "signals")}
+    if facts["offline"] != live:
+        problems.append("the saved trace scores differently offline than the live judge")
     return facts, problems
+
+
+def _asdict(episode) -> dict | None:
+    return None if episode is None else dataclasses.asdict(episode)
 
 
 _START: ContextVar[dict] = ContextVar("start")
@@ -448,8 +479,8 @@ GEDIT_WINDOW = "list.txt (~/Desktop) - gedit"
 
 @contextlib.asynccontextmanager
 async def observed_screen(task, spec):
-    """``x11.open_screen``, which also reads a desktop's start state into the episode's ``_START`` before any turn and
-    saves its evidence where ``_EVIDENCE`` says."""
+    """``x11.open_screen``, which also reads a desktop's start state into the episode's ``_START`` before any turn, and
+    has the session save its evidence trace where ``_EVIDENCE`` says."""
     async with open_screen(task, spec, evidence=_EVIDENCE.get()) as screen:
         if screen.family == "desktop":
             listed = await screen.session.run(f"cat {LIST_PATH}", user="root", timeout_s=60)
@@ -487,16 +518,16 @@ def _observed():
 
 async def _smoke(out: Path, names: list[str], concurrency: int) -> list[dict]:
     loaded = load(export(out), out)
+    (out / "bundles").mkdir(exist_ok=True)
+    bundles = Path(tempfile.mkdtemp(dir=out / "bundles", prefix="run-"))
     checks = list(loaded.checks)
     for check in checks:
         print(json.dumps(check, ensure_ascii=False), flush=True)
     gate = asyncio.Semaphore(concurrency)
-    (out / "traces").mkdir(exist_ok=True)
-    traces = Path(tempfile.mkdtemp(dir=out / "traces", prefix="run-"))
 
     async def one(name: str) -> dict:
         async with gate:
-            outcome = await run_case(CASES[name], loaded, traces)
+            outcome = await run_case(CASES[name], loaded, bundles=bundles)
         print(json.dumps({k: v for k, v in outcome.items() if k != "details"}, ensure_ascii=False), flush=True)
         return outcome
 

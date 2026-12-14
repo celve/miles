@@ -346,7 +346,8 @@ async def test_every_desktop_exit_saves_the_judged_end_bundle_in_the_trace(tmp_p
     trace = load_trace(tmp_path / "trace")
     assert trace.family == "desktop" and trace.record["id"] == record.id
     assert trace.end.episode.stop_reason == stop and trace.end.sources["files"][SAVED] == "saved"
-    assert trace.end == session.judged and result["pillar1"]["state_success"] is True
+    assert trace.end.sources == session.judged.sources and trace.end.meta["exit"] == "returned"
+    assert result["pillar1"]["state_success"] is True
     assert sum("capture.py settle" in c for c in desktop_box.ran) == 1
 
 
