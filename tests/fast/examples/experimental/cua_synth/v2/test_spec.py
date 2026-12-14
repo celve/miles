@@ -43,8 +43,8 @@ def entry(path, value=None, cls="required", **kw):
     return {"class": cls, "path": path, **({"value": {"target": value}} if value is not None else {}), **kw}
 
 
-def spec(entries, instruction=None, literals=None, app="todo") -> Spec:
-    """A spec whose instruction quotes and binds every required target and row key, unless they are given."""
+def spec(entries, instruction=None, literals=None, app="todo", actor=None) -> Spec:
+    """A spec whose instruction quotes and binds every required target, option and row key, unless they are given."""
     if instruction is None:
         quoted, literals = [], []
         for i, e in enumerate(entries):
@@ -54,15 +54,16 @@ def spec(entries, instruction=None, literals=None, app="todo") -> Spec:
             if e.get("entity") == "row":
                 text = next((str(v) for v in e.get("key", {}).values()), "row")
                 quoted, literals = quoted + [text], literals + [{"text": text, "entry": i, "to": "key"}]
-            if target is not None and not isinstance(target, bool):
-                quoted, literals = quoted + [str(target)], literals + [{"text": str(target), "entry": i}]
+            for value in e.get("options") or ([target] if target is not None else []):
+                if not isinstance(value, bool):
+                    quoted, literals = quoted + [str(value)], literals + [{"text": str(value), "entry": i}]
         instruction = "Do it: " + ", ".join(f'"{q}"' for q in dict.fromkeys(quoted))
     reply = AuthorReply.model_validate({"instruction": instruction, "entries": entries, "literals": literals or []})
-    return Spec.from_reply(reply, app)
+    return Spec.from_reply(reply, app, actor)
 
 
-def compiled(entries, end=END, actor=ME, **kw):
-    return compile_spec(spec(entries, **kw), bundle(), bundle(end), actor=actor)
+def compiled(entries, end=END, actor=ME, start=START, **kw):
+    return compile_spec(spec(entries, actor=actor, **kw), bundle(start), bundle(end))
 
 
 def test_a_field_compiles_to_eq_and_its_exact_path():
@@ -74,7 +75,7 @@ def test_a_field_compiles_to_eq_and_its_exact_path():
 
 
 def test_an_owned_row_by_its_natural_key_and_the_acting_user_compiles_to_a_list_match_and_its_identity():
-    verifier = compiled([entry("todo.items", True, entity="row", key={"text": "Gym", "owner": "me"}, field="done")])
+    verifier = compiled([entry("todo.items", True, entity="row", key={"text": "Gym"}, field="done")])
 
     assert verifier["assertions"] == [
         {
@@ -91,13 +92,24 @@ def test_an_owned_row_by_its_natural_key_and_the_acting_user_compiles_to_a_list_
     "key, actor, error",
     [
         ({"text": "Read"}, None, "need the acting user"),
-        ({"text": "Gym", "owner": "ann"}, ME, "acting user's owner='me'"),
-        ({"text": "Read"}, ME, "acting user's owner='me'"),
+        ({"text": "Gym", "owner": "ann"}, ME, "owner fields"),
+        ({"text": "Gym"}, {"owner": "bob"}, "selects 0 rows"),
     ],
 )
 def test_an_owned_row_is_named_with_the_acting_user_or_refused(key, actor, error):
     with pytest.raises(SpecError, match=error):
         compiled([entry("todo.items", True, entity="row", key=key, field="done")], actor=actor)
+
+
+def test_an_owner_id_field_constrains_the_row_without_being_its_key():
+    rows = [{"id": "a", "text": "Gym", "ownerId": "u1"}, {"id": "b", "text": "Gym", "ownerId": "u2"}]
+    state = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": rows}}}
+    gym = [entry("todo.items", True, entity="row", key={"text": "Gym"}, field="done")]
+
+    verifier = compiled(gym, start=state, end=state, actor={"ownerId": "u2"})
+
+    assert verifier["assertions"][0]["expected"] == {"text": "Gym", "ownerId": "u2", "done": True}
+    assert verifier["expected_changes"][0] == "apps.todo.items[id=b].done"
 
 
 def test_a_row_by_one_key_field_uses_a_selector_and_allows_its_clock_stamp():
@@ -182,7 +194,10 @@ def test_a_discovered_value_is_read_from_the_start_and_frozen():
         ([entry("todo.settings.theme")], "states its value"),
         ([entry("other.x", 2)], "starts at the task's app"),
         ([entry("", 2)], "names a path"),
-        ([entry("todo.items", True, entity="row", key={"text": "Gym"}, field="done")], "selects 2 rows"),
+        (
+            [entry("providers.media.favorites", True, source="os", entity="row", key={"a": 1}, field="x")],
+            "selects 0 rows",
+        ),
         ([entry("todo.items", True, entity="row", key={"text": "Nope"}, field="done")], "selects 0 rows"),
         ([entry("todo.items", True, entity="row", key={"id": "t3"}, field="done")], "generated"),
         ([entry("todo.items[id=t3].done", True)], "selects no row"),
@@ -193,8 +208,50 @@ def test_a_discovered_value_is_read_from_the_start_and_frozen():
         ([entry("todo.titleDraft", "milk")], "draft"),
         ([entry("todo.settings.theme", "dark", match="any_of", options=["dark"])], "at least two options"),
         ([entry("todo.settings.theme", "dark", match="any_of", options=["a", "b"])], "the value among them"),
-        ([entry("todo.settings.theme", 3, match="normalized")], "normalized"),
-        ([entry("providers.media.favorites", "/b.jpg", source="os", entity="member", match="normalized")], "exactly"),
+        ([entry("todo.settings.theme", "dark", match="normalized")], "normalized is refused"),
+        (
+            [
+                entry(
+                    "providers.media.favorites",
+                    "/b.jpg",
+                    source="os",
+                    entity="member",
+                    match="any_of",
+                    options=["/b.jpg", "/c.jpg"],
+                )
+            ],
+            "matches exactly",
+        ),
+        (
+            [
+                {
+                    "class": "required",
+                    "path": "todo.settings.font",
+                    "value": {"discovered": "apps:todo.items[id=t3].text"},
+                    "match": "any_of",
+                    "options": ["Read", "Sans"],
+                }
+            ],
+            "matches exactly",
+        ),
+        (
+            [{"class": "required", "path": "todo.settings.font", "value": {"discovered": "apps:todo.items[id=t3]"}}],
+            "text or a number",
+        ),
+        (
+            [
+                entry("todo.items", "Swim", entity="new_row", field="text"),
+                entry("todo.items", cls="forbidden", entity="new_row", field="color"),
+            ],
+            "not in the explorer's new row",
+        ),
+        (
+            [
+                entry("todo.items", "Swim", entity="new_row", field="text"),
+                entry("todo.items", cls="forbidden", entity="new_row", field="list", row="b"),
+            ],
+            "one it requires",
+        ),
         ([{"class": "required", "path": "todo.settings.font", "value": {"discovered": "apps:todo.nope"}}], "nothing"),
         ([{"class": "required", "path": "todo.settings.font", "value": {"discovered": "todo.items"}}], "<apps|os>"),
         ([entry("todo.settings.theme", "dark"), entry("todo.settings", cls="incidental")], "not a container"),
@@ -227,6 +284,22 @@ def test_an_instructions_literals_state_exactly_what_they_bind(instruction, lite
         compiled(THEME, instruction=instruction, literals=literals)
 
 
+def test_every_any_of_option_is_stated():
+    options = [entry("todo.settings.theme", "dark", match="any_of", options=["dark", "black"])]
+
+    with pytest.raises(SpecError, match="admits 'black'"):
+        compiled(options, instruction='Use the "dark" theme', literals=[{"text": "dark", "entry": 0}])
+    compiled(options, instruction="Use the dark or black theme", literals=[])
+
+
+def test_a_new_rows_list_or_object_field_is_declined():
+    end = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"],
+                                                      "items": ROWS + [{"id": "n1", "text": "Swim", "tags": []}]}}}  # fmt: skip
+
+    with pytest.raises(SpecError, match=r"\['tags'\] hold lists or objects"):
+        compiled([entry("todo.items", "Swim", entity="new_row", field="text")], end=end)
+
+
 @pytest.mark.parametrize("instruction", ["Use the dark theme", 'Use the "DARK" theme'])
 def test_a_fields_word_value_may_appear_unquoted_and_a_quoted_one_binds_in_any_case(instruction):
     literals = [{"text": "DARK", "entry": 0}] if '"' in instruction else []
@@ -235,7 +308,7 @@ def test_a_fields_word_value_may_appear_unquoted_and_a_quoted_one_binds_in_any_c
 
 
 def test_a_row_needs_its_key_named():
-    gym = [entry("todo.items", True, entity="row", key={"text": "Gym", "owner": "me"}, field="done")]
+    gym = [entry("todo.items", True, entity="row", key={"text": "Gym"}, field="done")]
 
     with pytest.raises(SpecError, match="never names by its key"):
         compiled(gym, instruction="Tick it off", literals=[])
@@ -284,19 +357,17 @@ VALUES = [True, False, 0, 1, 2.5, "", "Dark", "dark", "DARK", "dark mode", "dark
 def test_fuzzed_field_matchers_pass_exactly_the_values_their_mode_allows(seed):
     rng = random.Random(seed)
     exact = compiled(THEME)
-    loose = compiled([entry("todo.settings.theme", "dark", match="normalized")])
     anyof = compiled([entry("todo.settings.theme", "dark", match="any_of", options=["dark", "black"])])
     for value in rng.sample(VALUES + ["black", "Black"], 12):
         end = with_theme(value)
         assert passes(exact, START, end) is (value == "dark"), value
-        assert passes(loose, START, end) is (value in ("dark", "Dark", "DARK")), value
         assert passes(anyof, START, end) is (value in ("dark", "black")), value
 
 
 @pytest.mark.parametrize("seed", range(5))
 def test_fuzzed_row_and_new_row_matchers_follow_the_selected_row_only(seed):
     rng = random.Random(seed)
-    row = compiled([entry("todo.items", True, entity="row", key={"text": "Gym", "owner": "me"}, field="done")])
+    row = compiled([entry("todo.items", True, entity="row", key={"text": "Gym"}, field="done")])
     new = compiled([entry("todo.items", "Swim", entity="new_row", field="text")])
     for _ in range(20):
         rows = copy.deepcopy(ROWS)

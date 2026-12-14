@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import itertools
 import json
 import math
 from collections.abc import Callable, Iterator
@@ -108,10 +109,8 @@ async def state_score(record: dict, start: Bundle, end: Bundle, *, mobilegym_roo
     return 1.0 if report["is_correct"] else 0.0
 
 
-async def offline_gate(
-    spec: Spec, record: dict, start: Bundle, end: Bundle, *, actor: dict | None = None, mobilegym_root=None
-) -> GateReport:
-    built = probes(spec, start, end, actor=actor, mobilegym_root=mobilegym_root)
+async def offline_gate(spec: Spec, record: dict, start: Bundle, end: Bundle, *, mobilegym_root=None) -> GateReport:
+    built = probes(spec, start, end, mobilegym_root=mobilegym_root)
     cases = [("start_start", start, 0.0, ""), ("start_end", end, 1.0, "")]
     cases += [(f"probe:{p.name}", p.bundle, 0.0, p.missing) for p in built]
     cases += [(f"malformed:{p.name}", p.bundle, 0.0, "") for p in malformed(spec, start, end)]
@@ -131,9 +130,9 @@ async def offline_gate(
 # ---- probes -------------------------------------------------------------------------------------------------
 
 
-def probes(spec: Spec, start: Bundle, end: Bundle, *, actor: dict | None = None, mobilegym_root=None) -> list[Probe]:
+def probes(spec: Spec, start: Bundle, end: Bundle, *, mobilegym_root=None) -> list[Probe]:
     """Every probe of the spec, built on ``end`` or reported missing."""
-    expected = compile_spec(spec, start, end, actor=actor)["expected_changes"]
+    expected = compile_spec(spec, start, end)["expected_changes"]
     ctx = _Context(spec, start, end, _unexpected_filter(expected, mobilegym_root))
     out = []
     for i, entry in enumerate(spec.required()):
@@ -141,8 +140,7 @@ def probes(spec: Spec, start: Bundle, end: Bundle, *, actor: dict | None = None,
             out.append(_probe(f"{kind}:{i}", end, lambda s, e=entry, m=mutate: m(e, ctx, s)))
     out.append(_probe("collateral", end, lambda s: _collateral(ctx, s)))
     for i, group in enumerate(new_row_groups(spec)):
-        if any(e.cls == "required" for e in group):
-            out.append(_probe(f"collateral_new_row:{i}", end, lambda s, g=group: _new_row_field(g, ctx, s)))
+        out.append(_probe(f"collateral_new_row:{i}", end, lambda s, g=group: _new_row_field(g, ctx, s)))
     out.append(_probe("forbidden", end, lambda s: _forbidden(ctx, s)))
     return out
 
@@ -173,7 +171,7 @@ def _wrong_value(entry: Entry, ctx: _Context, sources: dict) -> str | None:
         return "the end lacks the entry's record"
     wrong = _outside(values, holder.get(key))
     if wrong is None:
-        return NA + "every value of the field is admitted"
+        return NA + "a boolean whose both values are admitted"
     holder[key] = wrong
     return None
 
@@ -193,7 +191,7 @@ def _wrong_record(entry: Entry, ctx: _Context, sources: dict) -> str | None:
     if entry.entity == "new_row":
         rows.remove(holder)
     else:
-        _restore(holder, key, row_of(entry, ctx.start)[0])
+        _restore(holder, key, row_of(entry, ctx.start, ctx.spec.actor)[0])
     others[0][key] = value
     return None
 
@@ -216,7 +214,7 @@ def _partial(entry: Entry, ctx: _Context, sources: dict) -> str | None:
     if entry.entity == "new_row":
         holder.pop(key, None)
     elif entry.entity == "row":
-        _restore(holder, key, row_of(entry, ctx.start)[0])
+        _restore(holder, key, row_of(entry, ctx.start, ctx.spec.actor)[0])
     else:
         parent = resolve(ctx.start.sources[entry.source], _parent_path(entry.path))
         _restore(holder, key, parent if isinstance(parent, dict) else {})
@@ -331,7 +329,7 @@ def _wrap_values(value: Any) -> Any:
 
 def visibility(spec: Spec, start: Bundle, frames: list[Frame]) -> Check:
     """Each discovered value, and each literal naming an existing record, is shown whole on some screenshot."""
-    missing = [t for t in discovered_texts(spec, start) if shown_on(frames, t) is None]
+    missing = [t for t in discovered_texts(spec, start) if all(shown_on(frames, d) is None for d in t)]
     return Check("rule:visibility", not missing, f"not shown on any frame: {missing}" if missing else "")
 
 
@@ -394,7 +392,7 @@ def _slot(entry: Entry, ctx: _Context, sources: dict) -> tuple[Any, Any]:
     if not isinstance(rows, list):
         return None, None
     if entry.entity == "row":
-        want = identity(row_of(entry, ctx.start)[0])
+        want = identity(row_of(entry, ctx.start, ctx.spec.actor)[0])
         hit = [r for r in rows if isinstance(r, dict) and identity(r) == want]
     else:
         hit = new_rows_in(group_of(ctx.spec, entry), ctx.start, rows)
@@ -464,22 +462,20 @@ def _is_scalar(value: Any) -> bool:
 
 
 def _outside(admitted_values: list, current: Any) -> Any:
-    """A value of ``current``'s kind that no admitted value equals; None when there is none, as for a boolean that
-    admits both."""
-    candidates: list[Any]
+    """A value of ``current``'s kind that no admitted value equals; None only for a boolean that admits both."""
     if isinstance(current, bool):
-        candidates = [not current, current]
-    elif isinstance(current, (int, float)):
-        candidates = [current + n for n in range(1, len(admitted_values) + 2)]
+        return next((c for c in (not current, current) if c not in admitted_values), None)
+    if isinstance(current, (int, float)):
+        candidates = (current + n for n in itertools.count(1))
     elif isinstance(current, str):
-        candidates = [f"{current} x" if current else "x", f"zz {current}", "zzz"]
+        candidates = (f"{current} x{n}" for n in itertools.count())
     elif isinstance(current, list):
-        candidates = [[*current, "x"]]
+        candidates = ([*current, f"x{n}"] for n in itertools.count())
     elif isinstance(current, dict):
-        candidates = [{**current, "_probe": 1}]
+        candidates = ({**current, "_probe": n} for n in itertools.count())
     else:
-        candidates = ["x", 1]
-    return next((c for c in candidates if c not in admitted_values), None)
+        candidates = (f"x{n}" for n in itertools.count())
+    return next(c for c in candidates if c not in admitted_values)
 
 
 def _canonical(value: Any) -> str:

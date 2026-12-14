@@ -328,10 +328,16 @@ def test_a_row_is_never_named_by_its_generated_id(entry, error, tmp_path):
         candidate("notes.todo_done", tmp_path, reply=cases.reply("Tick off the first to-do", [entry]))
 
 
-def test_any_of_values_get_every_probe_and_wrong_values_outside_every_option(tmp_path):
-    entries = new_note(match="any_of", options=["Pantry", "Groceries"], value={"target": "Pantry"})
-    literals = [{"text": "Groceries", "entry": 0}, {"text": "milk", "entry": 1}]
-    reply = cases.reply('Add a note titled "Groceries" that says "milk"', entries, literals)
+@pytest.mark.parametrize(
+    "options",
+    [["Pantry", "Groceries"], ["Groceries", "Groceries x", "zz Groceries", "zzz", "Groceries x0"]],
+    ids=["two", "the old wrong-value menu"],
+)
+def test_any_of_values_get_every_probe_and_wrong_values_outside_every_option(options, tmp_path):
+    entries = new_note(match="any_of", options=options, value={"target": options[0]})
+    named = " or ".join(f'"{o}"' for o in options)
+    literals = [{"text": o, "entry": 0} for o in options] + [{"text": "milk", "entry": 1}]
+    reply = cases.reply(f'Add a note titled {named} that says "milk"', entries, literals)
     trace, spec, record = candidate("notes.create", tmp_path, reply=reply)
 
     report = run_gate(spec, record, trace.start, trace.last)
@@ -339,23 +345,44 @@ def test_any_of_values_get_every_probe_and_wrong_values_outside_every_option(tmp
     assert report.passed, report.failed()
     detail = {c.name: c.detail for c in report.checks}
     assert all(detail[f"probe:{k}:{i}"].startswith("scored") for k in ("wrong_value", "partial") for i in (0, 1))
-    assert score(record, trace, edited_new_note(trace, title="Pantry")) == 1.0
+    assert score(record, trace, edited_new_note(trace, title=options[-1])) == 1.0
 
 
-def test_normalized_admits_letter_case_alone(tmp_path):
+def test_an_unstated_any_of_option_is_refused(tmp_path):
+    entries = new_note(match="any_of", options=["Groceries", "Medication"])
+    literals = [{"text": "Groceries", "entry": 0}, {"text": "milk", "entry": 1}]
+
+    with pytest.raises(SpecError, match="admits 'Medication'"):
+        candidate(
+            "notes.create",
+            tmp_path,
+            reply=cases.reply('Add a note titled "Groceries" that says "milk"', entries, literals),
+        )
+
+
+def test_normalized_is_refused(tmp_path):
     entry = {"class": "required", "path": "notes.settings.notesViewMode", "value": {"target": "list"},
              "match": "normalized"}  # fmt: skip
-    trace, spec, record = candidate(
-        "notes.list_view", tmp_path, reply=cases.reply("Show the notes as a list", [entry])
-    )
 
-    def view(mode):
-        sources = copy.deepcopy(dict(trace.last.sources))
-        sources["apps"]["notes"]["settings"]["notesViewMode"] = mode
-        return dataclasses.replace(trace.last, sources=sources)
+    with pytest.raises(SpecError, match="normalized is refused"):
+        candidate("notes.list_view", tmp_path, reply=cases.reply("Show the notes as a list", [entry]))
 
-    assert run_gate(spec, record, trace.start, trace.last).passed
-    assert [score(record, trace, view(m)) for m in ("List", "LIST", "list x", "checklist")] == [1.0, 1.0, 0.0, 0.0]
+
+def test_a_forbidden_new_row_field_must_be_one_the_explorers_row_holds(tmp_path):
+    entries = new_note() + [{"class": "forbidden", "path": "notes.notes", "entity": "new_row", "field": "pinned"}]
+    literals = [{"text": "Groceries", "entry": 0}, {"text": "milk", "entry": 1}]
+    reply = cases.reply('Add a note titled "Groceries" that says "milk"', entries, literals)
+
+    with pytest.raises(SpecError, match=r"\['pinned'\] are not in the explorer's new row"):
+        candidate("notes.create", tmp_path, reply=reply)
+
+
+def test_a_second_unrequested_new_row_scores_zero(tmp_path):
+    trace, spec, record = candidate("notes.create", tmp_path)
+    sources = copy.deepcopy(dict(trace.last.sources))
+    sources["apps"]["notes"]["notes"].append({"id": "extra", "title": "Other", "content": "", "folderId": "unfiled"})
+
+    assert score(record, trace, dataclasses.replace(trace.last, sources=sources)) == 0.0
 
 
 def test_the_incidental_step_runs_on_a_create_task_and_keeps_its_rows_and_probes(tmp_path):
@@ -378,6 +405,21 @@ def test_the_incidental_step_runs_on_a_create_task_and_keeps_its_rows_and_probes
     assert score(relaxed, trace, completed["r1"]) == 1.0
     assert score(relaxed, trace, completed["r2"]) == 0.0
     assert run_gate(new, relaxed, trace.start, end).passed
+
+
+def test_an_incidental_field_inside_an_existing_row_round_trips(tmp_path):
+    trace, spec, _ = candidate("notes.list_view", tmp_path)
+    sources = copy.deepcopy(dict(trace.last.sources))
+    todo = next(r for r in sources["apps"]["notes"]["todos"] if r["id"] == "xt_1")
+    todo["completed"] = True
+    other = dataclasses.replace(trace.last, sources=sources)
+
+    new, added = incidental_step(spec, trace.start, trace.last, {"r1": other}, held_out=(), masks=cases.masks("notes"))
+
+    assert added == ["apps.notes.todos[id=xt_1].completed"]
+    record = task_record(new, compile_spec(new, trace.start, trace.last), trace.record)
+    assert score(record, trace, other) == 1.0
+    assert run_gate(new, record, trace.start, trace.last).passed
 
 
 def test_the_incidental_step_never_loosens_an_explicitly_forbidden_field(tmp_path):

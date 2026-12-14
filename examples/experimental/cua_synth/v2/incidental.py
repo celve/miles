@@ -31,14 +31,13 @@ def incidental_step(
     held_out: Collection[str],
     masks: Masks,
     protected: Collection[str] = (),
-    actor: dict | None = None,
 ) -> tuple[Spec, list[str]]:
     """``spec`` with an incidental entry per field the step allows, and those fields' bench_env change paths.
 
     ``completed`` maps rollout ids to the end bundles the judge called completed; ``protected`` holds the change paths
     the probes (``gate.Probe.targets``) and the independent negative target."""
-    compile_spec(spec, start, explorer_end, actor=actor)
-    spoken = [entry_scope(e, start) for e in spec.entries]
+    compile_spec(spec, start, explorer_end)
+    spoken = [entry_scope(e, start, spec.actor) for e in spec.entries]
     explorer = {(c.source, c.keys): _canonical(c.after) for c in material(diff(start, explorer_end), masks)}
     added: dict[str, Entry] = {}
     for rollout_id, end in sorted(completed.items()):

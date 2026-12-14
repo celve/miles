@@ -41,13 +41,14 @@ Rules:
   instruction does not ask for (a mirror the system keeps). "forbidden": the explorer did it but the task must not.
   Any change you do not list is forbidden, and a new row's unlisted fields must stay as the explorer left them. List
   each field once: entries never overlap, and an incidental field is a single value or a record added or removed whole.
+  A field you forbid on a new row is one the row holds; a new row always has a required field.
 - entity "field": the path is the field itself, with no row selector. "row": an existing row of the list at path,
-  chosen by "key", its natural key fields (a name, a title, a time), never a generated id; for data that several users
-  own, the key holds the acting user's field. "new_row": a field of a row the try added ("row" names it when several
+  chosen by "key", its natural key fields (a name, a title, a time), never a generated id or an owner field (the
+  acting user is added for you). "new_row": a field of a row the try added ("row" names it when several
   were added). "member": a value "added" to or "removed" from a list of plain values.
 - value: {"target": <value>} for what the instruction sets, or {"discovered": "<apps|os>:<path>"} for a value copied
   from the start state, which must be on screen.
-- match: "exact"; "normalized" only for text the instruction leaves free in letter case; "any_of" with "options".
+- match: "exact", or "any_of" with "options" when the instruction itself names each option.
 - Never require a draft (text in a box that was not submitted, a field named *Draft).
 Reply with one JSON object only."""
 
@@ -65,7 +66,7 @@ def author(
     app = app_of(brief.cell_id)
 
     def compiles(reply: AuthorReply) -> AuthorReply:
-        compile_spec(Spec.from_reply(reply, app), trace.start, trace.last, actor=actor)
+        compile_spec(Spec.from_reply(reply, app, actor), trace.start, trace.last)
         return reply
 
     reply = generator.ask(
@@ -76,7 +77,7 @@ def author(
         context={"trace": str(trace_dir), "cell_id": brief.cell_id, "try_id": brief.try_id},
         check=compiles,
     )
-    return Spec.from_reply(reply, app)
+    return Spec.from_reply(reply, app, actor)
 
 
 def app_of(cell_id: str) -> str:
