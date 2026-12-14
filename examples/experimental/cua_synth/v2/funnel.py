@@ -158,6 +158,12 @@ class Funnel:
         rules = static_rules(spec, trace, load_frames(trace_dir), masks=masks)
         if failed := [c for c in rules if not c.ok]:
             return self._lose(home, out, "static", failed[0].name, [f"{c.name}: {c.detail}" for c in failed])
+        return await self.passed(home, out, row, spec=spec, record=record, trace=trace, masks=masks)
+
+    async def passed(
+        self, home: Path, out: dict, row: dict, *, spec, record: dict, trace: Trace, masks: Masks
+    ) -> dict:
+        """A candidate through all four stages: P2 accepts it in the planner; the end-to-end driver goes on to S4."""
         self.explorer.planner.accept(row["try_id"], signature(trace, masks), spec.instruction)
         return self._write(home, {**out, "stage": ADMITTED, "reason": None, "detail": None})
 
