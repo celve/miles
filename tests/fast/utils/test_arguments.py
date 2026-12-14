@@ -29,7 +29,7 @@ from miles.backends.torchtitan_utils.arguments import build_torchtitan_parser
 from miles.backends.training_utils.data.token_space_media_process import RolloutEngineProcessorArgs
 from miles.rollout.fully_async_rollout import FullyAsyncRolloutFn
 from miles.rollout.inference_rollout.inference_rollout_common import InferenceRolloutFn
-from miles.router.backend import RouterKind
+from miles.router.backend import RouterKind, make_router_backend
 from miles.utils.args.configs.router import RouterConfig
 from miles.utils.args.trainer_utils import compute_trainer_ckpt_load_config
 from miles.utils.arguments import (
@@ -4771,24 +4771,19 @@ class TestMultimodalTokenSpaceProcessingArgs:
                 "miles.ray.rollout.external_engine_provider.static_inference_engine_provider",
             )
 
-    @pytest.mark.parametrize("use_session_server", [True, "v2"])
-    def test_the_session_server_without_the_miles_router_is_rejected(self, use_session_server):
-        args = self._args(use_session_server=use_session_server)
-
-        with pytest.raises(ValueError, match="needs --use-miles-router"):
-            _check_multimodal_token_space_processing_args(args, sglang=make_sglang_config(**self._SUPPORTED))
-
-    def test_the_session_server_with_the_miles_router_passes(self):
-        args = self._args(use_session_server="v2", router=RouterKind.MILES)
+    @pytest.mark.parametrize("router", [RouterKind.SGLANG, RouterKind.MILES])
+    def test_the_session_server_passes_with_either_router(self, router):
+        args = self._args(use_session_server="v2", router=router)
         _check_multimodal_token_space_processing_args(args, sglang=make_sglang_config(**self._SUPPORTED))
 
     def test_a_session_server_run_with_the_miles_router_parses(self):
         args = parse_megatron_test_config(*self._TOKEN_SPACE_ARGV, "--use-session-server", "v2", "--use-miles-router")
         assert args.router == RouterKind.MILES
 
-    def test_a_session_server_run_without_the_miles_router_is_refused_at_parse(self):
-        with pytest.raises(ValueError, match="needs --use-miles-router"):
-            parse_megatron_test_config(*self._TOKEN_SPACE_ARGV, "--use-session-server", "v2")
+    def test_a_session_server_run_on_the_sglang_router_keeps_each_session_on_one_engine(self):
+        args = parse_megatron_test_config(*self._TOKEN_SPACE_ARGV, "--use-session-server", "v2")
+        assert args.router == RouterKind.SGLANG and args.sglang_router_policy == "manual"
+        assert make_router_backend(args).routes_by_key(args.sglang.models)
 
     def test_a_custom_inference_engine_provider_is_rejected(self):
         args = SimpleNamespace(

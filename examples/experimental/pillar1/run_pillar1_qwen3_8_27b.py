@@ -155,7 +155,6 @@ def execute(args: ScriptArgs):
         "--use-session-server v2 "
         "--tito-model qwen38small "
         f"--session-server-workers {args.session_server_workers} "
-        "--use-miles-router "
         "--multimodal-token-space-processing "
         "--sglang-enable-token-space-processor "
         f"--shared-media-dir {args.output_dir}/{args.run_id}/media "
