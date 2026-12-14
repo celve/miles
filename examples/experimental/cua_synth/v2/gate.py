@@ -25,7 +25,7 @@ import dataclasses
 import itertools
 import json
 import math
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -362,13 +362,18 @@ def _wrap_values(value: Any) -> Any:
 
 
 def visibility(
-    spec: Spec, start: Bundle, end: Bundle, frames: list[Frame], fronts: Mapping[int, str | None] | None = None
+    spec: Spec,
+    start: Bundle,
+    end: Bundle,
+    frames: list[Frame],
+    fronts: Mapping[int, str | None] | None = None,
+    during: Sequence[Bundle] = (),
 ) -> Check:
     """Each discovered value, each label and each literal naming an existing record is shown whole on some screenshot;
     a value discovered in an app's state counts only on a frame where no other app is known to be in front."""
     fronts = fronts or {}
     missing = [
-        texts for texts, app in discovered_texts(spec, start, end)
+        texts for texts, app in discovered_texts(spec, start, end, during)
         if all(shown_on([f for f in frames if app is None or fronts.get(f.frame) in (None, app)], d) is None for d in texts)
     ]  # fmt: skip
     return Check("rule:visibility", not missing, f"not shown on any frame: {missing}" if missing else "")
@@ -408,7 +413,7 @@ def static_rules(
     steps = len(trace.steps) if steps is None else steps
     texts = seed_texts(trace.record.get("patches") or []) if seeded is None else seeded
     return [
-        visibility(spec, trace.start, trace.last, frames, foreground(trace)),
+        visibility(spec, trace.start, trace.last, frames, foreground(trace), trace.steps),
         seeded_shown(texts, frames),
         trajectory(steps, trace.family),
     ]

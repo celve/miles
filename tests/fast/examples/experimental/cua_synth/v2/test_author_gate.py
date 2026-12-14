@@ -13,7 +13,7 @@ from examples.experimental.cua_synth.v2 import gate
 from examples.experimental.cua_synth.v2.bundle import Episode
 from examples.experimental.cua_synth.v2.frames import Text, holds, load_frames
 from examples.experimental.cua_synth.v2.incidental import incidental_step
-from examples.experimental.cua_synth.v2.spec import Spec, SpecError, compile_spec, task_record
+from examples.experimental.cua_synth.v2.spec import Spec, SpecError, compile_spec, label_texts, task_record
 
 from tests.fast.examples.experimental.cua_synth.v2 import author_cases as cases
 
@@ -179,8 +179,12 @@ SLEEP_TIMER = {"class": "required", "path": "spotify.settings.playback.sleepTime
 
 @pytest.mark.parametrize(
     "shown, ok",
-    [((cases.frame(1, "铁路12306"), cases.frame(7, "30")), False), ((cases.frame(1, "30 分钟"),), True)],
-    ids=["inside a number, and in the app it is set in", "whole, with no other app in front"],
+    [
+        ((cases.frame(1, "铁路12306"), cases.frame(7, "30")), False),
+        ((cases.frame(1, "30 分钟"),), True),
+        ((cases.frame(1, ".30", "-30", "20:30"),), False),
+    ],
+    ids=["inside a number, and in the app it is set in", "whole, with no other app in front", "inside other numbers"],
 )
 def test_a_value_read_in_one_app_is_never_found_inside_a_number_or_on_another_apps_screen(shown, ok, tmp_path):
     # LIN-3997's sms30 rehearsal: Spotify is in front at frame 7, where its own sleep-timer option reads "30"
@@ -197,10 +201,25 @@ def test_a_value_read_in_one_app_is_never_found_inside_a_number_or_on_another_ap
 @pytest.mark.parametrize(
     "text, needle, ok",
     [("铁路12306", "30", False), ("30", "30", True), ("30 分钟", "30", True), ("30.5", "30", False),
-     ("1,30", "30", False), ("Gymnastics", "Gym", False), ("Gym day", "Gym", True), ("提醒我明天去车站吧", "明天去车站", True)],
+     ("1,30", "30", False), (".30", "30", False), ("-30", "30", False), ("20:30", "30", False), ("v30", "30", False),
+     ("第30名", "30", True), ("-30 分钟", "30 分钟", False), ("Gymnastics", "Gym", False), ("Gym day", "Gym", True),
+     ("提醒我明天去车站吧", "明天去车站", True)],
 )  # fmt: skip
 def test_a_text_holds_a_needle_only_as_a_whole_token(text, needle, ok):
     assert holds(text, needle) is ok
+
+
+def test_a_value_discovered_under_a_quoted_app_key_is_scoped_to_that_app(tmp_path):
+    trace = cases.load("spotify.sms30", tmp_path, fixture=cases.SMS30)
+    value = {"discovered": 'apps:["sms"]._temp.pendingTimers.0'}
+    spec = Spec.from_reply(
+        cases.reply("Set the sleep timer to the minutes the SMS app holds", [{**SLEEP_TIMER, "value": value}]),
+        "spotify",
+    )
+
+    check = gate.visibility(spec, trace.start, trace.last, [cases.frame(7, "30")], {7: "sms"})
+
+    assert check.ok, check
 
 
 def test_an_integer_seed_must_be_shown_too():
@@ -342,13 +361,18 @@ def test_instruction_literals_must_state_what_they_bind(instruction, literals, e
         candidate("notes.create", tmp_path, reply=cases.reply(instruction, new_note(), bindings))
 
 
-def test_a_text_the_try_writes_is_never_a_label(tmp_path):
+@pytest.mark.parametrize("overwritten", [False, True], ids=["kept to the end", "overwritten before the end"])
+def test_a_text_the_try_writes_is_never_a_label(overwritten, tmp_path):
     title, content = new_note()
     reply = cases.reply('Add a note titled "Groceries" that says "milk"', [title, {**content, "class": "incidental", "value": None}],
                         [{"text": "Groceries", "entry": 0}])  # fmt: skip
+    trace = cases.load("notes.create", tmp_path, [cases.frame(6, "Groceries", "milk")])
+    end = edited_new_note(trace, content="coffee") if overwritten else trace.last
+    spec = Spec.from_reply(reply, "notes")
 
+    assert "milk" not in label_texts(spec, trace.start, end, trace.steps)
     with pytest.raises(SpecError, match=r"\['milk'\] are bound to no entry"):
-        candidate("notes.create", tmp_path, reply=reply)
+        compile_spec(spec, trace.start, end, trace.steps)
 
 
 def test_a_label_never_stands_for_a_rows_key(tmp_path):

@@ -35,6 +35,7 @@ import itertools
 import json
 import re
 import unicodedata
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
@@ -49,7 +50,7 @@ from examples.experimental.cua_synth.adapters import browser_page_fields
 from examples.experimental.cua_synth.v2 import clock_audit
 from examples.experimental.cua_synth.v2.bundle import Bundle
 from examples.experimental.cua_synth.v2.diff import AUTO_STAMPS, ID_FIELDS
-from examples.experimental.cua_synth.v2.frames import holds
+from examples.experimental.cua_synth.v2.frames import NUMBER, holds, numbers
 from pydantic import BaseModel, ConfigDict, Field
 
 SCHEMA = "cua_synth.v2.spec/1"
@@ -67,7 +68,6 @@ CLOCK_STAMPS = clock_audit.stamps(clock_audit.load_audit())
 _SELECTOR_VALUE = re.compile(r"[^\]]+")
 _BARE = re.compile(r'[^.\[\]"=]+')
 _QUOTED = re.compile(r'"([^"]+)"|“([^”]+)”|「([^」]+)」|『([^』]+)』|《([^》]+)》|\'([^\']+)\'')
-_NUMBER = re.compile(r"\d+(?:[:.]\d+)*")
 _WORD = re.compile(r"\w+")
 
 
@@ -154,10 +154,11 @@ def task_record(spec: Spec, verifier: dict, base: dict | None = None) -> dict:
 # ---- compiling --------------------------------------------------------------------------------------------------
 
 
-def compile_spec(spec: Spec, start: Bundle, end: Bundle) -> dict:
+def compile_spec(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle] = ()) -> dict:
     """The ``mobilegym-assert`` verifier for ``spec``: discovered values and row identities read from ``start``, a new
-    row's unlisted fields from the explorer's ``end``, an owned row's user from ``spec.actor``."""
-    check_spec(spec, start, end)
+    row's unlisted fields from the explorer's ``end``, an owned row's user from ``spec.actor``; ``during``, the states
+    between, keeps their values from passing as labels."""
+    check_spec(spec, start, end, during)
     assertions, expected = [], []
     counted: dict[str, int] = {}
     for group in new_row_groups(spec):
@@ -179,7 +180,7 @@ def compile_spec(spec: Spec, start: Bundle, end: Bundle) -> dict:
     return {"kind": "assert", "assertions": assertions, "expected_changes": list(dict.fromkeys(expected))}
 
 
-def check_spec(spec: Spec, start: Bundle, end: Bundle) -> None:
+def check_spec(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle] = ()) -> None:
     """Raise ``SpecError`` for a spec the compiler cannot turn into a check of exactly what it names."""
     fields = _app_fields()
     for i, entry in enumerate(spec.entries):
@@ -208,7 +209,7 @@ def check_spec(spec: Spec, start: Bundle, end: Bundle) -> None:
                and e.field in BOOKKEEPING]  # fmt: skip
     if stamped:
         raise SpecError(f"{stamped} are stamped by the app itself and cannot be forbidden")
-    _check_literals(spec, start, end)
+    _check_literals(spec, start, end, during)
 
 
 def _check_entry(entry: Entry, spec: Spec, start: Bundle, end: Bundle, where: str) -> None:
@@ -271,9 +272,9 @@ def _check_overlaps(spec: Spec, start: Bundle) -> None:
             raise SpecError(f"entries {a.source}:{a.path} and {b.source}:{b.path} overlap; list each field once")
 
 
-def _check_literals(spec: Spec, start: Bundle, end: Bundle) -> None:
+def _check_literals(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle]) -> None:
     literals = instruction_literals(spec.instruction)
-    labels = set(label_texts(spec, start, end))
+    labels = set(label_texts(spec, start, end, during))
     for b in spec.literals:
         if b.text in labels:
             continue
@@ -308,17 +309,15 @@ def _check_literals(spec: Spec, start: Bundle, end: Bundle) -> None:
                 raise SpecError(f"required entry {index} admits {value!r}, which the instruction never states")
 
 
-def label_texts(spec: Spec, start: Bundle, end: Bundle) -> list[str]:
+def label_texts(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle] = ()) -> list[str]:
     """The instruction's texts that name what the user sees on screen, never a value of the app's state: a ``label``
     binding, a value or key binding that states nothing of its entry, and a quoted text no binding names.
 
-    A label is a reference, not an asserted value, so it must be no value the start or end state or an entry holds and
-    no bare number; ``visibility`` requires it on a screen of the try."""
-    held = (
-        _state_texts(start)
-        | _state_texts(end)
-        | {_norm(d) for e in spec.entries for v in _entry_values(e) for d in displays(v)}
-    )
+    A label is a reference, not an asserted value, so it must be no value any state of the try (start, ``during``, end)
+    or an entry holds and no bare number; ``visibility`` requires it on a screen of the try."""
+    held = {_norm(d) for e in spec.entries for v in _entry_values(e) for d in displays(v)}
+    for state in (start, *during, end):
+        held |= _state_texts(state)
     bound = {b.text for b in spec.literals}
     found = []
     for b in spec.literals:
@@ -326,7 +325,7 @@ def label_texts(spec: Spec, start: Bundle, end: Bundle) -> list[str]:
             found.append(b.text)
     found += [t for t in instruction_literals(spec.instruction) if t not in bound]
     return [t for t in dict.fromkeys(found)
-            if holds(spec.instruction, t) and _norm(t) not in held and not _NUMBER.fullmatch(t.strip())]  # fmt: skip
+            if holds(spec.instruction, t) and _norm(t) not in held and not NUMBER.fullmatch(t.strip())]  # fmt: skip
 
 
 def _states(binding: Binding, entry: Entry, start: Bundle) -> bool:
@@ -366,7 +365,7 @@ def instruction_literals(instruction: str) -> list[str]:
     """The quoted spans and numbers in ``instruction``, each of which must state a target or a value shown on screen."""
     quoted = [next(g for g in m.groups() if g) for m in _QUOTED.finditer(instruction)]
     rest = _QUOTED.sub(" ", instruction)
-    return list(dict.fromkeys(quoted + _NUMBER.findall(rest)))
+    return list(dict.fromkeys(quoted + numbers(rest)))
 
 
 def displays(value: Any) -> list[str]:
@@ -388,17 +387,20 @@ def key_displays(entry: Entry) -> list[str]:
     return out
 
 
-def discovered_texts(spec: Spec, start: Bundle, end: Bundle) -> list[tuple[list[str], str | None]]:
+def discovered_texts(
+    spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle] = ()
+) -> list[tuple[list[str], str | None]]:
     """What the visibility rule must find on screen, each as the texts any one of which shows it and the app whose
     screen must show it (None for any): a literal bound to a key, a label, and each discovered value itself, read from
     the start state on its own app's screen."""
-    labels = label_texts(spec, start, end)
+    labels = label_texts(spec, start, end, during)
     texts = [([b.text], None) for b in spec.literals if b.to == "key" and b.text not in labels]
     texts += [([t], None) for t in labels]
     for e in spec.entries:
         if e.value is not None and e.value.discovered:
             source, _, path = e.value.discovered.partition(":")
-            texts.append((displays(value_of(e, start)), path.split(".")[0] if source == "apps" else None))
+            app = path_steps(path)[0] if source == "apps" else None
+            texts.append((displays(value_of(e, start)), app[0] if isinstance(app, tuple) else app))
     return [t for i, t in enumerate(texts) if t not in texts[:i]]
 
 

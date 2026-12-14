@@ -86,7 +86,7 @@ def author(
     def compiles(reply: AuthorReply) -> AuthorReply:
         last[:] = [reply]
         spec = Spec.from_reply(reply, app, actor)
-        task_record(spec, compile_spec(spec, trace.start, trace.last), trace.record)
+        task_record(spec, compile_spec(spec, trace.start, trace.last, trace.steps), trace.record)
         return reply
 
     for attempt in range(MAX_RETRIES + 1):
