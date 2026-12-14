@@ -637,6 +637,13 @@ def _new_row_assertions(group: list[Entry], start: Bundle, end: Bundle) -> list[
     out = [options[0] if len(options) == 1 else {"op": "any_of", "expected": options}]
     unset = unset_fields(group, start, end)
     present = sorted(k for k, edit in stamped_fields(group, start, end).items() if edit)
+    if resolve(start.sources.get(first.source), first.path) == []:
+        # new_contains matches a row nested in a list, and bench_env sees no other row change to flag on an empty
+        # list, so the new row is also read through its own selector (LIN-3995's calendar create)
+        key = anchor(group, start)
+        held = [{"source": first.source, "path": f"{first.path}[{key.field}={v}].{_step(key.field)}", "op": "eq",
+                 "expected": v} for v in admitted(key, start)]  # fmt: skip
+        out.append(held[0] if len(held) == 1 else {"op": "any_of", "expected": held})
     if unset or present:
         # the row has no known id, so its unset fields are read through a value only it holds
         key = anchor(group, start)

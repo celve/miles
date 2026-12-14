@@ -584,6 +584,33 @@ def test_a_stamp_a_later_edit_sets_on_a_new_row_varies_but_must_be_present(title
     assert score(record, trace, edited_new_note(trace, title=titles[-1])) == 0.0
 
 
+def calendar_event(field, value, cls="incidental"):
+    return {"class": cls, "path": "calendar.events", "entity": "new_row", "row": "the new calendar event",
+            "field": field, "value": {"target": value}}  # fmt: skip
+
+
+# LIN-3995's funnel reply: the title asked for, every other field the app filled in allowed
+CALENDAR_EVENT = cases.reply(
+    "在日历里新建一个日程，标题写“读书笔记”并保存。",
+    [calendar_event("title", "读书笔记", "required"), calendar_event("type", "event"),
+     calendar_event("calendarAccount", "小米日历"), calendar_event("allDay", False),
+     calendar_event("alarmEnabled", False), calendar_event("reminderMinutesBefore", 15),
+     calendar_event("startTs", 1797208200000), calendar_event("endTs", 1797211800000)],
+    [{"text": "读书笔记", "entry": 0}],
+)  # fmt: skip
+
+
+def test_a_new_row_on_a_list_that_starts_empty_passes_the_gate_and_rejects_a_wrapped_row(tmp_path):
+    trace = cases.load("calendar.create", tmp_path, fixture=cases.CALENDAR)
+    spec = Spec.from_reply(CALENDAR_EVENT, "calendar")
+    record = task_record(spec, compile_spec(spec, trace.start, trace.last), trace.record)
+    sources = copy.deepcopy(dict(trace.last.sources))
+    sources["apps"]["calendar"]["events"] = [[row] for row in sources["apps"]["calendar"]["events"]]
+
+    assert run_gate(spec, record, trace.start, trace.last).passed
+    assert score(record, trace, dataclasses.replace(trace.last, sources=sources)) == 0.0
+
+
 def test_a_user_set_time_near_the_clock_stays_pinned(tmp_path):
     # Notes sets alarmAt from the reminder the user picks; a wrong reminder must fail even if the right one was "now"
     trace = cases.load("notes.create", tmp_path)

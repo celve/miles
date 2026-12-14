@@ -49,6 +49,7 @@ from examples.experimental.cua_synth.v2.spec import (
     new_rows_in,
     row_fields,
     row_of,
+    under,
     unset_fields,
     value_of,
 )
@@ -279,7 +280,13 @@ def _forbidden(ctx: _Context, sources: dict) -> str | None:
     entry = ctx.spec.required()[0]
     head = path_steps(entry.path)[0]
     head = head[0] if isinstance(head, tuple) else head
-    if _mutate_first(_leaves(sources[entry.source].get(head), f"{entry.source}.{head}"), ctx.forbidden):
+    # a row the episode added is diffed whole as one addition, so a field of it is never a forbidden edit
+    added = [bench_path(c.source, c.path) for c in diff(ctx.start, ctx.end) if c.kind == "added" and c.resolvable]
+
+    def forbidden(path: str, value: Any) -> bool:
+        return not any(under(path, row) for row in added) and ctx.forbidden(path, value)
+
+    if _mutate_first(_leaves(sources[entry.source].get(head), f"{entry.source}.{head}"), forbidden):
         return None
     return "no field of the task's state is forbidden"
 
