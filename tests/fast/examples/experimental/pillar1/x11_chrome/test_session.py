@@ -8,8 +8,11 @@ import types
 from types import SimpleNamespace
 
 import pytest
+from examples.experimental.cua_synth.runtime_catalog import RuntimeTaskRecord
 from examples.experimental.cua_synth.v2.bundle import Episode, Trace
+from examples.experimental.pillar1 import agent
 from examples.experimental.pillar1.records import MobileGymTask, WebHarborTask
+from examples.experimental.pillar1.x11 import ChromeScreen
 from examples.experimental.pillar1.x11_chrome import session as x11
 from examples.experimental.pillar1.x11_chrome import templates
 
@@ -271,3 +274,30 @@ async def test_evidence_is_captured_only_for_mobilegym(sandbox, tmp_path):
     with pytest.raises(ValueError, match="MobileGym"):
         async with x11.open_session(task, evidence=tmp_path / "trace"):
             pass
+
+
+UPSTREAM_ROW = RuntimeTaskRecord(
+    id="mobilegym:notes.CreateNewNote",
+    template="mobilegym-f2e917c531",
+    instruction="Create a note.",
+    reset={"task_id": "notes.CreateNewNote", "task_seed": 7},
+    verify={"lang": "mobilegym-judge", "source": '{"task_id": "notes.CreateNewNote"}'},
+    split="train",
+    family="notes",
+)
+
+
+@pytest.mark.parametrize("last,stop", [("I am finished.", "FORMAT_ERROR"), (None, "MAX_STEPS")])
+async def test_an_early_exit_of_the_agents_episode_leaves_a_complete_trace(evidence, last, stop):
+    replies = iter(["Action: click(x=1, y=2)", last])
+
+    async def chat(messages, first):
+        reply = next(replies)
+        return None if reply is None else {"role": "assistant", "content": reply}
+
+    async with x11.open_session(MOBILE, evidence=evidence) as session:
+        screen = ChromeScreen(session, family="mobilegym", max_turns=20)
+        result = await agent.run_episode(screen, UPSTREAM_ROW, None, chat, coordinates="pixel")
+    trace = Trace.load(evidence)
+    assert result["exit_status"] in ("format_error", "model_refused") and len(trace.steps) == 1
+    assert trace.end.episode == Episode(stop, 1) and trace.end.meta["exit"] == "returned"

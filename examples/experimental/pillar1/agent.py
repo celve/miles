@@ -74,7 +74,7 @@ from examples.experimental.pillar1.records import (
 from examples.experimental.pillar1.terminal_block import typed_code
 from examples.experimental.pillar1.verify import Verifier
 from examples.experimental.pillar1.x11 import Screen, open_screen
-from examples.experimental.pillar1.x11_chrome.session import InputError
+from examples.experimental.pillar1.x11_chrome.session import STOP_REASONS, InputError
 
 from miles.rollout.agentic.agent_function import only_worker_mode
 from miles.rollout.agentic.errors import InfraAbort
@@ -144,9 +144,14 @@ async def run(
     prompt: Any,
     request_kwargs: dict | None = None,
     metadata: dict | None = None,
+    *,
+    evidence: Path | None = None,
     **kwargs,
 ) -> dict:
-    """One episode; ``prompt`` is the record's instruction, which the episode shows as its family resets it."""
+    """One episode; ``prompt`` is the record's instruction, which the episode shows as its family resets it.
+
+    ``evidence`` (cua_synth S4; training never passes it) is a directory for the session's bundle trace and each
+    screenshot the model was shown, as ``frames/<n>.png``."""
     config = Config.from_env()
     record = record_of(metadata or {})
     try:
@@ -161,9 +166,12 @@ async def run(
         except (RecordError, OSError, KeyError, ValueError) as e:
             raise InfraAbort("Pillar1RecordError", f"{record.id}: {type(e).__name__}: {e}") from e
         async with (
-            open_screen(task, spec) as screen,
+            # only an S4 call names evidence, so a screen opener that takes none still serves training
+            open_screen(task, spec, **({} if evidence is None else {"evidence": evidence})) as screen,
             httpx.AsyncClient(base_url=base_url, timeout=None) as policy,
         ):
+            if evidence is not None:
+                screen = FramedScreen(screen, Path(evidence) / "frames")
 
             async def chat(messages: list[dict], first: bool) -> dict | None:
                 return await _chat(policy, messages, request_kwargs or {}, first=first)
@@ -182,6 +190,7 @@ async def run_episode(
     answer, end, v2 = None, "max_turns", source_of(record) == CUA_SYNTH
 
     async def early(reward: float, end: str) -> dict:
+        screen.end_episode(STOP_REASONS[end], None)
         # a v2 row's state is judged on every exit, so S4 can compare it with the judge's
         verdict = await _judge(record, verifier, screen, None, end) if v2 else None
         return _result(reward, end, log, started, verdict, whole=v2)
@@ -213,6 +222,23 @@ async def run_episode(
         messages.append(observation_turn(await screen.observe(action), turn=turn, refused=refused))
     verdict = await _judge(record, verifier, screen, answer, end)
     return _result(0.0 if log.gate else verdict.score, end, log, started, verdict, whole=v2)
+
+
+class FramedScreen:
+    """``screen``, saving each screenshot it shows the model as ``frames/<n>.png``, n counting from 0 at the start."""
+
+    def __init__(self, screen: Screen, frames: Path):
+        self._screen, self._frames, self._next = screen, frames, 0
+        frames.mkdir(parents=True, exist_ok=True)
+
+    def __getattr__(self, name: str):
+        return getattr(self._screen, name)  # config-access-exempt: a proxy serves the wrapped screen's attributes
+
+    async def observe(self, action) -> bytes:
+        png = await self._screen.observe(action)
+        (self._frames / f"{self._next}.png").write_bytes(png)
+        self._next += 1
+        return png
 
 
 async def _judge(record: RuntimeTaskRecord, verifier: Verifier, screen: Screen, answer: str | None, end: str):
