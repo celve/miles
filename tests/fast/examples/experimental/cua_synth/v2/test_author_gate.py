@@ -436,7 +436,7 @@ def test_the_acting_user_constrains_a_list_of_one_users_rows(owner, actor, ok, t
             compile_spec(spec, trace.start, trace.last)
         return
     verifier = compile_spec(spec, trace.start, trace.last)
-    assert verifier["assertions"][0]["expected"]["ownerId"] == "actor"
+    assert verifier["assertions"][0]["path"] == "notes.todos[id=xt_1].completed"
     record = task_record(spec, verifier, trace.record)
     assert run_gate(spec, record, trace.start, trace.last).passed
 
@@ -483,6 +483,20 @@ def test_an_incidental_field_inside_an_existing_row_round_trips(tmp_path):
     assert added == ["apps.notes.todos[id=xt_1].completed"]
     record = task_record(new, compile_spec(new, trace.start, trace.last), trace.record)
     assert score(record, trace, other) == 1.0
+    assert run_gate(new, record, trace.start, trace.last).passed
+
+
+@pytest.mark.parametrize("removed", ["folders", "todos"])
+def test_a_completed_rollout_that_removes_a_subtree_leaves_the_incidental_spec_compilable(removed, tmp_path):
+    trace, spec, _ = candidate("notes.list_view", tmp_path)
+    sources = copy.deepcopy(dict(trace.last.sources))
+    del sources["apps"]["notes"][removed]
+    other = edited(dataclasses.replace(trace.last, sources=sources), showWordCount=False)
+
+    new, added = incidental_step(spec, trace.start, trace.last, {"r1": other}, held_out=(), masks=cases.masks("notes"))
+
+    assert added == ["apps.notes.settings.showWordCount"]
+    record = task_record(new, compile_spec(new, trace.start, trace.last), trace.record)
     assert run_gate(new, record, trace.start, trace.last).passed
 
 

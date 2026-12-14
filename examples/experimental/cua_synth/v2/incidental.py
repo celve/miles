@@ -19,7 +19,15 @@ from typing import Any
 
 from examples.experimental.cua_synth.v2.bundle import Bundle
 from examples.experimental.cua_synth.v2.diff import Change, Masks, diff, material
-from examples.experimental.cua_synth.v2.spec import Entry, Spec, bench_path, compile_spec, entry_scope, under
+from examples.experimental.cua_synth.v2.spec import (
+    Entry,
+    Spec,
+    SpecError,
+    bench_path,
+    compile_spec,
+    entry_scope,
+    under,
+)
 
 
 def incidental_step(
@@ -54,10 +62,26 @@ def incidental_step(
                 or any(under(path, p) or under(p, path) for p in [*spoken, *protected, *added])
             ):
                 continue
-            added[path] = Entry(cls="incidental", source=change.source, path=change.path)
+            entry = Entry(cls="incidental", source=change.source, path=change.path)
+            if _compiles(spec, [*added.values(), entry], start, explorer_end):
+                added[path] = entry
     if not added:
         return spec, []
-    return spec.model_copy(update={"entries": [*spec.entries, *added.values()]}), list(added)
+    return _with(spec, list(added.values())), list(added)
+
+
+def _with(spec: Spec, entries: list[Entry]) -> Spec:
+    return spec.model_copy(update={"entries": [*spec.entries, *entries]})
+
+
+def _compiles(spec: Spec, entries: list[Entry], start: Bundle, explorer_end: Bundle) -> bool:
+    """Whether the spec with ``entries`` still compiles: an entry the compiler refuses, such as a removed subtree the
+    explorer's end keeps, is left out rather than returned."""
+    try:
+        compile_spec(_with(spec, entries), start, explorer_end)
+    except SpecError:
+        return False
+    return True
 
 
 def _new_row(change: Change) -> bool:
