@@ -4,6 +4,7 @@ the stage that loses it, and the report counts the funnel by stage."""
 import asyncio
 import json
 import os
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,11 +14,13 @@ from examples.experimental.cua_synth.generator import CostLedger, Generator
 from examples.experimental.cua_synth.v2 import funnel
 from examples.experimental.cua_synth.v2.bundle import Bundle
 from examples.experimental.cua_synth.v2.explore import _slug
-from examples.experimental.cua_synth.v2.inventory import Cell, Evidence, Inventory
+from examples.experimental.cua_synth.v2.inventory import INVENTORY_DIR, Cell, Evidence, Inventory
 from examples.experimental.cua_synth.v2.planner import Planner
 
 from tests.fast.examples.experimental.cua_synth.v2 import author_cases as cases
+from tests.fast.examples.experimental.cua_synth.v2.desktop_fixtures import FIXTURES
 from tests.fast.examples.experimental.cua_synth.v2.test_author import FixtureClient
+from tests.fast.examples.experimental.cua_synth.v2.test_desktop_spec import SPECS
 
 ROOT = os.environ.get("MOBILEGYM_ROOT", "")
 needs_mobilegym = pytest.mark.skipif(not (Path(ROOT) / "bench_env").is_dir(), reason="needs a MobileGym checkout")
@@ -115,6 +118,35 @@ def test_an_explorer_drop_after_an_episode_ran_is_not_counted_as_not_run(tmp_pat
     row, t = run(tmp_path, None, "unused", drop="empty")
 
     assert (row["stage"], row["reason"], row["not_run"]) == ("explore", "empty", False)
+
+
+class DesktopExplorer(FakeExplorer):
+    """A desktop try: the VLC settings cell, its trace LIN-3989's recorded one; the explorer saves no masks for it."""
+
+    def __init__(self, out: Path):
+        self.out, self.log, self.drop = out, CallLog(out / "calls.jsonl"), None
+        cell = Inventory.load(INVENTORY_DIR / "desktop.json").cell("desktop/vlc/vlc/settings")
+        inv = Inventory(substrate="desktop", version=1, cells=(cell.model_copy(update={"added_in": 1}),))
+        self.planner = Planner.open(out / "planner.json", [inv], {"vlc": "train"}, run_seed="r", allow_provisional=True)
+        self.masks = SimpleNamespace(path=lambda app: out / "masks" / f"{app}.json")
+
+    async def run_try(self) -> dict:
+        t, _ = self.planner.next_try()
+        shutil.copytree(FIXTURES / "vlc-one-instance", self.out / "tries" / _slug(t.id) / "trace")
+        return {"try_id": t.id, "cell_id": t.cell_id, "calls": 4, "sandbox_s": 30.0, "drop": None, "depth": 3,
+                "changes": ["config:vlcrc"], "infra": [], "exit_status": "done"}  # fmt: skip
+
+
+@needs_mobilegym
+def test_a_desktop_try_is_authored_and_gated_on_the_templates_masks(tmp_path):
+    explorer = DesktopExplorer(tmp_path)
+    reply = {k: v for k, v in SPECS["vlc-one-instance"].items() if k != "app"} | {"literals": []}
+    generator = Generator(FixtureClient(json.dumps(reply)), CostLedger(), explorer.log)
+    row = asyncio.run(funnel.Funnel(explorer, generator, mobilegym_root=ROOT).candidate())
+    explorer.log.close()
+
+    assert (row["stage"], row["reason"], row["actor"]) == ("admitted", None, {})
+    assert explorer.planner.state.tries[0].status == "accepted"
 
 
 def test_a_missing_mobilegym_checkout_fails_before_any_try_is_handed_out(tmp_path):
