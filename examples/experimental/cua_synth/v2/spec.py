@@ -11,8 +11,8 @@ required one, the value the end state must hold and how to match it:
   the spec does not allow is forbidden: bench_env's side-effect diff fails it, a new row's other fields are pinned to
   the explorer's values (an app clock stamp ``CLOCK_STAMPS`` declares and no entry names excepted), and each field its
   app's store type declares that the explorer's row lacks must stay unset (read through a required value no start row
-  holds). Entries never overlap, an incidental field is a leaf or a subtree added or removed whole, and a field the app
-  stamps is never forbidden.
+  holds). Entries never overlap, an incidental field is a leaf or a subtree added or removed whole, and a bookkeeping
+  field (``BOOKKEEPING``) is never forbidden.
 - ``value``: ``target`` (a value the instruction sets, frozen here) or ``discovered`` (``<source>:<path>``, read from the
   start bundle at compile time, matched exactly).
 - ``match``: ``exact`` or ``any_of`` (``options``). ``normalized`` is refused: mobilegym-assert has no case-insensitive
