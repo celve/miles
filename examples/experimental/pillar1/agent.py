@@ -179,12 +179,12 @@ async def run_episode(
     started, log = time.monotonic(), EpisodeLog(family=screen.family)
     prompt = system_prompt(screen=screen.size, coordinates=coordinates, max_turns=screen.max_turns)
     messages = [{"role": "system", "content": prompt}, task_turn(screen.instruction, await screen.observe(None))]
-    answer, end = None, "max_turns"
+    answer, end, v2 = None, "max_turns", source_of(record) == CUA_SYNTH
 
     async def early(reward: float, end: str) -> dict:
         # a v2 row's state is judged on every exit, so S4 can compare it with the judge's
-        verdict = await _judge(record, verifier, screen, None, end) if source_of(record) == CUA_SYNTH else None
-        return _result(reward, end, log, started, verdict)
+        verdict = await _judge(record, verifier, screen, None, end) if v2 else None
+        return _result(reward, end, log, started, verdict, whole=v2)
 
     for turn in range(1, screen.max_turns + 1):
         asked = time.monotonic()
@@ -212,7 +212,7 @@ async def run_episode(
             refused, log.refused = str(e), log.refused + 1
         messages.append(observation_turn(await screen.observe(action), turn=turn, refused=refused))
     verdict = await _judge(record, verifier, screen, answer, end)
-    return _result(0.0 if log.gate else verdict.score, end, log, started, verdict)
+    return _result(0.0 if log.gate else verdict.score, end, log, started, verdict, whole=v2)
 
 
 async def _judge(record: RuntimeTaskRecord, verifier: Verifier, screen: Screen, answer: str | None, end: str):
@@ -233,7 +233,8 @@ def _watch(action, screen: Screen, log: EpisodeLog) -> None:
         log.terminal_attempts += any(set(chord.split("+")) in _TERMINAL_KEYS for chord in action.keys.split())
 
 
-def _result(reward: float, end: str, log: EpisodeLog, started: float, verdict=None) -> dict:
+def _result(reward: float, end: str, log: EpisodeLog, started: float, verdict=None, *, whole: bool = False) -> dict:
+    """The episode's result; ``whole`` keeps the verdict's details uncut, as S4 reads a v2 row's raw report."""
     elapsed = time.monotonic() - started
     pillar1 = {
         "family": log.family,
@@ -249,7 +250,11 @@ def _result(reward: float, end: str, log: EpisodeLog, started: float, verdict=No
     }
     if verdict is not None:
         details = json.dumps(verdict.details, ensure_ascii=False, default=str)
-        pillar1 |= {"score": verdict.score, "success": verdict.success, "details": details[-_DETAILS_CHARS:]}
+        pillar1 |= {
+            "score": verdict.score,
+            "success": verdict.success,
+            "details": details if whole else details[-_DETAILS_CHARS:],
+        }
     return {
         "reward": float(reward),
         "exit_status": end,

@@ -8,7 +8,7 @@ back, filters it, and rebuilds per family what the record leaves implicit:
 | `desktop` | `scalecua-desktop-home-d6345b87a8`, `cuagym-desktop` | `DesktopTask`: the guest reset files, the X11 display link and 1920x1080, and LIN-3778's Harbor task dir | `osworld-evaluator`, `python-reward` |
 | `webharbor` | `wildawm/webharbor:<site>-v1` | `WebHarborTask`: the prepared Harbor task dir (instruction, `tests/`, site image) | `webharbor-upstream` |
 | `mobilegym` | `mobilegym-<digest>` | `MobileGymTask`: the recipe's task row at the record's seed, for `/task/reset` | `mobilegym-judge` |
-| `cua_synth` (v2) | a desktop template, or the pinned `mobilegym-x11-<digest>` | as its family's, from a native `apps` + `patches` reset on MobileGym; desktop verifiers untrusted | `python-reward`, `mobilegym-assert` |
+| `cua_synth` (v2) | a content-named desktop template, or the pinned `mobilegym-x11-<digest>` | as its family's, from a native `apps` + `patches` reset on MobileGym; desktop verifiers untrusted | `python-reward`, `mobilegym-assert` |
 
 No task dir it writes or returns holds a reference solution.
 
@@ -69,6 +69,8 @@ V2_VERIFY_LANGS: dict[Kind, frozenset[str]] = {
     "mobilegym": frozenset({"mobilegym-assert"}),
 }
 V2_MOBILEGYM_RESET = frozenset({"apps", "patches", "difficulty"})
+# Desktop templates whose name carries their content digest; `cuagym-desktop` is an alias rebuilt in place (LIN-2125).
+V2_DESKTOP_TEMPLATES = frozenset({SOURCES["scalecua"].template})
 DISPLAY = ":0"
 SCREEN_SIZE = (SCREEN["desktop_width"], SCREEN["desktop_height"])
 
@@ -119,6 +121,11 @@ def _v2_kind(record: RuntimeTaskRecord) -> Kind:
             "does not run"
         )
     if record.template in DESKTOP_SOURCES:
+        if record.template not in V2_DESKTOP_TEMPLATES:
+            raise RecordError(
+                f"{record.id}: {record.template} names no fixed image; a v2 desktop row is pinned to one of "
+                f"{sorted(V2_DESKTOP_TEMPLATES)}"
+            )
         kind: Kind = "desktop"
     elif record.template.startswith("mobilegym-x11-"):
         if record.template != mobilegym_pin():
@@ -433,7 +440,7 @@ def _v2_mobilegym_task(record: RuntimeTaskRecord) -> MobileGymTask:
         "synth": {"apps": apps, "difficulty": reset.get("difficulty", "L2")},
         "apps": apps,
     }
-    if reset.get("patches"):
+    if "patches" in reset:
         task["patches"] = reset["patches"]
     try:
         mobilegym_adapter.task_record(task)

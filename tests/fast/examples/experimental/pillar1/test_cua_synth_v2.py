@@ -2,6 +2,7 @@
 as its S6 export manifest admits it."""
 
 import base64
+import dataclasses
 import json
 import shlex
 
@@ -44,7 +45,7 @@ def mobile_v2(**update) -> RuntimeTaskRecord:
 def desktop_v2(**update) -> RuntimeTaskRecord:
     record = RuntimeTaskRecord(
         id="cua_synth:writer-5e6f-7a8b",
-        template="cuagym-desktop",
+        template="scalecua-desktop-home-d6345b87a8",
         instruction="Save the document.",
         reset={"config": [], "files": {"seed.txt": base64.b64encode(b"x").decode()}},
         verify={"lang": "python-reward", "source": REWARD, "reward": "success"},
@@ -65,7 +66,6 @@ def export(path, labelled, *, records=None):
 
 def test_a_v2_row_dispatches_by_template_and_verify_lang():
     assert pr.kind_of(mobile_v2()) == "mobilegym" and pr.kind_of(desktop_v2()) == "desktop"
-    assert pr.kind_of(desktop_v2(template="scalecua-desktop-home-d6345b87a8")) == "desktop"
     with pytest.raises(pr.RecordError, match="judged by \\['mobilegym-assert'\\], not 'mobilegym-judge'"):
         pr.kind_of(mobile_v2(verify={**mobile_v2().verify, "lang": "mobilegym-judge"}))
     with pytest.raises(pr.RecordError, match="judged by \\['python-reward'\\], not 'osworld-evaluator'"):
@@ -139,6 +139,21 @@ def test_a_rebuilt_image_invalidates_admission_of_a_record_pinned_to_the_old_one
         pr.materialize(mobile_v2())
 
 
+async def test_a_v2_desktop_row_on_a_rebuilt_in_place_alias_is_refused_at_every_step(tmp_path, desktop_box):
+    alias = desktop_v2(template="cuagym-desktop")
+    with pytest.raises(pr.RecordError, match="cuagym-desktop names no fixed image"):
+        pr.materialize(alias)
+    with pytest.raises(pr.RecordError, match="names no fixed image"):
+        pr.load_cua_synth([export(tmp_path / "v2.jsonl", [(alias, "trainable")])])
+    task = dataclasses.replace(pr.materialize(desktop_v2()), record=alias)
+    with pytest.raises(pr.RecordError, match="names no fixed image"):
+        async with desktop.open_desktop_session(task):
+            pass
+    assert not hasattr(desktop_box, "template")
+    async with desktop.open_desktop_session(pr.materialize(desktop_v2())):
+        assert desktop_box.template == "scalecua-desktop-home-d6345b87a8"
+
+
 def test_a_manifest_naming_records_the_file_lacks_is_refused(tmp_path):
     path = export(
         tmp_path / "v2.jsonl", [(mobile_v2(), "trainable"), (desktop_v2(), "trainable")], records=[mobile_v2()]
@@ -174,6 +189,8 @@ def test_a_native_apps_and_patches_reset_becomes_the_recipes_synth_row():
         ({"task_id": "notes.CreateNewNote", "task_seed": 1}, ASSERT, "holds \\['apps', 'difficulty', 'patches'\\]"),
         ({"patches": []}, ASSERT, "names the task's apps"),
         ({"apps": ["notes"], "patches": [{"apps": {"wechat": {}}}]}, ASSERT, "outside the task's apps"),
+        ({"apps": ["notes"], "patches": {}}, ASSERT, "patches must be a list"),
+        ({"apps": ["notes"], "patches": ""}, ASSERT, "patches must be a list"),
         ({"apps": ["notes"]}, {**ASSERT, "kind": "judge"}, "an object of assertions"),
         ({"apps": ["notes"]}, {"assertions": []}, "non-empty assertions"),
     ],
@@ -185,7 +202,7 @@ def test_a_v2_mobilegym_row_the_recipe_cannot_set_up_is_refused(reset, source, m
 
 def test_a_generated_desktop_verifier_is_untrusted_and_its_harbor_test_runs_the_guard():
     task = pr.materialize(desktop_v2())
-    assert task.trusted is False and task.source == "hybridcua"
+    assert task.trusted is False and task.source == "scalecua"
     assert "guard" in task.harbor_files()["tests/test.sh"].decode()
 
 
@@ -294,6 +311,22 @@ async def test_a_correct_state_at_the_mobilegym_turn_cap_is_a_success_but_inelig
 async def test_a_v2_early_exit_keeps_its_reward_and_still_judges_the_state(sandbox, replies, reward, end, stop):
     result, stops = await mobile_episode(sandbox, *replies)
     assert result["exit_status"] == end and values(result) == (reward, True, False) and stops == [stop]
+
+
+async def test_a_v2_episode_keeps_the_whole_raw_report(sandbox):
+    record, checks = mobile_v2(), [
+        {"field": f"notes.notes[{i}]", "passed": True, "note": "x" * 200} for i in range(40)
+    ]
+    async with open_screen(pr.materialize(record), x11.SandboxSpec()) as screen:
+        judged = report(True, [])
+
+        async def long_report(task):
+            return {**await judged(task), "goal_checks": checks}
+
+        screen.session.client.task_reward = long_report
+        chat, _ = scripted("Action: done(answer='ok')")
+        result = await agent.run_episode(screen, record, pv.Verifier(), chat, coordinates="pixel")
+    assert json.loads(result["pillar1"]["details"])["goal_checks"] == checks
 
 
 async def test_an_upstream_early_exit_is_still_not_judged(sandbox):
