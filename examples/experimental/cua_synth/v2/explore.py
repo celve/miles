@@ -17,6 +17,7 @@ against its cell with ``Planner.fail``:
 | ``second_app`` | an app other than the cell's may have written it (``diff.drop_reason``) |
 | ``too_deep`` | the trimmed trajectory takes more than 70% of the turn cap |
 | ``infra`` | the sandbox or model endpoint failed on the try and on ``INFRA_RERUNS`` reruns at the same seed |
+| ``setup:app_icon`` | the app's no-op masks cannot be learned: its home-screen icon is not found (a harness gap, not rerun) |
 
 A kept try stays pending in the planner, for the author and S6 to ``accept`` with its change signature. Its directory,
 ``<out>/tries/<try id>/``, holds ``raw/`` (the trace as the harness wrote it), ``trace/`` (start, the steps up to the
@@ -69,7 +70,10 @@ FRAME_SCHEMA = "cua_synth.v2.frame/1"
 STAGE = "explore"
 INFRA_RERUNS = 2
 SANDBOX_TTL_S = 1200
-DROPS = ("seed_invalid", "seed_unseen", "empty", "second_app", "too_deep", "infra")
+APP_ICON = "setup:app_icon"
+DROPS = ("seed_invalid", "seed_unseen", "empty", "second_app", "too_deep", "infra", APP_ICON)
+# drops of a try that never ran an episode, so it counts toward no rate
+NOT_RUN = ("seed_invalid", "infra", APP_ICON)
 
 # Every text node and filled field on the page, with its box in X11 screen pixels (the page is the whole --app
 # window, scaled by the device scale factor); hidden or fully clipped text is left out, cut-off text is truncated.
@@ -433,7 +437,9 @@ class Explorer:
                 episode = await self._episode(t, record, task, verifier, home, row)
                 trace = Trace.load(home / "raw")
                 break
-            except (InfraAbort, MaskError, BundleError, OSError, httpx.HTTPError) as e:
+            except MaskError as e:
+                return self._close(t, home, {**row, "drop": APP_ICON, "error": str(e)})
+            except (InfraAbort, BundleError, OSError, httpx.HTTPError) as e:
                 row["infra"].append(f"attempt {attempt}: {type(e).__name__}: {e}"[:1000])
                 traceback.print_exc()
         else:
@@ -517,11 +523,11 @@ class Explorer:
 def report(*outs: Path) -> dict:
     """Per cell and overall: tries, the in-scope non-empty diff rate over episodes that ran (a non-empty masked change
     in the cell's app alone, whatever else dropped the try), diff size and trimmed depth over those, drop reasons, and
-    explorer calls and sandbox seconds per try."""
+    explorer calls and sandbox seconds per try; ``setup`` lists apart each cell a harness gap kept from running."""
     rows = [json.loads(p.read_text()) for out in outs for p in sorted((Path(out) / "tries").glob("*/explore.json"))]
 
     def summary(rows: list[dict]) -> dict:
-        ran = [r for r in rows if r["drop"] not in ("seed_invalid", "infra")]
+        ran = [r for r in rows if r["drop"] not in NOT_RUN]
         scoped = [r for r in ran if r["scope"] is None]
 
         def mean(values):
@@ -542,7 +548,12 @@ def report(*outs: Path) -> dict:
     cells: dict[str, list[dict]] = {}
     for r in rows:
         cells.setdefault(r["cell_id"], []).append(r)
-    return {"overall": summary(rows), "cells": {c: summary(rs) for c, rs in sorted(cells.items())}}
+    setup = {r["cell_id"]: r["drop"] for r in rows if (r["drop"] or "").startswith("setup:")}
+    return {
+        "overall": summary(rows),
+        "setup": dict(sorted(setup.items())),
+        "cells": {c: summary(rs) for c, rs in sorted(cells.items())},
+    }
 
 
 def open_planner(out: Path, *, run_seed: str, inventory: Path | None = None) -> Planner:

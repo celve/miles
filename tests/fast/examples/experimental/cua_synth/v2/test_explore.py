@@ -98,6 +98,24 @@ def test_an_infra_failure_reruns_the_try_then_books_it(tmp_path, monkeypatch):
     assert row["drop"] == "infra" and p.state.tries[0].reason == "infra"
 
 
+def test_an_app_whose_icon_is_not_found_is_booked_as_a_setup_gap_once_and_reported_apart(tmp_path, monkeypatch):
+    learned = []
+
+    async def no_icon(self, cell, task):
+        learned.append(cell.app)
+        return explore.icon(cell, {"texts": []})
+
+    monkeypatch.setattr(explore.MaskStore, "get", no_icon)
+    weather = NOTES.model_copy(update={"family": "weather", "app": "weather", "app_name": "Weather (天气)"})
+    inv = Inventory(substrate="mobilegym", version=1, cells=(weather,))
+    p = Planner.open(tmp_path / "planner.json", [inv], {"weather": "train"}, run_seed="r")
+    row = asyncio.run(Explorer(tmp_path, p, base_url="http://unused").run_try())
+    assert (row["drop"], learned, row["infra"]) == ("setup:app_icon", ["weather"], [])
+    assert p.state.tries[0].reason == "setup:app_icon"
+    r = explore.report(tmp_path)
+    assert r["setup"] == {weather.id: "setup:app_icon"} and r["overall"]["ran"] == 0
+
+
 # ---- assessing a trace -----------------------------------------------------------------------------------------
 
 
@@ -240,6 +258,7 @@ def test_the_report_counts_scope_over_episodes_that_ran(tmp_path):
     }
     assert r["cells"]["c2"]["ran"] == 0 and r["cells"]["c2"]["in_scope_nonempty_rate"] is None
     assert r["overall"]["tries"] == 4 and r["overall"]["drops"] == {"empty": 1, "infra": 1, "too_deep": 1}
+    assert r["setup"] == {}
 
 
 def test_a_desktop_cell_is_refused_until_its_bundles_exist():
