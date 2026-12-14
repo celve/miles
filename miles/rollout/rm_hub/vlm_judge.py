@@ -102,10 +102,16 @@ class VlmJudgeClient:
         self._timeout_secs = timeout_secs
         self._semaphore = asyncio.Semaphore(max_concurrency) if max_concurrency is not None else None
 
-    async def score_clip(self, *, video_path: str | Path, text: str, rubric: JudgeRubric) -> JudgeVerdict:
-        """Score the clip at ``video_path`` against ``text``, such as the request it was generated for."""
+    async def score_clip(
+        self, *, video_path: str | Path, text: str, rubric: JudgeRubric, shared_text: str = ""
+    ) -> JudgeVerdict:
+        """Score the clip at ``video_path`` against ``text``, such as the request it was generated for.
+
+        ``shared_text``, when given, goes before the clip: text that several clips are judged against, which then shares
+        the engine's prefix cache with the system prompt instead of following each clip.
+        """
         video = {"type": "video_url", "video_url": {"url": Path(video_path).as_uri()}}
-        return await self._score(_payload(media=video, text=text, rubric=rubric), rubric)
+        return await self._score(_payload(media=video, text=text, rubric=rubric, shared_text=shared_text), rubric)
 
     async def score_image(self, *, image: bytes, text: str, rubric: JudgeRubric) -> JudgeVerdict:
         """Score the encoded ``image``, such as a PNG, against ``text``."""
@@ -152,13 +158,14 @@ def vlm_judge_client(args: Namespace, model_name: str, **kwargs) -> VlmJudgeClie
     return VlmJudgeClient(get_model_url(args, model_name, "", strict=True), **kwargs)
 
 
-def _payload(*, media: dict, text: str, rubric: JudgeRubric) -> dict:
+def _payload(*, media: dict, text: str, rubric: JudgeRubric, shared_text: str = "") -> dict:
+    shared = [{"type": "text", "text": shared_text}] if shared_text else []
     return {
         **rubric.sampling,
         # The rubric comes first, so every clip it scores shares that prefix in the engine's cache.
         "messages": [
             {"role": "system", "content": rubric.instructions},
-            {"role": "user", "content": [media, {"type": "text", "text": text}]},
+            {"role": "user", "content": [*shared, media, {"type": "text", "text": text}]},
         ],
     }
 
