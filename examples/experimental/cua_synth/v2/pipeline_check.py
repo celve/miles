@@ -16,7 +16,8 @@ quoted title and content, calls the ``Books`` request ambiguous, and refuses rep
 | 4 | Books / novel | ``s5:dropped``: the judge calls the instruction ambiguous |
 
 The first ``pipeline run`` (a subprocess) is killed (SIGKILL) once try 1's second rollout is saved; the second run of
-the same command finishes try 1 from disk (its interrupted rollouts moved aside, its explorer and author not rerun)
+the same command finishes try 1 from disk (S4 rerun after its interrupted rollouts, which the log keeps apart; its
+explorer and author not rerun)
 and runs tries 2–4. Then the emitted file must import through ``records.load_cua_synth`` with its manifest, the
 reserve file hold nothing, every try have its synthesis log, and the emitted record, loaded, run through
 ``agent.run`` score 1.0 on a scripted success and 0.0 on a no-op. Prints one JSON line per check and exits 1 on any
@@ -229,8 +230,11 @@ def run(out: Path) -> list[dict]:
                              explorer_episodes=explorer.played.get("", 0)))  # fmt: skip
         checks.append(_check("resume/author_not_rerun", (authored_once, len(author.requests)) == (1, 4),
                              author_calls=(authored_once, len(author.requests))))  # fmt: skip
-        aside = out / "candidates" / cid / "rollouts.aside-0"
-        checks.append(_check("resume/interrupted_rollouts_aside", (aside / "1" / "rollout.json").exists()))
+        log = [json.loads(line) for line in (out / "log" / f"{cid}.jsonl").open()]
+        s4 = next(e for e in log if e["event"] == "s4")
+        kept, rerun = ([int(r["rollout_id"]) for r in s4[k]] for k in ("interrupted", "attempts"))
+        checks.append(_check("resume/interrupted_rollouts_kept_apart", kept and len(rerun) == 4 and min(rerun) > max(kept),
+                             interrupted=kept, attempts=rerun))  # fmt: skip
         (loaded,) = records.load_cua_synth([out / "emit" / "train.jsonl"]) or [None]
         if loaded is not None:
             policy.queues[loaded.instruction] = [note(*NOTES[1]), NO_OP]

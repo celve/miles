@@ -165,8 +165,6 @@ class Pipeline(funnel.Funnel):
     async def s5(self, slug: str, cand: Candidate) -> admit.Outcome:
         chome, explorer_dir = self.candidate_home(slug), Path(cand.explorer)
         _set_aside_torn(chome / "rollouts")
-        for stale in ("s5.json", HELD_OUT):  # this pass writes its own; a kill mid-pass leaves neither stale
-            _aside(chome / stale)
         ran, s4_dirs = s4_rollouts(chome), set(json.loads((chome / S4_ATTEMPTS).read_text())["rollouts"])
         spec, masks = Spec.model_validate(cand.spec), self.masks_of(cand)
         generator = Generator(self.judge, self.ledger, CallLog(chome / S5_CALLS))
@@ -605,7 +603,8 @@ def _set_aside_torn(folder: Path) -> None:
 
 
 def _save_held_out(chome: Path, s5: admit.S5) -> None:
-    """The held-out states S5 built in memory (the positive is a saved rollout; the negative a mutated end)."""
+    """The held-out states this S5 pass built in memory, none when it stopped first (the positive is a saved rollout;
+    the negative a mutated end)."""
     out = chome / HELD_OUT
     states = []
     for state in s5.held:

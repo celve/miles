@@ -377,6 +377,26 @@ def test_a_known_operation_missing_from_the_inventory_is_added_from_the_spec(tmp
     assert "mobilegym/notes/notes/create" in {c.id for c in p.planner.cells()}
 
 
+def test_a_replayed_s5_pass_leaves_no_held_out_evidence_of_the_pass_before(tmp_path):
+    sole = {"policy": [(fx.edited(settings={"showWordCount": False}), 0.0), (fx.wrong_record, 0.0),
+                       (fx.untouched, 0.0), (fx.wrong_record, 0.0)], "solver": [(fx.untouched, 0.0)] * 2,
+            "confirm": [(SUCCESS, 1.0)]}  # fmt: skip
+    plans = plan_of(notes__todo_done=sole)
+    killed = make(tmp_path, ["notes.todo_done"], plans, kill_at=7)  # the confirming episode, after S5's first pass
+    killed.judge = JudgeChat(fx.todo_judge(tolerate=(fx.WORD_COUNT,)))
+    with pytest.raises(Killed):
+        go(killed, 1)
+    home = tmp_path / "candidates" / cid(killed.planner.state.tries[0].id)
+    assert json.loads((home / "held_out" / "held_out.json").read_text())["held_out"]["negative"]
+
+    again = make(tmp_path, [], plans)
+    again.judge = JudgeChat(lambda body, images: {"verdict": "cant_tell", "reason": "?", "instruction": "ambiguous"})
+    (row,) = go(again, 0)
+
+    assert row["reason"] == "s5:dropped"
+    assert json.loads((home / "held_out" / "held_out.json").read_text()) == {"held_out": None, "states": []}
+
+
 def test_a_task_s5_finds_unsolved_by_the_policy_asks_the_solver_on_the_final_verifier(tmp_path):
     reply = cases.CASES["notes.todo_done"][1].model_dump(by_alias=True)
     reply["entries"].append({"class": "incidental", "path": fx.WORD_COUNT})
