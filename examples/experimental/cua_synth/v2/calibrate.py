@@ -185,14 +185,20 @@ def render(result: dict) -> str:
 
 
 def masks_from(folder: Path | None) -> Callable[[Trace], Masks]:
-    """Each trace's masks from ``<folder>/<app>.json``, the explorer's layout, joined over every app of its task (a
-    synth row's ``synth.apps``, an upstream MobileGym row's ``apps``); none for an app none was learned for."""
+    """Each trace's masks from ``<folder>/<app>.json``, the explorer's layout: a synth row's first app's, as learned;
+    an upstream MobileGym row (apps at ``apps``, no ``synth``) gets every app's joined, for its crossapp tasks. None
+    for an app none was learned for."""
+
+    def load(app: str) -> Masks | None:
+        path = Path(folder) / f"{app}.json" if folder else None
+        return Masks.from_dict(json.loads(path.read_text())) if path and path.exists() else None
 
     def masks_for(trace: Trace) -> Masks:
         record = trace.record or {}
-        apps = (record.get("synth") or {}).get("apps") or record.get("apps") or []
-        paths = [Path(folder) / f"{app}.json" for app in apps] if folder else []
-        found = [Masks.from_dict(json.loads(p.read_text())) for p in paths if p.exists()]
+        if "synth" in record:
+            apps = (record.get("synth") or {}).get("apps") or []
+            return (load(apps[0]) if apps else None) or Masks()
+        found = [m for m in map(load, record.get("apps") or []) if m is not None]
         return Masks(frozenset().union(*(m.patterns for m in found))) if found else Masks()
 
     return masks_for

@@ -10,15 +10,18 @@ Every upstream train task (``runtime_catalog.mobilegym``) is an S4 candidate wit
       <folder>/<n>/{rollout.json, trace/}     folder ``rollouts`` for the policy, ``solver-<name>`` for a solver
 
 A task's workflow is its task id, so the development and evaluation halves (``calibrate.half``) never share a task.
-The verifier's label is the rollout's ``state_success``; an independent label, where the labeller gave one, replaces it
-in the manifest. Packets carry an instruction, the final answer, the masked start→end changes and every frame, under
+A rollout's instruction is the one its actor was shown, read from its first logged turn: MobileGym's reset renders some
+prompts against the live date, so the catalog's text can differ. The verifier's label is the rollout's
+``state_success``; an independent label, where the labeller gave one, replaces it in the manifest, and every
+evaluation-half rollout must have one (``cant_tell`` excludes it). Packets carry an instruction, the final answer, the masked start→end changes and every frame, under
 ids that name neither the actor nor the task; the key that maps them back is written beside the packets' folder.
 
     python -m examples.experimental.cua_synth.v2.p3 rollouts <out> --url URL --checkpoint iter_39 [--role policy] \\
         [--name iter_39] [--tasks all|dev|eval|<file>] [--count 2] [--concurrency 32]
     python -m examples.experimental.cua_synth.v2.p3 masks <dir> [--tasks all]   # learn the no-op masks still missing
     python -m examples.experimental.cua_synth.v2.p3 packets <out> <dest> --masks DIR [--half dev|eval|all]
-    python -m examples.experimental.cua_synth.v2.p3 manifest <out> <manifest.jsonl> [--labels <dest>/labels.jsonl]
+    python -m examples.experimental.cua_synth.v2.p3 manifest <out> <manifest.jsonl> --labels <dest>/labels.jsonl \\
+        [--half dev|eval|all]
     python -m examples.experimental.cua_synth.v2.p3 solvers <out>
     python -m examples.experimental.cua_synth.v2.p3 latency <out>
 """
@@ -46,6 +49,8 @@ from examples.experimental.cua_synth.v2.tries import Actor, Candidate, Tries
 POLICY_FOLDER = "rollouts"
 LABELS = (*calibrate.LABELS, "cant_tell")
 PACKET_SCHEMA = "cua_synth.v2.p3.packet/1"
+TASK_PREFIX = "Task: "  # pillar1.prompt.task_turn
+INDEPENDENT_HALVES = frozenset({"eval"})
 
 
 def candidates(tasks: Iterable[str] | None = None) -> list[Candidate]:
@@ -90,11 +95,33 @@ def rollouts(out: Path, folder: str = POLICY_FOLDER) -> list[dict]:
         if not (home / "candidate.json").exists():
             continue
         record = Candidate.load(home).record
+        shown = None
         for path in sorted((home / folder).glob("*/rollout.json"), key=lambda p: int(p.parent.name)):
             row = json.loads(path.read_text())
             if row["valid"]:
-                found.append({**row, "dir": str(path.parent), "task": home.name, "record": record})
+                shown = shown if shown is not None else shown_instructions(home)
+                key = f"{folder}/{path.parent.name}"
+                if key not in shown:
+                    raise ValueError(f"{path.parent}: no logged first turn names the instruction its actor was shown")
+                found.append({**row, "dir": str(path.parent), "task": home.name, "record": record,
+                              "instruction": shown[key]})  # fmt: skip
     return found
+
+
+def shown_instructions(home: Path) -> dict[str, str]:
+    """``<folder>/<n>`` → the instruction the actor saw on its first turn, from the task's call log."""
+    shown = {}
+    path = Path(home) / "calls.jsonl"
+    for line in path.read_text().splitlines() if path.exists() else ():
+        call = json.loads(line)
+        if call["context"].get("turn") != 1:
+            continue
+        users = [m for m in call["messages"] if m["role"] == "user"]
+        parts = users[0]["content"] if users and isinstance(users[0]["content"], list) else []
+        texts = [p["text"] for p in parts if p.get("type") == "text" and p["text"].startswith(TASK_PREFIX)]
+        if texts:
+            shown[call["context"]["rollout"]] = texts[0].removeprefix(TASK_PREFIX)
+    return shown
 
 
 async def learn_masks(folder: Path, apps: Iterable[str]) -> dict[str, str]:
@@ -157,7 +184,7 @@ def write_packets(rows: Sequence[dict], dest: Path, masks_dir: Path | None) -> d
         body = {
             "schema": PACKET_SCHEMA,
             "packet": pid,
-            "instruction": row["record"].instruction,
+            "instruction": row["instruction"],
             "final_answer": trace.last.episode.answer if trace.last.episode else None,
             "apps": apps_of(trace),
             "changes": [describe(c) for c in changes],
@@ -182,28 +209,34 @@ def load_labels(path: Path | None) -> dict[str, dict]:
     return labels
 
 
-def manifest_rows(rows: Sequence[dict], labels: dict[str, dict], actor: str) -> tuple[list[dict], list[dict]]:
+def manifest_rows(
+    rows: Sequence[dict], labels: dict[str, dict], actor: str, *, require: frozenset[str] = INDEPENDENT_HALVES
+) -> tuple[list[dict], list[dict]]:
     """The calibration manifest (independent label where given and decided, else the verifier's) and its label
-    table: every rollout's verifier label, independent label and the one used."""
+    table: every rollout's verifier label, independent label and the one used (None when excluded). A rollout in a
+    half named by ``require`` without an independent label is refused, never filled from the verifier."""
+    if missing := [r["dir"] for r in rows if calibrate.half(r["task"]) in require and packet_id(r["dir"]) not in labels]:
+        raise ValueError(f"{len(missing)} rollouts of the {sorted(require)} half have no independent label: {missing[:5]}")
     manifest, table = [], []
     for row in rows:
         verifier = "completed" if row["state_success"] else "failed"
         given = labels.get(packet_id(row["dir"]))
         independent = given["label"] if given else None
-        used = independent if independent in calibrate.LABELS else verifier
+        used = None if independent == "cant_tell" else independent or verifier
         table.append({"rollout": row["dir"], "packet": packet_id(row["dir"]), "workflow": row["task"],
                       "half": calibrate.half(row["task"]), "verifier": verifier, "independent": independent,
                       "used": used, "eligible": row["eligible"], "exit_status": row["exit_status"]})  # fmt: skip
         if independent == "cant_tell":
             continue
         manifest.append({"rollout": row["dir"], "label": used, "family": row["record"].family, "actor": actor,
-                         "workflow": row["task"], "instruction": row["record"].instruction})  # fmt: skip
+                         "workflow": row["task"], "instruction": row["instruction"]})  # fmt: skip
     return manifest, table
 
 
 def success_table(out: Path) -> dict:
-    """Per rollout folder (an actor): tasks run, valid rollouts, successes and rate, overall and on the tasks every
-    folder ran; a success is eligible and rewarded 1, as S4 counts it."""
+    """Per rollout folder (an actor): tasks run, valid rollouts, successes, the pooled rate and the mean of per-task
+    rates (each task weighted once, whatever its rollout count), overall and on the tasks every folder ran; a success
+    is eligible and rewarded 1, as S4 counts it."""
     homes = [h for h in (Path(out) / "candidates").iterdir() if (h / "candidate.json").exists()]
     folders = sorted({p.parent.parent.name for h in homes for p in h.glob("*/*/rollout.json")})
     by = {f: {r["task"]: [] for r in rollouts(out, f)} for f in folders}
@@ -214,8 +247,10 @@ def success_table(out: Path) -> dict:
 
     def rate(results: dict[str, list[bool]], tasks: Iterable[str]) -> dict:
         flat = [s for t in tasks for s in results[t]]
-        return {"tasks": len(list(tasks)), "rollouts": len(flat), "successes": sum(flat),
+        tasks = list(tasks)
+        return {"tasks": len(tasks), "rollouts": len(flat), "successes": sum(flat),
                 "rate": sum(flat) / len(flat) if flat else 0.0,
+                "task_mean": statistics.fmean(sum(results[t]) / len(results[t]) for t in tasks) if tasks else 0.0,
                 "tasks_solved": sum(any(results[t]) for t in tasks)}  # fmt: skip
 
     return {f: {"all": rate(r, list(r)), "shared": rate(r, sorted(shared))} for f, r in by.items()} | {
@@ -273,6 +308,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     mf.add_argument("--labels", type=Path, default=None)
     mf.add_argument("--folder", default=POLICY_FOLDER)
     mf.add_argument("--actor", default="policy")
+    mf.add_argument("--half", choices=("dev", "eval", "all"), default="all", help="the rollouts to write")
     for name in ("solvers", "latency"):
         sub.add_parser(name).add_argument("out", type=Path)
     args = parser.parse_args(argv)
@@ -300,7 +336,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         key_path.write_text(json.dumps(merged | key, indent=1, sort_keys=True))
         print(json.dumps({"packets": len(key), "key": str(key_path)}))
     elif args.command == "manifest":
-        rows = rollouts(args.out, args.folder)
+        rows = [r for r in rollouts(args.out, args.folder) if args.half in ("all", calibrate.half(r["task"]))]
         manifest, table = manifest_rows(rows, load_labels(args.labels), args.actor)
         args.manifest.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in manifest))
         table_path = args.manifest.with_suffix(".labels.jsonl")

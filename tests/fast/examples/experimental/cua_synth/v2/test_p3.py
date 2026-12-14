@@ -3,6 +3,7 @@ calibration masks for upstream tasks (design §5, A1)."""
 
 import json
 
+import pytest
 from examples.experimental.cua_synth.v2 import calibrate, p3
 from examples.experimental.cua_synth.v2.bundle import Trace
 
@@ -18,8 +19,19 @@ def candidate(tmp_path, task=TASK):
     return c
 
 
-def rollout(tmp_path, n, *, task=TASK, folder="rollouts", edit=None, reward=0.0, valid=True):
-    return fx.write_rollout(tmp_path / "candidates" / task / folder, n, edit, reward=reward, valid=valid)
+SHOWN = "Add a to-do on the date the reset rendered"
+
+
+def rollout(tmp_path, n, *, task=TASK, folder="rollouts", edit=None, reward=0.0, valid=True, shown=SHOWN):
+    r = fx.write_rollout(tmp_path / "candidates" / task / folder, n, edit, reward=reward, valid=valid)
+    if shown is not None:
+        first = {"stage": "s4-policy", "context": {"rollout": f"{folder}/{n}", "turn": 1}, "messages": [
+            {"role": "system", "content": "rules"},
+            {"role": "user", "content": [{"type": "text", "text": "<image>"}, {"type": "text", "text": f"Task: {shown}"}]},
+        ]}  # fmt: skip
+        with (tmp_path / "candidates" / task / "calls.jsonl").open("a") as log:
+            log.write(json.dumps(first) + "\n")
+    return r
 
 
 def test_every_upstream_train_task_is_a_candidate_and_its_workflow_is_the_task():
@@ -30,7 +42,7 @@ def test_every_upstream_train_task_is_a_candidate_and_its_workflow_is_the_task()
 
 
 def test_a_packet_shows_frames_answer_and_masked_changes_and_nothing_that_names_the_actor_or_the_verdict(tmp_path):
-    record = candidate(tmp_path).record
+    assert candidate(tmp_path).record.instruction != SHOWN
     r = rollout(tmp_path, 0, reward=1.0)
     rollout(tmp_path, 1, valid=False)
     masks = tmp_path / "masks"
@@ -44,7 +56,7 @@ def test_a_packet_shows_frames_answer_and_masked_changes_and_nothing_that_names_
     assert TASK not in pid
     body = json.loads((tmp_path / "packets" / pid / "packet.json").read_text())
     assert set(body) == {"schema", "packet", "instruction", "final_answer", "apps", "changes", "frames"}
-    assert body["instruction"] == record.instruction and body["final_answer"] == "done"
+    assert body["instruction"] == SHOWN and body["final_answer"] == "done"
     assert [c["path"] for c in body["changes"]] == [fx.DONE, "notes.todos[id=xt_1].updatedAt"]
     assert len(body["frames"]) == len(list((tmp_path / "packets" / pid / "frames").iterdir())) > 1
     text = json.dumps(body)
@@ -57,18 +69,38 @@ def test_the_manifest_takes_a_decided_independent_label_over_the_verifiers_and_d
     labels = {p3.packet_id(str(r.trace_dir.parent)): {"label": label}
               for r, label in ((agree, "failed"), (overturned, "failed"), (unsure, "cant_tell"))}  # fmt: skip
 
-    manifest, table = p3.manifest_rows(p3.rollouts(tmp_path), labels, "policy")
+    manifest, table = p3.manifest_rows(p3.rollouts(tmp_path), labels, "policy", require=frozenset())
 
     assert [(t["verifier"], t["independent"], t["used"]) for t in table] == [
         ("failed", "failed", "failed"),
         ("completed", "failed", "failed"),
-        ("failed", "cant_tell", "failed"),
+        ("failed", "cant_tell", None),
         ("completed", None, "completed"),
     ]
     assert [m["label"] for m in manifest] == ["failed", "failed", "completed"]
     assert {m["workflow"] for m in manifest} == {TASK} and all(m["family"] == "notes" for m in manifest)
+    assert {m["instruction"] for m in manifest} == {SHOWN}
     items = [calibrate.Item(**m) for m in manifest]
     assert calibrate.split(items)[calibrate.half(TASK)] == items
+
+
+def test_a_half_that_needs_independent_labels_refuses_a_rollout_without_one(tmp_path):
+    candidate(tmp_path)
+    labelled, unlabelled = rollout(tmp_path, 0), rollout(tmp_path, 1, reward=1.0)
+    labels = {p3.packet_id(str(labelled.trace_dir.parent)): {"label": "cant_tell"}}
+
+    with pytest.raises(ValueError, match="1 rollouts .* no independent label"):
+        p3.manifest_rows(p3.rollouts(tmp_path), labels, "policy", require=frozenset({calibrate.half(TASK)}))
+    manifest, _ = p3.manifest_rows(p3.rollouts(tmp_path), labels, "policy", require=frozenset())
+    assert [m["rollout"] for m in manifest] == [str(unlabelled.trace_dir.parent)]
+
+
+def test_a_rollout_with_no_logged_first_turn_is_refused_not_given_the_catalog_prompt(tmp_path):
+    candidate(tmp_path)
+    rollout(tmp_path, 0, shown=None)
+
+    with pytest.raises(ValueError, match="no logged first turn"):
+        p3.rollouts(tmp_path)
 
 
 def test_solver_rates_count_eligible_reward_1_successes_overall_and_on_shared_tasks(tmp_path):
@@ -85,7 +117,7 @@ def test_solver_rates_count_eligible_reward_1_successes_overall_and_on_shared_ta
 
     assert table["shared_tasks"] == 1
     assert table["rollouts"]["all"] | {"rate": 0} == {"tasks": 2, "rollouts": 3, "successes": 2, "rate": 0,
-                                                      "tasks_solved": 2}  # fmt: skip
+                                                      "task_mean": 0.75, "tasks_solved": 2}  # fmt: skip
     assert table["rollouts"]["shared"]["rate"] == 0.5 and table["solver-glm"]["shared"]["rate"] == 1.0
 
 
@@ -118,3 +150,19 @@ def test_calibration_masks_join_every_app_of_an_upstream_task(tmp_path):
     masks = calibrate.masks_from(folder)(Trace.load(r.trace_dir))
 
     assert masks.patterns == notes.patterns | wechat.patterns
+
+
+def test_a_synth_trace_keeps_its_first_apps_masks_as_learned(tmp_path):
+    r = rollout(tmp_path, 0)
+    meta = json.loads((r.trace_dir / "trace.json").read_text())
+    meta["record"] = {"task_id": "synth.x", "synth": {"apps": ["notes", "wechat"]}, "apps": ["notes", "wechat"]}
+    (r.trace_dir / "trace.json").write_text(json.dumps(meta))
+    folder = tmp_path / "masks"
+    folder.mkdir()
+    notes = cases.masks("notes")
+    (folder / "notes.json").write_text(json.dumps({**notes.to_dict(), "meta": {"app": "notes"}}))
+    (folder / "wechat.json").write_text(json.dumps(type(notes)(frozenset({("apps", ("wechat", "x"))})).to_dict()))
+
+    masks = calibrate.masks_from(folder)(Trace.load(r.trace_dir))
+
+    assert masks.patterns == notes.patterns and masks.meta == {"app": "notes"}
