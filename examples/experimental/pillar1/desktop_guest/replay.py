@@ -75,12 +75,14 @@ def open_file(params):
     with open(cua_replay.LOG, "ab") as log:
         subprocess.Popen(["gio", "open", path], stdout=log, stderr=log, start_new_session=True)
     deadline = time.monotonic() + OPEN_S
-    while time.monotonic() < deadline:
+    while True:
         for line in subprocess.run(["wmctrl", "-l"], capture_output=True, text=True).stdout.splitlines():
             parts = line.split(None, 3)
             if len(parts) == 4 and titled(parts[3], path):
                 subprocess.run(["wmctrl", "-i", "-a", parts[0]])
                 return {"ok": True, "window": parts[3]}
+        if time.monotonic() >= deadline:
+            break
         time.sleep(1.0)
     return {"ok": False, "error": f"no window titled with {os.path.basename(path)} within {OPEN_S:g} s"}
 
