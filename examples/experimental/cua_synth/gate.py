@@ -4,7 +4,7 @@ near miss."""
 import logging
 
 from examples.experimental.cua_synth.record import Check, GateResult, Script, TaskRecord, Verdict
-from examples.experimental.cua_synth.substrate import ScriptResult, Substrate
+from examples.experimental.cua_synth.substrate import CandidateError, ScriptResult, Substrate
 
 logger = logging.getLogger(__name__)
 _ONE_TOLERANCE = 1e-6  # only the oracle's 1, where summed partial-credit weights can land at 0.9999999
@@ -34,7 +34,10 @@ def _run_once(substrate: Substrate, session: _Session, record: TaskRecord, scrip
     handle = session.get()
     substrate.reset(handle, record)
     if script is not None:
-        result = substrate.run_script(handle, script)
+        try:
+            result = substrate.run_script(handle, script)
+        except CandidateError as e:  # the script's own fault, which a near miss's script may have too
+            result = ScriptResult(ok=False, details={"error": str(e)})
         if not result.ok:
             return result, None
     return None, substrate.verify(handle, record)
@@ -77,7 +80,8 @@ def _judge(name: str, failed_script: ScriptResult | None, verdict: Verdict | Non
 def run_gate(
     substrate: Substrate, record: TaskRecord, *, attempts: int = 3, min_probes: int = 1, near_misses_only: bool = False
 ) -> GateResult:
-    """Run every check from a fresh reset, stopping at the first that fails; infra failures abort, never reject.
+    """Run every check from a fresh reset, stopping at the first that fails; infra failures abort, never reject, and a
+    `CandidateError` from the reset or verifier rejects without a retry.
     `near_misses_only` runs just the near-miss checks, for a record whose other checks already passed."""
     plan = [(f"near_miss:{p.name}", p.script) for p in record.near_misses]
     if not near_misses_only:
@@ -97,6 +101,9 @@ def run_gate(
                 try:
                     failed_script, verdict = _run_once(substrate, session, record, script)
                     break
+                except CandidateError as e:
+                    checks.append(Check(name=name, passed=False, attempts=attempt, details={"error": str(e)}))
+                    return GateResult(status="rejected", reason=f"candidate_error:{name}: {e}", checks=checks)
                 except Exception as e:
                     logger.warning("gate %s check %s attempt %d: infra failure %r", record.id, name, attempt, e)
                     session.drop()

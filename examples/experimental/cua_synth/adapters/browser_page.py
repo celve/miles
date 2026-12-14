@@ -23,7 +23,7 @@ from examples.experimental.browser_page.recipes.mobilegym import mobilegym_adapt
 from examples.experimental.browser_page.sandbox import SandboxSpec, open_sandbox
 from examples.experimental.cua_synth.adapters import browser_page_fields
 from examples.experimental.cua_synth.record import Script, TaskRecord, Verdict
-from examples.experimental.cua_synth.substrate import InfraError, ScriptResult, World, WorldContext
+from examples.experimental.cua_synth.substrate import CandidateError, InfraError, ScriptResult, World, WorldContext
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from miles.rollout.agentic.errors import InfraAbort
@@ -124,10 +124,6 @@ class BrowserPageWorldContext(WorldContext):
 
 class ContextTooLarge(ValueError):
     """A world's context stays over ``CONTEXT_BYTES`` with everything that can be cut cut; refused before generation."""
-
-
-class CandidateError(Exception):
-    """The record cannot be set up or run; the candidate's fault, never infra."""
 
 
 def _sample(value: Any, rows: int | None, chars: int) -> Any:

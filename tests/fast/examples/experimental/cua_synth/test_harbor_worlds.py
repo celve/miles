@@ -31,7 +31,7 @@ from examples.experimental.cua_synth.adapters.harbor_worlds_tools import (
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.record import Probe, Provenance, Script, TaskRecord, Verdict
 from examples.experimental.cua_synth.runner import SUBSTRATES, load
-from examples.experimental.cua_synth.substrate import InfraError
+from examples.experimental.cua_synth.substrate import CandidateError, InfraError
 
 from .harbor_fixtures import (
     CHECK,
@@ -218,7 +218,7 @@ def test_untouched_check_runs_a_no_op_and_webharbor_gets_both_kits(pool, tmp_pat
     assert tomllib.loads(files["task.toml"])["verifier"]["env"]["WH_TASK_QUES"] == "Find the <kettle>"
     files, _ = task_files("webharbor", base_dir=base, record=record, script=record.oracle, index=index)
     assert files["solution/oracle.py"] == "O" and "class Site" in files["solution/wh_oracle.py"]
-    with pytest.raises(ValueError, match="runs no 'wildawm-golden'"):
+    with pytest.raises(CandidateError, match="runs no 'wildawm-golden'"):
         task_files(
             "webharbor", base_dir=base, record=record, script=Script(lang="wildawm-golden", source=""), index=index
         )
@@ -314,8 +314,15 @@ def test_gate_through_the_adapter_admits_rejects_and_aborts(pool):
     down = substrate(lambda s: TrialOutcome(infra="sandbox gone"))
     result = run_gate(down, record, attempts=2)
     assert result.status == "aborted" and len(down.seen) == 2
-    with pytest.raises(ValueError, match="reset must be"):
+    with pytest.raises(CandidateError, match="reset must be"):
         good.reset(good.open("wildawm.abc123-d3"), record.model_copy(update={"reset": {"x": 1}}))
+    seeded = substrate(lambda s: _verdict(0))
+    result = run_gate(seeded, record.model_copy(update={"reset": {"x": 1}}), attempts=3)
+    assert result.status == "rejected" and result.reason.startswith("candidate_error:untouched: Harbor worlds")
+    assert result.checks[0].attempts == 1 and not seeded.seen
+    unparsable = record.model_copy(update={"verifier": Script(lang="wildawm-checks", source="{")})
+    result = run_gate(seeded, unparsable, attempts=3)
+    assert result.reason.startswith("candidate_error:untouched: wildawm-checks is not JSON") and not seeded.seen
 
 
 SAVE = 'r.check("saved", lambda: w.web_new_rows({site!r}, {table!r}, where={where}, params=P), "id")\n'
