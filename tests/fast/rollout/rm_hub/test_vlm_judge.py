@@ -302,6 +302,19 @@ class TestRequest:
             }
         ]
 
+    def test_shared_text_goes_between_the_rubric_and_the_clip(self, judge_factory):
+        judge = judge_factory()
+        clip = "/shared/clips/a.mp4"
+        asyncio.run(
+            _client(judge.port).score_clip(video_path=clip, text="Shot 2.", rubric=_RUBRIC, shared_text="Story.")
+        )
+        (request,) = judge.requests
+        assert request["messages"][1]["content"] == [
+            {"type": "text", "text": "Story."},
+            {"type": "video_url", "video_url": {"url": "file:///shared/clips/a.mp4"}},
+            {"type": "text", "text": "Shot 2."},
+        ]
+
     def test_an_image_goes_inline_as_a_data_url_after_the_rubric(self, judge_factory):
         judge = judge_factory()
         png = b"\x89PNG\r\n\x1a\nfake"
