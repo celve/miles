@@ -125,11 +125,12 @@ def test_one_judge_call_per_shot_each_on_its_own_clip_and_position(tmp_path, jud
     assert all(request["max_tokens"] == 8192 for request in judge.requests)
 
 
-def _before_the_clip(request) -> str:
-    """The request as the judge's prompt begins: the system prompt and every user part before the clip."""
+def _before_the_position(request) -> str:
+    """The prompt up to the shot's position line: the system prompt and the user text before the clip, less that line."""
     content = request["messages"][1]["content"]
     clip = next(i for i, part in enumerate(content) if part["type"] == "video_url")
-    return json.dumps([request["messages"][0], content[:clip]])
+    text = "".join(part["text"] for part in content[:clip])
+    return json.dumps([request["messages"][0], text[: text.rfind("target_episode_position=")]])
 
 
 def _judged_window(tmp_path, make_judge, monkeypatch, *, payload_first: bool):
@@ -148,13 +149,16 @@ def _judged_window(tmp_path, make_judge, monkeypatch, *, payload_first: bool):
     return returns, record, requests
 
 
-def test_payload_first_shares_everything_before_each_shots_clip(tmp_path, judge_factory, monkeypatch):  # noqa: F811
+def test_payload_first_shares_everything_up_to_each_shots_position(tmp_path, judge_factory, monkeypatch):  # noqa: F811
     _, _, requests = _judged_window(tmp_path, judge_factory, monkeypatch, payload_first=True)
 
-    shared = {_before_the_clip(request) for request in requests}
+    shared = {_before_the_position(request) for request in requests}
     assert len(requests) == 4 and len(shared) == 1
-    text = "".join(part["text"] for part in json.loads(shared.pop())[1])
+    text = json.loads(shared.pop())[1]
     assert len(json.loads(text[text.index("{") :])["shots"]) == 4
+    for position, request in enumerate(requests):
+        before, clip = request["messages"][1]["content"]
+        assert before["text"].endswith(f"}}\ntarget_episode_position={position}") and clip["type"] == "video_url"
 
 
 def test_payload_first_only_moves_the_position_line(tmp_path, judge_factory, monkeypatch):  # noqa: F811
@@ -167,11 +171,11 @@ def test_payload_first_only_moves_the_position_line(tmp_path, judge_factory, mon
         k: v for k, v in old[1].items() if k not in ("trajectory_path", "clips")
     }
     for position, (before, after) in enumerate(zip(old[2], new[2], strict=True)):
-        (clip, reels), (shared, clip_after, line) = before["messages"][1]["content"], after["messages"][1]["content"]
-        assert line["text"] == f"target_episode_position={position}"
-        assert (
-            reels["text"].replace(str(tmp_path / "old"), str(tmp_path / "new")) == line["text"] + "\n" + shared["text"]
-        )
+        (clip, reels), (moved, clip_after) = before["messages"][1]["content"], after["messages"][1]["content"]
+        line = f"target_episode_position={position}"
+        rest = moved["text"].removesuffix(f"\n{line}")
+        assert moved["text"].endswith(f"\n{line}")
+        assert reels["text"].replace(str(tmp_path / "old"), str(tmp_path / "new")) == f"{line}\n{rest}"
         assert clip["video_url"]["url"].replace("/old/", "/new/") == clip_after["video_url"]["url"]
         assert before["messages"][0] == after["messages"][0]
 
