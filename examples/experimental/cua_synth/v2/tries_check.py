@@ -136,7 +136,9 @@ async def explore(trace: Path) -> Path:
 def authored(explorer: Path) -> Candidate:
     spec = Spec.model_validate(AUTHORED)
     trace = Trace.load(explorer)
-    return Candidate.from_authored("wechat-s4-authored", spec, compile_spec(spec, trace.start, trace.last), explorer)
+    return Candidate.from_authored(
+        "wechat-s4-authored", spec, compile_spec(spec, trace.start, trace.last, trace.steps), explorer
+    )
 
 
 def _check(name: str, ok: bool, **facts) -> dict:

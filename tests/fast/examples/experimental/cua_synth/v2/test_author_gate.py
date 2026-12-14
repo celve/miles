@@ -183,7 +183,7 @@ SLEEP_TIMER = {"class": "required", "path": "spotify.settings.playback.sleepTime
     [
         ((cases.frame(1, "铁路12306"), cases.frame(7, "30")), False),
         ((cases.frame(1, "30 分钟"),), True),
-        ((cases.frame(1, ".30", "-30", "20:30"),), False),
+        ((cases.frame(1, ".30", "-30", "20:30", "设置为-30分钟"),), False),
     ],
     ids=["inside a number, and in the app it is set in", "whole, with no other app in front", "inside other numbers"],
 )
@@ -203,7 +203,7 @@ def test_a_value_read_in_one_app_is_never_found_inside_a_number_or_on_another_ap
     "text, needle, ok",
     [("铁路12306", "30", False), ("30", "30", True), ("30 分钟", "30", True), ("30.5", "30", False),
      ("1,30", "30", False), (".30", "30", False), ("-30", "30", False), ("20:30", "30", False), ("v30", "30", False),
-     ("第30名", "30", True), ("-30 分钟", "30 分钟", False), ("Gymnastics", "Gym", False), ("Gym day", "Gym", True),
+     ("第30名", "30", True), ("设置为-30分钟", "30", False), ("Room-30", "30", True), ("-30 分钟", "30 分钟", False), ("Gymnastics", "Gym", False), ("Gym day", "Gym", True),
      ("提醒我明天去车站吧", "明天去车站", True)],
 )  # fmt: skip
 def test_a_text_holds_a_needle_only_as_a_whole_token(text, needle, ok):
@@ -419,6 +419,10 @@ def test_a_text_the_try_writes_is_never_a_label(overwritten, tmp_path):
     assert "milk" not in label_texts(spec, trace.start, end, trace.steps)
     with pytest.raises(SpecError, match=r"\['milk'\] are bound to no entry"):
         compile_spec(spec, trace.start, end, trace.steps)
+    if overwritten:  # a record saved before the steps were checked is refused again by the gate
+        record = task_record(spec, compile_spec(spec, trace.start, end), trace.record)
+        with pytest.raises(SpecError, match="milk"):
+            asyncio.run(gate.offline_gate(spec, record, trace.start, end, mobilegym_root=ROOT, during=trace.steps))
 
 
 def test_a_label_never_stands_for_a_rows_key(tmp_path):

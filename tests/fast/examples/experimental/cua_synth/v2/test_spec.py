@@ -507,6 +507,8 @@ THEME = [entry("todo.settings.theme", "dark")]
         ("Set the theme to darkness", [{"text": "dark", "entry": 0}], "not a quoted text or number"),
         ('Set the theme to "dark" for -30 minutes', [{"text": "dark", "entry": 0}, {"text": "30", "entry": 0}],
          "not a quoted text or number"),
+        ('Set the theme to "dark", 设置为-30分钟', [{"text": "dark", "entry": 0}, {"text": "30", "entry": 0}],
+         "not a quoted text or number"),
         ('Set the theme to "dark" at 5:00', [{"text": "dark", "entry": 0}, {"text": "5:00", "entry": 0}], "does not state"),
         ('Set the theme to "black"', [{"text": "black", "entry": 0}], "admits 'dark', which the instruction never states"),
         ('Set the theme to "Gym"', [{"text": "Gym", "entry": 0}], "does not state the value"),
@@ -590,6 +592,7 @@ def test_a_row_needs_its_key_named():
 def test_literal_display_forms():
     assert instruction_literals("Rename 「旧」 to 'new' and call 13800138000") == ["旧", "new", "13800138000"]
     assert instruction_literals("Set it to .30, -30 or 20:30 in Room-30") == [".30", "-30", "20:30", "30"]
+    assert instruction_literals("将睡眠定时器设置为-30分钟") == ["-30"]
     assert displays("/sdcard/DCIM/a.jpg") == ["/sdcard/DCIM/a.jpg", "a.jpg"]
     assert displays(True) == [] and displays(5.0) == ["5"]
     row = types.SimpleNamespace(key={"hour": 7, "minute": 5})

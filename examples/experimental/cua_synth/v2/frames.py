@@ -66,8 +66,9 @@ def shown_on(frames: list[Frame], needle: str) -> int | None:
     return next((f.frame for f in frames if f.shows(needle)), None)
 
 
-# one number as it reads: a sign no word precedes, a leading decimal point and clock or decimal parts belong to it
-NUMBER = re.compile(r"(?:(?<![^\W_])[-+−])?(?:\d+(?:[.,:]\d+)*|[.,]\d+(?:[.,:]\d+)*)")
+# one number as it reads: a sign no Latin letter or digit precedes (Room-30 is a name, 为-30 a negative), a leading
+# decimal point and clock or decimal parts belong to it
+NUMBER = re.compile(r"(?:(?<![0-9A-Za-z])[-+−])?(?:\d+(?:[.,:]\d+)*|[.,]\d+(?:[.,:]\d+)*)")
 
 
 def numbers(text: str) -> list[str]:

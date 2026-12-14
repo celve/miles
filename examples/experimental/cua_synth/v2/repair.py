@@ -89,6 +89,7 @@ class Repairer:
         explorer_end: Bundle,
         *,
         context: dict | None = None,
+        during: Sequence[Bundle] = (),
     ) -> tuple[Spec, str]:
         """The revised spec and the model's reason; a reply that breaks the freeze or does not compile raises, logged."""
 
@@ -97,7 +98,7 @@ class Repairer:
 
         def check(reply: RepairReply) -> RepairReply:
             check_frozen(frozen, reply.entries)
-            compile_spec(revised(reply), start, explorer_end)
+            compile_spec(revised(reply), start, explorer_end, during)
             return reply
 
         reply = self.generator.ask(messages(packet), RepairReply, stage=STAGE, context=context, check=check)

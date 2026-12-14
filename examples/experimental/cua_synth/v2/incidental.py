@@ -18,7 +18,7 @@ each run, and the second would allow every field beneath it.
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from examples.experimental.cua_synth.v2.bundle import Bundle
@@ -43,13 +43,14 @@ def incidental_step(
     held_out: Collection[str],
     masks: Masks,
     protected: Collection[str] = (),
+    during: Sequence[Bundle] = (),
 ) -> tuple[Spec, list[str], dict[str, list[str]]]:
     """``spec`` with an incidental entry per field the step allows, those fields' bench_env change paths, and per rollout
     the changed paths refused as reset noise.
 
     ``completed`` maps rollout ids to the ``(start, end)`` bundles of the episodes the judge called completed;
     ``protected`` holds the change paths the probes (``gate.Probe.targets``) and the independent negative target."""
-    compile_spec(spec, start, explorer_end)
+    compile_spec(spec, start, explorer_end, during)
     spoken = [entry_scope(e, start, spec.actor) for e in spec.entries]
     explorer = {(c.source, c.keys): _canonical(c.after) for c in material(diff(start, explorer_end), masks)}
     considered = {rid: pair for rid, pair in sorted(completed.items()) if rid not in held_out}
@@ -72,7 +73,7 @@ def incidental_step(
             ):
                 continue
             entry = Entry(cls="incidental", source=change.source, path=change.path)
-            if _compiles(spec, [*added.values(), entry], start, explorer_end):
+            if _compiles(spec, [*added.values(), entry], start, explorer_end, during):
                 added[path] = entry
     if not added:
         return spec, [], noise
@@ -83,11 +84,11 @@ def _with(spec: Spec, entries: list[Entry]) -> Spec:
     return spec.model_copy(update={"entries": [*spec.entries, *entries]})
 
 
-def _compiles(spec: Spec, entries: list[Entry], start: Bundle, explorer_end: Bundle) -> bool:
+def _compiles(spec: Spec, entries: list[Entry], start: Bundle, explorer_end: Bundle, during: Sequence[Bundle]) -> bool:
     """Whether the spec with ``entries`` still compiles: an entry the compiler refuses, such as a removed subtree the
     explorer's end keeps, is left out rather than returned."""
     try:
-        compile_spec(_with(spec, entries), start, explorer_end)
+        compile_spec(_with(spec, entries), start, explorer_end, during)
     except SpecError:
         return False
     return True

@@ -111,8 +111,10 @@ async def state_score(record: dict, start: Bundle, end: Bundle, *, mobilegym_roo
     return 1.0 if report["is_correct"] else 0.0
 
 
-async def offline_gate(spec: Spec, record: dict, start: Bundle, end: Bundle, *, mobilegym_root=None) -> GateReport:
-    built = probes(spec, start, end, mobilegym_root=mobilegym_root)
+async def offline_gate(
+    spec: Spec, record: dict, start: Bundle, end: Bundle, *, mobilegym_root=None, during: Sequence[Bundle] = ()
+) -> GateReport:
+    built = probes(spec, start, end, mobilegym_root=mobilegym_root, during=during)
     cases = [("start_start", start, 0.0, ""), ("start_end", end, 1.0, "")]
     cases += [(f"probe:{p.name}", p.bundle, 0.0, p.missing) for p in built]
     cases += [(f"malformed:{p.name}", p.bundle, 0.0, "") for p in malformed(spec, start, end)]
@@ -132,9 +134,11 @@ async def offline_gate(spec: Spec, record: dict, start: Bundle, end: Bundle, *, 
 # ---- probes -------------------------------------------------------------------------------------------------
 
 
-def probes(spec: Spec, start: Bundle, end: Bundle, *, mobilegym_root=None) -> list[Probe]:
-    """Every probe of the spec, built on ``end`` or reported missing."""
-    expected = compile_spec(spec, start, end)["expected_changes"]
+def probes(
+    spec: Spec, start: Bundle, end: Bundle, *, mobilegym_root=None, during: Sequence[Bundle] = ()
+) -> list[Probe]:
+    """Every probe of the spec, built on ``end`` or reported missing; ``during`` as ``compile_spec`` takes it."""
+    expected = compile_spec(spec, start, end, during)["expected_changes"]
     ctx = _Context(spec, start, end, _unexpected_filter(expected, mobilegym_root))
     out = []
     for i, entry in enumerate(spec.required()):

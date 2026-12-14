@@ -145,7 +145,9 @@ class Funnel:
             return self._lose(home, out, "author", author_reason(e), f"{type(e).__name__}: {e}"[:2000])
         (home / "spec.json").write_text(json.dumps(spec.to_dict(), ensure_ascii=False, indent=1))
         out["instruction"] = spec.instruction
-        report = await offline_gate(spec, record, trace.start, trace.last, mobilegym_root=self.mobilegym_root)
+        report = await offline_gate(
+            spec, record, trace.start, trace.last, mobilegym_root=self.mobilegym_root, during=trace.steps
+        )
         (home / "gate.json").write_text(
             json.dumps({"record": record, **report.to_dict()}, ensure_ascii=False, indent=1)
         )
