@@ -14,8 +14,9 @@ from pathlib import Path
 
 from examples.experimental.cua_synth.calls import CallLog
 from examples.experimental.cua_synth.generator import Completion, CostLedger, Generator
-from examples.experimental.cua_synth.v2.admit import ROLLOUT_SCHEMA, Rollout
+from examples.experimental.cua_synth.v2.admit import Rollout
 from examples.experimental.cua_synth.v2.bundle import Bundle, Trace
+from examples.experimental.cua_synth.v2.tries import ROLLOUT_SCHEMA
 
 from tests.fast.examples.experimental.cua_synth.v2 import author_cases as cases
 
@@ -62,17 +63,6 @@ def todo_judge(tolerate=(), overrides: Callable[[dict], dict | None] = lambda bo
         return {"verdict": "failed", "reason": f"missing or extra changes: {extra or 'the to-do is not ticked'}"}
 
     return answer
-
-
-def label(policy: int, solver: int | None) -> str:
-    """S4's label contract (LIN-3992 ``tries.label``)."""
-    if 1 <= policy <= 3:
-        return "trainable"
-    if policy == 4:
-        return "easy"
-    if solver is None:
-        raise ValueError("the solver runs first")
-    return "reserve" if solver > 0 else "held"
 
 
 def write_rollout(

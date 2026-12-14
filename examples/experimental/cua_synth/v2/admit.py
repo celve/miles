@@ -53,11 +53,10 @@ from examples.experimental.cua_synth.v2.incidental import incidental_step
 from examples.experimental.cua_synth.v2.judge import Evidence, Judge, Judgement, frame_paths
 from examples.experimental.cua_synth.v2.repair import Repairer, build_packet
 from examples.experimental.cua_synth.v2.spec import Spec, SpecError, compile_spec, task_record
+from examples.experimental.cua_synth.v2.tries import ROLLOUT_SCHEMA, SOLVER_TRIES
 
 SCHEMA = "cua_synth.v2.s5/1"
-ROLLOUT_SCHEMA = "cua_synth.v2.rollout/1"
 REPAIR_ROUNDS = 2
-SOLVER_ATTEMPTS = 2
 SCORED_EXITS = ("done", "max_turns")  # exits the training reward takes from the verifier (pillar1/agent.py)
 NEGATIVE_KINDS = ("wrong_record", "collateral", "collateral_new_row", "forbidden")
 Label = Callable[[int, int | None], str]
@@ -257,8 +256,8 @@ class S5:
         """Judge and score new episodes run on the final verifier, then decide again; no repair follows. A batch short of
         what the last outcome asked for holds the candidate."""
         confirm, solver = [r for r in confirm if r.valid], [r for r in solver if r.valid]
-        if "solver" in self.asked and len(solver) < SOLVER_ATTEMPTS:
-            return self._finish(Outcome("held", f"the solver gave {len(solver)} of {SOLVER_ATTEMPTS} valid attempts"))
+        if "solver" in self.asked and len(solver) < SOLVER_TRIES:
+            return self._finish(Outcome("held", f"the solver gave {len(solver)} of {SOLVER_TRIES} valid attempts"))
         if "confirm" in self.asked and not confirm:
             return self._finish(Outcome("held", "no fresh confirming rollout could be collected"))
         seen = {s.rollout.rollout_id for s in self.states if s.rollout is not None}

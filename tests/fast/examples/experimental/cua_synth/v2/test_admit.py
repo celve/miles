@@ -9,11 +9,11 @@ from pathlib import Path
 import pytest
 from examples.experimental.cua_synth.calls import read_calls
 from examples.experimental.cua_synth.v2 import admit as admit_mod
+from examples.experimental.cua_synth.v2 import tries
 from examples.experimental.cua_synth.v2.admit import S5, load_rollouts
 from examples.experimental.cua_synth.v2.judge import Judge
 from examples.experimental.cua_synth.v2.repair import Repairer
 from examples.experimental.cua_synth.v2.spec import Spec
-
 from tests.fast.examples.experimental.cua_synth.v2 import author_cases as cases
 from tests.fast.examples.experimental.cua_synth.v2 import s5_cases as fx
 
@@ -48,7 +48,7 @@ def make(tmp_path, rollouts, judge_answer, *, spec=None, repairs=(), rounds=2, t
         Judge(judge_gen, family="glm", author_family="qwen"),
         Repairer(repair_gen, family="glm"),
         masks or cases.masks(trace_id.split(".")[0]),
-        label=fx.label,
+        label=tries.label,
         rounds=rounds,
         mobilegym_root=ROOT,
         candidate="c1",
