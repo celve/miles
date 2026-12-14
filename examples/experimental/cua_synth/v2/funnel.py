@@ -5,7 +5,7 @@ A candidate is one try the planner hands out. It is lost at the first stage that
 
 | stage | lost when | reason |
 | --- | --- | --- |
-| ``explore`` | the explorer drops the try (``explore.DROPS``; ``explore.NOT_RUN`` ran no episode) | the drop |
+| ``explore`` | the explorer drops the try (``explore.DROPS``; a row with no ``exit_status`` ran no episode) | the drop |
 | ``author`` | the author call fails, its reply holds no reply object, or the compiler refuses the spec | ``author:infra``, ``author:unparsed``, ``author:refused`` |
 | ``gate`` | a check of ``gate.offline_gate`` fails | ``gate:<check>``, the first failed check less its index |
 | ``static`` | a rule of ``gate.static_rules`` fails | the first failed rule |
@@ -127,7 +127,7 @@ class Funnel:
             "cell_id": row["cell_id"],
             "explore_calls": row["calls"],
             "sandbox_s": row["sandbox_s"],
-            "not_run": row["drop"] in explore.NOT_RUN,
+            "not_run": "exit_status" not in row,  # as explore.report counts tries that ran
         }
         if row["drop"] is not None:  # the explorer booked it already
             detail = row.get("error") or row.get("infra") or None
@@ -172,7 +172,7 @@ class Funnel:
 
 def report(out: Path) -> dict:
     """The funnel by stage: candidates in, lost with reasons, admitted; explore's losses split into ``reasons`` (tries
-    that ran) and ``not_run`` (``explore.NOT_RUN``), which add up to its ``lost``; per-role call rates (explorer calls
+    that ran) and ``not_run`` (no episode ran), which add up to its ``lost``; per-role call rates (explorer calls
     per try, author calls per candidate and per candidate that reached author, counted in the call log) with tokens;
     sandbox seconds per candidate, the no-op mask runs included; and the explorer's own report of the same tries."""
     out = Path(out)

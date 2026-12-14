@@ -48,8 +48,9 @@ class FakeExplorer:
         else:
             cases.write_trace(self.trace_id, self.out / "tries" / _slug(t.id) / "trace")
         infra = ["attempt 0: InfraAbort: sandbox lost"] * 3 if self.drop == "infra" else []
-        return {"try_id": t.id, "cell_id": t.cell_id, "calls": 4, "sandbox_s": 30.0, "drop": self.drop,
-                "depth": 2, "changes": ["apps:notes.notes"], "infra": infra}  # fmt: skip
+        row = {"try_id": t.id, "cell_id": t.cell_id, "calls": 4, "sandbox_s": 30.0, "drop": self.drop,
+               "depth": 2, "changes": ["apps:notes.notes"], "infra": infra}  # fmt: skip
+        return row if self.drop == "infra" else {**row, "exit_status": "done"}
 
 
 def run(tmp_path, trace_id, reply: str, drop=None):
@@ -107,6 +108,13 @@ def test_an_explorer_drop_is_its_stage_and_reason_with_its_retry_errors_and_is_b
     assert (row["stage"], row["reason"], row["not_run"]) == ("explore", "infra", True)
     assert row["detail"] == ["attempt 0: InfraAbort: sandbox lost"] * 3
     assert (t.status, t.reason) == ("failed", "infra")
+
+
+@needs_mobilegym
+def test_an_explorer_drop_after_an_episode_ran_is_not_counted_as_not_run(tmp_path):
+    row, t = run(tmp_path, None, "unused", drop="empty")
+
+    assert (row["stage"], row["reason"], row["not_run"]) == ("explore", "empty", False)
 
 
 def test_a_missing_mobilegym_checkout_fails_before_any_try_is_handed_out(tmp_path):
