@@ -171,7 +171,7 @@ def test_a_boolean_is_never_an_any_of_option_by_way_of_one():
     ids=["stamp in ms", "stamp in s", "before the episode", "after it", "a count"],
 )
 def test_a_declared_stamp_is_left_unpinned_only_when_it_is_the_episodes_clock(value, pinned, monkeypatch):
-    monkeypatch.setattr(spec_module, "CLOCK_STAMPS", frozenset({("apps.todo.items", "color")}))
+    monkeypatch.setattr(spec_module, "CLOCK_STAMPS", {("apps.todo.items", "color"): frozenset({"ms", "s"})})
 
     def clocked(state, ms):
         return {**state, "os": {**state["os"], "time": {"timestamp": ms}}}
@@ -186,6 +186,84 @@ def test_a_declared_stamp_is_left_unpinned_only_when_it_is_the_episodes_clock(va
 
     (row,) = [a["expected"] for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once"]
     assert ("color" in row) is pinned
+
+
+T0 = 1_797_250_090_000  # 2026-12-14 12:08:10 UTC, 20:08 on a phone at UTC+8
+
+
+def at_clock(ms: int, formatted: str) -> Bundle:
+    return bundle({**START, "os": {**START["os"], "time": {"timestamp": ms, "formatted": formatted}}})
+
+
+@pytest.mark.parametrize(
+    "fmt, value, read",
+    [
+        ("ms", T0 + 30_000, True),
+        ("s", (T0 + 30_000) // 1000, True),
+        ("iso", "2026-12-14T20:08:40", True),
+        ("iso", "2026-12-14T12:08:40.000Z", True),
+        ("iso", "2026-12-14T21:08:40", False),
+        ("date", "2026-12-14", True),
+        ("date", "2026-12-13", False),
+        ("time", "20:09", True),
+        ("time", "20:30", False),
+        ("elapsed", 45_000, True),
+        ("elapsed", 600_000, False),
+        ("id", f"tr_{T0 + 5_000}_7", True),
+        ("id", f"EK{str(T0 + 5_000)[-8:]}01", True),
+        ("id", "tr_1600000000000_7", False),
+        ("ms", "20:09", False),
+    ],
+)
+def test_a_stamp_is_read_in_its_declared_format_in_the_phones_zone(fmt, value, read):
+    start, end = at_clock(T0, "20:08"), at_clock(T0 + 60_000, "20:09")
+
+    assert spec_module.clock_stamp(value, start, end, {fmt}) is read
+
+
+@pytest.mark.parametrize(
+    "target, field, formats",
+    [
+        ("apps.wechat.moments", "timestamp", {"ms"}),
+        ("apps.wechat.chats[id=c1].messages", "timestamp", {"ms"}),
+        ("apps.alipay.chatHistory.c1", "timestamp", {"ms"}),
+        ("apps.railway12306.orders", "createTime", {"iso"}),
+        ("os.providers.sms.conversations", "timestamp", {"time"}),
+        ("apps.wechat.chats", "timestamp", set()),
+        ("apps.notes.notes", "alarmAt", set()),
+        ("apps.calendar.events", "startTs", set()),
+    ],
+    ids=["list", "nested list", "list in a map", "iso", "local time", "outer list", "a reminder", "an event's start"],
+)
+def test_the_audited_stamps_are_declared_for_their_lists_and_user_set_times_are_not(target, field, formats):
+    assert spec_module.clock_formats(target, field) == formats
+
+
+@pytest.mark.parametrize(
+    "app, rows, row, stamp",
+    [
+        ("railway12306", "orders", {"id": "EK1", "trainNo": "G1"}, ("createTime", "2026-12-14T20:08:40")),
+        ("spotify", "playHistory", {"trackId": "t9"}, ("timestamp", T0 + 30_000)),
+    ],
+    ids=["a 12306 order's local ISO time", "a Spotify play's ms"],
+)
+def test_an_audited_stamp_on_another_apps_new_row_is_not_pinned(app, rows, row, stamp, monkeypatch):
+    field, value = stamp
+    monkeypatch.setattr(
+        spec_module, "_app_fields", lambda: {app: {rows: [{**{k: "string" for k in row}, field: "string"}]}}
+    )
+    key, target = next((k, v) for k, v in row.items() if k != "id")
+
+    def state(listed, ms, formatted):
+        return {"apps": {app: {rows: listed}}, "os": {"time": {"timestamp": ms, "formatted": formatted}}}
+
+    s = spec([entry(f"{app}.{rows}", target, entity="new_row", field=key)], app=app)
+    verifier = compile_spec(
+        s, bundle(state([], T0, "20:08")), bundle(state([{**row, field: value}], T0 + 60_000, "20:09"))
+    )
+
+    (expected,) = [a["expected"] for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once"]
+    assert field not in expected and expected[key] == target
 
 
 def test_an_undeclared_field_on_the_clock_stays_pinned():

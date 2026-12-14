@@ -35,6 +35,8 @@ import itertools
 import json
 import re
 import unicodedata
+from collections.abc import Collection
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import (
@@ -45,6 +47,7 @@ from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import
     resolve,
 )
 from examples.experimental.cua_synth.adapters import browser_page_fields
+from examples.experimental.cua_synth.v2 import clock_audit
 from examples.experimental.cua_synth.v2.bundle import Bundle
 from examples.experimental.cua_synth.v2.diff import AUTO_STAMPS, ID_FIELDS
 from pydantic import BaseModel, ConfigDict, Field
@@ -59,12 +62,8 @@ OWNER_FIELDS = ("owner", "ownerId", "userId", "authorId", "senderId", "sender", 
 MAX_ANY_OF = 16
 # how far outside the episode's own clock readings a new row's stamp may fall: a write lands between two snapshots
 CLOCK_SLACK_MS = 60_000
-# new-row fields an app fills from its own clock, never from the user (list path, field), with the source line
-CLOCK_STAMPS = frozenset(
-    {
-        ("apps.wechat.moments", "timestamp"),  # MobileGym apps/Wechat/state.ts postMoment: TimeService.now()
-    }
-)
+# new-row fields an app fills from its own clock, never from the user: (list path, field) -> the formats it writes
+CLOCK_STAMPS = clock_audit.stamps(clock_audit.load_audit())
 _SELECTOR_VALUE = re.compile(r"[^\]]+")
 _BARE = re.compile(r'[^.\[\]"=]+')
 _QUOTED = re.compile(r'"([^"]+)"|“([^”]+)”|「([^」]+)」|『([^』]+)』|《([^》]+)》|\'([^\']+)\'')
@@ -422,9 +421,7 @@ def frozen_fields(group: list[Entry], start: Bundle, end: Bundle) -> dict:
     listed = {e.field for e in group if e.cls != "forbidden"}
     named = {e.field for e in group}
     target = bench_path(group[0].source, group[0].path)
-    stamped = {
-        k for k, v in row.items() if k not in named and (target, k) in CLOCK_STAMPS and clock_stamp(v, start, end)
-    }
+    stamped = {k for k, v in row.items() if k not in named and clock_stamp(v, start, end, clock_formats(target, k))}
     frozen = {k: v for k, v in row.items() if k not in listed and k not in BOOKKEEPING and k not in stamped}
     nested = [k for k, v in frozen.items() if isinstance(v, (dict, list))]
     if nested:
@@ -433,16 +430,81 @@ def frozen_fields(group: list[Entry], start: Bundle, end: Bundle) -> dict:
     return frozen
 
 
-def clock_stamp(value: Any, start: Bundle, end: Bundle) -> bool:
-    """Whether ``value`` is the clock read during the episode, in epoch milliseconds or seconds; ``frozen_fields`` asks
+def clock_formats(target: str, field: str) -> frozenset[str]:
+    """The formats ``CLOCK_STAMPS`` declares for ``field`` of rows of the list at bench path ``target``."""
+    found = [f for (path, name), f in CLOCK_STAMPS.items() if name == field and _stamp_path(path).fullmatch(target)]
+    return frozenset().union(*found)
+
+
+@functools.cache
+def _stamp_path(path: str) -> re.Pattern:
+    """A declared list path as a pattern over bench paths: ``[]`` matches any row selector, ``{}`` any map key."""
+    return re.compile(re.escape(path).replace(r"\[\]", r"\[[^\]]*\]").replace(r"\{\}", r"\.[^.\[]+"))
+
+
+def clock_stamp(value: Any, start: Bundle, end: Bundle, formats: Collection[str] = ("ms", "s")) -> bool:
+    """Whether ``value``, written in one of ``formats``, is the clock read during the episode; ``frozen_fields`` asks
     only for a field ``CLOCK_STAMPS`` declares, since a user-set time (a Notes reminder) can fall in the same window.
+
+    Local-time formats are read in the phone's zone, from ``os.time``'s local ``formatted`` beside its ``timestamp``.
     """
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    first, last = (_clock(b).get("timestamp") for b in (start, end))
+    if isinstance(value, bool) or not all(
+        isinstance(t, (int, float)) and not isinstance(t, bool) for t in (first, last)
+    ):
         return False
-    first, last = (((b.sources.get("os") or {}).get("time") or {}).get("timestamp") for b in (start, end))
-    if not all(isinstance(t, (int, float)) and not isinstance(t, bool) for t in (first, last)):
+    lo, hi = int(first) - CLOCK_SLACK_MS, int(last) + CLOCK_SLACK_MS
+    offset = _zone_offset(_clock(end)) if isinstance(value, str) else None
+    return any(_reads(value, fmt, lo, hi, offset) for fmt in formats)
+
+
+def _clock(b: Bundle) -> dict:
+    return ((b.sources.get("os") or {}).get("time")) or {}
+
+
+def _zone_offset(clock: dict) -> timedelta | None:
+    """The phone's UTC offset: its local ``HH:MM`` against the UTC minute of the same reading, to the quarter hour."""
+    hm, ts = clock.get("formatted"), clock.get("timestamp")
+    if not (isinstance(hm, str) and re.fullmatch(r"\d{1,2}:\d{2}", hm) and isinstance(ts, (int, float))):
+        return None
+    h, m = map(int, hm.split(":"))
+    minutes = (h * 60 + m - int(ts) // 60_000) % 1440
+    minutes = minutes - 1440 if minutes > 840 else minutes
+    return timedelta(minutes=round(minutes / 15) * 15)
+
+
+def _reads(value: Any, fmt: str, lo: int, hi: int, offset: timedelta | None) -> bool:
+    if fmt in ("ms", "s", "elapsed"):
+        if not isinstance(value, (int, float)):
+            return False
+        if fmt == "elapsed":
+            return 0 <= value <= hi - lo
+        return lo <= value * (1000 if fmt == "s" else 1) <= hi
+    if not isinstance(value, str):
         return False
-    return any(first - CLOCK_SLACK_MS <= value * scale <= last + CLOCK_SLACK_MS for scale in (1, 1000))
+    if fmt == "id":
+        # an id opens a digit run with the clock's milliseconds or seconds, or only their last digits (12306's EK<8>01)
+        return any(
+            (int(run[:n]) - lo // scale) % 10**n <= (hi - lo) // scale
+            for run in re.findall(r"\d{8,}", value)
+            for n in range(8, len(run) + 1)
+            for scale in (1, 1000)
+        )
+    if fmt == "iso":
+        try:
+            moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        if moment.tzinfo is None:
+            if offset is None:
+                return False
+            moment = moment.replace(tzinfo=timezone(offset))
+        return lo <= moment.timestamp() * 1000 <= hi
+    if offset is None or fmt not in ("date", "time"):
+        return False
+    pattern = "%Y-%m-%d" if fmt == "date" else "%H:%M"
+    zone, step = timezone(offset), 60_000
+    return any(datetime.fromtimestamp(t / 1000, zone).strftime(pattern) == value for t in [*range(lo, hi, step), hi])
 
 
 def row_fields(group: list[Entry]) -> dict:

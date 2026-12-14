@@ -1,0 +1,3620 @@
+{
+ "schema_version": 1,
+ "substrate": "mobilegym",
+ "mobilegym_commit": "5fbd3f34be0e9780ae4b1e9d5089963ddbd05d38",
+ "method": "examples/experimental/cua_synth/v2/clock_audit.py",
+ "verdicts": {
+  "stamp": "the clock read lands in a field of a row the app adds (stamps: list path, field, format, the line that assigns it)",
+  "user_set": "the clock read only defaults a value the user picks, which the verifier must keep pinned",
+  "derived": "a value computed from the clock that is not the clock read itself, or that sits in a list the app regenerates rather than a row it adds",
+  "other": "the clock read never reaches a row the app adds"
+ },
+ "paths": "a list path from apps. or os.; [] stands for any row of an outer list and {} for any key of a map; (key) and (value) name a map key or a bare list value",
+ "sites": [
+  {
+   "site": "apps/Alipay/pages/BalancePage.tsx:15",
+   "text": "const nowTs = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "filters out future records for display"
+  },
+  {
+   "site": "apps/Alipay/pages/BalanceRecordsPage.tsx:44",
+   "text": "const nowTs = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "filters out future records for display"
+  },
+  {
+   "site": "apps/Alipay/pages/BillAnalysisPage.tsx:59",
+   "text": "if ((record.timestamp || 0) > TimeService.now()) continue;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "compare only, skips future records in stats"
+  },
+  {
+   "site": "apps/Alipay/pages/BillAnalysisPage.tsx:152",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "current year/month for picker defaults, React state"
+  },
+  {
+   "site": "apps/Alipay/pages/BillSearchPage.tsx:95",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "current year/month for picker, display only"
+  },
+  {
+   "site": "apps/Alipay/pages/BillSearchPage.tsx:134",
+   "text": "const nowTs = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "compare only, filters future records from results"
+  },
+  {
+   "site": "apps/Alipay/pages/BillsPage.tsx:96",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "current year/month for month picker React state"
+  },
+  {
+   "site": "apps/Alipay/pages/BillsPage.tsx:159",
+   "text": "const nowTs = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "compare only, filters future records"
+  },
+  {
+   "site": "apps/Alipay/pages/CashierPage.tsx:121",
+   "text": "returnResult({ resultCode: 'OK', data: { tradeNo: `T${now()}` } });",
+   "verdict": "other",
+   "stamps": [],
+   "note": "returned to the calling app by returnResult; no caller stores it"
+  },
+  {
+   "site": "apps/Alipay/pages/ChatPage.tsx:13",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display formatting of message time"
+  },
+  {
+   "site": "apps/Alipay/pages/MessagesPage.tsx:11",
+   "text": "const now = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display relative time (刚刚/分钟前)"
+  },
+  {
+   "site": "apps/Alipay/pages/MessagesPage.tsx:17",
+   "text": "const today = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display formatting of conversation time"
+  },
+  {
+   "site": "apps/Alipay/pages/RechargePage.tsx:72",
+   "text": "const batchId = `recharge_${TimeService.now()}_${Math.random().toString(16).slice(2, 8)}`;",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.alipay.transferRecords",
+     "field": "orderId",
+     "format": "id",
+     "where": "apps/Alipay/state.ts:266"
+    }
+   ],
+   "note": "batchId recharge_<ms>_<rand> passed as orderId (RechargePage.tsx:82) into recordTransfer's new row; timestamp/id of that row come from state.ts:234"
+  },
+  {
+   "site": "apps/Alipay/pages/RechargePage.tsx:105",
+   "text": "const batchId = `recharge_${TimeService.now()}_${Math.random().toString(16).slice(2, 8)}`;",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.alipay.transferRecords",
+     "field": "orderId",
+     "format": "id",
+     "where": "apps/Alipay/state.ts:266"
+    }
+   ],
+   "note": "multi-card batchId recharge_<ms>_<rand> passed as orderId (RechargePage.tsx:116) into each new transfer row"
+  },
+  {
+   "site": "apps/Alipay/pages/RefundPage.tsx:45",
+   "text": "returnResult({ resultCode: 'OK', data: { refundNo: `R${now()}` } });",
+   "verdict": "other",
+   "stamps": [],
+   "note": "returned to the calling app by returnResult; no caller stores it"
+  },
+  {
+   "site": "apps/Alipay/pages/SubscriptionsPage.tsx:39",
+   "text": "const now = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.alipay.subscriptions",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Alipay/pages/SubscriptionsPage.tsx:43"
+    },
+    {
+     "path": "apps.alipay.subscriptions",
+     "field": "createdAt",
+     "format": "ms",
+     "where": "apps/Alipay/pages/SubscriptionsPage.tsx:48"
+    }
+   ],
+   "note": "new subscription via upsertSubscription (appended at state.ts:424); id is sub_<ms>_<rand>"
+  },
+  {
+   "site": "apps/Alipay/state.ts:234",
+   "text": "const timestamp = typeof params.timestamp === 'number' ? params.timestamp : TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.alipay.transferRecords",
+     "field": "timestamp",
+     "format": "ms",
+     "where": "apps/Alipay/state.ts:263"
+    },
+    {
+     "path": "apps.alipay.transferRecords",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Alipay/state.ts:259"
+    }
+   ],
+   "note": "recordTransfer prepends a new row; no caller passes params.timestamp, so clock always used; id is tr_<ms>_<rand>"
+  },
+  {
+   "site": "apps/Alipay/state.ts:440",
+   "text": "const now = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "existing row (rechargeCards[].redeemedAt on an existing card)"
+  },
+  {
+   "site": "apps/Alipay/state.ts:467",
+   "text": "const now = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.alipay.chatHistory{}",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Alipay/state.ts:469"
+    },
+    {
+     "path": "apps.alipay.chatHistory{}",
+     "field": "timestamp",
+     "format": "ms",
+     "where": "apps/Alipay/state.ts:473"
+    },
+    {
+     "path": "apps.alipay.conversations",
+     "field": "lastTimestamp",
+     "format": "ms",
+     "where": "apps/Alipay/state.ts:495"
+    },
+    {
+     "path": "apps.alipay.conversations",
+     "field": "lastReadAt",
+     "format": "ms",
+     "where": "apps/Alipay/state.ts:496"
+    }
+   ],
+   "note": "new message appended to chatHistory[convId] array (map of conversationId -> message list), id cm_<ms>_<rand>; conversation row is new only when convId absent, else existing row lastTimestamp/lastReadAt edited in place (state.ts:482)"
+  },
+  {
+   "site": "apps/Alipay/state.ts:508",
+   "text": "const latestTs = history.length > 0 ? history[history.length - 1].timestamp : TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "existing row (conversations[].lastReadAt)"
+  },
+  {
+   "site": "apps/Alipay/state.ts:511",
+   "text": "lastReadAt: Math.max(latestTs, TimeService.now()),",
+   "verdict": "other",
+   "stamps": [],
+   "note": "existing row (conversations[].lastReadAt)"
+  },
+  {
+   "site": "apps/Alipay/state.ts:519",
+   "text": "const now = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "existing row (lastReadAt on all existing conversations)"
+  },
+  {
+   "site": "apps/Bilibili/pages/FavSheet.tsx:82",
+   "text": "dragStartRef.current = { y: e.clientY, snapY: getSnapY(snap), time: realNow() };",
+   "verdict": "other",
+   "stamps": [],
+   "note": "drag gesture start timestamp in a ref (velocity calc)"
+  },
+  {
+   "site": "apps/Bilibili/pages/FavSheet.tsx:98",
+   "text": "const velocity = (e.clientY - dragStartRef.current.y) / Math.max(1, realNow() - dragStartRef.current.time);",
+   "verdict": "other",
+   "stamps": [],
+   "note": "drag velocity calc only"
+  },
+  {
+   "site": "apps/Bilibili/pages/FollowingPage.tsx:125",
+   "text": "const currentTime = now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: relative upload time in feed"
+  },
+  {
+   "site": "apps/Bilibili/pages/ProfileEditPage.tsx:133",
+   "text": "const currentYear = TimeService.getDate().getFullYear();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "year picker option range only; chosen birthday goes to user object, not a row"
+  },
+  {
+   "site": "apps/Bilibili/pages/UserProfilePage.tsx:16",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: formatTime relative date label"
+  },
+  {
+   "site": "apps/Bilibili/pages/UserProfilePage.tsx:431",
+   "text": "{formatTime(v.date || (TimeService.now() / 1000))} · 投稿了视频",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: fallback date label"
+  },
+  {
+   "site": "apps/Bilibili/pages/UserProfilePage.tsx:507",
+   "text": "{formatTime(v.date || (TimeService.now() / 1000))}",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: fallback date label"
+  },
+  {
+   "site": "apps/Bilibili/pages/VideoDetailPage.tsx:32",
+   "text": "const current = now() / 1000;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: comment relative time"
+  },
+  {
+   "site": "apps/Bilibili/pages/VideoDetailPage.tsx:360",
+   "text": "const startTime = realNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "long-press animation timer"
+  },
+  {
+   "site": "apps/Bilibili/pages/VideoDetailPage.tsx:366",
+   "text": "const elapsed = realNow() - startTime;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "long-press animation timer"
+  },
+  {
+   "site": "apps/Bilibili/pages/VideoDetailPage.tsx:539",
+   "text": "const startedAt = realNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "playback progress ticker (React state)"
+  },
+  {
+   "site": "apps/Bilibili/pages/VideoDetailPage.tsx:543",
+   "text": "const next = startedFrom + (realNow() - startedAt) / 1000;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "playback progress ticker (React state)"
+  },
+  {
+   "site": "apps/Bilibili/pages/VipPage.tsx:38",
+   "text": "const now = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "sets user.vipExpireAt = now+30d on the existing user object, a scalar not in a row"
+  },
+  {
+   "site": "apps/Bilibili/state.ts:251",
+   "text": "const id = `fav_${simNow().toString(36)}`;",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.bilibili.user.favoritesFolders",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Bilibili/state.ts:256"
+    }
+   ],
+   "note": "createFavFolder prepends new folder with id `fav_${simNow().toString(36)}` (base-36 epoch ms)"
+  },
+  {
+   "site": "apps/Bilibili/utils/localize.ts:42",
+   "text": "const now = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: search result relative date"
+  },
+  {
+   "site": "apps/Bilibili/utils/localize.ts:63",
+   "text": "const nowDate = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: year comparison for date label"
+  },
+  {
+   "site": "apps/Bilibili/utils/localize.ts:71",
+   "text": "year: date.getFullYear() === TimeService.getDate().getFullYear() ? undefined : 'numeric',",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: year comparison for date label"
+  },
+  {
+   "site": "apps/Ebay/pages/ItemDetailPage.tsx:161",
+   "text": "const now = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only, estimated delivery range text"
+  },
+  {
+   "site": "apps/Map/components/explore/PlaceDetailSheet.tsx:144",
+   "text": "const { isOpen, closesAt, opensNextLabel } = computeOpeningStatusFromPeriods(hrs as { periods: any[] }, timeGetDate(), locale);",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only, open/closed status in render"
+  },
+  {
+   "site": "apps/Map/components/explore/PlaceDetailSheet.tsx:324",
+   "text": "const st = computeOpeningStatusFromPeriods(hrs, timeGetDate(), locale);",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only, HoursCard props in render"
+  },
+  {
+   "site": "apps/Map/state.ts:176",
+   "text": "const id = idRaw || `h${timeNow()}_m${out.length}`;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "seed data normalization at boot/hydration, only for history rows lacking an id (seed rows h1/h2 have ids)"
+  },
+  {
+   "site": "apps/Map/state.ts:362",
+   "text": "const newId = `h${timeNow()}`;",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.map.searchHistory",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Map/state.ts:366"
+    }
+   ],
+   "note": "addSearchHistory query row id h<ms>; re-searching an existing query also replaces it with a new row"
+  },
+  {
+   "site": "apps/Map/state.ts:379",
+   "text": "const newId = `h${timeNow()}`;",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.map.searchHistory",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Map/state.ts:384"
+    }
+   ],
+   "note": "addSearchHistory place row id h<ms>"
+  },
+  {
+   "site": "apps/Map/utils/offlinePlaceStore.ts:246",
+   "text": "const hoursStatus = hasPeriods ? computeOpeningStatusFromPeriods(rawHrs as { periods: any[] }, timeGetDate(), locale) : null;",
+   "verdict": "derived",
+   "stamps": [],
+   "note": "opening-hours fields of search results the app regenerates per query, not a row the user adds"
+  },
+  {
+   "site": "apps/Map/utils/placeSearch.ts:155",
+   "text": "const now = timeGetDate();",
+   "verdict": "derived",
+   "stamps": [],
+   "note": "opening-hours fields of search results the app regenerates per query, not a row the user adds"
+  },
+  {
+   "site": "apps/Railway12306/data/orderTickets.ts:35",
+   "text": "const d = ts ? fromTimestamp(ts) : fromTimestamp(timeNow());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only, fallback date for MyTicketsPage ticket view"
+  },
+  {
+   "site": "apps/Railway12306/data/orderTickets.ts:44",
+   "text": "const nowTs = timeNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "compare only, display status in MyTicketsPage derived list"
+  },
+  {
+   "site": "apps/Railway12306/pages/AddPassengerPage.tsx:83",
+   "text": "id: `p${String(timeNow()).slice(-8)}`,",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.railway12306.passengers",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Railway12306/pages/AddPassengerPage.tsx:83"
+    }
+   ],
+   "note": "new passenger id p<last 8 digits of ms>, stored via updatePassengers (AddPassengerPage.tsx:91)"
+  },
+  {
+   "site": "apps/Railway12306/pages/DateSelectPage.tsx:96",
+   "text": "const d = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "bounds of selectable dates; chosen date goes to top-level scalar date"
+  },
+  {
+   "site": "apps/Railway12306/pages/DateSelectPage.tsx:110",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "calendar months to display"
+  },
+  {
+   "site": "apps/Railway12306/pages/HomePage.tsx:41",
+   "text": "const currentTs = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "compare only, filters upcoming trip notifications for display"
+  },
+  {
+   "site": "apps/Railway12306/pages/HomePage.tsx:50",
+   "text": "const today = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only, is-today label"
+  },
+  {
+   "site": "apps/Railway12306/pages/IncompleteOrdersPage.tsx:19",
+   "text": "const date = timestamp ? fromTimestamp(timestamp) : fromTimestamp(timeNow());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only, fallback trip date"
+  },
+  {
+   "site": "apps/Railway12306/pages/IncompleteOrdersPage.tsx:58",
+   "text": "const [currentTs, setCurrentTs] = useState(() => timeNow());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "ephemeral React state for countdown display"
+  },
+  {
+   "site": "apps/Railway12306/pages/IncompleteOrdersPage.tsx:68",
+   "text": "setCurrentTs(timeNow());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "timer updating ephemeral countdown state"
+  },
+  {
+   "site": "apps/Railway12306/pages/MyTicketsPage.tsx:108",
+   "text": "const isPastDate = group.tickets[0] ? group.tickets[0].travelDate < getToday() : false;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "compare only, greys past dates"
+  },
+  {
+   "site": "apps/Railway12306/pages/MyTicketsPage.tsx:122",
+   "text": "const isPast = ticket.travelDate < getToday();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "compare only, greys past tickets"
+  },
+  {
+   "site": "apps/Railway12306/pages/OrderConfirmPage.tsx:17",
+   "text": "const date = timestamp ? fromTimestamp(timestamp) : fromTimestamp(timeNow());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only, date pill fallback"
+  },
+  {
+   "site": "apps/Railway12306/pages/OrderConfirmPage.tsx:142",
+   "text": "const createTime = getISOString();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.railway12306.orders",
+     "field": "createTime",
+     "format": "iso",
+     "where": "apps/Railway12306/pages/OrderConfirmPage.tsx:181"
+    }
+   ],
+   "note": "getISOString local YYYY-MM-DDTHH:MM:SS (no zone) on new order passed to addOrder (state.ts:210)"
+  },
+  {
+   "site": "apps/Railway12306/pages/OrderConfirmPage.tsx:143",
+   "text": "const orderSeed = String(timeNow()).slice(-8);",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.railway12306.orders",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Railway12306/pages/OrderConfirmPage.tsx:172"
+    }
+   ],
+   "note": "order id EK<last 8 digits of ms>01 on new order via addOrder"
+  },
+  {
+   "site": "apps/Railway12306/pages/OrderDetailPage.tsx:14",
+   "text": "const date = timestamp ? fromTimestamp(timestamp) : fromTimestamp(timeNow());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only, weekday fallback"
+  },
+  {
+   "site": "apps/Railway12306/pages/PaidOrdersPage.tsx:15",
+   "text": "const date = timestamp ? fromTimestamp(timestamp) : fromTimestamp(timeNow());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only, weekday fallback"
+  },
+  {
+   "site": "apps/Railway12306/pages/PaidOrdersPage.tsx:37",
+   "text": "const nowTs = timeNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "compare only, splits future/past orders for display"
+  },
+  {
+   "site": "apps/Railway12306/pages/PaymentSuccessPage.tsx:14",
+   "text": "const date = timestamp ? fromTimestamp(timestamp) : fromTimestamp(timeNow());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only, trip date fallback"
+  },
+  {
+   "site": "apps/Railway12306/pages/QueryResultPage.tsx:621",
+   "text": "const today = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "date strip display; tapped date goes to top-level scalar date"
+  },
+  {
+   "site": "apps/Railway12306/pages/RefundConfirmPage.tsx:16",
+   "text": "const date = timestamp ? fromTimestamp(timestamp) : fromTimestamp(timeNow());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only, trip date fallback"
+  },
+  {
+   "site": "apps/Railway12306/pages/TimetablePage.tsx:19",
+   "text": "const today = getTimeDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only, today label"
+  },
+  {
+   "site": "apps/Railway12306/services/availabilityGenerator.ts:83",
+   "text": "const todayTs = parseToTimestamp(getToday());",
+   "verdict": "derived",
+   "stamps": [],
+   "note": "seat availability of query results the app regenerates per search, not a row the user adds"
+  },
+  {
+   "site": "apps/Railway12306/services/catalogService.ts:223",
+   "text": "if (date !== getToday()) return null;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "compare only, today cutoff filters which trains are returned"
+  },
+  {
+   "site": "apps/Railway12306/services/catalogService.ts:224",
+   "text": "const d = getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "HH:mm cutoff used only to filter departed trains"
+  },
+  {
+   "site": "apps/Railway12306/services/railwayApi.ts:40",
+   "text": "return _leftTicketQueryPath !== null && (timeNow() - _lastInitTime) < INIT_TTL;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "module-level cache TTL check"
+  },
+  {
+   "site": "apps/Railway12306/services/railwayApi.ts:88",
+   "text": "_lastInitTime = timeNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "module-level init timestamp, not state"
+  },
+  {
+   "site": "apps/Railway12306/services/railwayApi.ts:206",
+   "text": "map.set(key, { ts: timeNow(), value } as any);",
+   "verdict": "other",
+   "stamps": [],
+   "note": "module-level request cache entry, not state"
+  },
+  {
+   "site": "apps/Railway12306/services/railwayApi.ts:244",
+   "text": "if (cachedErr && timeNow() - cachedErr.ts < TICKET_ERROR_TTL) {",
+   "verdict": "other",
+   "stamps": [],
+   "note": "cache TTL compare"
+  },
+  {
+   "site": "apps/Railway12306/services/railwayApi.ts:250",
+   "text": "if (cached && timeNow() - cached.ts < TICKET_CACHE_TTL) {",
+   "verdict": "other",
+   "stamps": [],
+   "note": "cache TTL compare"
+  },
+  {
+   "site": "apps/Railway12306/services/railwayApi.ts:319",
+   "text": "_ticketErrorCache.set(fullUrl, { ts: timeNow(), error: err });",
+   "verdict": "other",
+   "stamps": [],
+   "note": "module-level error cache entry, not state"
+  },
+  {
+   "site": "apps/Railway12306/state.ts:15",
+   "text": "const d = getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "seed default for top-level scalar date at boot"
+  },
+  {
+   "site": "apps/Railway12306/state.ts:66",
+   "text": "const now = getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "userProfile.pointsExpireDate (YYYY年M月D日) on top-level object, not a row"
+  },
+  {
+   "site": "apps/Railway12306/state.ts:266",
+   "text": "const now = timeNow();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.railway12306.auth.loginAttempts",
+     "field": "at",
+     "format": "ms",
+     "where": "apps/Railway12306/state.ts:275"
+    },
+    {
+     "path": "apps.railway12306.auth.loginAttempts",
+     "field": "at",
+     "format": "ms",
+     "where": "apps/Railway12306/state.ts:287"
+    },
+    {
+     "path": "apps.railway12306.auth.loginAttempts",
+     "field": "at",
+     "format": "ms",
+     "where": "apps/Railway12306/state.ts:300"
+    }
+   ],
+   "note": "login appends an attempt row on every branch (no_account, wrong_password, success)"
+  },
+  {
+   "site": "apps/Railway12306/state.ts:320",
+   "text": "const now = timeNow();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.railway12306.auth.loginAttempts",
+     "field": "at",
+     "format": "ms",
+     "where": "apps/Railway12306/state.ts:327"
+    }
+   ],
+   "note": "registerAccount appends a registered attempt row"
+  },
+  {
+   "site": "apps/Railway12306/state.ts:393",
+   "text": "issuedAt: timeNow(),",
+   "verdict": "other",
+   "stamps": [],
+   "note": "auth.resetVerification.issuedAt (ms) on a single nested object replaced wholesale, not a list row"
+  },
+  {
+   "site": "apps/Railway12306/state.ts:414",
+   "text": "const now = timeNow();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.railway12306.auth.resetVerificationAttempts",
+     "field": "at",
+     "format": "ms",
+     "where": "apps/Railway12306/state.ts:418"
+    },
+    {
+     "path": "apps.railway12306.auth.resetVerificationAttempts",
+     "field": "at",
+     "format": "ms",
+     "where": "apps/Railway12306/state.ts:423"
+    },
+    {
+     "path": "apps.railway12306.auth.resetVerificationAttempts",
+     "field": "at",
+     "format": "ms",
+     "where": "apps/Railway12306/state.ts:428"
+    },
+    {
+     "path": "apps.railway12306.auth.resetVerificationAttempts",
+     "field": "at",
+     "format": "ms",
+     "where": "apps/Railway12306/state.ts:433"
+    },
+    {
+     "path": "apps.railway12306.auth.resetVerificationAttempts",
+     "field": "at",
+     "format": "ms",
+     "where": "apps/Railway12306/state.ts:438"
+    },
+    {
+     "path": "apps.railway12306.auth.resetVerificationAttempts",
+     "field": "at",
+     "format": "ms",
+     "where": "apps/Railway12306/state.ts:443"
+    }
+   ],
+   "note": "each branch pushes a new attempt row with at: now; also compared against issuedAt for expiry"
+  },
+  {
+   "site": "apps/Railway12306/state.ts:457",
+   "text": "const id = `ih_${timeNow()}`;",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.railway12306.invoiceHeaders",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Railway12306/state.ts:461"
+    }
+   ],
+   "note": "new invoice header id ih_<ms>"
+  },
+  {
+   "site": "apps/RedBook/components/RedBookNavigationHandler.tsx:101",
+   "text": "const now = realNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "back-press double-tap timing kept in a ref; never stored"
+  },
+  {
+   "site": "apps/RedBook/pages/HomePage.tsx:33",
+   "text": "const now = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: relative feed time label"
+  },
+  {
+   "site": "apps/RedBook/pages/HomePage.tsx:36",
+   "text": "const nowYear = TimeService.getDate().getFullYear();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: year comparison for feed label"
+  },
+  {
+   "site": "apps/RedBook/state.ts:164",
+   "text": "const nowTs = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.redbook.comments{}",
+     "field": "id",
+     "format": "id",
+     "where": "apps/RedBook/state.ts:166"
+    },
+    {
+     "path": "apps.redbook.comments{}",
+     "field": "time",
+     "format": "ms",
+     "where": "apps/RedBook/state.ts:171"
+    },
+    {
+     "path": "apps.redbook.user.commentIds",
+     "field": "(value)",
+     "format": "id",
+     "where": "apps/RedBook/state.ts:177"
+    }
+   ],
+   "note": "addComment: new comment row keyed by c_<ms> (map key is the id too); its id string also appended to user.commentIds"
+  },
+  {
+   "site": "apps/RedBook/state.ts:215",
+   "text": "const nowTs = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.redbook.notes{}",
+     "field": "id",
+     "format": "id",
+     "where": "apps/RedBook/state.ts:217"
+    },
+    {
+     "path": "apps.redbook.notes{}",
+     "field": "createdAt",
+     "format": "ms",
+     "where": "apps/RedBook/state.ts:224"
+    },
+    {
+     "path": "apps.redbook.user.publishedNoteIds",
+     "field": "(value)",
+     "format": "id",
+     "where": "apps/RedBook/state.ts:229"
+    }
+   ],
+   "note": "addNote: new note keyed by note_<ms> (map key is the id too); id string also prepended to user.publishedNoteIds"
+  },
+  {
+   "site": "apps/RedBook/state.ts:240",
+   "text": "const nowTs = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.redbook.chats[].messages",
+     "field": "id",
+     "format": "id",
+     "where": "apps/RedBook/state.ts:242"
+    },
+    {
+     "path": "apps.redbook.chats[].messages",
+     "field": "timestamp",
+     "format": "ms",
+     "where": "apps/RedBook/state.ts:245"
+    },
+    {
+     "path": "apps.redbook.chats",
+     "field": "lastTime",
+     "format": "ms",
+     "where": "apps/RedBook/state.ts:256"
+    }
+   ],
+   "note": "sendMessage: new message row; chats.lastTime is a new-row stamp only when the chat row is created (existing chat gets lastTime edited in place at :263)"
+  },
+  {
+   "site": "apps/RedBook/utils/dateUtils.ts:7",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: formatPostTime label in DetailPage"
+  },
+  {
+   "site": "apps/RedBook/utils/dateUtils.ts:30",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: formatCommentTime label in DetailPage"
+  },
+  {
+   "site": "apps/Reddit/pages/ChatPage.tsx:79",
+   "text": "const ts = last?.created_utc ?? Math.floor(TimeService.now() / 1000);",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display/sort only: chat list row timestamp fallback (useMemo)"
+  },
+  {
+   "site": "apps/Reddit/pages/CommentReplyPage.tsx:18",
+   "text": "const now = Math.floor(TimeService.now() / 1000);",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: comment age label"
+  },
+  {
+   "site": "apps/Reddit/pages/CreatePage.tsx:233",
+   "text": "const id = `user_post_${TimeService.now()}`;",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.reddit.posts{}",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Reddit/pages/CreatePage.tsx:235"
+    },
+    {
+     "path": "apps.reddit.posts{}",
+     "field": "(key)",
+     "format": "id",
+     "where": "apps/Reddit/state.ts:282"
+    },
+    {
+     "path": "apps.reddit.user.postIds",
+     "field": "(value)",
+     "format": "id",
+     "where": "apps/Reddit/state.ts:285"
+    },
+    {
+     "path": "apps.reddit.user.postVotes{}",
+     "field": "(key)",
+     "format": "id",
+     "where": "apps/Reddit/state.ts:286"
+    }
+   ],
+   "note": "post id `user_post_<epoch ms>` passed to createPost; also the posts map key, appended to user.postIds (string list) and used as user.postVotes key ('up')"
+  },
+  {
+   "site": "apps/Reddit/pages/ProfilePage.tsx:41",
+   "text": "const now = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: post/comment age label"
+  },
+  {
+   "site": "apps/Reddit/state.ts:113",
+   "text": "const nowSec = Math.floor(TimeService.now() / 1000);",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.reddit.comments{}",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Reddit/state.ts:165"
+    },
+    {
+     "path": "apps.reddit.comments{}",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Reddit/state.ts:189"
+    },
+    {
+     "path": "apps.reddit.comments{}",
+     "field": "(key)",
+     "format": "id",
+     "where": "apps/Reddit/state.ts:175"
+    },
+    {
+     "path": "apps.reddit.comments{}",
+     "field": "(key)",
+     "format": "id",
+     "where": "apps/Reddit/state.ts:200"
+    },
+    {
+     "path": "apps.reddit.user.commentIds",
+     "field": "(value)",
+     "format": "id",
+     "where": "apps/Reddit/state.ts:179"
+    },
+    {
+     "path": "apps.reddit.user.commentIds",
+     "field": "(value)",
+     "format": "id",
+     "where": "apps/Reddit/state.ts:204"
+    },
+    {
+     "path": "apps.reddit.chatThreads{}",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Reddit/state.ts:385"
+    }
+   ],
+   "note": "nextLocalId() = `local_<epoch s>_<seq>`: id of new comments (addComment/addReplyComment, also map key and user.commentIds entry) and of sent chat messages"
+  },
+  {
+   "site": "apps/Reddit/state.ts:170",
+   "text": "created_utc: Math.floor(TimeService.now() / 1000),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.reddit.comments{}",
+     "field": "created_utc",
+     "format": "s",
+     "where": "apps/Reddit/state.ts:170"
+    }
+   ],
+   "note": "addComment new comment created_utc epoch seconds"
+  },
+  {
+   "site": "apps/Reddit/state.ts:194",
+   "text": "created_utc: Math.floor(TimeService.now() / 1000),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.reddit.comments{}",
+     "field": "created_utc",
+     "format": "s",
+     "where": "apps/Reddit/state.ts:194"
+    }
+   ],
+   "note": "addReplyComment new reply created_utc epoch seconds"
+  },
+  {
+   "site": "apps/Reddit/state.ts:371",
+   "text": "const nowSec = Math.floor(TimeService.now() / 1000);",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.reddit.chatThreads{}",
+     "field": "created_utc",
+     "format": "s",
+     "where": "apps/Reddit/state.ts:373"
+    }
+   ],
+   "note": "seedChatThread (run by ChatPage on visit for a user with no thread) creates seed message with created_utc = now_s - 86400"
+  },
+  {
+   "site": "apps/Reddit/state.ts:388",
+   "text": "created_utc: Math.floor(TimeService.now() / 1000),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.reddit.chatThreads{}",
+     "field": "created_utc",
+     "format": "s",
+     "where": "apps/Reddit/state.ts:388"
+    }
+   ],
+   "note": "sendChatMessage appended message created_utc epoch seconds"
+  },
+  {
+   "site": "apps/Reddit/state.ts:417",
+   "text": "id: `reply_${Math.floor(TimeService.now() / 1000)}_${++localSeq}`,",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.reddit.chatReplies{}",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Reddit/state.ts:417"
+    }
+   ],
+   "note": "sendChatReply id `reply_<epoch s>_<seq>`; chatReplies is keyed `${username}:${messageId}` -> message list"
+  },
+  {
+   "site": "apps/Reddit/state.ts:420",
+   "text": "created_utc: Math.floor(TimeService.now() / 1000),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.reddit.chatReplies{}",
+     "field": "created_utc",
+     "format": "s",
+     "where": "apps/Reddit/state.ts:420"
+    }
+   ],
+   "note": "sendChatReply appended reply created_utc epoch seconds"
+  },
+  {
+   "site": "apps/Reddit/utils/chatTime.ts:42",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: chat list time label"
+  },
+  {
+   "site": "apps/Reddit/utils/chatTime.ts:56",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: chat day label"
+  },
+  {
+   "site": "apps/Spotify/pages/CreateDatePage.tsx:62",
+   "text": "const currentYear = TimeService.getDate().getFullYear();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "year picker options, display only"
+  },
+  {
+   "site": "apps/Spotify/pages/SearchInputPage.tsx:136",
+   "text": "const batchId = `${TimeService.now()}_${Math.floor(Math.random() * 10000)}`;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "request batch token / JSONP callback name, not state"
+  },
+  {
+   "site": "apps/Spotify/state.ts:11",
+   "text": "return `${prefix}_${TimeService.now()}_${localSeq}`;",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.spotify.customPlaylists",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Spotify/state.ts:321"
+    },
+    {
+     "path": "apps.spotify.customPlaylists",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Spotify/state.ts:339"
+    },
+    {
+     "path": "apps.spotify.accounts",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Spotify/state.ts:410"
+    }
+   ],
+   "note": "nextId <prefix>_<ms>_<seq> for createPlaylist, addTrackToPlaylist (new playlist) and addAccount (also copied into top-level currentUser.id)"
+  },
+  {
+   "site": "apps/Spotify/state.ts:190",
+   "text": "timestamp: TimeService.now(),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.spotify.playHistory",
+     "field": "timestamp",
+     "format": "ms",
+     "where": "apps/Spotify/state.ts:190"
+    }
+   ],
+   "note": "playTrack prepends a new play history entry"
+  },
+  {
+   "site": "apps/Spotify/state.ts:212",
+   "text": "timestamp: TimeService.now(),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.spotify.playHistory",
+     "field": "timestamp",
+     "format": "ms",
+     "where": "apps/Spotify/state.ts:212"
+    }
+   ],
+   "note": "setQueueWithTracks prepends a history entry when source given"
+  },
+  {
+   "site": "apps/TencentMeeting/pages/EditMeetingPage.tsx:31",
+   "text": "const today = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "start-date picker options for editing an existing scheduled meeting (updateScheduledMeeting): existing row"
+  },
+  {
+   "site": "apps/TencentMeeting/pages/EditMeetingPage.tsx:466",
+   "text": "const [startTime, setStartTime] = useState(meeting?.startTime ?? TimeService.now());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "fallback only when no meeting (page then renders not-found); edit goes to existing row"
+  },
+  {
+   "site": "apps/TencentMeeting/pages/HomePage.tsx:185",
+   "text": "<span>{formatDateLabel(TimeService.now())}</span>",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: today date header"
+  },
+  {
+   "site": "apps/TencentMeeting/pages/HomePage.tsx:202",
+   "text": "const showPending = meeting.startTime - TimeService.now() <= 15 * 60 * 1000;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "compare only: show pending badge"
+  },
+  {
+   "site": "apps/TencentMeeting/pages/MeetingDetailPage.tsx:50",
+   "text": "const timeReached = TimeService.now() >= startTime;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "compare only: start button enabled"
+  },
+  {
+   "site": "apps/TencentMeeting/pages/MeetingPage.tsx:102",
+   "text": "const elapsed = TimeService.now() - activeMeeting.joinTime - 2000;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: in-meeting elapsed timer (React state)"
+  },
+  {
+   "site": "apps/TencentMeeting/pages/ScheduleRegularMeetingPage.tsx:32",
+   "text": "const today = TimeService.getDate();",
+   "verdict": "user_set",
+   "stamps": [],
+   "note": "the picker's day options; startTime is the time the user picks"
+  },
+  {
+   "site": "apps/TencentMeeting/pages/ScheduleRegularMeetingPage.tsx:1004",
+   "text": "const currentYear = TimeService.getDate().getFullYear();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "year options of end-repeat date picker; endRepeatConfig is React state, not passed to scheduleMeeting"
+  },
+  {
+   "site": "apps/TencentMeeting/pages/ScheduleRegularMeetingPage.tsx:1329",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "user_set",
+   "stamps": [],
+   "note": "defaults a scheduled meeting's startTime, which the user sets"
+  },
+  {
+   "site": "apps/TencentMeeting/pages/ScheduleRegularMeetingPage.tsx:1349",
+   "text": "const date = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "customRepeatConfig weekday/monthday defaults are React state, not passed to scheduleMeeting"
+  },
+  {
+   "site": "apps/TencentMeeting/pages/ScheduleRegularMeetingPage.tsx:1366",
+   "text": "endDate: calculateEndDate(TimeService.now(), 'daily', customRepeatConfig, defaultCount),",
+   "verdict": "other",
+   "stamps": [],
+   "note": "endRepeatConfig.endDate is React state, not passed to scheduleMeeting"
+  },
+  {
+   "site": "apps/TencentMeeting/state.ts:25",
+   "text": "return `${prefix}_${TimeService.now()}_${localSeq}`;",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.tencent_meeting.history",
+     "field": "id",
+     "format": "id",
+     "where": "apps/TencentMeeting/state.ts:326"
+    },
+    {
+     "path": "apps.tencent_meeting.activeMeeting.chatMessages",
+     "field": "id",
+     "format": "id",
+     "where": "apps/TencentMeeting/state.ts:411"
+    },
+    {
+     "path": "apps.tencent_meeting.scheduledMeetings",
+     "field": "id",
+     "format": "id",
+     "where": "apps/TencentMeeting/state.ts:431"
+    }
+   ],
+   "note": "nextId = `<prefix>_<epoch ms>_<seq>`: activeMeeting.id (top-level object, copied into new history row at endMeeting), chat message id, scheduled meeting id (also in top-level currentScheduledMeeting)"
+  },
+  {
+   "site": "apps/TencentMeeting/state.ts:180",
+   "text": "meetingStartTime = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.tencent_meeting.history",
+     "field": "startTime",
+     "format": "ms",
+     "where": "apps/TencentMeeting/state.ts:329"
+    }
+   ],
+   "note": "meetingStartTime -> top-level activeMeeting.startTime, then new history row startTime at endMeeting"
+  },
+  {
+   "site": "apps/TencentMeeting/state.ts:187",
+   "text": "meetingStartTime = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.tencent_meeting.history",
+     "field": "startTime",
+     "format": "ms",
+     "where": "apps/TencentMeeting/state.ts:329"
+    }
+   ],
+   "note": "personal-room meetingStartTime -> activeMeeting.startTime -> new history row startTime"
+  },
+  {
+   "site": "apps/TencentMeeting/state.ts:193",
+   "text": "meetingStartTime = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.tencent_meeting.history",
+     "field": "startTime",
+     "format": "ms",
+     "where": "apps/TencentMeeting/state.ts:329"
+    }
+   ],
+   "note": "quick meetingStartTime -> activeMeeting.startTime -> new history row startTime"
+  },
+  {
+   "site": "apps/TencentMeeting/state.ts:275",
+   "text": "joinTime: TimeService.now(),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.tencent_meeting.history[].participations",
+     "field": "joinTime",
+     "format": "ms",
+     "where": "apps/TencentMeeting/state.ts:301"
+    },
+    {
+     "path": "apps.tencent_meeting.history[].participations",
+     "field": "duration",
+     "format": "elapsed",
+     "where": "apps/TencentMeeting/state.ts:302"
+    }
+   ],
+   "note": "activeMeeting.joinTime (top-level) -> participation row joinTime at endMeeting, appended to new or existing history row; duration = end now - joinTime (elapsed ms)"
+  },
+  {
+   "site": "apps/TencentMeeting/state.ts:292",
+   "text": "const now = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.tencent_meeting.history",
+     "field": "endTime",
+     "format": "ms",
+     "where": "apps/TencentMeeting/state.ts:332"
+    },
+    {
+     "path": "apps.tencent_meeting.history[].participations",
+     "field": "duration",
+     "format": "elapsed",
+     "where": "apps/TencentMeeting/state.ts:302"
+    }
+   ],
+   "note": "endMeeting now: endTime of new history row (host only; line 316 edits existing row), participation duration = now - joinTime (elapsed ms)"
+  },
+  {
+   "site": "apps/TencentMeeting/state.ts:415",
+   "text": "time: TimeService.now(),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.tencent_meeting.activeMeeting.chatMessages",
+     "field": "time",
+     "format": "ms",
+     "where": "apps/TencentMeeting/state.ts:415"
+    }
+   ],
+   "note": "sendChatMessage appends to top-level activeMeeting.chatMessages (activeMeeting is not stripped from state)"
+  },
+  {
+   "site": "apps/TencentMeeting/state.ts:443",
+   "text": "createdAt: TimeService.now(),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.tencent_meeting.scheduledMeetings",
+     "field": "createdAt",
+     "format": "ms",
+     "where": "apps/TencentMeeting/state.ts:443"
+    }
+   ],
+   "note": "scheduleMeeting new row createdAt (also in top-level currentScheduledMeeting)"
+  },
+  {
+   "site": "apps/TencentMeeting/utils/localization.ts:149",
+   "text": "const today = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: today/tomorrow label"
+  },
+  {
+   "site": "apps/Weather/components/DetailsGrid.tsx:403",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: sun arc position"
+  },
+  {
+   "site": "apps/Weather/components/DetailsGrid.tsx:606",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: sunrise vs sunset card"
+  },
+  {
+   "site": "apps/Weather/components/HourlyForecastChart.tsx:158",
+   "text": "const nowTs = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: chart 'now' anchor"
+  },
+  {
+   "site": "apps/Weather/components/WarningCard.tsx:18",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: warning relative time"
+  },
+  {
+   "site": "apps/Weather/pages/WeatherAirQualityPage.tsx:31",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: mock hourly AQI chart"
+  },
+  {
+   "site": "apps/Weather/pages/WeatherDailyForecastPage.tsx:217",
+   "text": "const yesterday = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "historical API request date param only; library hit ignores it and stored fxDate comes from materializeHistorical/API response"
+  },
+  {
+   "site": "apps/Weather/pages/WeatherDailyForecastPage.tsx:244",
+   "text": "const todayDateKey = useMemo(() => toLocalDateKey(TimeService.now()), []);",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: today highlight key"
+  },
+  {
+   "site": "apps/Weather/services/weatherService.ts:241",
+   "text": "pubTime: TimeService.getDate().toISOString(),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.weather.bundlesByCityId{}",
+     "field": "bundle.airQuality.pubTime",
+     "format": "iso",
+     "where": "apps/Weather/services/weatherService.ts:241"
+    },
+    {
+     "path": "apps.weather.weatherLibrary{}",
+     "field": "bundle.airQuality.pubTime",
+     "format": "iso",
+     "where": "apps/Weather/services/weatherService.ts:241"
+    }
+   ],
+   "note": "network (library-miss) path only: fetched bundle saved to weatherLibrary entry (new for an unseeded key) and stored by setStoredBundle into bundlesByCityId"
+  },
+  {
+   "site": "apps/Weather/utils/weatherBackground.ts:404",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: background day phase"
+  },
+  {
+   "site": "apps/Weather/utils/weatherLibrary.ts:26",
+   "text": "return TimeService.getDate().toISOString();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.weather.bundlesByCityId{}",
+     "field": "bundle.now.obsTime",
+     "format": "iso",
+     "where": "apps/Weather/utils/weatherLibrary.ts:42"
+    },
+    {
+     "path": "apps.weather.bundlesByCityId{}.bundle.warnings",
+     "field": "pubTime",
+     "format": "iso",
+     "where": "apps/Weather/utils/weatherLibrary.ts:54"
+    },
+    {
+     "path": "apps.weather.bundlesByCityId{}.bundle.warnings",
+     "field": "startTime",
+     "format": "iso",
+     "where": "apps/Weather/utils/weatherLibrary.ts:55"
+    },
+    {
+     "path": "apps.weather.bundlesByCityId{}",
+     "field": "bundle.airQuality.pubTime",
+     "format": "iso",
+     "where": "apps/Weather/utils/weatherLibrary.ts:61"
+    }
+   ],
+   "note": "nowIso in materializeBundle; bundle returned by getWeatherBundle is written by setStoredBundle (weatherStore.ts:183) into a bundlesByCityId row, new when the city is first loaded (state starts {})"
+  },
+  {
+   "site": "apps/Weather/utils/weatherLibrary.ts:30",
+   "text": "const d = TimeService.getDate();",
+   "verdict": "derived",
+   "stamps": [],
+   "note": "forecast and history times are offset from the clock read by hours or days, so they are derived, not stamps; hourBaseTs (current hour) + i h -> materialized hourly fxTime, stored in bundlesByCityId row"
+  },
+  {
+   "site": "apps/Weather/utils/weatherLibrary.ts:36",
+   "text": "const now = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.weather.bundlesByCityId{}.bundle.indices",
+     "field": "date",
+     "format": "date",
+     "where": "apps/Weather/utils/weatherLibrary.ts:51"
+    }
+   ],
+   "note": "forecast and history times are offset from the clock read by hours or days, so they are derived, not stamps; materializeBundle now: daily fxDate/indices date are YYYY-MM-DD local, endTime/minutely fxTime ISO; stored in bundlesByCityId row by setStoredBundle"
+  },
+  {
+   "site": "apps/Weather/utils/weatherLibrary.ts:79",
+   "text": "return { ...raw, fxDate: toLocalDateKey(TimeService.now() - DAY_MS) };",
+   "verdict": "derived",
+   "stamps": [],
+   "note": "forecast and history times are offset from the clock read by hours or days, so they are derived, not stamps; YYYY-MM-DD of yesterday; setHistoricalYesterday (WeatherDailyForecastPage.tsx:225, weatherStore.ts:212) writes it into a bundlesByCityId row that is new in the episode unless it pre-existed"
+  },
+  {
+   "site": "apps/Weather/utils/weatherLibrary.ts:85",
+   "text": "const now = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "materialized air forecast goes only to React state airForecastDays"
+  },
+  {
+   "site": "apps/Weather/utils/weatherStore.ts:50",
+   "text": "const nowMs = () => TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.weather.bundlesByCityId{}",
+     "field": "updatedAt",
+     "format": "ms",
+     "where": "apps/Weather/utils/weatherStore.ts:180"
+    }
+   ],
+   "note": "nowMs: setStoredBundle updatedAt of new bundlesByCityId row; other uses are boot seed date shift, compares and top-level lastAccess.at"
+  },
+  {
+   "site": "apps/Wechat/WechatApp.tsx:390",
+   "text": "const now = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "existing row: SessionExpiryWatcher sets auth.session.lastExpiredAt on the session object, not a list row"
+  },
+  {
+   "site": "apps/Wechat/data/index.ts:17",
+   "text": "const NOW = now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "seed data loaded at boot: NOW used to format seeded time-message content"
+  },
+  {
+   "site": "apps/Wechat/pages/ChatList.tsx:55",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: chat list time label"
+  },
+  {
+   "site": "apps/Wechat/pages/chat/ChatDetail.tsx:329",
+   "text": "onPointerDown={showChatPlusMenu ? (e) => { panelTapStartRef.current = { y: e.clientY, t: realNow() }; } : undefined}",
+   "verdict": "other",
+   "stamps": [],
+   "note": "ephemeral ref for tap timing"
+  },
+  {
+   "site": "apps/Wechat/pages/chat/ChatDetail.tsx:335",
+   "text": "const dt = realNow() - start.t;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "compares only: tap duration"
+  },
+  {
+   "site": "apps/Wechat/pages/chat/ChatSearch.tsx:38",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: search result time label"
+  },
+  {
+   "site": "apps/Wechat/pages/chat/SelectFile.tsx:49",
+   "text": "const today = startOfDay(TimeService.getDate());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: file day-bucket label"
+  },
+  {
+   "site": "apps/Wechat/pages/discover/MomentsFeed.tsx:36",
+   "text": "const now = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: relative moment time label"
+  },
+  {
+   "site": "apps/Wechat/pages/discover/UserMoments.tsx:39",
+   "text": "const today = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: moment date grouping label"
+  },
+  {
+   "site": "apps/Wechat/pages/me/MomentsAlbum.tsx:38",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: album grouping"
+  },
+  {
+   "site": "apps/Wechat/pages/me/MomentsAlbum.tsx:141",
+   "text": "const currentYear = TimeService.getDate().getFullYear();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: year header comparison"
+  },
+  {
+   "site": "apps/Wechat/pages/me/general/Address.tsx:14",
+   "text": "return `address_${TimeService.now()}_${localSeq}`;",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.wechat.user.addresses",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Wechat/pages/me/general/Address.tsx:50"
+    }
+   ],
+   "note": "address_<ms>_<seq> id in form state, appended by addAddress (state.ts:424)"
+  },
+  {
+   "site": "apps/Wechat/pages/me/general/Invoice.tsx:12",
+   "text": "return `invoice_${TimeService.now()}_${localSeq}`;",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.wechat.user.invoices",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Wechat/pages/me/general/Invoice.tsx:49"
+    }
+   ],
+   "note": "invoice_<ms>_<seq> id in form state, appended by addInvoice (state.ts:429)"
+  },
+  {
+   "site": "apps/Wechat/pages/pay/PaymentConfirmationPage.tsx:80",
+   "text": "const nowTs = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.wechat.subscriptions",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Wechat/pages/pay/PaymentConfirmationPage.tsx:82"
+    },
+    {
+     "path": "apps.wechat.subscriptions",
+     "field": "createdAt",
+     "format": "ms",
+     "where": "apps/Wechat/pages/pay/PaymentConfirmationPage.tsx:88"
+    }
+   ],
+   "note": "addSubscription prepends sub_<ms> row; tradeNo in the PAY_RESULT broadcast is not stored by Bilibili"
+  },
+  {
+   "site": "apps/Wechat/state.ts:66",
+   "text": "return `moment-${TimeService.now()}_${localSeq}`;",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.wechat.moments",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Wechat/state.ts:536"
+    }
+   ],
+   "note": "nextMomentId moment-<ms>_<seq> used as postMoment row id"
+  },
+  {
+   "site": "apps/Wechat/state.ts:73",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "compares only: picks same-day/yesterday label form; the label's value comes from the caller's now"
+  },
+  {
+   "site": "apps/Wechat/state.ts:215",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "AI system prompt text, not stored"
+  },
+  {
+   "site": "apps/Wechat/state.ts:304",
+   "text": "const now = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Wechat/state.ts:315"
+    },
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "content",
+     "format": "time",
+     "where": "apps/Wechat/state.ts:317"
+    },
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "timestamp",
+     "format": "ms",
+     "where": "apps/Wechat/state.ts:319"
+    },
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Wechat/state.ts:324"
+    },
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "timestamp",
+     "format": "ms",
+     "where": "apps/Wechat/state.ts:328"
+    }
+   ],
+   "note": "addAIMessage: optional time row (time-<ms>, HH:MM content, ms-1) plus ai-<ms> text row"
+  },
+  {
+   "site": "apps/Wechat/state.ts:434",
+   "text": "const now = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Wechat/state.ts:437"
+    },
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "timestamp",
+     "format": "ms",
+     "where": "apps/Wechat/state.ts:441"
+    },
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Wechat/state.ts:105"
+    },
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "content",
+     "format": "time",
+     "where": "apps/Wechat/state.ts:107"
+    },
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "timestamp",
+     "format": "ms",
+     "where": "apps/Wechat/state.ts:109"
+    }
+   ],
+   "note": "sendMessage: text row id=String(ms), plus time row from upsertChatMessages when >5min since last message (content HH:MM)"
+  },
+  {
+   "site": "apps/Wechat/state.ts:460",
+   "text": "const now = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Wechat/state.ts:462"
+    },
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "timestamp",
+     "format": "ms",
+     "where": "apps/Wechat/state.ts:466"
+    },
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Wechat/state.ts:105"
+    },
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "content",
+     "format": "time",
+     "where": "apps/Wechat/state.ts:107"
+    },
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "timestamp",
+     "format": "ms",
+     "where": "apps/Wechat/state.ts:109"
+    }
+   ],
+   "note": "sendImages: image-<ms>-<i> rows with timestamp ms+i, plus upsert time row"
+  },
+  {
+   "site": "apps/Wechat/state.ts:477",
+   "text": "const now = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Wechat/state.ts:478"
+    },
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "timestamp",
+     "format": "ms",
+     "where": "apps/Wechat/state.ts:486"
+    },
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Wechat/state.ts:105"
+    },
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "content",
+     "format": "time",
+     "where": "apps/Wechat/state.ts:107"
+    },
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "timestamp",
+     "format": "ms",
+     "where": "apps/Wechat/state.ts:109"
+    }
+   ],
+   "note": "sendFiles: file-<ms>-<i> rows with timestamp ms+i, plus upsert time row"
+  },
+  {
+   "site": "apps/Wechat/state.ts:494",
+   "text": "const now = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Wechat/state.ts:503"
+    },
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "timestamp",
+     "format": "ms",
+     "where": "apps/Wechat/state.ts:507"
+    },
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Wechat/state.ts:105"
+    },
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "content",
+     "format": "time",
+     "where": "apps/Wechat/state.ts:107"
+    },
+    {
+     "path": "apps.wechat.chats[].messages",
+     "field": "timestamp",
+     "format": "ms",
+     "where": "apps/Wechat/state.ts:109"
+    }
+   ],
+   "note": "sendPat: pat-<ms> system row, plus upsert time row"
+  },
+  {
+   "site": "apps/Wechat/state.ts:543",
+   "text": "timestamp: TimeService.now(),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.wechat.moments",
+     "field": "timestamp",
+     "format": "ms",
+     "where": "apps/Wechat/state.ts:543"
+    }
+   ],
+   "note": "postMoment row timestamp"
+  },
+  {
+   "site": "apps/Wechat/state.ts:595",
+   "text": "const now = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.wechat.auth.verificationCodes",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Wechat/state.ts:613"
+    },
+    {
+     "path": "apps.wechat.auth.verificationCodes",
+     "field": "issuedAt",
+     "format": "ms",
+     "where": "apps/Wechat/state.ts:613"
+    }
+   ],
+   "note": "requestVerificationCode appends code row; id vc-<ms>-<random> built at :604 (random part unpinnable anyway); older codes get invalidatedByNewer in place"
+  },
+  {
+   "site": "apps/Wechat/state.ts:621",
+   "text": "const now = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.wechat.auth.verificationAttempts",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Wechat/state.ts:203"
+    },
+    {
+     "path": "apps.wechat.auth.verificationAttempts",
+     "field": "at",
+     "format": "ms",
+     "where": "apps/Wechat/state.ts:206"
+    },
+    {
+     "path": "apps.wechat.auth.accounts",
+     "field": "createdAt",
+     "format": "ms",
+     "where": "apps/Wechat/state.ts:633"
+    }
+   ],
+   "note": "registerAccount (persists only on success): verification attempt row vca-<ms>-<rand>/at, new account createdAt; session.token/expiresAt are on the session object, not a row"
+  },
+  {
+   "site": "apps/Wechat/state.ts:651",
+   "text": "const now = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.wechat.auth.loginAttempts",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Wechat/state.ts:658"
+    },
+    {
+     "path": "apps.wechat.auth.loginAttempts",
+     "field": "at",
+     "format": "ms",
+     "where": "apps/Wechat/state.ts:658"
+    }
+   ],
+   "note": "loginWithPassword: every branch appends la-<ms>-<rand> attempt row with at=ms (:658,:663,:668,:676,:687,:700); pendingTrustDevice.shownAt and session.token are object fields, not rows"
+  },
+  {
+   "site": "apps/Wechat/state.ts:707",
+   "text": "const now = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.wechat.auth.verificationAttempts",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Wechat/state.ts:203"
+    },
+    {
+     "path": "apps.wechat.auth.verificationAttempts",
+     "field": "at",
+     "format": "ms",
+     "where": "apps/Wechat/state.ts:206"
+    },
+    {
+     "path": "apps.wechat.auth.loginAttempts",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Wechat/state.ts:730"
+    },
+    {
+     "path": "apps.wechat.auth.loginAttempts",
+     "field": "at",
+     "format": "ms",
+     "where": "apps/Wechat/state.ts:730"
+    }
+   ],
+   "note": "loginWithCode: verification attempt row plus login attempt row (also :745,:758)"
+  },
+  {
+   "site": "apps/Wechat/state.ts:765",
+   "text": "const now = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.wechat.auth.trustedDevicesByPhone{}",
+     "field": "trustedAt",
+     "format": "ms",
+     "where": "apps/Wechat/state.ts:773"
+    }
+   ],
+   "note": "trustCurrentDevice appends device row to the per-phone list (map value is the list); session.token is an object field"
+  },
+  {
+   "site": "apps/Wechat/state.ts:789",
+   "text": "const now = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.wechat.auth.verificationAttempts",
+     "field": "id",
+     "format": "id",
+     "where": "apps/Wechat/state.ts:203"
+    },
+    {
+     "path": "apps.wechat.auth.verificationAttempts",
+     "field": "at",
+     "format": "ms",
+     "where": "apps/Wechat/state.ts:206"
+    }
+   ],
+   "note": "resetPassword (persists only on success): verification attempt row; account password edit is existing row"
+  },
+  {
+   "site": "apps/WechatReading/pages/MePage.tsx:57",
+   "text": "const today = TimeService.getToday();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: month stats filter"
+  },
+  {
+   "site": "apps/WechatReading/pages/MyReadingPage.tsx:110",
+   "text": "const today = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: month list generation"
+  },
+  {
+   "site": "apps/WechatReading/pages/MyReadingPage.tsx:118",
+   "text": "const newestMonth = orderedMonths[orderedMonths.length - 1] || { year: TimeService.getDate().getFullYear(), month: TimeService.getDate().getMonth() + 1 };",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: header month default"
+  },
+  {
+   "site": "apps/WechatReading/pages/MyReadingPage.tsx:246",
+   "text": "const [currentDate, setCurrentDate] = useState(TimeService.getDate()); // Defaults to today",
+   "verdict": "other",
+   "stamps": [],
+   "note": "ephemeral React state for selected date"
+  },
+  {
+   "site": "apps/WechatReading/pages/ReadingListPage.tsx:65",
+   "text": ": TimeService.getDate().getFullYear();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: grouping year fallback"
+  },
+  {
+   "site": "apps/WechatReading/pages/ReadingPage.tsx:39",
+   "text": ": `${TimeService.getDate().getMonth() + 1}${s.reading_monthly_reading}`;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: month label"
+  },
+  {
+   "site": "apps/WechatReading/pages/ReadingPage.tsx:59",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "compares only: week/month stats"
+  },
+  {
+   "site": "apps/WechatReading/state.ts:156",
+   "text": "addedAt: TimeService.getISOString(),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.wechat_reading.shelf",
+     "field": "addedAt",
+     "format": "iso",
+     "where": "apps/WechatReading/state.ts:156"
+    }
+   ],
+   "note": "addToBookshelf new shelf row; local YYYY-MM-DDTHH:mm:ss with no zone"
+  },
+  {
+   "site": "apps/WechatReading/state.ts:164",
+   "text": "lastReadAt: TimeService.getISOString(),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.wechat_reading.bookProgress{}",
+     "field": "lastReadAt",
+     "format": "iso",
+     "where": "apps/WechatReading/state.ts:164"
+    }
+   ],
+   "note": "addToBookshelf inserts progress entry only when bookId has none; local YYYY-MM-DDTHH:mm:ss"
+  },
+  {
+   "site": "apps/WechatReading/state.ts:193",
+   "text": "lastReadAt: TimeService.getISOString(),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.wechat_reading.bookProgress{}",
+     "field": "lastReadAt",
+     "format": "iso",
+     "where": "apps/WechatReading/state.ts:193"
+    }
+   ],
+   "note": "updateProgress writes bookProgress[bookId]: a new map row when the book had no progress, else existing row; local YYYY-MM-DDTHH:mm:ss"
+  },
+  {
+   "site": "apps/WechatReading/state.ts:201",
+   "text": "const today = TimeService.getToday();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.wechat_reading.readingRecords",
+     "field": "date",
+     "format": "date",
+     "where": "apps/WechatReading/state.ts:205"
+    }
+   ],
+   "note": "addReadingRecord date YYYY-MM-DD (UTC date via toISOString); action has no caller in the app"
+  },
+  {
+   "site": "apps/WechatReading/state.ts:203",
+   "text": "id: `record_${TimeService.now()}_${bookId}_${++localSeq}`,",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.wechat_reading.readingRecords",
+     "field": "id",
+     "format": "id",
+     "where": "apps/WechatReading/state.ts:203"
+    }
+   ],
+   "note": "record_<ms>_<bookId>_<seq>; addReadingRecord has no caller in the app"
+  },
+  {
+   "site": "apps/WechatReading/state.ts:207",
+   "text": "timestamp: TimeService.getISOString(),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.wechat_reading.readingRecords",
+     "field": "timestamp",
+     "format": "iso",
+     "where": "apps/WechatReading/state.ts:207"
+    }
+   ],
+   "note": "local YYYY-MM-DDTHH:mm:ss; addReadingRecord has no caller in the app"
+  },
+  {
+   "site": "apps/X/pages/GrokPage.tsx:13",
+   "text": "return `${prefix}_${TimeService.now()}_${localSeq}`;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "ephemeral React state: Grok chat messages in useState"
+  },
+  {
+   "site": "apps/X/state.ts:118",
+   "text": "const createdAt = timeNow();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.x.posts{}",
+     "field": "id",
+     "format": "id",
+     "where": "apps/X/state.ts:120"
+    },
+    {
+     "path": "apps.x.posts{}",
+     "field": "createdAt",
+     "format": "iso",
+     "where": "apps/X/state.ts:123"
+    },
+    {
+     "path": "apps.x.user.postIds",
+     "field": "(value)",
+     "format": "id",
+     "where": "apps/X/state.ts:131"
+    }
+   ],
+   "note": "addPost: new_<ms> post keyed by id, createdAt UTC toISOString; id string prepended to user.postIds; time field is constant just-now label"
+  },
+  {
+   "site": "apps/X/state.ts:138",
+   "text": "id: `reply_${timeNow()}`,",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.x.posts{}",
+     "field": "id",
+     "format": "id",
+     "where": "apps/X/state.ts:138"
+    },
+    {
+     "path": "apps.x.user.replyIds",
+     "field": "(value)",
+     "format": "id",
+     "where": "apps/X/state.ts:148"
+    }
+   ],
+   "note": "addReply: reply_<ms> post keyed by id; id string prepended to user.replyIds"
+  },
+  {
+   "site": "apps/X/state.ts:141",
+   "text": "createdAt: fromTimestamp(timeNow()).toISOString(),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.x.posts{}",
+     "field": "createdAt",
+     "format": "iso",
+     "where": "apps/X/state.ts:141"
+    }
+   ],
+   "note": "addReply createdAt UTC toISOString"
+  },
+  {
+   "site": "apps/X/state.ts:157",
+   "text": "id: `msg_${timeNow()}`,",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.x.conversations[].messages",
+     "field": "id",
+     "format": "id",
+     "where": "apps/X/state.ts:157"
+    }
+   ],
+   "note": "sendMessage: msg_<ms> row; also copied into existing conversation's lastMessageId (existing row, :164)"
+  },
+  {
+   "site": "apps/X/utils/formatTime.ts:94",
+   "text": "return Math.max(0, Math.floor((timeNow() - explicitTimestamp) / 60_000));",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display/sort only: X relative time formatting, not stored"
+  },
+  {
+   "site": "apps/X/utils/formatTime.ts:106",
+   "text": "return Math.max(0, Math.floor((timeNow() - ts) / 60_000));",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display/sort only: X relative time formatting, not stored"
+  },
+  {
+   "site": "apps/X/utils/formatTime.ts:157",
+   "text": "const nowDate = fromTimestamp(timeNow());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display/sort only: X relative time formatting, not stored"
+  },
+  {
+   "site": "apps/X/utils/formatTime.ts:192",
+   "text": "const nowDate = fromTimestamp(timeNow());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display/sort only: X relative time formatting, not stored"
+  },
+  {
+   "site": "apps/X/utils/formatTime.ts:205",
+   "text": "const nowDate = fromTimestamp(timeNow());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display/sort only: X relative time formatting, not stored"
+  },
+  {
+   "site": "apps/X/utils/formatTime.ts:215",
+   "text": "const nowMs = timeNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display/sort only: X relative time formatting, not stored"
+  },
+  {
+   "site": "apps/X/utils/formatTime.ts:248",
+   "text": "if (ts) return Math.max(0, Math.floor((timeNow() - ts) / 60_000));",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display/sort only: X relative time formatting, not stored"
+  },
+  {
+   "site": "apps/X/utils/formatTime.ts:254",
+   "text": "if (ts) return Math.max(0, Math.floor((timeNow() - ts) / 60_000));",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display/sort only: X relative time formatting, not stored"
+  },
+  {
+   "site": "apps/X/utils/formatTime.ts:259",
+   "text": "const nowDate = fromTimestamp(timeNow());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display/sort only: X relative time formatting, not stored"
+  },
+  {
+   "site": "apps/X/utils/formatTime.ts:261",
+   "text": "if (ts) return Math.max(0, Math.floor((timeNow() - ts) / 60_000));",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display/sort only: X relative time formatting, not stored"
+  },
+  {
+   "site": "apps/X/utils/formatTime.ts:267",
+   "text": "if (ts) return Math.max(0, Math.floor((timeNow() - ts) / 60_000));",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display/sort only: X relative time formatting, not stored"
+  },
+  {
+   "site": "apps/X/utils/formatTime.ts:272",
+   "text": "const nowDate = fromTimestamp(timeNow());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display/sort only: X relative time formatting, not stored"
+  },
+  {
+   "site": "apps/X/utils/formatTime.ts:274",
+   "text": "if (ts) return Math.max(0, Math.floor((timeNow() - ts) / 60_000));",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display/sort only: X relative time formatting, not stored"
+  },
+  {
+   "site": "os/ClipboardService.ts:24",
+   "text": "return TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "os.clipboard is a single current-item object (timestamp is a top-level scalar, not a row); clipboard service store with history is excluded from os.services"
+  },
+  {
+   "site": "os/FileSystemService.ts:237",
+   "text": "const now = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "root node built only at seed/boot (createBaseStateInMemory), exists before episode"
+  },
+  {
+   "site": "os/FileSystemService.ts:279",
+   "text": "const now = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "os.fileSystem.nodes",
+     "field": "createdAt",
+     "format": "ms",
+     "where": "os/FileSystemService.ts:288"
+    },
+    {
+     "path": "os.fileSystem.nodes",
+     "field": "modifiedAt",
+     "format": "ms",
+     "where": "os/FileSystemService.ts:289"
+    }
+   ],
+   "note": "ensureDirectorySync creates a new directory node (via createDirectory/writeFile/moveNode)"
+  },
+  {
+   "site": "os/FileSystemService.ts:282",
+   "text": "id: `dir_${TimeService.now()}_${Math.random().toString(36).slice(2, 8)}`,",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "os.fileSystem.nodes",
+     "field": "id",
+     "format": "id",
+     "where": "os/FileSystemService.ts:282"
+    }
+   ],
+   "note": "new directory node id dir_<ms>_<rand>"
+  },
+  {
+   "site": "os/FileSystemService.ts:522",
+   "text": "const now = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "os.fileSystem.nodes",
+     "field": "id",
+     "format": "id",
+     "where": "os/FileSystemService.ts:544"
+    },
+    {
+     "path": "os.fileSystem.nodes",
+     "field": "createdAt",
+     "format": "ms",
+     "where": "os/FileSystemService.ts:551"
+    },
+    {
+     "path": "os.fileSystem.nodes",
+     "field": "modifiedAt",
+     "format": "ms",
+     "where": "os/FileSystemService.ts:552"
+    }
+   ],
+   "note": "writeFile new file node: id file_<ms>_<rand>; createdAt/modifiedAt unless options supply them (existing file only gets modifiedAt)"
+  },
+  {
+   "site": "os/FileSystemService.ts:659",
+   "text": "const now = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "existing row: moveNode sets modifiedAt on moved nodes"
+  },
+  {
+   "site": "os/FileSystemService.ts:929",
+   "text": "importedAt: TimeService.now(),",
+   "verdict": "other",
+   "stamps": [],
+   "note": "seed marker record in IndexedDB system store, not in fileSystem.nodes; seed at boot"
+  },
+  {
+   "site": "os/FileSystemService.ts:951",
+   "text": "const modifiedAt = file.modifiedAt || TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "seed data loaded at boot (seed import fallback modifiedAt)"
+  },
+  {
+   "site": "os/FileSystemService.ts:1024",
+   "text": "importedAt: TimeService.now(),",
+   "verdict": "other",
+   "stamps": [],
+   "note": "seed marker record, not in fileSystem.nodes; seed at boot"
+  },
+  {
+   "site": "os/FileSystemService.ts:1039",
+   "text": "const now = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "seed data loaded at boot (config preset import)"
+  },
+  {
+   "site": "os/FileSystemService.ts:1130",
+   "text": "importedAt: TimeService.now(),",
+   "verdict": "other",
+   "stamps": [],
+   "note": "seed marker record (legacy migration), not in snapshot"
+  },
+  {
+   "site": "os/FileSystemService.ts:1143",
+   "text": "importedAt: TimeService.now(),",
+   "verdict": "other",
+   "stamps": [],
+   "note": "seed marker record (legacy migration), not in snapshot"
+  },
+  {
+   "site": "os/LocationService.ts:135",
+   "text": "return realNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "reverse-geocode cache expiry, not in state"
+  },
+  {
+   "site": "os/LocationService.ts:307",
+   "text": "timestamp: timeNow(),",
+   "verdict": "other",
+   "stamps": [],
+   "note": "GeolocationPosition.timestamp returned to callers; no app stores it"
+  },
+  {
+   "site": "os/MediaService.ts:215",
+   "text": "const now = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "saveToGallery's only caller is the agent debug API window.__SIM_MEDIA__.save (os/MediaService.ts:280)"
+  },
+  {
+   "site": "os/NetworkService.ts:66",
+   "text": "const id = crypto?.randomUUID ? crypto.randomUUID() : String(realNow()) + Math.random().toString(16).slice(2);",
+   "verdict": "other",
+   "stamps": [],
+   "note": "gateway session id in localStorage, not in snapshot"
+  },
+  {
+   "site": "os/NotificationService.ts:16",
+   "text": "return TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "os.notifications.items",
+     "field": "timestamp",
+     "format": "ms",
+     "where": "os/NotificationService.ts:50"
+    },
+    {
+     "path": "os.notifications.items",
+     "field": "id",
+     "format": "id",
+     "where": "os/NotificationService.ts:46"
+    }
+   ],
+   "note": "push() prepends new notification: timestamp unless caller passes one; id n_<ms>_<rand> only when crypto.randomUUID missing"
+  },
+  {
+   "site": "os/OSContext.tsx:119",
+   "text": "extras: { now: now() },",
+   "verdict": "other",
+   "stamps": [],
+   "note": "BOOT_COMPLETED broadcast extras, no receiver stores it"
+  },
+  {
+   "site": "os/OSContext.tsx:174",
+   "text": "const startTime = realNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "navigation timing for log"
+  },
+  {
+   "site": "os/OSContext.tsx:189",
+   "text": "console.log(`[OS] Navigate activity ${activityId} -> ${route} in ${realNow() - startTime}ms`);",
+   "verdict": "other",
+   "stamps": [],
+   "note": "navigation timing for log"
+  },
+  {
+   "site": "os/OSContext.tsx:667",
+   "text": "extras: { now: now() },",
+   "verdict": "other",
+   "stamps": [],
+   "note": "BOOT_COMPLETED broadcast extras, no receiver stores it"
+  },
+  {
+   "site": "os/OSContext.tsx:733",
+   "text": "timestamp: now(),",
+   "verdict": "other",
+   "stamps": [],
+   "note": "os.time.timestamp top-level scalar in snapshot, not a row"
+  },
+  {
+   "site": "os/OSContext.tsx:734",
+   "text": "formatted: formatTime(),",
+   "verdict": "other",
+   "stamps": [],
+   "note": "os.time.formatted top-level scalar, not a row"
+  },
+  {
+   "site": "os/OSContext.tsx:735",
+   "text": "date: formatDate(),",
+   "verdict": "other",
+   "stamps": [],
+   "note": "os.time.date top-level scalar, not a row"
+  },
+  {
+   "site": "os/OSContext.tsx:736",
+   "text": "dayOfWeek: getDayOfWeek(),",
+   "verdict": "other",
+   "stamps": [],
+   "note": "os.time.dayOfWeek top-level scalar, not a row"
+  },
+  {
+   "site": "os/PermissionService.ts:90",
+   "text": "return `perm_${timeNow()}_${Math.random().toString(16).slice(2)}`;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "permission request id in module map and dialog event, not persisted"
+  },
+  {
+   "site": "os/SystemShell.tsx:246",
+   "text": "if (TimeService.realNow() - lastDismissTs.current < 400) return;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "gesture debounce compare"
+  },
+  {
+   "site": "os/SystemShell.tsx:279",
+   "text": "lastDismissTs.current = TimeService.realNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "gesture debounce ref"
+  },
+  {
+   "site": "os/SystemShell.tsx:476",
+   "text": "const updateTime = useCallback(() => setTime(TimeService.formatTime()), []);",
+   "verdict": "other",
+   "stamps": [],
+   "note": "status bar display state"
+  },
+  {
+   "site": "os/SystemShell.tsx:980",
+   "text": "startTime.current = TimeService.realNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "gesture timing ref"
+  },
+  {
+   "site": "os/SystemShell.tsx:1017",
+   "text": "const duration = TimeService.realNow() - startTime.current;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "gesture duration compare"
+  },
+  {
+   "site": "os/SystemShell.tsx:1067",
+   "text": "const duration = TimeService.realNow() - startTime.current;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "gesture duration compare"
+  },
+  {
+   "site": "os/SystemShell.tsx:1099",
+   "text": "startTime.current = TimeService.realNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "gesture timing ref"
+  },
+  {
+   "site": "os/TextSelectionService.ts:40",
+   "text": "return realNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "menu suppression timer compare"
+  },
+  {
+   "site": "os/ThemeService.ts:199",
+   "text": "appliedAt: timeNow(),",
+   "verdict": "other",
+   "stamps": [],
+   "note": "theme active config appliedAt in localStorage, not in os snapshot"
+  },
+  {
+   "site": "os/ThemeService.ts:219",
+   "text": "appliedAt: typeof raw?.appliedAt === 'number' ? raw.appliedAt : timeNow(),",
+   "verdict": "other",
+   "stamps": [],
+   "note": "theme active config normalize, localStorage not in snapshot"
+  },
+  {
+   "site": "os/ThemeService.ts:484",
+   "text": "this.active.appliedAt = timeNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "existing row: theme active config in localStorage, not in snapshot"
+  },
+  {
+   "site": "os/components/HomeClockWidget.tsx:10",
+   "text": "const [timeStr, setTimeStr] = useState(TimeService.formatTime());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "clock widget display state"
+  },
+  {
+   "site": "os/components/HomeClockWidget.tsx:11",
+   "text": "const [dateStr, setDateStr] = useState(TimeService.formatDate());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "clock widget display state"
+  },
+  {
+   "site": "os/components/HomeClockWidget.tsx:12",
+   "text": "const [dayOfWeek, setDayOfWeek] = useState(TimeService.getDayOfWeek());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "clock widget display state"
+  },
+  {
+   "site": "os/components/HomeClockWidget.tsx:15",
+   "text": "setTimeStr(TimeService.formatTime());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "clock widget display state"
+  },
+  {
+   "site": "os/components/HomeClockWidget.tsx:16",
+   "text": "setDateStr(TimeService.formatDate());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "clock widget display state"
+  },
+  {
+   "site": "os/components/HomeClockWidget.tsx:17",
+   "text": "setDayOfWeek(TimeService.getDayOfWeek());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "clock widget display state"
+  },
+  {
+   "site": "os/components/HomeClockWidget.tsx:27",
+   "text": "setDateStr(TimeService.formatDate());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "clock widget display state"
+  },
+  {
+   "site": "os/components/HomeClockWidget.tsx:28",
+   "text": "setDayOfWeek(TimeService.getDayOfWeek());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "clock widget display state"
+  },
+  {
+   "site": "os/components/KeyboardOverlay.tsx:287",
+   "text": "if (e.pointerType === 'mouse' && realNow() < _ignoreMouseUntil.current) return;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "mouse-ignore timer"
+  },
+  {
+   "site": "os/components/KeyboardOverlay.tsx:295",
+   "text": "if (realNow() < _ignoreMouseUntil.current) {",
+   "verdict": "other",
+   "stamps": [],
+   "note": "mouse-ignore timer"
+  },
+  {
+   "site": "os/components/KeyboardOverlay.tsx:301",
+   "text": "if (realNow() < _ignoreMouseUntil.current) {",
+   "verdict": "other",
+   "stamps": [],
+   "note": "mouse-ignore timer"
+  },
+  {
+   "site": "os/components/KeyboardOverlay.tsx:307",
+   "text": "if (realNow() < _ignoreMouseUntil.current) {",
+   "verdict": "other",
+   "stamps": [],
+   "note": "mouse-ignore timer"
+  },
+  {
+   "site": "os/components/KeyboardOverlay.tsx:331",
+   "text": "if (e.pointerType === 'mouse' && realNow() < _ignoreMouseUntil.current) return;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "mouse-ignore timer"
+  },
+  {
+   "site": "os/components/KeyboardOverlay.tsx:339",
+   "text": "if (realNow() < _ignoreMouseUntil.current) {",
+   "verdict": "other",
+   "stamps": [],
+   "note": "mouse-ignore timer"
+  },
+  {
+   "site": "os/components/KeyboardOverlay.tsx:345",
+   "text": "if (realNow() < _ignoreMouseUntil.current) {",
+   "verdict": "other",
+   "stamps": [],
+   "note": "mouse-ignore timer"
+  },
+  {
+   "site": "os/components/KeyboardOverlay.tsx:351",
+   "text": "if (realNow() < _ignoreMouseUntil.current) {",
+   "verdict": "other",
+   "stamps": [],
+   "note": "mouse-ignore timer"
+  },
+  {
+   "site": "os/components/KeyboardOverlay.tsx:542",
+   "text": "_ignoreMouseUntil.current = realNow() + 200;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "mouse-ignore timer"
+  },
+  {
+   "site": "os/components/TopEdgeShadeGestureCatcher.tsx:29",
+   "text": "startRef.current = { x: e.clientX, y: e.clientY, t: realNow(), kind, pid: e.pointerId };",
+   "verdict": "other",
+   "stamps": [],
+   "note": "gesture timing"
+  },
+  {
+   "site": "os/components/TopEdgeShadeGestureCatcher.tsx:44",
+   "text": "const dt = realNow() - startRef.current.t;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "gesture timing"
+  },
+  {
+   "site": "os/hooks/useTriggerGestures.ts:352",
+   "text": "const now = realNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "gesture timing"
+  },
+  {
+   "site": "os/launcher/Launcher.tsx:81",
+   "text": "return `${prefix}_${TimeService.now().toString(16)}_${Math.random().toString(16).slice(2)}`;",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "os.launcher.folders",
+     "field": "id",
+     "format": "id",
+     "where": "os/launcher/Launcher.tsx:348"
+    },
+    {
+     "path": "os.launcher.screens[].items",
+     "field": "folderId",
+     "format": "id",
+     "where": "os/launcher/Launcher.tsx:359"
+    }
+   ],
+   "note": "makeId folder_<hex ms>_<rand> for a new folder (createFolderFromTwoApps) only when crypto.randomUUID missing, else folder_<uuid>; snapshot summarizes folderId at OSContext.tsx:779; other makeId item ids are not in the snapshot"
+  },
+  {
+   "site": "os/launcher/Launcher.tsx:792",
+   "text": "const [timeStr, setTimeStr] = useState(TimeService.formatTime());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "home clock display state"
+  },
+  {
+   "site": "os/launcher/Launcher.tsx:793",
+   "text": "const [dateStr, setDateStr] = useState(TimeService.formatDate());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "home clock display state"
+  },
+  {
+   "site": "os/launcher/Launcher.tsx:794",
+   "text": "const [dayOfWeek, setDayOfWeek] = useState(TimeService.getDayOfWeek());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "home clock display state"
+  },
+  {
+   "site": "os/launcher/Launcher.tsx:808",
+   "text": "setTimeStr(TimeService.formatTime());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "home clock display state"
+  },
+  {
+   "site": "os/launcher/Launcher.tsx:809",
+   "text": "setDateStr(TimeService.formatDate());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "home clock display state"
+  },
+  {
+   "site": "os/launcher/Launcher.tsx:810",
+   "text": "setDayOfWeek(TimeService.getDayOfWeek());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "home clock display state"
+  },
+  {
+   "site": "os/launcher/Launcher.tsx:819",
+   "text": "setDateStr(TimeService.formatDate());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "home clock display state"
+  },
+  {
+   "site": "os/launcher/Launcher.tsx:820",
+   "text": "setDayOfWeek(TimeService.getDayOfWeek());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "home clock display state"
+  },
+  {
+   "site": "os/launcher/layout.ts:76",
+   "text": "return `${prefix}_${timeNow().toString(16)}_${Math.random().toString(16).slice(2)}`;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "launcher item ids not in os.launcher snapshot summary; screen id fallback only for id-less persisted screens"
+  },
+  {
+   "site": "os/managers/registry.ts:24",
+   "text": "const bootAtMs = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "boot time for uptime display"
+  },
+  {
+   "site": "os/managers/registry.ts:314",
+   "text": "return formatUptime(TimeService.now() - bootAtMs);",
+   "verdict": "other",
+   "stamps": [],
+   "note": "uptime display preference getter"
+  },
+  {
+   "site": "os/providers/ContactsProvider.ts:53",
+   "text": "`${prefix}_${Math.random().toString(36).slice(2, 10)}${TimeService.now().toString(36).slice(-4)}`;",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "os.providers.contacts.contacts",
+     "field": "id",
+     "format": "id",
+     "where": "os/providers/ContactsProvider.ts:140"
+    },
+    {
+     "path": "os.providers.contacts.contacts[].phones",
+     "field": "id",
+     "format": "id",
+     "where": "os/providers/ContactsProvider.ts:56"
+    },
+    {
+     "path": "os.providers.contacts.contacts[].emails",
+     "field": "id",
+     "format": "id",
+     "where": "os/providers/ContactsProvider.ts:60"
+    }
+   ],
+   "note": "randomId <prefix>_<rand8><last4 base36 ms> for new contact (insert, id not supplied) and new phone/email rows (insert or update with id-less entries)"
+  },
+  {
+   "site": "os/providers/ContactsProvider.ts:136",
+   "text": "const now = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "os.providers.contacts.contacts",
+     "field": "createdAt",
+     "format": "ms",
+     "where": "os/providers/ContactsProvider.ts:152"
+    },
+    {
+     "path": "os.providers.contacts.contacts",
+     "field": "updatedAt",
+     "format": "ms",
+     "where": "os/providers/ContactsProvider.ts:153"
+    }
+   ],
+   "note": "insert new contact, used when values omit createdAt/updatedAt"
+  },
+  {
+   "site": "os/providers/ContactsProvider.ts:183",
+   "text": "patch.updatedAt = typeof values.updatedAt === 'number' ? values.updatedAt : TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "existing row: update() updatedAt"
+  },
+  {
+   "site": "os/providers/MediaProvider.ts:36",
+   "text": "return `media_${timeNow()}_${Math.random().toString(36).slice(2, 8)}`;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "runtimeImages module array, not in os.providers.media (only favorites); insert has no caller"
+  },
+  {
+   "site": "os/providers/MediaProvider.ts:106",
+   "text": "const now = timeNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "runtimeImages module array, not in os.providers.media (only favorites); insert has no caller"
+  },
+  {
+   "site": "os/providers/SmsProvider.ts:19",
+   "text": "`${prefix}_${Math.random().toString(36).slice(2, 10)}${TimeService.now().toString(36).slice(-4)}`;",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "os.providers.sms.conversations",
+     "field": "id",
+     "format": "id",
+     "where": "os/providers/SmsProvider.ts:93"
+    },
+    {
+     "path": "os.providers.sms.messagesByConversationId{}",
+     "field": "(key)",
+     "format": "id",
+     "where": "os/providers/SmsProvider.ts:106"
+    },
+    {
+     "path": "os.providers.sms.messagesByConversationId{}",
+     "field": "id",
+     "format": "id",
+     "where": "os/providers/SmsProvider.ts:133"
+    },
+    {
+     "path": "os.providers.sms.messagesByConversationId{}",
+     "field": "id",
+     "format": "id",
+     "where": "os/providers/SmsProvider.ts:208"
+    }
+   ],
+   "note": "randomId <prefix>_<rand8><last4 base36 ms> for new conversation (also the new map key) and new message rows"
+  },
+  {
+   "site": "os/providers/SmsProvider.ts:135",
+   "text": "timestamp: TimeService.formatTime(),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "os.providers.sms.messagesByConversationId{}",
+     "field": "timestamp",
+     "format": "time",
+     "where": "os/providers/SmsProvider.ts:135"
+    },
+    {
+     "path": "os.providers.sms.conversations",
+     "field": "timestamp",
+     "format": "time",
+     "where": "os/providers/SmsProvider.ts:56"
+    }
+   ],
+   "note": "incoming SMS message HH:MM; copied to the conversation row, which is new when sender has no conversation"
+  },
+  {
+   "site": "os/providers/SmsProvider.ts:210",
+   "text": "timestamp: typeof values.timestamp === 'string' ? values.timestamp : TimeService.formatTime(),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "os.providers.sms.messagesByConversationId{}",
+     "field": "timestamp",
+     "format": "time",
+     "where": "os/providers/SmsProvider.ts:210"
+    },
+    {
+     "path": "os.providers.sms.conversations",
+     "field": "timestamp",
+     "format": "time",
+     "where": "os/providers/SmsProvider.ts:56"
+    }
+   ],
+   "note": "inserted message HH:MM unless values.timestamp given; copied to conversation row, new when just created by insert /conversations"
+  },
+  {
+   "site": "os/providers/SystemWidgetProvider.ts:119",
+   "text": "const now = TimeService.realNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "memory widget module state throttle"
+  },
+  {
+   "site": "os/providers/SystemWidgetProvider.ts:333",
+   "text": "memoryWidgetState.lastCleanedAt = TimeService.realNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "memory widget module state, not in snapshot"
+  },
+  {
+   "site": "os/storageIsolation.ts:117",
+   "text": "return `ns_${realNow().toString(36)}_${rand}`;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "storage namespace id, not state"
+  },
+  {
+   "site": "os/storageIsolation.ts:243",
+   "text": "installedAt: realNow(),",
+   "verdict": "other",
+   "stamps": [],
+   "note": "localStorage patch marker, not state"
+  },
+  {
+   "site": "os/useSystemTime.ts:60",
+   "text": "const [date, setDate] = useState(() => TimeService.getDate());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "hook display state"
+  },
+  {
+   "site": "os/useSystemTime.ts:61",
+   "text": "const update = useCallback(() => setDate(TimeService.getDate()), []);",
+   "verdict": "other",
+   "stamps": [],
+   "note": "hook display state"
+  },
+  {
+   "site": "os/useSystemTime.ts:71",
+   "text": "const [timeString, setTimeString] = useState(TimeService.formatTime());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "hook display state"
+  },
+  {
+   "site": "os/useSystemTime.ts:72",
+   "text": "const [currentTime, setCurrentTime] = useState(TimeService.now());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "hook display state"
+  },
+  {
+   "site": "os/useSystemTime.ts:78",
+   "text": "setTimeString(TimeService.formatTime());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "hook display state"
+  },
+  {
+   "site": "os/useSystemTime.ts:79",
+   "text": "setCurrentTime(TimeService.now());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "hook display state"
+  },
+  {
+   "site": "os/wmr/WmrRenderer.tsx:408",
+   "text": "const now = TimeService.realNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "render loop timing"
+  },
+  {
+   "site": "os/wmr/WmrRenderer.tsx:441",
+   "text": "const nowAfterWork = TimeService.realNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "render loop timing"
+  },
+  {
+   "site": "os/wmr/engine/renderer.ts:568",
+   "text": "return (TimeService.realNow() / 1000 * speed) % distance;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "marquee animation offset"
+  },
+  {
+   "site": "os/wmr/engine/renderer.ts:966",
+   "text": "const date = node.value ? TimeService.fromTimestamp(evalNum(node.value, this.vars)) : TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "widget display date"
+  },
+  {
+   "site": "os/wmr/engine/renderer.ts:1292",
+   "text": "const text = formatDateTime(fmt, TimeService.getDate());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "widget display text"
+  },
+  {
+   "site": "os/wmr/engine/variables.ts:338",
+   "text": "const d = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "widget built-in variables (display)"
+  },
+  {
+   "site": "os/wmr/engine/variables.ts:350",
+   "text": "this.vars.set('time', TimeService.now());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "widget built-in variable (display)"
+  },
+  {
+   "site": "os/wmr/engine/variables.ts:357",
+   "text": "this.vars.set('time_sys', TimeService.now());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "widget built-in variable (display)"
+  },
+  {
+   "site": "os/wmr/engine/variables.ts:448",
+   "text": "startedAt: TimeService.realNow(),",
+   "verdict": "other",
+   "stamps": [],
+   "note": "widget animation timeline state"
+  },
+  {
+   "site": "os/wmr/engine/variables.ts:552",
+   "text": "startedAt: TimeService.realNow(),",
+   "verdict": "other",
+   "stamps": [],
+   "note": "widget animation timeline state"
+  },
+  {
+   "site": "os/wmr/engine/variables.ts:747",
+   "text": "startedAt: TimeService.realNow(),",
+   "verdict": "other",
+   "stamps": [],
+   "note": "widget animation timeline state"
+  },
+  {
+   "site": "os/wmr/engine/variables.ts:1112",
+   "text": "startedAt: TimeService.realNow(),",
+   "verdict": "other",
+   "stamps": [],
+   "note": "widget animation timeline state"
+  },
+  {
+   "site": "os/wmr/engine/variables.ts:1169",
+   "text": "const now = TimeService.realNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "widget animation timing"
+  },
+  {
+   "site": "os/wmr/engine/variables.ts:1190",
+   "text": "const elapsed = TimeService.realNow() - state.startedAt;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "widget animation elapsed"
+  },
+  {
+   "site": "os/wmr/engine/variables.ts:1348",
+   "text": "state.startedAt = TimeService.realNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "widget animation timeline state"
+  },
+  {
+   "site": "os/wmr/engine/variables.ts:1386",
+   "text": "state.startedAt = TimeService.realNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "widget animation timeline state"
+  },
+  {
+   "site": "os/wmr/passiveRefresh.ts:14",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "refresh delay timer"
+  },
+  {
+   "site": "system/Calendar/components/CalendarGrid.tsx:34",
+   "text": "const weekNum = getWeekNumber(rowDays[0]?.date ?? TimeService.getDate());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: week-number fallback for a grid row"
+  },
+  {
+   "site": "system/Calendar/components/CalendarWeekView.tsx:23",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: current-time line in week view"
+  },
+  {
+   "site": "system/Calendar/state.ts:9",
+   "text": "return `${prefix}_${Math.random().toString(36).slice(2, 10)}${TimeService.now().toString(36).slice(-4)}`;",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.calendar.events",
+     "field": "id",
+     "format": "id",
+     "where": "system/Calendar/state.ts:56"
+    }
+   ],
+   "note": "randomId('evt') suffix is base36 of now(); createEvent prepends the new event with it"
+  },
+  {
+   "site": "system/Calendar/state.ts:39",
+   "text": "selectedDateTs: startOfDayTs(TimeService.now()),",
+   "verdict": "user_set",
+   "stamps": [],
+   "note": "selectedDateTs only defaults a new event's start and end, which the user sets"
+  },
+  {
+   "site": "system/Calendar/utils/calendarUtils.ts:122",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "compares only: isToday highlight"
+  },
+  {
+   "site": "system/Clock/ClockApp.tsx:57",
+   "text": "id: `a-${timeNow()}-${Math.random().toString(36).slice(2, 6)}`,",
+   "verdict": "other",
+   "stamps": [],
+   "note": "initial placeholder editingAlarm; handleOpenAddAlarm (line 137) always replaces it before the add editor can save"
+  },
+  {
+   "site": "system/Clock/ClockApp.tsx:138",
+   "text": "id: `a-${timeNow()}-${Math.random().toString(36).slice(2, 6)}`,",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.clock.alarms",
+     "field": "id",
+     "format": "id",
+     "where": "system/Clock/ClockApp.tsx:138"
+    },
+    {
+     "path": "os.services.alarm_manager.alarms{}",
+     "field": "id",
+     "format": "id",
+     "where": "system/Clock/state.ts:136"
+    }
+   ],
+   "note": "new alarm id a-<now>-<rand>; saveAlarm prepends it (state.ts:71) and the subscriber republishes it to AlarmManager keyed com.android.deskclock:<id> (map key is clock-derived too)"
+  },
+  {
+   "site": "system/Clock/ClockApp.tsx:139",
+   "text": "hour: getDate().getHours(),",
+   "verdict": "user_set",
+   "stamps": [],
+   "note": "defaults a new alarm's hour, which the user sets on the wheel"
+  },
+  {
+   "site": "system/Clock/ClockApp.tsx:140",
+   "text": "minute: getDate().getMinutes(),",
+   "verdict": "user_set",
+   "stamps": [],
+   "note": "defaults a new alarm's minute, which the user sets on the wheel"
+  },
+  {
+   "site": "system/Clock/pages/AlarmEditModal.tsx:19",
+   "text": "const now = getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: rings-in countdown text"
+  },
+  {
+   "site": "system/Clock/pages/AlarmEditorSheet.tsx:27",
+   "text": "const now = getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: rings-in countdown text"
+  },
+  {
+   "site": "system/Clock/pages/StopwatchPage.tsx:35",
+   "text": "setElapsed(baseElapsed + (timeNow() - startTime));",
+   "verdict": "other",
+   "stamps": [],
+   "note": "ephemeral React state: stopwatch display tick"
+  },
+  {
+   "site": "system/Clock/pages/StopwatchPage.tsx:55",
+   "text": "startRef.current = timeNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "ephemeral ref: stopwatch start time"
+  },
+  {
+   "site": "system/Clock/pages/StopwatchPage.tsx:61",
+   "text": "baseRef.current = baseRef.current + (timeNow() - startRef.current);",
+   "verdict": "other",
+   "stamps": [],
+   "note": "ephemeral ref: stopwatch accumulated time"
+  },
+  {
+   "site": "system/Clock/pages/StopwatchPage.tsx:76",
+   "text": "? baseRef.current + (timeNow() - startRef.current)",
+   "verdict": "other",
+   "stamps": [],
+   "note": "ephemeral React state: laps list is local useState"
+  },
+  {
+   "site": "system/Clock/pages/TimerPage.tsx:33",
+   "text": "const next = Math.max(0, Math.ceil((targetRef.current - timeNow()) / 1000));",
+   "verdict": "other",
+   "stamps": [],
+   "note": "timer: countdown display tick"
+  },
+  {
+   "site": "system/Clock/pages/TimerPage.tsx:47",
+   "text": "targetRef.current = timeNow() + duration * 1000;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "timer: ephemeral target ref"
+  },
+  {
+   "site": "system/Clock/pages/TimerPage.tsx:53",
+   "text": "const next = Math.max(0, Math.ceil((targetRef.current - timeNow()) / 1000));",
+   "verdict": "other",
+   "stamps": [],
+   "note": "timer: countdown remaining computation"
+  },
+  {
+   "site": "system/Clock/pages/TimerPage.tsx:60",
+   "text": "targetRef.current = timeNow() + remaining * 1000;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "timer: ephemeral target ref on resume"
+  },
+  {
+   "site": "system/Clock/pages/WorldClockPage.tsx:153",
+   "text": "const [now, setNow] = useState(() => getDate());",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: world clock now state"
+  },
+  {
+   "site": "system/Clock/pages/WorldClockPage.tsx:172",
+   "text": "const timer = setInterval(() => setNow(getDate()), 1000);",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: world clock 1s tick"
+  },
+  {
+   "site": "system/Clock/state.ts:142",
+   "text": "triggerAtMs: getNextTrigger(alarm, TimeService.getDate()),",
+   "verdict": "derived",
+   "stamps": [],
+   "note": "triggerAtMs is the next firing of the user-set alarm time, not the clock read; next trigger computed against now; written into a new AlarmManager row (volatile os service store) when an enabled alarm is added, and recomputed on TIME_TICK"
+  },
+  {
+   "site": "system/Clock/utils.ts:68",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: next-alarm countdown text"
+  },
+  {
+   "site": "system/Contacts/state.ts:155",
+   "text": "createdAt: TimeService.now(),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "os.providers.contacts.contacts",
+     "field": "createdAt",
+     "format": "ms",
+     "where": "os/providers/ContactsProvider.ts:152"
+    }
+   ],
+   "note": "createContact passes now() into ContactsProvider.insert, which unshifts the new contact"
+  },
+  {
+   "site": "system/Contacts/state.ts:156",
+   "text": "updatedAt: TimeService.now(),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "os.providers.contacts.contacts",
+     "field": "updatedAt",
+     "format": "ms",
+     "where": "os/providers/ContactsProvider.ts:153"
+    }
+   ],
+   "note": "createContact passes now() into ContactsProvider.insert, which unshifts the new contact"
+  },
+  {
+   "site": "system/Contacts/state.ts:178",
+   "text": "const now = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "existing row: recordLastContacted updates lastContactedAt/updatedAt of an existing contact"
+  },
+  {
+   "site": "system/FileManager/pages/RecentPage.tsx:130",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: groups recent files into today/yesterday labels"
+  },
+  {
+   "site": "system/Gallery/GalleryApp.tsx:105",
+   "text": "const now = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: date-range subtitle label"
+  },
+  {
+   "site": "system/Notes/components/DateTimeDialog.tsx:142",
+   "text": "const [openedAtTs] = useState(() => TimeService.now());",
+   "verdict": "user_set",
+   "stamps": [],
+   "note": "defaults the reminder picker; alarmAt is the time the user picks"
+  },
+  {
+   "site": "system/Notes/pages/NoteEditorPage.tsx:134",
+   "text": "initTimestampRef.current = TimeService.realNow();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "timer: realNow debounce marker in a ref"
+  },
+  {
+   "site": "system/Notes/pages/NoteEditorPage.tsx:165",
+   "text": "if (TimeService.realNow() - initTimestampRef.current < 200) return;",
+   "verdict": "other",
+   "stamps": [],
+   "note": "timer: realNow debounce compare"
+  },
+  {
+   "site": "system/Notes/pages/NoteEditorPage.tsx:203",
+   "text": "const currentTime = existing?.updatedAt ?? TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: header time of an unsaved note"
+  },
+  {
+   "site": "system/Notes/pages/NotesListPage.tsx:33",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: list time label year compare"
+  },
+  {
+   "site": "system/Notes/pages/PrivateNotesPage.tsx:21",
+   "text": "const now = TimeService.getDate();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "display only: list time label year compare"
+  },
+  {
+   "site": "system/Notes/state.ts:142",
+   "text": "updatedAt: TimeService.now(),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.notes.notes",
+     "field": "updatedAt",
+     "format": "ms",
+     "where": "system/Notes/state.ts:142"
+    }
+   ],
+   "note": "addNote stamps the new note"
+  },
+  {
+   "site": "system/Notes/state.ts:151",
+   "text": "notes: sortNotes(state.notes.map(n => (n.id === id ? { ...n, ...patch, updatedAt: TimeService.now() } : n))),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.notes.notes",
+     "field": "updatedAt",
+     "format": "ms",
+     "where": "system/Notes/state.ts:151"
+    }
+   ],
+   "note": "updateNote rewrites updatedAt; the editor's autosave calls it on a note it just created via addNote, so a new note's final updatedAt comes from here"
+  },
+  {
+   "site": "system/Notes/state.ts:156",
+   "text": "const now = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "existing row: deleteNote sets trashedAt/updatedAt"
+  },
+  {
+   "site": "system/Notes/state.ts:163",
+   "text": "const now = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "existing row: restoreNote sets updatedAt"
+  },
+  {
+   "site": "system/Notes/state.ts:174",
+   "text": "const now = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "existing row: hideNote sets updatedAt"
+  },
+  {
+   "site": "system/Notes/state.ts:181",
+   "text": "const now = TimeService.now();",
+   "verdict": "other",
+   "stamps": [],
+   "note": "existing row: unhideNote sets updatedAt"
+  },
+  {
+   "site": "system/Notes/state.ts:193",
+   "text": "updatedAt: TimeService.now(),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.notes.todos",
+     "field": "updatedAt",
+     "format": "ms",
+     "where": "system/Notes/state.ts:193"
+    }
+   ],
+   "note": "addTodo stamps the new todo"
+  },
+  {
+   "site": "system/Notes/state.ts:203",
+   "text": "t.id === id ? { ...t, completed: !t.completed, updatedAt: TimeService.now() } : t,",
+   "verdict": "other",
+   "stamps": [],
+   "note": "existing row: toggleTodo sets updatedAt"
+  },
+  {
+   "site": "system/Notes/state.ts:214",
+   "text": "t.id === id ? { ...t, text: trimmed, updatedAt: TimeService.now() } : t,",
+   "verdict": "other",
+   "stamps": [],
+   "note": "existing row: updateTodoText sets updatedAt"
+  },
+  {
+   "site": "system/Settings/state.ts:102",
+   "text": "const now = TimeService.now();",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "apps.settings.wifi.savedNetworks",
+     "field": "lastConnectedAt",
+     "format": "ms",
+     "where": "system/Settings/state.ts:105"
+    }
+   ],
+   "note": "connectWifi maps over saved networks, but WifiNetworksPage:89-95 calls addWifiSavedNetwork (unshifts a new row) right before it, so the new row gets lastConnectedAt"
+  },
+  {
+   "site": "system/Sms/state.ts:15",
+   "text": "`${prefix}_${Math.random().toString(36).slice(2, 10)}${TimeService.now().toString(36).slice(-4)}`;",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "os.providers.sms.messagesByConversationId{}",
+     "field": "id",
+     "format": "id",
+     "where": "system/Sms/state.ts:171"
+    }
+   ],
+   "note": "randomId('msg') suffix is base36 of now(); sendMessage inserts the outgoing message with it (SmsProvider.ts:208 keeps it); map of conversationId -> message array"
+  },
+  {
+   "site": "system/Sms/state.ts:173",
+   "text": "timestamp: TimeService.formatTime(),",
+   "verdict": "stamp",
+   "stamps": [
+    {
+     "path": "os.providers.sms.messagesByConversationId{}",
+     "field": "timestamp",
+     "format": "time",
+     "where": "system/Sms/state.ts:173"
+    },
+    {
+     "path": "os.providers.sms.conversations",
+     "field": "timestamp",
+     "format": "time",
+     "where": "os/providers/SmsProvider.ts:56"
+    }
+   ],
+   "note": "HH:MM formatTime on the new outgoing message; updateConversationThread copies it to the conversation, which is a new row when ensureConversation just created it"
+  }
+ ]
+}
