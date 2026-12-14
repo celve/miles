@@ -10,6 +10,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 import pytest
 from examples.experimental.browser_page.episode import _chat
+from examples.experimental.cua_synth.calls import read_calls
+from examples.experimental.cua_synth.record import Verdict
 from examples.experimental.cua_synth.v2 import smoke, tries, tries_check, utility
 from examples.experimental.cua_synth.v2.bundle import Bundle, Episode, Trace, TraceWriter
 from examples.experimental.cua_synth.v2.export_manifest import record_digest
@@ -17,7 +19,7 @@ from examples.experimental.cua_synth.v2.spec import Spec
 from examples.experimental.cua_synth.v2.tries import Actor, Candidate, Tries
 from examples.experimental.pillar1 import agent, records
 
-from tests.fast.examples.experimental.pillar1.test_agent import FakeScreen
+from tests.fast.examples.experimental.pillar1.test_agent import FakeScreen, FakeVerifier
 
 from miles.rollout.agentic.errors import InfraAbort
 
@@ -287,7 +289,47 @@ async def test_the_actors_request_options_and_deadline_reach_the_agent(monkeypat
     run = FakeRun(monkeypatch, policy=["success"])
     t = Tries(tmp_path, Actor("policy", POLICY, "ck", {"temperature": 1.0}, timeout_s=42.0))
     await t.rollouts(candidate(), "policy", 1)
+    assert run.kwargs.pop("on_call") is not None
     assert run.kwargs == {"request_kwargs": {"temperature": 1.0}, "request_timeout_s": 42.0}
+
+
+@pytest.fixture
+def fake_sandbox(monkeypatch):
+    """``agent.run`` on a screen that only answers screenshots, judged by a verifier that always fails the state."""
+
+    @contextlib.asynccontextmanager
+    async def screen(task, spec, **kwargs):
+        yield FakeScreen()
+
+    monkeypatch.setattr(agent, "open_screen", screen)
+    monkeypatch.setattr(agent.Config, "verifier", lambda self, record: FakeVerifier(Verdict(score=0.0, success=False)))
+
+
+async def test_each_chat_request_of_a_rollout_is_logged_with_its_screens_named_by_frame(fake_sandbox, tmp_path):
+    with smoke.ScriptedPolicy(["Action: click(x=1, y=2)", None]) as policy, smoke.ScriptedPolicy([]) as broken:
+        t = Tries(tmp_path, Actor("policy", policy.base_url, "ck", {"model": "qwen"}))
+        await t.rollouts(candidate(), "policy", 1, tries.Budget(0))
+        t = Tries(tmp_path, Actor("policy", broken.base_url, "ck"))
+        await t.rollouts(candidate(), "policy", 1, tries.Budget(0), folder="utility")
+    calls = read_calls(tmp_path / "candidates" / "c1" / tries.CALLS)
+    got = [(c.stage, c.model, c.status, c.reply, c.error, c.context["rollout"], c.context["turn"]) for c in calls]
+    assert got == [
+        ("s4-policy", "qwen", 200, "Action: click(x=1, y=2)", None, "rollouts/0", 1),
+        ("s4-policy", "qwen", 400, None, "context-length refusal", "rollouts/0", 2),
+        ("s4-utility-policy", "default", 500, None, got[2][4], "utility/0", 1),
+    ]
+    assert got[2][4].startswith("ModelCallFailed: chat request: 500")
+    assert calls[1].messages[1]["content"][0] == {"type": "text", "text": "<image trace/frames/0.png>"}
+    assert calls[1].messages[3]["content"][0] == {"type": "text", "text": "<image trace/frames/1.png>"}
+    assert "base64" not in json.dumps([c.model_dump() for c in calls])
+
+
+def test_a_logged_call_counts_the_tokens_the_server_reported():
+    assert tries._usage('{"usage": {"prompt_tokens": 7, "completion_tokens": 3}}') == {
+        "prompt_tokens": 7,
+        "completion_tokens": 3,
+    }
+    assert tries._usage("not json") == tries._usage(None) == {}
 
 
 class StalledEndpoint:
@@ -317,13 +359,7 @@ class StalledEndpoint:
         self.server.server_close()
 
 
-async def test_a_stalled_model_request_through_agent_run_is_infra_rerun_then_held(monkeypatch, tmp_path):
-    @contextlib.asynccontextmanager
-    async def screen(task, spec, **kwargs):
-        yield FakeScreen()
-
-    monkeypatch.setattr(agent, "open_screen", screen)
-    monkeypatch.setattr(agent.Config, "verifier", lambda self, record: None)
+async def test_a_stalled_model_request_through_agent_run_is_infra_rerun_then_held(fake_sandbox, tmp_path):
     with StalledEndpoint() as endpoint:
         policy = Actor("policy", endpoint.base_url, "ck", timeout_s=0.2)
         summary = await Tries(tmp_path, policy, Actor("solver", endpoint.base_url, "ck")).run(candidate())

@@ -17,7 +17,8 @@ row S4 runs. The scripted endpoint reads each request's instruction to pick that
 | ``authored`` | success, 3 no-ops | – | trainable, 1/4, on the explorer's reset and the spec's instruction |
 
 Every valid rollout's values are checked (reward, state, eligibility, the verifier's own score) and its trace with
-``smoke.check_trace``, early exits included; an infra attempt's trace must record the abort. The utility sample then
+``smoke.check_trace``, early exits included; an infra attempt's trace must record the abort; and every rollout's logged
+chat requests (``calls.jsonl``) must be one per scripted reply, the last failing as the script does. The utility sample then
 reruns one candidate per label at group size 8 (trainable: a success and 7 no-ops; reserve: a format error and 7
 no-ops) and must report trainable mixed and non-constant, reserve constant in success yet non-constant in reward.
 Episodes run one at a time per candidate. Prints one JSON line per check and exits 1 on any mismatch. Needs what the
@@ -33,10 +34,11 @@ import sys
 import time
 from pathlib import Path
 
+from examples.experimental.cua_synth.calls import read_calls
 from examples.experimental.cua_synth.v2 import smoke, utility
 from examples.experimental.cua_synth.v2.bundle import Trace
 from examples.experimental.cua_synth.v2.spec import Spec, compile_spec
-from examples.experimental.cua_synth.v2.tries import Actor, Candidate, Tries, load_rollouts
+from examples.experimental.cua_synth.v2.tries import CALLS, Actor, Candidate, Tries, load_rollouts
 from examples.experimental.pillar1 import agent, records
 
 INFRA, STALL = "infra", "stall"
@@ -165,11 +167,22 @@ async def check_rollouts(tries: Tries, c: Candidate, name: str, role: str, scrip
             _, found = await smoke.check_trace(
                 trace, {"exit_status": row["exit_status"], "pillar1": row["pillar1"]}, None
             )
-        problems += found
+        problems += found + call_problems(tries.home(c.id), row["rollout_id"], script)
         checks.append(_check(f"{name}/{role}/{row['rollout_id']}:{script}", not problems, problems=problems))
     if len(rows) != len(scripts):
         checks.append(_check(f"{name}/{role}/count", False, rollouts=len(rows), scripts=len(scripts)))
     return checks
+
+
+def call_problems(home: Path, rollout_id: str, script: str) -> list[str]:
+    """How the rollout's logged chat requests differ from its script's: one per reply played, the last one's error."""
+    calls = [c for c in read_calls(home / CALLS) if c.context["rollout"] == f"rollouts/{rollout_id}"]
+    want = 1 if script in (INFRA, STALL) else len(SCRIPTS[script])
+    error = {INFRA: "ModelCallFailed", STALL: "ModelCallFailed", "refusal": "context-length refusal"}.get(script)
+    last = calls[-1].error if calls else None
+    if len(calls) != want or (error is None) != (last is None) or (error and not last.startswith(error)):
+        return [f"logged {len(calls)} calls ending in {last!r}, not {want} ending in {error!r}"]
+    return []
 
 
 def label_checks(summaries: dict[str, dict], tries: Tries, cands: dict[str, Candidate]) -> list[dict]:

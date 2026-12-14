@@ -21,6 +21,8 @@ On-disk layout, read by S5 (LIN-3993) and the emit step:
     <out>/candidates/<id>/
       candidate.json            cua_synth.v2.candidate/1: {id, record, spec, explorer}, S4's input
       s4.json                   cua_synth.v2.s4/1: {candidate, label, reason, checkpoint, policy, solver, reruns}
+      calls.jsonl               every chat request of every rollout (``calls.ModelCall``; stage ``s4-policy``,
+                                ``s4-solver`` or ``s4-utility-policy``; context names the rollout and turn)
       rollouts/<n>/             n = 0, 1, … in start order, infra attempts included
         rollout.json            cua_synth.v2.rollout/1 (``ROLLOUT_FIELDS``)
         trace/                  the episode's bundle trace (``bundle.Trace``), with frames/<n>.png
@@ -39,11 +41,13 @@ import argparse
 import asyncio
 import json
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal
 
+from examples.experimental.cua_synth.calls import CallLog, ModelCall
 from examples.experimental.cua_synth.runtime_catalog import RuntimeTaskRecord
 from examples.experimental.cua_synth.v2.bundle import BundleError, Trace
 from examples.experimental.cua_synth.v2.export_manifest import record_digest
@@ -55,6 +59,7 @@ from miles.rollout.agentic.errors import InfraAbort
 
 CANDIDATE_SCHEMA = "cua_synth.v2.candidate/1"
 ROLLOUT_SCHEMA = "cua_synth.v2.rollout/1"
+CALLS = "calls.jsonl"
 S4_SCHEMA = "cua_synth.v2.s4/1"
 POLICY_TRIES, SOLVER_TRIES, MAX_RERUNS = 4, 2, 3
 REQUEST_TIMEOUT_S = 600.0
@@ -230,6 +235,7 @@ class Tries:
 
     async def _rollout(self, candidate: Candidate, actor: Actor, base: Path) -> dict:
         prompt = records.prompt_row(candidate.record)
+        log = CallLog(self.home(candidate.id) / CALLS)
         async with self.gate:
             dest, started = _claim(base), time.monotonic()
             row: dict[str, Any] = dict.fromkeys(ROLLOUT_FIELDS)
@@ -252,11 +258,14 @@ class Tries:
                     prompt["metadata"],
                     evidence=dest / "trace",
                     request_timeout_s=actor.timeout_s,
+                    on_call=_call_log(log, actor, candidate.id, dest),
                 )
             except InfraAbort as e:
                 row["infra_error"] = f"{e.exit_status}: {e}"[:2000]
             else:
                 row |= await scored(result)
+            finally:
+                log.close()
         row["elapsed_s"] = round(time.monotonic() - started, 3)
         try:
             end = Trace.load(dest / "trace").end
@@ -307,6 +316,58 @@ class Tries:
         }
         (self.home(candidate.id) / "s4.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
         return summary
+
+
+def _call_log(log: CallLog, actor: Actor, candidate_id: str, dest: Path) -> Callable[[agent.ChatCall], None]:
+    """Writes each chat request of the rollout at ``dest`` as a ``ModelCall`` (#18), screenshots named by frame file."""
+    turns = 0
+    stage = f"s4-{actor.role}" if dest.parent.name == "rollouts" else f"s4-{dest.parent.name}-{actor.role}"
+
+    def write(call: agent.ChatCall) -> None:
+        nonlocal turns
+        turns += 1
+        usage = _usage(call.response)
+        log.write(
+            ModelCall(
+                stage=stage,
+                model=actor.model,
+                messages=image_refs(call.messages),
+                reply=(call.reply or {}).get("content"),
+                response=call.response,
+                status=call.status,
+                prompt_tokens=usage.get("prompt_tokens") or 0,
+                completion_tokens=usage.get("completion_tokens") or 0,
+                wall_s=call.wall_s,
+                error=call.error,
+                context={
+                    "candidate": candidate_id,
+                    "rollout": f"{dest.parent.name}/{dest.name}",
+                    "checkpoint": actor.checkpoint,
+                    "turn": turns,
+                },
+            )
+        )
+
+    return write
+
+
+def image_refs(messages: list[dict]) -> list[dict]:
+    """``messages`` with each screenshot named by the frame file it is: the n-th user turn shows frame n."""
+    out, turn = [], -1
+    for m in messages:
+        turn += m.get("role") == "user"
+        if isinstance(m.get("content"), list):
+            ref = {"type": "text", "text": f"<image trace/frames/{turn}.png>"}
+            m = {**m, "content": [ref if p.get("type") == "image_url" else p for p in m["content"]]}
+        out.append(m)
+    return out
+
+
+def _usage(body: str | None) -> dict:
+    try:
+        return json.loads(body or "{}").get("usage") or {}
+    except (ValueError, AttributeError):
+        return {}
 
 
 def runnable(record: RuntimeTaskRecord) -> str | None:

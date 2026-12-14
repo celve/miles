@@ -147,13 +147,14 @@ async def run(
     *,
     evidence: Path | None = None,
     request_timeout_s: float | None = None,
+    on_call: Callable[["ChatCall"], None] | None = None,
     **kwargs,
 ) -> dict:
     """One episode; ``prompt`` is the record's instruction, which the episode shows as its family resets it.
 
     cua_synth S4 alone passes the rest (training never does): ``evidence``, a directory for the session's bundle trace
     and each screenshot the model was shown, as ``frames/<n>.png``; ``request_timeout_s``, the deadline of each chat
-    request, past which it fails as ``ModelCallFailed``."""
+    request, past which it fails as ``ModelCallFailed``; ``on_call``, told of each chat request as it ends."""
     config = Config.from_env()
     record = record_of(metadata or {})
     try:
@@ -178,7 +179,49 @@ async def run(
             async def chat(messages: list[dict], first: bool) -> dict | None:
                 return await _chat(policy, messages, request_kwargs or {}, first=first)
 
+            if on_call is not None:
+                chat = _told(chat, policy, on_call)
             return await run_episode(screen, record, verifier, chat, coordinates=config.coordinates)
+
+
+@dataclass(frozen=True)
+class ChatCall:
+    """One chat request as it ended: the messages sent, the reply message (None when refused or failed), the HTTP
+    status and body the server sent (None when nothing came back), and ``error``, why there is no reply."""
+
+    messages: list[dict]
+    reply: dict | None
+    status: int | None
+    response: str | None
+    error: str | None
+    wall_s: float
+
+
+def _told(chat: Chat, client: httpx.AsyncClient, on_call: Callable[[ChatCall], None]) -> Chat:
+    """``chat``, telling ``on_call`` of each request however it ends."""
+    answered: dict = {}
+
+    async def keep(response: httpx.Response) -> None:
+        await response.aread()
+        answered.update(status=response.status_code, body=response.text)
+
+    client.event_hooks = {**client.event_hooks, "response": [*client.event_hooks["response"], keep]}
+
+    async def told(messages: list[dict], first: bool) -> dict | None:
+        answered.clear()
+        asked, reply, error = time.monotonic(), None, None
+        try:
+            reply = await chat(messages, first)
+            error = None if reply is not None else "context-length refusal"
+            return reply
+        except InfraAbort as e:
+            error = f"{e.exit_status}: {e}"
+            raise
+        finally:
+            wall_s = round(time.monotonic() - asked, 3)
+            on_call(ChatCall(messages, reply, answered.get("status"), answered.get("body"), error, wall_s))
+
+    return told
 
 
 async def run_episode(
