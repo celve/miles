@@ -48,7 +48,8 @@ from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import
 from examples.experimental.cua_synth.adapters import browser_page_fields
 from examples.experimental.cua_synth.v2 import clock_audit
 from examples.experimental.cua_synth.v2.bundle import Bundle
-from examples.experimental.cua_synth.v2.diff import AUTO_STAMPS, ID_FIELDS
+from examples.experimental.cua_synth.v2.diff import AUTO_STAMPS
+from examples.experimental.cua_synth.v2.snapshot_diff import ID_FIELDS
 from pydantic import BaseModel, ConfigDict, Field
 
 SCHEMA = "cua_synth.v2.spec/1"
@@ -96,6 +97,12 @@ class Entry(BaseModel):
     options: list[Any] = Field(default_factory=list)
 
 
+class DesktopEntry(Entry):
+    """An entry over a desktop bundle's state (``desktop_spec``)."""
+
+    source: Literal["files", "config", "gsettings"]
+
+
 class Binding(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str
@@ -112,12 +119,16 @@ class AuthorReply(BaseModel):
     literals: list[Binding] = Field(default_factory=list)
 
 
+class DesktopAuthorReply(AuthorReply):
+    entries: list[DesktopEntry]
+
+
 class Spec(BaseModel):
     model_config = ConfigDict(extra="forbid")
     spec_schema: Literal["cua_synth.v2.spec/1"] = Field(default=SCHEMA, alias="schema")
     app: str
     instruction: str
-    entries: list[Entry]
+    entries: list[DesktopEntry | Entry]
     literals: list[Binding] = Field(default_factory=list)
     actor: dict[str, Any] = Field(default_factory=dict, description="the acting user's owner fields, from the run")
 
@@ -132,7 +143,15 @@ class Spec(BaseModel):
         return [e for e in self.entries if e.cls == "required"]
 
 
+def _desktop():
+    from examples.experimental.cua_synth.v2 import desktop_spec  # it builds on this module's Spec and helpers
+
+    return desktop_spec
+
+
 def task_record(spec: Spec, verifier: dict, base: dict | None = None) -> dict:
+    if verifier.get("kind") == _desktop().VERIFIER_KIND:
+        return _desktop().record(spec, verifier, base or {})
     """The MobileGym record ``v2/verify.verify`` scores: ``base`` (the explorer's record: task id, patches) with the
     spec's instruction, app and compiled verifier."""
     record = {k: v for k, v in (base or {}).items() if k not in ("verifier", "instruction", "synth", "params")}
@@ -155,7 +174,10 @@ def task_record(spec: Spec, verifier: dict, base: dict | None = None) -> dict:
 
 def compile_spec(spec: Spec, start: Bundle, end: Bundle) -> dict:
     """The ``mobilegym-assert`` verifier for ``spec``: discovered values and row identities read from ``start``, a new
-    row's unlisted fields from the explorer's ``end``, an owned row's user from ``spec.actor``."""
+    row's unlisted fields from the explorer's ``end``, an owned row's user from ``spec.actor``; a desktop pair's
+    ``python-reward`` checks come from ``desktop_spec.compile``."""
+    if start.family == "desktop":
+        return _desktop().compile(spec, start, end)
     check_spec(spec, start, end)
     assertions, expected = [], []
     counted: dict[str, int] = {}
@@ -180,6 +202,8 @@ def compile_spec(spec: Spec, start: Bundle, end: Bundle) -> dict:
 
 def check_spec(spec: Spec, start: Bundle, end: Bundle) -> None:
     """Raise ``SpecError`` for a spec the compiler cannot turn into a check of exactly what it names."""
+    if start.family == "desktop":
+        return _desktop().check(spec, start, end)
     fields = _app_fields()
     for i, entry in enumerate(spec.entries):
         where = f"entry {i} ({entry.source}:{entry.path})"
@@ -211,6 +235,8 @@ def check_spec(spec: Spec, start: Bundle, end: Bundle) -> None:
 
 
 def _check_entry(entry: Entry, spec: Spec, start: Bundle, end: Bundle, where: str) -> None:
+    if entry.source not in ("apps", "os"):
+        raise SpecError(f"{where}: a MobileGym entry reads apps or os, not the desktop's {entry.source}")
     steps = _steps(entry.path, where)
     if entry.source == "apps" and _name(steps[0]) != spec.app:
         raise SpecError(f"{where}: an apps path starts at the task's app {spec.app!r}")

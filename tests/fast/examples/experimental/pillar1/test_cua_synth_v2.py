@@ -396,6 +396,14 @@ async def test_every_desktop_exit_saves_the_judged_end_bundle_in_the_trace(tmp_p
     assert sum("capture.py settle" in c for c in desktop_box.ran) == 1
 
 
+async def test_a_desktop_end_bundle_names_its_last_frame_and_the_actions_taken(tmp_path, desktop_box):
+    async with desktop.open_desktop_session(pr.materialize(desktop_v2()), evidence=tmp_path / "trace") as session:
+        session.steps, session.actions = 2, [{"name": "key", "args": {"key": "ctrl+s"}}, {"name": "wait", "args": {}}]
+    trace = load_trace(tmp_path / "trace")
+    assert (trace.start.frame, trace.end.frame, trace.end.step) == (0, 2, 2)
+    assert trace.actions == session.actions
+
+
 async def test_an_episode_that_raises_still_saves_an_end_bundle_taken_after_the_settle_step(tmp_path, desktop_box):
     with pytest.raises(RuntimeError, match="lost"):
         async with desktop.open_desktop_session(pr.materialize(desktop_v2()), evidence=tmp_path / "trace") as session:

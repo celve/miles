@@ -41,7 +41,7 @@ CAPTURE_TIMEOUT_S = 180
 
 class DesktopSession:
     """One desktop task on one sandbox; ``reset_log`` is each setup step's outcome, downloads with their sha256.
-    ``steps`` counts the actions observed (``x11.DesktopScreen``)."""
+    ``steps`` counts the actions observed (``x11.DesktopScreen``), ``actions`` lists them as a trace names them."""
 
     def __init__(self, sandbox, task: DesktopTask, evidence: TraceWriter | None = None):
         self.sandbox, self.task, self.evidence = sandbox, task, evidence
@@ -49,6 +49,7 @@ class DesktopSession:
         self.reset_log: list[dict] = []
         self.v2 = source_of(task.record) == CUA_SYNTH
         self.steps = 0
+        self.actions: list[dict] = []
         self.start: Bundle | None = None
         self.judged: Bundle | None = None
         self._exit: Episode | None = None
@@ -113,8 +114,11 @@ class DesktopSession:
         if "settle" in captured:
             meta["settle"] = captured["settle"]
         step = 0 if kind == "start" else self.steps
+        if kind == "end":
+            meta["actions"] = list(self.actions)  # a desktop trace has no step bundles to carry them
         sources = desktop_evidence.sources(captured, gate)
-        return Bundle(family="desktop", kind=kind, sources=sources, step=step, episode=episode, meta=meta)
+        # the screenshot after the last action is frame ``steps``, as frame 0 is the start
+        return Bundle(family="desktop", kind=kind, sources=sources, step=step, frame=step, episode=episode, meta=meta)
 
     async def capture_start(self) -> None:
         self.start = await self.capture("start")
