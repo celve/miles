@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from examples.experimental.cua_synth.calls import CallLog
+from examples.experimental.cua_synth.calls import CallLog, ModelCall
 from examples.experimental.cua_synth.generator import CostLedger, Generator
 from examples.experimental.cua_synth.v2 import funnel
 from examples.experimental.cua_synth.v2.bundle import Bundle
@@ -47,8 +47,9 @@ class FakeExplorer:
             self.planner.fail(t.id, self.drop)  # the explorer books its own drops
         else:
             cases.write_trace(self.trace_id, self.out / "tries" / _slug(t.id) / "trace")
+        infra = ["attempt 0: InfraAbort: sandbox lost"] * 3 if self.drop == "infra" else []
         return {"try_id": t.id, "cell_id": t.cell_id, "calls": 4, "sandbox_s": 30.0, "drop": self.drop,
-                "depth": 2, "changes": ["apps:notes.notes"]}  # fmt: skip
+                "depth": 2, "changes": ["apps:notes.notes"], "infra": infra}  # fmt: skip
 
 
 def run(tmp_path, trace_id, reply: str, drop=None):
@@ -68,7 +69,7 @@ def fixture(trace_id):
 def test_a_reply_that_passes_every_stage_is_admitted_and_accepted_in_the_planner(tmp_path):
     row, t = run(tmp_path, "notes.create", fixture("notes.create"))
 
-    assert (row["stage"], row["reason"], row["author_calls"]) == ("admitted", None, 1)
+    assert (row["stage"], row["reason"]) == ("admitted", None)
     assert t.status == "accepted" and t.signature.startswith("sha256:") and t.summary == row["instruction"]
     home = tmp_path / "tries" / _slug(t.id)
     assert json.loads((home / "gate.json").read_text())["passed"]
@@ -83,6 +84,7 @@ def test_a_literal_naming_a_record_no_screenshot_shows_is_lost_at_the_static_rul
     assert (t.status, t.reason) == ("failed", "rule:visibility")
 
 
+@needs_mobilegym
 @pytest.mark.parametrize(
     "reply, reason",
     [
@@ -93,16 +95,26 @@ def test_a_literal_naming_a_record_no_screenshot_shows_is_lost_at_the_static_rul
 def test_an_author_reply_with_no_spec_or_one_that_does_not_compile_is_lost_at_author(tmp_path, reply, reason):
     row, t = run(tmp_path, "notes.create", reply)
 
-    assert (row["stage"], row["reason"], row["author_calls"]) == ("author", reason, 1)
+    assert (row["stage"], row["reason"]) == ("author", reason)
     assert (t.status, t.reason) == ("failed", reason)
     assert not (tmp_path / "tries" / _slug(t.id) / "spec.json").exists()
 
 
-def test_an_explorer_drop_is_its_stage_and_reason_and_is_booked_once(tmp_path):
+@needs_mobilegym
+def test_an_explorer_drop_is_its_stage_and_reason_with_its_retry_errors_and_is_booked_once(tmp_path):
     row, t = run(tmp_path, None, "unused", drop="infra")
 
-    assert (row["stage"], row["reason"], row["not_run"], row["author_calls"]) == ("explore", "infra", True, 0)
+    assert (row["stage"], row["reason"], row["not_run"]) == ("explore", "infra", True)
+    assert row["detail"] == ["attempt 0: InfraAbort: sandbox lost"] * 3
     assert (t.status, t.reason) == ("failed", "infra")
+
+
+def test_a_missing_mobilegym_checkout_fails_before_any_try_is_handed_out(tmp_path):
+    explorer = FakeExplorer(tmp_path, "notes.create")
+
+    with pytest.raises(FileNotFoundError):
+        funnel.Funnel(explorer, Generator(FixtureClient("{}"), CostLedger()), mobilegym_root=str(tmp_path / "none"))
+    assert explorer.planner.state.tries == []
 
 
 def test_a_failed_gate_check_is_named_without_its_entry_index():
@@ -128,15 +140,24 @@ def test_the_report_counts_each_stage_from_what_reached_it(tmp_path):
         home.mkdir(parents=True)
         (home / "funnel.json").write_text(json.dumps({
             "try_id": f"t{i}", "stage": stage, "reason": reason, "not_run": not_run, "explore_calls": 4,
-            "author_calls": int(stage not in ("explore",)), "sandbox_s": 30.0}))  # fmt: skip
+            "sandbox_s": 30.0}))  # fmt: skip
         (home / "explore.json").write_text(json.dumps({
             "try_id": f"t{i}", "cell_id": NOTES.id, "drop": reason if stage == "explore" else None, "scope": None,
             "changes": ["a"], "depth": 2, "calls": 4, "sandbox_s": 30.0}))  # fmt: skip
+
+    log = CallLog(tmp_path / "calls.jsonl")
+    for try_id in ("t2", "t3", "t4", "t5", "t5", "elsewhere"):  # t5's author was asked twice; "elsewhere" has no row
+        log.write(ModelCall(stage="author", model="m", messages=[], context={"try_id": try_id}))
+    log.close()
 
     report = funnel.report(tmp_path)
 
     assert (report["candidates"], report["not_run"], report["admitted"]) == (6, 1, 1)
     assert [(s, v["in"], v["lost"]) for s, v in report["stages"].items()] == [
         ("explore", 6, 2), ("author", 4, 1), ("gate", 3, 1), ("static", 2, 1)]  # fmt: skip
-    assert report["stages"]["explore"]["reasons"] == {"empty": 1, "infra": 1}
-    assert (report["yield"], report["yield_ran"], report["author_calls_per_candidate"]) == (0.167, 0.2, 0.667)
+    assert (report["stages"]["explore"]["reasons"], report["stages"]["explore"]["not_run"]) == (
+        {"empty": 1},
+        {"infra": 1},
+    )
+    assert (report["yield"], report["yield_ran"]) == (0.167, 0.2)
+    assert (report["author_calls_per_candidate"], report["author_calls_per_authored"]) == (0.833, 1.25)

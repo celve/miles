@@ -39,6 +39,7 @@ from examples.experimental.browser_page.sandbox import SandboxSpec
 from examples.experimental.cua_synth.calls import read_calls
 from examples.experimental.cua_synth.generator import ChatClient, CostLedger, Generator, InvalidCandidate, ReplyError
 from examples.experimental.cua_synth.v2 import explore
+from examples.experimental.cua_synth.v2 import verify as offline
 from examples.experimental.cua_synth.v2.author import app_of, author
 from examples.experimental.cua_synth.v2.bundle import Bundle, Trace
 from examples.experimental.cua_synth.v2.diff import Masks, run_signature
@@ -99,6 +100,9 @@ def first_failed(names: list[str]) -> str:
 
 
 def signature(trace: Trace, masks: Masks) -> ChangeSignature:
+    """A hash of the run's concrete change (``diff.run_signature``): it keys an instance, so two renames to different
+    titles are two signatures, not the one workflow design §6 dedups on; enough for P2, where cells see one or two tries.
+    """
     body = json.dumps(run_signature(trace.start, trace.last, masks), ensure_ascii=False, sort_keys=True, default=str)
     return ChangeSignature("sha256:" + hashlib.sha256(body.encode()).hexdigest()[:16])
 
@@ -107,6 +111,7 @@ class Funnel:
     """Takes each try the explorer runs on through author, gate and static rules."""
 
     def __init__(self, explorer: explore.Explorer, generator: Generator, *, mobilegym_root: str | None = None):
+        offline.load_adapter(mobilegym_root)  # a missing checkout fails here, before any sandbox opens
         self.explorer, self.generator, self.mobilegym_root = explorer, generator, mobilegym_root
 
     async def candidate(self) -> dict | None:
@@ -123,10 +128,10 @@ class Funnel:
             "explore_calls": row["calls"],
             "sandbox_s": row["sandbox_s"],
             "not_run": row["drop"] in explore.NOT_RUN,
-            "author_calls": 0,
         }
         if row["drop"] is not None:  # the explorer booked it already
-            return self._write(home, {**out, "stage": "explore", "reason": row["drop"], "detail": row.get("error")})
+            detail = row.get("error") or row.get("infra") or None
+            return self._write(home, {**out, "stage": "explore", "reason": row["drop"], "detail": detail})
         trace_dir = home / "trace"
         trace = Trace.load(trace_dir)
         app = app_of(row["cell_id"])
@@ -134,7 +139,6 @@ class Funnel:
         brief = self.explorer.planner.brief(row["try_id"])
         out |= {"depth": row["depth"], "changes": row["changes"], "actor": actor(app, trace.start)}
         try:
-            out["author_calls"] = 1
             spec = await asyncio.to_thread(author, self.generator, trace_dir, masks, brief, actor=out["actor"])
             record = task_record(spec, compile_spec(spec, trace.start, trace.last), trace.record)
         except Exception as e:  # every author failure is a loss with its reason; the call log keeps the reply
@@ -167,9 +171,10 @@ class Funnel:
 
 
 def report(out: Path) -> dict:
-    """The funnel by stage: candidates in, lost with reasons, admitted; ``not_run`` apart; per-role call rates (explorer
-    calls per try, author calls per candidate) with tokens from the call log; sandbox seconds per candidate, the
-    no-op mask runs included; and the explorer's own report of the same tries."""
+    """The funnel by stage: candidates in, lost with reasons, admitted; explore's losses split into ``reasons`` (tries
+    that ran) and ``not_run`` (``explore.NOT_RUN``), which add up to its ``lost``; per-role call rates (explorer calls
+    per try, author calls per candidate and per candidate that reached author, counted in the call log) with tokens;
+    sandbox seconds per candidate, the no-op mask runs included; and the explorer's own report of the same tries."""
     out = Path(out)
     rows = [json.loads(p.read_text()) for p in sorted((out / "tries").glob("*/funnel.json"))]
     n = len(rows)
@@ -183,12 +188,16 @@ def report(out: Path) -> dict:
         stages[stage] = {
             "in": remaining,
             "lost": len(lost),
-            "reasons": dict(Counter(r["reason"] for r in lost).most_common()),
+            "reasons": dict(Counter(r["reason"] for r in lost if not r["not_run"]).most_common()),
         }
+        if stage == "explore":
+            stages[stage]["not_run"] = dict(Counter(r["reason"] for r in lost if r["not_run"]).most_common())
         remaining -= len(lost)
     admitted = sum(r["stage"] == ADMITTED for r in rows)
     not_run = sum(r["not_run"] for r in rows)
     calls = read_calls(out / "calls.jsonl") if (out / "calls.jsonl").exists() else []
+    author_calls = Counter(c.context.get("try_id") for c in calls if c.stage == "author")
+    reached = [r for r in rows if r["stage"] != "explore"]
     tokens = {}
     for stage in ("explore", "author"):
         mine = [c for c in calls if c.stage == stage]
@@ -208,8 +217,10 @@ def report(out: Path) -> dict:
         "yield_ran": round(admitted / (n - not_run), 3) if n > not_run else None,
         "stages": stages,
         "explore_calls_per_try": mean([r["explore_calls"] for r in rows]),
-        "author_calls_per_candidate": round(sum(r["author_calls"] for r in rows) / n, 3) if n else None,
-        "author_calls_per_authored": 1.0 if any(r["author_calls"] for r in rows) else None,
+        "author_calls_per_candidate": round(sum(author_calls[r["try_id"]] for r in rows) / n, 3) if n else None,
+        "author_calls_per_authored": (
+            round(sum(author_calls[r["try_id"]] for r in reached) / len(reached), 3) if reached else None
+        ),
         "tokens": tokens,
         "sandbox_s_per_candidate": mean([r["sandbox_s"] for r in rows]),
         "mask_setup_s": round(mask_s, 1),
