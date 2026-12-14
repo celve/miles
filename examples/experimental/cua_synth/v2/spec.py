@@ -184,6 +184,12 @@ def check_spec(spec: Spec, start: Bundle, end: Bundle) -> None:
     for group in new_row_groups(spec):
         if not any(e.cls == "required" for e in group):
             raise SpecError(f"{group[0].path}: a new row the spec allows is one it requires; name its required field")
+    for group in new_row_groups(spec):
+        # one new row per list: a second could share the first's anchor value and shadow its unset-field checks
+        if sum(g[0].path == group[0].path and g[0].source == group[0].source for g in new_row_groups(spec)) > 1:
+            raise SpecError(f"{group[0].path}: a task adds at most one new row to a list")
+        if any(e.entity == "member" and (e.source, e.path) == (group[0].source, group[0].path) for e in spec.entries):
+            raise SpecError(f"{group[0].path}: a list takes a new row or members, not both")
         named = [e.field for e in group]
         if len(set(named)) != len(named):
             raise SpecError(f"{group[0].path}: a new row's field is listed once, not {named}")
@@ -217,7 +223,7 @@ def _check_entry(entry: Entry, spec: Spec, start: Bundle, end: Bundle, where: st
     value = value_of(entry, start)
     if entry.match == "normalized":
         raise SpecError(f"{where}: normalized is refused: mobilegym-assert has no case-insensitive match")
-    if entry.match == "any_of" and (len(entry.options) < 2 or value not in entry.options):
+    if entry.match == "any_of" and (len(entry.options) < 2 or not any(same(value, o) for o in entry.options)):
         raise SpecError(f"{where}: any_of lists at least two options, the value among them")
     if entry.match == "any_of" and not all(displays(o) for o in entry.options):
         raise SpecError(f"{where}: any_of options are texts or numbers the instruction can state")
@@ -237,15 +243,15 @@ def _check_key(entry: Entry, start: Bundle, actor: dict, where: str) -> None:
 
 
 def row_match(entry: Entry, start: Bundle, actor: dict) -> dict:
-    """What selects a row: its natural key and the acting user's owner fields the list's rows hold (required when they
-    hold several users')."""
+    """What selects a row: its natural key and the acting user's value of each owner field the list's rows hold."""
     rows = resolve(start.sources.get(entry.source), entry.path)
     rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
-    mixed = [f for f in OWNER_FIELDS if len({_canonical(r.get(f)) for r in rows}) > 1]
-    missing = [f for f in mixed if f not in actor]
+    held = [f for f in OWNER_FIELDS if any(f in r for r in rows)]
+    missing = [f for f in held if f not in actor]
     if missing:
-        raise SpecError(f"{entry.source}:{entry.path}: rows of several users ({missing}) need the acting user")
-    held = [f for f in OWNER_FIELDS if f in actor and any(f in r for r in rows)]
+        raise SpecError(
+            f"{entry.source}:{entry.path}: owned rows ({missing}) need the acting user, which the run did not give"
+        )
     return {**entry.key, **{f: actor[f] for f in held}}
 
 
@@ -279,7 +285,7 @@ def _check_literals(spec: Spec, start: Bundle) -> None:
         bound = [b for b in spec.literals if b.entry == index]
         if entry.entity == "row" and not any(b.to == "key" for b in bound):
             raise SpecError(f"required entry {index} names a row the instruction never names by its key")
-        if not _stated(entry, start):
+        if entry.match != "any_of" and not _stated(entry, start):
             continue
         said = {_norm(b.text) for b in bound if b.to == "value"}
         for value in admitted(entry, start):
@@ -384,7 +390,7 @@ def new_rows_in(group: list[Entry], start: Bundle, rows: Any) -> list[dict]:
         for r in rows
         if isinstance(r, dict)
         and identity(r) not in before
-        and all(e.field in r and r[e.field] in admitted(e, start) for e in required)
+        and all(e.field in r and any(same(r[e.field], v) for v in admitted(e, start)) for e in required)
     ]
 
 
@@ -573,6 +579,11 @@ def _generated(field: str) -> bool:
 def _container_both(entry: Entry, start: Bundle, end: Bundle) -> bool:
     before, after = (resolve(b.sources.get(entry.source), entry.path) for b in (start, end))
     return isinstance(before, (dict, list)) and isinstance(after, (dict, list))
+
+
+def same(a: Any, b: Any) -> bool:
+    """Equal and of one kind: ``True`` is not ``1``."""
+    return type(a) is type(b) and a == b
 
 
 def _stated(entry: Entry, start: Bundle) -> bool:

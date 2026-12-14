@@ -402,11 +402,18 @@ def test_a_new_rows_fields_are_declared_once_and_never_forbid_a_stamp(extra, err
         )
 
 
-def test_a_null_or_boolean_any_of_option_is_refused(tmp_path):
-    entries = new_note(match="any_of", options=[None, "Groceries", "Medication"], value={"target": None})
+@pytest.mark.parametrize(
+    "target, options, error",
+    [
+        (None, [None, "Groceries", "Medication"], "texts or numbers"),
+        (True, [1, "Groceries", "Medication"], "among them"),
+    ],
+)
+def test_a_null_or_boolean_any_of_option_is_refused(target, options, error, tmp_path):
+    entries = new_note(match="any_of", options=options, value={"target": target})
     literals = [{"text": "Groceries", "entry": 0}, {"text": "milk", "entry": 1}]
 
-    with pytest.raises(SpecError, match="texts or numbers"):
+    with pytest.raises(SpecError, match=error):
         candidate(
             "notes.create",
             tmp_path,
@@ -414,16 +421,18 @@ def test_a_null_or_boolean_any_of_option_is_refused(tmp_path):
         )
 
 
-@pytest.mark.parametrize("owner, ok", [("actor", True), ("other", False)])
-def test_the_acting_user_constrains_a_list_of_one_users_rows(owner, ok, tmp_path):
+@pytest.mark.parametrize(
+    "owner, actor, ok", [("actor", "actor", True), ("other", "actor", False), ("other", None, False)]
+)
+def test_the_acting_user_constrains_a_list_of_one_users_rows(owner, actor, ok, tmp_path):
     trace = cases.load("notes.todo_done", tmp_path)
     for bundle in (trace.start, trace.last):
         for todo in bundle.sources["apps"]["notes"]["todos"]:
             todo["ownerId"] = owner
-    spec = Spec.from_reply(cases.CASES["notes.todo_done"][1], "notes", actor={"ownerId": "actor"})
+    spec = Spec.from_reply(cases.CASES["notes.todo_done"][1], "notes", actor=actor and {"ownerId": actor})
 
     if not ok:
-        with pytest.raises(SpecError, match="selects 0 rows"):
+        with pytest.raises(SpecError, match="selects 0 rows" if actor else "need the acting user"):
             compile_spec(spec, trace.start, trace.last)
         return
     verifier = compile_spec(spec, trace.start, trace.last)
@@ -488,3 +497,13 @@ def test_the_incidental_step_never_loosens_an_explicitly_forbidden_field(tmp_pat
                                held_out=(), masks=cases.masks("notes"))  # fmt: skip
 
     assert added == []
+
+
+def test_a_second_new_note_sharing_the_title_is_refused(tmp_path):
+    entries = new_note() + [{"class": "required", "path": "notes.notes", "entity": "new_row", "row": "b",
+                             "field": "content", "value": {"target": "eggs"}}]  # fmt: skip
+    literals = [{"text": "Groceries", "entry": 0}, {"text": "milk", "entry": 1}, {"text": "eggs", "entry": 2}]
+    reply = cases.reply('Add notes titled "Groceries" saying "milk" and "eggs"', entries, literals)
+
+    with pytest.raises(SpecError, match="at most one new row"):
+        candidate("notes.create", tmp_path, reply=reply)

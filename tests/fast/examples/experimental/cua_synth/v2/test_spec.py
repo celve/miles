@@ -102,6 +102,7 @@ def test_an_owned_row_by_its_natural_key_and_the_acting_user_compiles_to_a_list_
     "key, actor, error",
     [
         ({"text": "Read"}, None, "need the acting user"),
+        ({"text": "Read"}, {}, "need the acting user"),
         ({"text": "Gym", "owner": "ann"}, ME, "owner fields"),
         ({"text": "Gym"}, {"owner": "bob"}, "selects 0 rows"),
     ],
@@ -133,25 +134,40 @@ def test_a_row_by_one_key_field_uses_a_selector_and_allows_its_clock_stamp():
     assert "apps.todo.items[id=t3].updatedAt" in verifier["expected_changes"]
 
 
-def test_new_rows_match_exactly_once_with_their_unlisted_fields_frozen_and_a_counted_addition():
+def test_a_new_row_matches_exactly_once_with_its_other_fields_pinned_or_unset_and_a_counted_addition():
     entries = [
-        entry("todo.items", "Swim", entity="new_row", field="text", row="a"),
-        entry("todo.items", "me", entity="new_row", field="owner", row="a"),
-        entry("todo.items", "Run", entity="new_row", field="text", row="b"),
+        entry("todo.items", "Swim", entity="new_row", field="text"),
+        entry("todo.items", "me", entity="new_row", field="owner"),
     ]
 
     verifier = compiled(entries)
 
     once = [a for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once"]
-    assert [a["expected"] for a in once] == [
-        {"list": "home", "text": "Swim", "owner": "me"},
-        {"text": "Run"},
-    ]
+    assert [a["expected"] for a in once] == [{"list": "home", "text": "Swim", "owner": "me"}]
     absent = {a["path"] for a in verifier["assertions"] if a["op"] == "absent"}
-    assert absent == {f"todo.items[text={t}].{f}" for t in ("Swim", "Run") for f in ("color", "done", "tags")} | {
-        "todo.items[text=Run].list", "todo.items[text=Run].owner", "todo.items[text=Run].ownerId",
-        "todo.items[text=Swim].ownerId"}  # fmt: skip
-    assert verifier["expected_changes"] == ["apps.todo.items[+2]"]
+    assert absent == {f"todo.items[text=Swim].{f}" for f in ("color", "done", "ownerId", "tags")}
+    assert verifier["expected_changes"] == ["apps.todo.items[+1]"]
+
+
+@pytest.mark.parametrize(
+    "extra, error",
+    [
+        (entry("todo.items", "Run", entity="new_row", field="text", row="b"), "at most one new row"),
+        (entry("todo.items", "Run", entity="member"), "new row or members"),
+    ],
+)
+def test_a_list_takes_one_new_row(extra, error):
+    with pytest.raises(SpecError, match=error):
+        compiled([entry("todo.items", "Swim", entity="new_row", field="text"), extra])
+
+
+def test_a_boolean_is_never_an_any_of_option_by_way_of_one():
+    options = [entry("todo.settings.theme", True, match="any_of", options=[1, "dark"])]
+
+    with pytest.raises(SpecError, match="the value among them"):
+        compiled(
+            options, instruction='Use 1 or "dark"', literals=[{"text": "1", "entry": 0}, {"text": "dark", "entry": 0}]
+        )
 
 
 def test_an_incidental_new_row_field_is_not_frozen():
