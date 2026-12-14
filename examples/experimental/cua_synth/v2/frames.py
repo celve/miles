@@ -10,6 +10,7 @@ boxes in X11 screen pixels and whether the element cut its text short; ``<frame>
 from __future__ import annotations
 
 import json
+import re
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,7 +47,7 @@ class Frame:
         width, height = self.viewport
         want = _norm(needle)
         return bool(want) and any(
-            want in _norm(t.text)
+            holds(t.text, needle)
             and not t.truncated
             and 0 <= t.box[0] < t.box[2] <= width
             and 0 <= t.box[1] < t.box[3] <= height
@@ -63,6 +64,17 @@ def load_frames(trace_dir: Path) -> list[Frame]:
 
 def shown_on(frames: list[Frame], needle: str) -> int | None:
     return next((f.frame for f in frames if f.shows(needle)), None)
+
+
+def holds(text: str, needle: str) -> bool:
+    """Whether ``text`` holds ``needle`` as a whole token: no Latin letter or digit runs on at an edge where the needle
+    has one, and a number never continues as a longer number or a decimal ("30" is not in "12306" or "30.5")."""
+    want = _norm(needle)
+    if not want:
+        return False
+    before = r"(?<![0-9a-z])(?<![0-9][.,])" if re.match(r"[0-9a-z]", want) else ""
+    after = r"(?![0-9a-z])(?![.,][0-9])" if re.search(r"[0-9a-z]$", want) else ""
+    return re.search(before + re.escape(want) + after, _norm(text)) is not None
 
 
 def _norm(text: str) -> str:

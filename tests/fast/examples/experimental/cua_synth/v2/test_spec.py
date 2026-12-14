@@ -504,6 +504,7 @@ THEME = [entry("todo.settings.theme", "dark")]
     [
         ('Set the theme to "dark"', [], r"\['dark'\] are bound to no entry"),
         ("Set the theme to dork", [{"text": "dark", "entry": 0}], "not a quoted text or number"),
+        ("Set the theme to darkness", [{"text": "dark", "entry": 0}], "not a quoted text or number"),
         ('Set the theme to "dark" at 5:00', [{"text": "dark", "entry": 0}, {"text": "5:00", "entry": 0}], "does not state"),
         ('Set the theme to "black"', [{"text": "black", "entry": 0}], "admits 'dark', which the instruction never states"),
         ('Set the theme to "Gym"', [{"text": "Gym", "entry": 0}], "does not state the value"),
@@ -534,8 +535,8 @@ def test_a_quoted_label_no_state_value_holds_stands_and_must_be_shown(instructio
     s = spec(THEME, instruction=instruction, literals=literals)
 
     assert compile_spec(s, bundle(), bundle(END))
-    assert spec_module.label_texts(s, bundle()) == ["Display"]
-    assert ["Display"] in spec_module.discovered_texts(s, bundle())
+    assert spec_module.label_texts(s, bundle(), bundle(END)) == ["Display"]
+    assert (["Display"], None) in spec_module.discovered_texts(s, bundle(), bundle(END))
 
 
 @pytest.mark.parametrize(

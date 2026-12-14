@@ -22,7 +22,15 @@ from examples.experimental.cua_synth.generator import Generator, InvalidCandidat
 from examples.experimental.cua_synth.v2.bundle import Bundle, Trace
 from examples.experimental.cua_synth.v2.diff import Change, Masks, diff, material, render
 from examples.experimental.cua_synth.v2.planner import CellBrief
-from examples.experimental.cua_synth.v2.spec import AuthorReply, Spec, SpecError, _generated, compile_spec, natural_key
+from examples.experimental.cua_synth.v2.spec import (
+    AuthorReply,
+    Spec,
+    SpecError,
+    _generated,
+    compile_spec,
+    natural_key,
+    task_record,
+)
 
 STAGE = "author"
 # asks after a refused or unparsed reply, each told why the last one failed
@@ -37,7 +45,9 @@ this change fulfils, and a spec of the change that fixed code turns into the tas
 Rules:
 - The instruction asks for the change as a user would. Put every name, title or text it uses to set or find a record in
   double quotes. Bind each quoted text and each number in "literals" to the entry it states: "to": "value" for the
-  value an entry sets or matches, "to": "key" for the key that names a row. A binding must equal what it binds (a
+  value an entry sets or matches, "to": "key" for the key that names a row, "to": "label" for on-screen text the user
+  reads to find the place (a menu, a section, a toggle's name) that is no value of the app's state, before or after;
+  a label is checked on a screenshot and states no entry (give it entry 0). A value or key binding must equal what it binds (a
   path may be named by its file name, an hour and minute key by "H:MM"). Every row entry has a key binding, and every
   text or number an entry sets is bound or, for a setting's plain word value, written as that word.
 - One entry per changed field below. "required": the instruction asks for it. "incidental": a consequence the
@@ -75,7 +85,8 @@ def author(
 
     def compiles(reply: AuthorReply) -> AuthorReply:
         last[:] = [reply]
-        compile_spec(Spec.from_reply(reply, app, actor), trace.start, trace.last)
+        spec = Spec.from_reply(reply, app, actor)
+        task_record(spec, compile_spec(spec, trace.start, trace.last), trace.record)
         return reply
 
     for attempt in range(MAX_RETRIES + 1):
@@ -155,9 +166,10 @@ def describe(change: Change) -> dict:
 
 
 def _row_key(change: Change, start: Bundle) -> dict:
-    """The natural key of the first row the change's path selects by a generated id, as ``{"row_key": ...}``."""
-    for i, step in enumerate(change.keys):
-        if isinstance(step, tuple) and i and _generated(step[0]):
+    """The natural key of the innermost row the change's path selects by a generated id, as ``{"row_key": ...}``."""
+    for i in reversed(range(1, len(change.keys))):
+        step = change.keys[i]
+        if isinstance(step, tuple) and _generated(step[0]):
             rows = resolve(start.sources.get(change.source), render(change.keys[:i]))
             row = next((r for r in rows if isinstance(r, dict) and str(r.get(step[0])) == str(step[1])), None) \
                 if isinstance(rows, list) else None  # fmt: skip

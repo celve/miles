@@ -138,6 +138,23 @@ def test_a_refused_or_unparsed_reply_is_asked_again_with_why(first, tmp_path):
     assert ("selects 0 rows" if first.startswith("{") else "InvalidCandidate") in retry[-1]["content"]
 
 
+def test_a_reply_whose_task_record_is_refused_is_asked_again(tmp_path):
+    app, good, _ = cases.CASES["notes.todo_done"]
+    bad = good.model_dump(by_alias=True)
+    bad["entries"][0]["path"] = 'notes["todos"]'
+    client = FixtureClient(json.dumps(bad, ensure_ascii=False), good.model_dump_json(by_alias=True))
+    log = CallLog(tmp_path / "calls.jsonl")
+
+    spec = author(Generator(client, CostLedger(), log), written("notes.todo_done", tmp_path, pngs=False),
+                  cases.masks(app), brief())  # fmt: skip
+    log.close()
+
+    assert spec.entries[0].path == "notes.todos"
+    calls = read_calls(tmp_path / "calls.jsonl")
+    assert [(c.context["attempt"], c.error is None) for c in calls] == [(0, False), (1, True)]
+    assert "is not a key, a row selector" in client.seen[1][-1]["content"]
+
+
 def test_a_change_to_a_row_named_by_its_generated_id_gives_the_rows_natural_key(tmp_path):
     trace = cases.load("notes.todo_done", tmp_path)
 

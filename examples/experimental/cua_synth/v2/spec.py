@@ -49,6 +49,7 @@ from examples.experimental.cua_synth.adapters import browser_page_fields
 from examples.experimental.cua_synth.v2 import clock_audit
 from examples.experimental.cua_synth.v2.bundle import Bundle
 from examples.experimental.cua_synth.v2.diff import AUTO_STAMPS, ID_FIELDS
+from examples.experimental.cua_synth.v2.frames import holds
 from pydantic import BaseModel, ConfigDict, Field
 
 SCHEMA = "cua_synth.v2.spec/1"
@@ -207,7 +208,7 @@ def check_spec(spec: Spec, start: Bundle, end: Bundle) -> None:
                and e.field in BOOKKEEPING]  # fmt: skip
     if stamped:
         raise SpecError(f"{stamped} are stamped by the app itself and cannot be forbidden")
-    _check_literals(spec, start)
+    _check_literals(spec, start, end)
 
 
 def _check_entry(entry: Entry, spec: Spec, start: Bundle, end: Bundle, where: str) -> None:
@@ -270,13 +271,13 @@ def _check_overlaps(spec: Spec, start: Bundle) -> None:
             raise SpecError(f"entries {a.source}:{a.path} and {b.source}:{b.path} overlap; list each field once")
 
 
-def _check_literals(spec: Spec, start: Bundle) -> None:
+def _check_literals(spec: Spec, start: Bundle, end: Bundle) -> None:
     literals = instruction_literals(spec.instruction)
-    labels = set(label_texts(spec, start))
+    labels = set(label_texts(spec, start, end))
     for b in spec.literals:
         if b.text in labels:
             continue
-        if b.text not in literals and _norm(b.text) not in _norm(spec.instruction):
+        if b.text not in literals and not holds(spec.instruction, b.text):
             raise SpecError(f"literal {b.text!r} is not a quoted text or number of the instruction")
         if not 0 <= b.entry < len(spec.entries):
             raise SpecError(f"literal {b.text!r} binds entry {b.entry}, which the spec lacks")
@@ -295,7 +296,7 @@ def _check_literals(spec: Spec, start: Bundle) -> None:
     for index, entry in enumerate(spec.entries):
         if entry.cls != "required":
             continue
-        bound = [b for b in spec.literals if b.entry == index]
+        bound = [b for b in spec.literals if b.entry == index and b.text not in labels]
         if entry.entity == "row" and not any(b.to == "key" for b in bound):
             raise SpecError(f"required entry {index} names a row the instruction never names by its key")
         if entry.match != "any_of" and not _stated(entry, start):
@@ -307,14 +308,17 @@ def _check_literals(spec: Spec, start: Bundle) -> None:
                 raise SpecError(f"required entry {index} admits {value!r}, which the instruction never states")
 
 
-def label_texts(spec: Spec, start: Bundle) -> list[str]:
+def label_texts(spec: Spec, start: Bundle, end: Bundle) -> list[str]:
     """The instruction's texts that name what the user sees on screen, never a value of the app's state: a ``label``
     binding, a value or key binding that states nothing of its entry, and a quoted text no binding names.
 
-    A label is a reference, not an asserted value, so it must be no value the start state or an entry holds and no
-    bare number; ``visibility`` requires it on a screen of the try."""
-    said = _norm(spec.instruction)
-    held = _state_texts(start) | {_norm(d) for e in spec.entries for v in _entry_values(e) for d in displays(v)}
+    A label is a reference, not an asserted value, so it must be no value the start or end state or an entry holds and
+    no bare number; ``visibility`` requires it on a screen of the try."""
+    held = (
+        _state_texts(start)
+        | _state_texts(end)
+        | {_norm(d) for e in spec.entries for v in _entry_values(e) for d in displays(v)}
+    )
     bound = {b.text for b in spec.literals}
     found = []
     for b in spec.literals:
@@ -322,7 +326,7 @@ def label_texts(spec: Spec, start: Bundle) -> list[str]:
             found.append(b.text)
     found += [t for t in instruction_literals(spec.instruction) if t not in bound]
     return [t for t in dict.fromkeys(found)
-            if _norm(t) in said and _norm(t) not in held and not _NUMBER.fullmatch(t.strip())]  # fmt: skip
+            if holds(spec.instruction, t) and _norm(t) not in held and not _NUMBER.fullmatch(t.strip())]  # fmt: skip
 
 
 def _states(binding: Binding, entry: Entry, start: Bundle) -> bool:
@@ -384,13 +388,17 @@ def key_displays(entry: Entry) -> list[str]:
     return out
 
 
-def discovered_texts(spec: Spec, start: Bundle) -> list[list[str]]:
-    """What the visibility rule must find on screen, each as the texts any one of which shows it: a literal bound to a
-    key, and each discovered value itself, read from the start state."""
-    labels = label_texts(spec, start)
-    texts = [[b.text] for b in spec.literals if b.to == "key" and b.text not in labels]
-    texts += [[t] for t in labels]
-    texts += [displays(value_of(e, start)) for e in spec.entries if e.value is not None and e.value.discovered]
+def discovered_texts(spec: Spec, start: Bundle, end: Bundle) -> list[tuple[list[str], str | None]]:
+    """What the visibility rule must find on screen, each as the texts any one of which shows it and the app whose
+    screen must show it (None for any): a literal bound to a key, a label, and each discovered value itself, read from
+    the start state on its own app's screen."""
+    labels = label_texts(spec, start, end)
+    texts = [([b.text], None) for b in spec.literals if b.to == "key" and b.text not in labels]
+    texts += [([t], None) for t in labels]
+    for e in spec.entries:
+        if e.value is not None and e.value.discovered:
+            source, _, path = e.value.discovered.partition(":")
+            texts.append((displays(value_of(e, start)), path.split(".")[0] if source == "apps" else None))
     return [t for i, t in enumerate(texts) if t not in texts[:i]]
 
 
