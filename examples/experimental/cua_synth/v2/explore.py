@@ -204,14 +204,14 @@ def explore_prompt(brief: CellBrief) -> str:
     return "\n".join(lines)
 
 
-def explore_record(cell: Cell, brief: CellBrief, seeds: tuple[Seed, ...] = ()) -> RuntimeTaskRecord:
+def explore_record(cell: Cell, brief: CellBrief, seed: Seed | None = None) -> RuntimeTaskRecord:
     """A v2 MobileGym record for the try: the cell's app reset with its seed patches; its verifier is a placeholder,
     as the change is read from the trace, never judged."""
     if cell.substrate != "mobilegym":
         raise ValueError(f"{cell.id}: only MobileGym cells are explored until the {cell.substrate} bundles exist")
     reset: dict[str, Any] = {"apps": [cell.app]}
-    if seeds:
-        reset["patches"] = [s.patch for s in seeds]
+    if seed is not None:
+        reset["patches"] = [seed.patch]
     verifier = {"assertions": [{"path": cell.app, "op": "nonempty"}], "expected_changes": []}
     return RuntimeTaskRecord(
         id=f"cua_synth:explore-{_slug(brief.try_id)}",
@@ -303,7 +303,7 @@ def max_depth(family: str) -> int:
 
 
 def assess(
-    trace: Trace, masks: Masks, app: str, seeds: tuple[Seed, ...], frames: Path, stock_frame: dict | None = None
+    trace: Trace, masks: Masks, app: str, seed: Seed | None, frames: Path, stock_frame: dict | None = None
 ) -> Assessment:
     """The try's drop, if any, in ``DROPS`` order, with its trimmed depth and masked change; a seed counts as seen only
     on the start screen against the app's unseeded one (``witnessed``), a sighting the author always gets."""
@@ -311,7 +311,8 @@ def assess(
     paths = tuple(f"{c.source}:{c.path}" for c in changes)
     cut = trim(trace, masks)
     depth = len(trace.steps) if cut is None else cut
-    seen = {text: 0 if witnessed(frames, stock_frame, text) else None for seed in seeds for text in seed.shown}
+    shown = seed.shown if seed is not None else ()
+    seen = {text: 0 if witnessed(frames, stock_frame, text) else None for text in shown}
     scope = drop_reason(trace, masks, [app])
     if any(frame is None for frame in seen.values()):
         drop = "seed_unseen"
@@ -482,7 +483,7 @@ class Explorer:
         *,
         base_url: str,
         request_kwargs: dict | None = None,
-        seeds: dict[str, tuple[Seed, ...]] | None = None,
+        seeds: dict[str, Seed] | None = None,
         spec: SandboxSpec | None = None,
         log: CallLog | None = None,
         masks: MaskStore | None = None,
@@ -506,7 +507,7 @@ class Explorer:
         return await self.explore(*handed)
 
     async def explore(self, t: Try, brief: CellBrief) -> dict:
-        cell, seeds = self.cell(t.cell_id), self.seeds.get(t.cell_id, ())
+        cell, seed = self.cell(t.cell_id), self.seeds.get(t.cell_id)
         home = self.out / "tries" / _slug(t.id)
         row: dict[str, Any] = {
             "schema": SCHEMA,
@@ -514,13 +515,13 @@ class Explorer:
             "cell_id": t.cell_id,
             "attempt": t.attempt,
             "seed": t.seed,
-            "seeds": [{"patch": s.patch, "shown": list(s.shown)} for s in seeds],
+            "seeded": None if seed is None else {"patch": seed.patch, "shown": list(seed.shown)},
             "calls": 0,
             "sandbox_s": 0.0,
             "infra": [],
         }
         try:
-            record = explore_record(cell, brief, seeds)
+            record = explore_record(cell, brief, seed)
             task = explore_task(record, t)
             verifier = self.config.verifier(record)
         except RecordError as e:
@@ -531,9 +532,7 @@ class Explorer:
             try:
                 masks = await self.masks.get(cell, bare)
                 stock = self.masks.stock(cell.app)
-                if why := next(
-                    filter(None, (s.problem({"app": stock["app"], "os": stock["os"]}) for s in seeds)), None
-                ):
+                if seed is not None and (why := seed.problem({"app": stock["app"], "os": stock["os"]})):
                     return self._close(t, home, {**row, "drop": "seed_invalid", "error": why})
                 episode = await self._episode(t, record, task, verifier, home, row, attempt)
                 trace = complete(home / "raw")
@@ -545,7 +544,7 @@ class Explorer:
                 traceback.print_exc()
         else:
             return self._close(t, home, {**row, "drop": "infra"})
-        a = assess(trace, masks, cell.app, seeds, home / "raw" / "frames", stock["frame"])
+        a = assess(trace, masks, cell.app, seed, home / "raw" / "frames", stock["frame"])
         row |= {
             "exit_status": episode["exit_status"],
             "turns": episode["pillar1"]["turns"],
@@ -691,11 +690,15 @@ def open_planner(out: Path, *, run_seed: str, inventory: Path | None = None) -> 
     return Planner.open(out / "planner.json", [inv], splits, run_seed=run_seed)
 
 
-def load_seeds(path: Path | None) -> dict[str, tuple[Seed, ...]]:
-    """``{cell id: [{"patch": {...}, "shown": [...]}, ...]}``: every try of the cell starts with those seeds."""
+def load_seeds(path: Path | None) -> dict[str, Seed]:
+    """``{cell id: {"patch": {...}, "shown": [...]}}``: every try of the cell starts with that one seed. A try takes
+    one seed, so its start screen against the unseeded one witnesses that record alone, never another seed's."""
     if path is None:
         return {}
-    return {cid: tuple(map(Seed.from_dict, seeds)) for cid, seeds in json.loads(Path(path).read_text()).items()}
+    seeds = json.loads(Path(path).read_text())
+    if several := sorted(cid for cid, seed in seeds.items() if isinstance(seed, list)):
+        raise ValueError(f"one seed per cell, not a list: {several[:5]}")
+    return {cid: Seed.from_dict(seed) for cid, seed in seeds.items()}
 
 
 async def probe(explorer: Explorer, tries: int, concurrency: int) -> list[dict]:

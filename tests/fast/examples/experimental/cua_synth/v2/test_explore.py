@@ -56,7 +56,7 @@ def test_the_prompt_holds_the_cell_wording_memory_values_and_depth_only():
 
 def test_a_try_runs_its_prompt_on_the_pinned_template_with_its_seed_frozen_in_the_task(tmp_path):
     t, brief = planner(tmp_path).next_try()
-    record = explore.explore_record(NOTES, brief, (SEEDED,))
+    record = explore.explore_record(NOTES, brief, SEEDED)
     task = explore.explore_task(record, t)
     assert record.instruction == explore_prompt(brief) and record.template == explore.records.mobilegym_pin()
     assert task.task["task_seed"] == t.seed and task.task["patches"] == [SEEDED.patch]
@@ -77,7 +77,7 @@ def test_a_try_runs_its_prompt_on_the_pinned_template_with_its_seed_frozen_in_th
 def test_a_seed_that_fails_the_record_checks_is_dropped_before_any_sandbox(tmp_path, monkeypatch, patch, why):
     monkeypatch.setattr(explore, "open_screen", None)
     p = planner(tmp_path)
-    ex = Explorer(tmp_path, p, base_url="http://unused", seeds={NOTES.id: (Seed(patch, ("x",)),)})
+    ex = Explorer(tmp_path, p, base_url="http://unused", seeds={NOTES.id: Seed(patch, ("x",))})
     row = asyncio.run(ex.run_try())
     assert row["drop"] == "seed_invalid" and why in row["error"]
     assert p.state.tries[0].status == "failed" and p.state.tries[0].reason == "seed_invalid"
@@ -221,16 +221,12 @@ def stock_screen(*texts: str) -> dict:
 
 def test_a_seed_is_witnessed_only_on_the_start_screen_and_only_where_the_unseeded_one_lacks_it(tmp_path):
     shown = record_trace(tmp_path / "shown", [snapshot(NEW)], frames={0: ["王小明的笔记", "全部"]})
-    a = assess(shown, Masks(), "notes", (SEEDED,), tmp_path / "shown" / "frames", stock_screen("全部"))
+    a = assess(shown, Masks(), "notes", SEEDED, tmp_path / "shown" / "frames", stock_screen("全部"))
     assert (a.drop, a.seen) == (None, {"王小明的笔记": 0})
-    also_stock = assess(
-        shown, Masks(), "notes", (SEEDED,), tmp_path / "shown" / "frames", stock_screen("王小明的笔记")
-    )
+    also_stock = assess(shown, Masks(), "notes", SEEDED, tmp_path / "shown" / "frames", stock_screen("王小明的笔记"))
     assert (also_stock.drop, also_stock.seen) == ("seed_unseen", {"王小明的笔记": None})
     later = record_trace(tmp_path / "later", [snapshot(OLD), snapshot(NEW)], frames={1: ["王小明的笔记"]})
-    assert (
-        assess(later, Masks(), "notes", (SEEDED,), tmp_path / "later" / "frames", stock_screen()).drop == "seed_unseen"
-    )
+    assert assess(later, Masks(), "notes", SEEDED, tmp_path / "later" / "frames", stock_screen()).drop == "seed_unseen"
 
 
 def test_no_op_runs_book_their_seconds_even_when_they_fail_and_a_mask_without_its_stock_is_relearned(
@@ -258,8 +254,17 @@ def test_no_op_runs_book_their_seconds_even_when_they_fail_and_a_mask_without_it
 
 def test_an_unseen_seed_drops_a_try_that_also_changed_nothing_as_seed_unseen(tmp_path):
     trace = record_trace(tmp_path, [snapshot(OLD, app="settings")])
-    a = assess(trace, Masks(), "notes", (SEEDED,), tmp_path / "frames", stock_screen())
+    a = assess(trace, Masks(), "notes", SEEDED, tmp_path / "frames", stock_screen())
     assert (a.drop, a.scope) == ("seed_unseen", "empty")
+
+
+def test_a_cell_takes_one_seed_so_no_seed_witnesses_another(tmp_path):
+    path = tmp_path / "seeds.json"
+    path.write_text(json.dumps({NOTES.id: {"patch": SEEDED.patch, "shown": list(SEEDED.shown)}}))
+    assert explore.load_seeds(path) == {NOTES.id: SEEDED}
+    path.write_text(json.dumps({NOTES.id: [{"patch": SEEDED.patch, "shown": ["王小明的笔记"]}] * 2}))
+    with pytest.raises(ValueError, match="one seed per cell"):
+        explore.load_seeds(path)
 
 
 def test_a_seed_shows_only_text_it_writes_and_the_stock_state_lacks():
@@ -277,7 +282,7 @@ def test_a_seed_shown_truncated_is_not_witnessed(tmp_path):
     body = json.loads((frames / "0.json").read_text())
     body["texts"] = [{"text": "王小明的笔记", "box": [0, 0, 9, 9], "truncated": True}]
     (frames / "0.json").write_text(json.dumps(body))
-    a = assess(trace, Masks(), "notes", (SEEDED,), frames, stock_screen())
+    a = assess(trace, Masks(), "notes", SEEDED, frames, stock_screen())
     assert (a.drop, a.scope, a.seen) == ("seed_unseen", None, {"王小明的笔记": None})
 
 

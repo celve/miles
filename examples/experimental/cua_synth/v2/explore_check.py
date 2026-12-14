@@ -131,7 +131,7 @@ class Case:
     name: str
     replies: list[str]
     drop: str | None
-    seeds: tuple[Seed, ...] = ()
+    seed: Seed | None = None
     depth: int | None = None  # a kept try's trimmed depth
 
 
@@ -139,20 +139,20 @@ CASES = {
     c.name: c
     for c in [
         Case("kept", [*NEW_NOTE, WAIT, WAIT, DONE], None, depth=NOTE_DEPTH),
-        Case("kept_seeded", [*NEW_NOTE, DONE], None, seeds=(SEEN,), depth=NOTE_DEPTH),
+        Case("kept_seeded", [*NEW_NOTE, DONE], None, seed=SEEN, depth=NOTE_DEPTH),
         Case("empty", [WAIT, DONE], "empty"),
         Case("second_app", [*NEW_NOTE, *TO_CLOCK, *ALARM_ON, DONE], "second_app"),
         Case("too_deep", [*[WAIT] * (explore.max_depth("mobilegym") - NOTE_DEPTH + 1), *NEW_NOTE, DONE], "too_deep"),
-        Case("seed_unseen", [*NEW_NOTE, DONE], "seed_unseen", seeds=(UNSEEN,)),
-        Case("seed_typed_by_explorer", [*NEW_NOTE, DONE], "seed_unseen", seeds=(TYPED,)),
-        Case("seed_button_text", [*NEW_NOTE, DONE], "seed_unseen", seeds=(BUTTON_TEXT,)),
+        Case("seed_unseen", [*NEW_NOTE, DONE], "seed_unseen", seed=UNSEEN),
+        Case("seed_typed_by_explorer", [*NEW_NOTE, DONE], "seed_unseen", seed=TYPED),
+        Case("seed_button_text", [*NEW_NOTE, DONE], "seed_unseen", seed=BUTTON_TEXT),
         # a seed whose text the stock notes already show proves nothing: the negative control of seed_unseen
-        Case("seed_stock_text", [DONE], "seed_invalid", seeds=(STOCK_TEXT,)),
+        Case("seed_stock_text", [DONE], "seed_invalid", seed=STOCK_TEXT),
         Case(
             "seed_invalid",
             [DONE],
             "seed_invalid",
-            seeds=(Seed({"apps": {"clock": {"alarms": []}}}, ("x",)),),
+            seed=Seed({"apps": {"clock": {"alarms": []}}}, ("x",)),
         ),
     ]
 }
@@ -169,7 +169,14 @@ async def run_case(case: Case, out: Path, masks: MaskStore, spec: SandboxSpec) -
     home.mkdir(parents=True, exist_ok=True)
     planner = one_cell_planner(home / "planner.json", run_seed=case.name)
     with ScriptedPolicy(case.replies) as policy:
-        explorer = Explorer(home, planner, base_url=policy.base_url, seeds={CELL: case.seeds}, spec=spec, masks=masks)
+        explorer = Explorer(
+            home,
+            planner,
+            base_url=policy.base_url,
+            seeds={CELL: case.seed} if case.seed else {},
+            spec=spec,
+            masks=masks,
+        )
         row = await explorer.run_try()
         explorer.log.close()
     problems = []
@@ -206,7 +213,7 @@ async def check_kept(case: Case, row: dict, home: Path, status: str) -> list[str
         problems.append(f"frame {trace.end.frame} is missing from the trimmed trace")
     if not json.loads((home / "trace" / "frames" / "0.json").read_text())["texts"]:
         problems.append("the start frame's on-screen text is empty")
-    if case.seeds and any(frame is None for frame in row["seen"].values()):
+    if case.seed and any(frame is None for frame in row["seen"].values()):
         problems.append(f"seeded texts not seen: {row['seen']}")
     return problems
 
