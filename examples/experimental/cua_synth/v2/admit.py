@@ -11,7 +11,7 @@ the layout agreed with S4):
    rollouts, the first whose evidence is not the explorer's is the blind positive; the negative, a wrong record with
    the same value or a forbidden edit, is built on the frozen spec over an S4-accepted success's or the explorer's end,
    independent of every state repair sees where a base allows (else it shares an S3.4 probe, logged). Evidence is what
-   repair sees, the material diff as rendered and the final answer: any state showing held-out evidence is withheld
+   repair sees, the material diff as the packet renders it: any state showing held-out evidence is withheld
    from the incidental step, the loop and repair, and scored once, after the last repair. With no negative at all the
    candidate is held.
 3. ``incidental.incidental_step`` over the other judge-completed rollouts, every probe's and the negative's targets
@@ -351,11 +351,9 @@ class S5:
         return [s for s in self.states if not self._withheld(s)]
 
     def _ev(self, state: State) -> str:
-        """What repair and a diff-only judge see of a state: its material change as rendered, and the final answer."""
+        """What repair sees of a state: its material change as ``repair.build_packet`` renders it."""
         if state.evidence is None:
-            changes = [describe(c) for c in material(diff(state.start, state.end), self.masks)]
-            answer = state.end.episode.answer if state.end.episode else None
-            state.evidence = _canonical([changes, answer])
+            state.evidence = _canonical([describe(c) for c in material(diff(state.start, state.end), self.masks)])
         return state.evidence
 
     # ---- held-out evidence ----------------------------------------------------------------------------------
@@ -469,16 +467,16 @@ class S5:
         return frame_paths(trace, trace_dir, self.masks)
 
     async def _add_probes(self, spec: Spec) -> None:
-        """Each probe of ``spec`` whose evidence no probe already shows, judged; scoring is the caller's."""
-        seen = {self._ev(s) for s in self.states if s.kind in ("probe", "negative")}
+        """Each probe of ``spec`` whose states no probe already holds, judged; scoring is the caller's."""
+        seen = {_raw(s) for s in self.states if s.kind in ("probe", "negative")}
         new = []
         for probe in gate.probes(spec, self.start, self.explorer_end, mobilegym_root=self.mobilegym_root):
             if probe.bundle is None:
                 continue
             state = State(f"probe:{probe.name}", "probe", self.start, probe.bundle, targets=probe.targets)
-            if self._ev(state) in seen:
+            if _raw(state) in seen:
                 continue
-            seen.add(self._ev(state))
+            seen.add(_raw(state))
             if any(s.id == state.id for s in self.states):
                 state.id = f"{state.id}@{len(self.log['repairs'])}"
             new.append(state)
@@ -526,6 +524,10 @@ class S5:
 
 def _comparable(outcome: Outcome) -> tuple:
     return outcome.status, outcome.label if outcome.status == "admitted" else None, outcome.needs
+
+
+def _raw(state: State) -> str:
+    return _canonical([state.start.sources, state.end.sources])
 
 
 def _canonical(value: Any) -> str:

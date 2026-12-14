@@ -143,3 +143,12 @@ def explorer_judge(explorer_changes: dict, tolerate=()):
         return {"verdict": "completed" if same else "failed", "reason": "fixture"}
 
     return answer
+
+
+def answered(text: str):
+    """An end edit: the explorer's end state, with another final answer."""
+
+    def edit(start: Bundle, end: Bundle) -> Bundle:
+        return end.with_episode(dataclasses.replace(end.episode, answer=text))
+
+    return edit

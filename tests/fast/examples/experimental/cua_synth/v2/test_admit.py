@@ -586,3 +586,38 @@ def test_a_missing_confirmation_holds_the_candidate(tmp_path):
     outcome = asyncio.run(s5.resume(confirm=[]))
 
     assert outcome.status == "held" and "confirming" in outcome.reason
+
+
+# ---- round 3 regressions ------------------------------------------------------------------------------------------
+
+
+def test_another_final_answer_does_not_make_held_out_evidence_independent(tmp_path):
+    # the answer never reaches repair, so a success differing from the explorer's end only by its answer is its alias
+    def wrong_record_looks_fine(body):
+        seen = fx.changes(body)
+        if seen.get(fx.OTHER) is True and fx.DONE not in seen:
+            return {"verdict": "completed", "reason": "a to-do is ticked"}
+        return None
+
+    rollouts = [(fx.answered("I marked it done."), 1.0), (None, 1.0), (fx.untouched, 0.0), (fx.untouched, 0.0)]
+    s5, _, repair = make(tmp_path, rollouts, fx.todo_judge(overrides=wrong_record_looks_fine), repairs=[KEEP] * 2)
+
+    outcome = run(s5)
+
+    held = log(tmp_path)["held_out"]
+    assert (held["positive"], held["independent"]) == (None, False)
+    assert repair.requests == []
+    assert outcome.status == "held"
+
+
+def test_probes_that_render_alike_are_kept_apart_for_scoring(tmp_path):
+    # with the settings masked, the wrong value and the undone change both render as no change, but score apart
+    body = cases.masks("notes").to_dict()
+    body["patterns"].append(["apps", ["notes", "settings", "notesViewMode"]])
+    app, reply, _ = cases.CASES["notes.list_view"]
+    s5, *_ = make(tmp_path, [(None, 1.0)], fx.todo_judge(), spec=Spec.from_reply(reply, app),
+                  trace_id="notes.list_view", masks=admit_mod.Masks.from_dict(body))  # fmt: skip
+
+    run(s5)
+
+    assert {"probe:wrong_value:0", "probe:partial:0"} <= {s.id for s in s5.states}
