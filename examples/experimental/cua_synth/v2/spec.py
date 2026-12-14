@@ -100,7 +100,7 @@ class Binding(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str
     entry: int
-    to: Literal["value", "key"] = "value"
+    to: Literal["value", "key", "label"] = "value"
 
 
 class AuthorReply(BaseModel):
@@ -272,16 +272,22 @@ def _check_overlaps(spec: Spec, start: Bundle) -> None:
 
 def _check_literals(spec: Spec, start: Bundle) -> None:
     literals = instruction_literals(spec.instruction)
+    labels = set(label_texts(spec, start))
     for b in spec.literals:
-        if b.text not in literals:
+        if b.text in labels:
+            continue
+        if b.text not in literals and _norm(b.text) not in _norm(spec.instruction):
             raise SpecError(f"literal {b.text!r} is not a quoted text or number of the instruction")
         if not 0 <= b.entry < len(spec.entries):
             raise SpecError(f"literal {b.text!r} binds entry {b.entry}, which the spec lacks")
-        entry = spec.entries[b.entry]
-        shown = key_displays(entry) if b.to == "key" else [d for v in _bindable(entry, start) for d in displays(v)]
-        if _norm(b.text) not in {_norm(d) for d in shown}:
+        if b.to == "label":
+            raise SpecError(
+                f"label {b.text!r} is a value of the app's state or not in the instruction; bind it to its entry"
+            )
+        if not _states(b, spec.entries[b.entry], start):
+            shown = _shown(b, spec.entries[b.entry], start)
             raise SpecError(f"literal {b.text!r} does not state the {b.to} of entry {b.entry} (shown as {shown})")
-    bound = {b.text for b in spec.literals}
+    bound = {b.text for b in spec.literals} | labels
     unbound = [t for t in literals if t not in bound]
     if unbound:
         raise SpecError(f"the instruction's literals {unbound} are bound to no entry")
@@ -299,6 +305,57 @@ def _check_literals(spec: Spec, start: Bundle) -> None:
             word = entry.entity == "field" and _norm(str(value)) in words
             if not word and not said & {_norm(d) for d in displays(value)}:
                 raise SpecError(f"required entry {index} admits {value!r}, which the instruction never states")
+
+
+def label_texts(spec: Spec, start: Bundle) -> list[str]:
+    """The instruction's texts that name what the user sees on screen, never a value of the app's state: a ``label``
+    binding, a value or key binding that states nothing of its entry, and a quoted text no binding names.
+
+    A label is a reference, not an asserted value, so it must be no value the start state or an entry holds and no
+    bare number; ``visibility`` requires it on a screen of the try."""
+    said = _norm(spec.instruction)
+    held = _state_texts(start) | {_norm(d) for e in spec.entries for v in _entry_values(e) for d in displays(v)}
+    bound = {b.text for b in spec.literals}
+    found = []
+    for b in spec.literals:
+        if b.to == "label" or (0 <= b.entry < len(spec.entries) and not _states(b, spec.entries[b.entry], start)):
+            found.append(b.text)
+    found += [t for t in instruction_literals(spec.instruction) if t not in bound]
+    return [t for t in dict.fromkeys(found)
+            if _norm(t) in said and _norm(t) not in held and not _NUMBER.fullmatch(t.strip())]  # fmt: skip
+
+
+def _states(binding: Binding, entry: Entry, start: Bundle) -> bool:
+    return binding.to != "label" and _norm(binding.text) in {_norm(d) for d in _shown(binding, entry, start)}
+
+
+def _shown(binding: Binding, entry: Entry, start: Bundle) -> list[str]:
+    if binding.to == "key":
+        return key_displays(entry)
+    return [d for v in _bindable(entry, start) for d in displays(v)]
+
+
+def _entry_values(entry: Entry) -> list[Any]:
+    target = entry.value.target if entry.value is not None else None
+    return [target, *entry.options, *entry.key.values()]
+
+
+def _state_texts(start: Bundle) -> set[str]:
+    """Every scalar of the start state, as an instruction would show it."""
+    found: set[str] = set()
+
+    def walk(value: Any) -> None:
+        if isinstance(value, dict):
+            for v in value.values():
+                walk(v)
+        elif isinstance(value, list):
+            for v in value:
+                walk(v)
+        else:
+            found.update(_norm(d) for d in displays(value))
+
+    walk({k: v for k, v in start.sources.items() if k in ("apps", "os")})
+    return found
 
 
 def instruction_literals(instruction: str) -> list[str]:
@@ -330,7 +387,9 @@ def key_displays(entry: Entry) -> list[str]:
 def discovered_texts(spec: Spec, start: Bundle) -> list[list[str]]:
     """What the visibility rule must find on screen, each as the texts any one of which shows it: a literal bound to a
     key, and each discovered value itself, read from the start state."""
-    texts = [[b.text] for b in spec.literals if b.to == "key"]
+    labels = label_texts(spec, start)
+    texts = [[b.text] for b in spec.literals if b.to == "key" and b.text not in labels]
+    texts += [[t] for t in labels]
     texts += [displays(value_of(e, start)) for e in spec.entries if e.value is not None and e.value.discovered]
     return [t for i, t in enumerate(texts) if t not in texts[:i]]
 
@@ -711,6 +770,27 @@ def _steps(path: str, where: str) -> list:
 
 def _name(step: Any) -> str:
     return step[0] if isinstance(step, tuple) else step
+
+
+# fields a person names a row by, tried first when a row's natural key is chosen
+NAME_FIELDS = ("title", "name", "displayName", "text", "label", "nickname", "username", "phone", "phoneNumber", "url")
+# look, not identity: never a natural key
+_LOOK = re.compile(r"(avatar|cover|icon|color|colour|image|thumb)", re.IGNORECASE)
+
+
+def natural_key(row: dict, rows: list) -> dict | None:
+    """The fewest readable fields that tell ``row`` from the other rows of its list, never a generated id or an owner
+    field, name-like fields first; None when no one or two fields do."""
+    fields = [k for k, v in row.items() if not _generated(k) and k not in OWNER_FIELDS and k not in BOOKKEEPING
+              and not _LOOK.search(k)
+              and isinstance(v, (str, int)) and not isinstance(v, bool) and displays(v)]  # fmt: skip
+    fields.sort(key=lambda k: (NAME_FIELDS.index(k) if k in NAME_FIELDS else len(NAME_FIELDS), k))
+    others = [r for r in rows if isinstance(r, dict) and r is not row]
+    for size in (1, 2):
+        for keys in itertools.combinations(fields, size):
+            if not any(all(same(r.get(k), row[k]) for k in keys) for r in others):
+                return {k: row[k] for k in keys}
+    return None
 
 
 def _generated(field: str) -> bool:

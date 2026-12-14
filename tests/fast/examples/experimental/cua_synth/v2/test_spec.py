@@ -503,15 +503,52 @@ THEME = [entry("todo.settings.theme", "dark")]
     "instruction, literals, error",
     [
         ('Set the theme to "dark"', [], r"\['dark'\] are bound to no entry"),
-        ("Set the theme to dark", [{"text": "dark", "entry": 0}], "not a quoted text or number"),
+        ("Set the theme to dork", [{"text": "dark", "entry": 0}], "not a quoted text or number"),
         ('Set the theme to "dark" at 5:00', [{"text": "dark", "entry": 0}, {"text": "5:00", "entry": 0}], "does not state"),
-        ('Set the theme to "black"', [{"text": "black", "entry": 0}], "does not state the value"),
+        ('Set the theme to "black"', [{"text": "black", "entry": 0}], "admits 'dark', which the instruction never states"),
+        ('Set the theme to "Gym"', [{"text": "Gym", "entry": 0}], "does not state the value"),
         ('Set the theme to "dark"', [{"text": "dark", "entry": 3}], "lacks"),
         ('Set the theme to "dark"', [{"text": "dark", "entry": 0, "to": "key"}], "does not state the key"),
         ("Make it nicer", [], "never states"),
     ],
 )  # fmt: skip
 def test_an_instructions_literals_state_exactly_what_they_bind(instruction, literals, error):
+    with pytest.raises(SpecError, match=error):
+        compiled(THEME, instruction=instruction, literals=literals)
+
+
+def test_an_unquoted_word_of_the_instruction_may_state_its_entry():
+    assert compiled(THEME, instruction="Set the theme to dark", literals=[{"text": "dark", "entry": 0}])
+
+
+@pytest.mark.parametrize(
+    "instruction, literals",
+    [
+        ('Open "Display" and set the theme to "dark"', [{"text": "dark", "entry": 0}]),
+        ('Open "Display" and set the theme to "dark"', [{"text": "dark", "entry": 0}, {"text": "Display", "entry": 0}]),
+        ('Open Display and set the theme to "dark"', [{"text": "dark", "entry": 0}, {"text": "Display", "entry": 0, "to": "label"}]),
+    ],
+    ids=["unbound", "bound to an entry it does not state", "bound as a label"],
+)  # fmt: skip
+def test_a_quoted_label_no_state_value_holds_stands_and_must_be_shown(instruction, literals):
+    s = spec(THEME, instruction=instruction, literals=literals)
+
+    assert compile_spec(s, bundle(), bundle(END))
+    assert spec_module.label_texts(s, bundle()) == ["Display"]
+    assert ["Display"] in spec_module.discovered_texts(s, bundle())
+
+
+@pytest.mark.parametrize(
+    "instruction, literals, error",
+    [
+        ('Open "Gym" and set the theme to "dark"', [{"text": "dark", "entry": 0}], r"\['Gym'\] are bound to no entry"),
+        ('Open "12" and set the theme to "dark"', [{"text": "dark", "entry": 0}], r"\['12'\] are bound to no entry"),
+        ('Open "Gym" and set the theme to "dark"', [{"text": "dark", "entry": 0}, {"text": "Gym", "entry": 0, "to": "label"}],
+         "is a value of the app's state"),
+    ],
+    ids=["a state value", "a number", "a state value bound as a label"],
+)  # fmt: skip
+def test_a_quoted_text_the_state_holds_is_never_a_label(instruction, literals, error):
     with pytest.raises(SpecError, match=error):
         compiled(THEME, instruction=instruction, literals=literals)
 

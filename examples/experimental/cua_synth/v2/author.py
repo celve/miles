@@ -17,13 +17,16 @@ import json
 from pathlib import Path
 from typing import Any
 
-from examples.experimental.cua_synth.generator import Generator
-from examples.experimental.cua_synth.v2.bundle import Trace
-from examples.experimental.cua_synth.v2.diff import Change, Masks, diff, material
+from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import resolve
+from examples.experimental.cua_synth.generator import Generator, InvalidCandidate
+from examples.experimental.cua_synth.v2.bundle import Bundle, Trace
+from examples.experimental.cua_synth.v2.diff import Change, Masks, diff, material, render
 from examples.experimental.cua_synth.v2.planner import CellBrief
-from examples.experimental.cua_synth.v2.spec import AuthorReply, Spec, compile_spec
+from examples.experimental.cua_synth.v2.spec import AuthorReply, Spec, SpecError, _generated, compile_spec, natural_key
 
 STAGE = "author"
+# asks after a refused or unparsed reply, each told why the last one failed
+MAX_RETRIES = 2
 MAX_KEY_FRAMES = 6
 MAX_TEXT = 300
 
@@ -44,7 +47,9 @@ Rules:
   A field you forbid on a new row is one the row holds; a new row always has a required field.
 - entity "field": the path is the field itself, with no row selector. "row": an existing row of the list at path,
   chosen by "key", its natural key fields (a name, a title, a time), never a generated id or an owner field (the
-  acting user is added for you). "new_row": a field of a row the try added ("row" names it when several
+  acting user is added for you). A change below whose path selects a row by a generated id ([id=...]) gives that
+  row's natural key as "row_key": write a "row" entry on the list path (no selector) with that key, its field as
+  "field", and quote the key's text in the instruction. "new_row": a field of a row the try added ("row" names it when several
   were added). "member": a value "added" to or "removed" from a list of plain values.
 - value: {"target": <value>} for what the instruction sets, or {"discovered": "<apps|os>:<path>"} for a value copied
   from the start state, which must be on screen.
@@ -64,20 +69,36 @@ def author(
 ) -> Spec:
     trace = Trace.load(trace_dir)
     app = app_of(brief.cell_id)
+    asked = messages(trace, trace_dir, masks, brief)
+    context = {"trace": str(trace_dir), "cell_id": brief.cell_id, "try_id": brief.try_id}
+    last: list[AuthorReply] = []
 
     def compiles(reply: AuthorReply) -> AuthorReply:
+        last[:] = [reply]
         compile_spec(Spec.from_reply(reply, app, actor), trace.start, trace.last)
         return reply
 
-    reply = generator.ask(
-        messages(trace, trace_dir, masks, brief),
-        AuthorReply,
-        stage=STAGE,
-        call_id=call_id,
-        context={"trace": str(trace_dir), "cell_id": brief.cell_id, "try_id": brief.try_id},
-        check=compiles,
-    )
-    return Spec.from_reply(reply, app, actor)
+    for attempt in range(MAX_RETRIES + 1):
+        last.clear()
+        try:
+            reply = generator.ask(
+                asked, AuthorReply, stage=STAGE, call_id=call_id if attempt == 0 else None,
+                context={**context, "attempt": attempt}, check=compiles,
+            )  # fmt: skip
+            return Spec.from_reply(reply, app, actor)
+        except (InvalidCandidate, SpecError) as e:
+            if attempt == MAX_RETRIES:
+                raise
+            asked = [*asked, *_retry(last[0] if last else None, e)]
+    raise AssertionError("unreachable")
+
+
+def _retry(reply: AuthorReply | None, error: Exception) -> list[dict]:
+    """The refused reply as the author's turn and the refusal as the next ask, so the author fixes what failed."""
+    raw = error.raw if isinstance(error, InvalidCandidate) else None
+    said = reply.model_dump_json(by_alias=True) if reply is not None else str(raw or "(no reply object)")
+    why = f"That reply was refused: {type(error).__name__}: {error}. Write the whole reply again, fixing that."
+    return [{"role": "assistant", "content": said}, {"role": "user", "content": why}]
 
 
 def app_of(cell_id: str) -> str:
@@ -93,7 +114,7 @@ def messages(trace: Trace, trace_dir: Path, masks: Masks, brief: CellBrief) -> l
     body = {
         "cell": {"id": brief.cell_id, "operation": brief.wording},
         "actions": [_action(i + 1, a) for i, a in enumerate(trace.actions)],
-        "changes": [describe(c) for c in changes],
+        "changes": [{**describe(c), **_row_key(c, trace.start)} for c in changes],
         "reply_schema": AuthorReply.model_json_schema(),
     }
     content: list[dict[str, Any]] = [{"type": "text", "text": json.dumps(body, ensure_ascii=False, indent=1)}]
@@ -131,6 +152,18 @@ def describe(change: Change) -> dict:
     if change.added or change.removed:
         out |= {"added": _short(list(change.added)), "removed": _short(list(change.removed))}
     return out
+
+
+def _row_key(change: Change, start: Bundle) -> dict:
+    """The natural key of the first row the change's path selects by a generated id, as ``{"row_key": ...}``."""
+    for i, step in enumerate(change.keys):
+        if isinstance(step, tuple) and i and _generated(step[0]):
+            rows = resolve(start.sources.get(change.source), render(change.keys[:i]))
+            row = next((r for r in rows if isinstance(r, dict) and str(r.get(step[0])) == str(step[1])), None) \
+                if isinstance(rows, list) else None  # fmt: skip
+            key = natural_key(row, rows) if row is not None else None
+            return {"row_key": key} if key else {}
+    return {}
 
 
 def _short(value: Any) -> Any:

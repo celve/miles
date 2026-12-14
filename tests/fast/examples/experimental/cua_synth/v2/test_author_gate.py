@@ -162,6 +162,15 @@ def test_visibility_looks_for_a_discovered_value_as_the_start_state_holds_it(sho
     assert gate.visibility(spec, trace.start, load_frames(tmp_path / "notes.list_view")).ok is ok
 
 
+@pytest.mark.parametrize("shown, ok", [(("列表视图",), True), (("网格视图",), False)])
+def test_visibility_wants_each_label_the_instruction_quotes_on_screen(shown, ok, tmp_path):
+    reply = cases.reply('Switch the notes to list view under "列表视图"', [{"class": "required", "path": "notes.settings.notesViewMode",
+                        "entity": "field", "value": {"target": "list"}}])  # fmt: skip
+    trace, spec, _ = candidate("notes.list_view", tmp_path, [cases.frame(0, *shown)], reply=reply)
+
+    assert gate.visibility(spec, trace.start, load_frames(tmp_path / "notes.list_view")).ok is ok
+
+
 def test_seeded_items_must_be_shown():
     frames = [cases.frame(0, "Weekly report", "Dentist")]
 
@@ -283,7 +292,7 @@ def test_an_incidental_container_and_overlapping_entries_are_refused(extra, erro
 @pytest.mark.parametrize(
     "instruction, literals, error",
     [
-        ('Add a note titled "Medication" that says "milk"', [("Medication", 0), ("milk", 1)], "does not state"),
+        ('Add a note titled "Medication" that says "milk"', [("Medication", 0), ("milk", 1)], "never states"),
         ('Add a note titled Medication that says "milk"', [("milk", 1)], "never states"),
         ('Add a note titled "Groceries" that says "milk" by 5:00', [("Groceries", 0), ("milk", 1)], "bound to no"),
         ('Add a note titled "Groceries" that says "milk" by 5:00', [("Groceries", 0), ("milk", 1), ("5:00", 1)],

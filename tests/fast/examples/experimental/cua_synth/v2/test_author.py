@@ -17,16 +17,21 @@ PNG = b"\x89PNG\r\n\x1a\nfake"
 
 
 class FixtureClient:
-    """A chat endpoint that answers every call with one fixed reply."""
+    """A chat endpoint that answers each call with the next reply, the last one repeated."""
 
     model = "fixture-author"
 
-    def __init__(self, reply: str):
-        self.reply, self.seen = reply, []
+    def __init__(self, *replies: str):
+        self.replies, self.seen = list(replies), []
+
+    @property
+    def reply(self) -> str:
+        return self.replies[0]
 
     def complete(self, messages):
         self.seen.append(messages)
-        return Completion(text=self.reply, prompt_tokens=10, completion_tokens=5, raw="{}", status=200)
+        text = self.replies[min(len(self.seen), len(self.replies)) - 1]
+        return Completion(text=text, prompt_tokens=10, completion_tokens=5, raw="{}", status=200)
 
 
 def brief(app="notes", operation="create"):
@@ -104,8 +109,45 @@ def test_a_reply_that_does_not_compile_is_refused_and_logged_with_its_error(tmp_
                written("notes.todo_done", tmp_path, pngs=False), cases.masks("notes"), brief())  # fmt: skip
     log.close()
 
-    (call,) = read_calls(tmp_path / "calls.jsonl")
-    assert call.stage == "author" and "SpecError" in call.error
+    calls = read_calls(tmp_path / "calls.jsonl")
+    assert [(c.stage, c.context["attempt"]) for c in calls] == [("author", 0), ("author", 1), ("author", 2)]
+    assert all("SpecError" in c.error for c in calls)
+
+
+BAD_TODO = cases.reply("Tick it", [{"class": "required", "path": "notes.todos", "entity": "row", "key": {"text": "nobody"},
+                                    "field": "completed", "value": {"target": True}}])  # fmt: skip
+
+
+@pytest.mark.parametrize("first", [BAD_TODO.model_dump_json(by_alias=True), "I could not find a task."],
+                         ids=["refused", "unparsed"])  # fmt: skip
+def test_a_refused_or_unparsed_reply_is_asked_again_with_why(first, tmp_path):
+    app, good, _ = cases.CASES["notes.todo_done"]
+    client = FixtureClient(first, good.model_dump_json(by_alias=True))
+    log = CallLog(tmp_path / "calls.jsonl")
+
+    spec = author(Generator(client, CostLedger(), log), written("notes.todo_done", tmp_path, pngs=False),
+                  cases.masks(app), brief(), call_id="c1")  # fmt: skip
+    log.close()
+
+    assert spec.instruction == good.instruction
+    calls = read_calls(tmp_path / "calls.jsonl")
+    assert [(c.context["attempt"], c.error is None) for c in calls] == [(0, False), (1, True)]
+    assert calls[0].call_id == "c1"
+    retry = client.seen[1]
+    assert retry[-2] == {"role": "assistant", "content": retry[-2]["content"]} and "refused" in retry[-1]["content"]
+    assert ("selects 0 rows" if first.startswith("{") else "InvalidCandidate") in retry[-1]["content"]
+
+
+def test_a_change_to_a_row_named_by_its_generated_id_gives_the_rows_natural_key(tmp_path):
+    trace = cases.load("notes.todo_done", tmp_path)
+
+    _, user = messages(trace, tmp_path / "notes.todo_done", cases.masks("notes"), brief("notes", "edit"))
+
+    changes = json.loads(user["content"][0]["text"])["changes"]
+    assert [(c["path"], c["row_key"]) for c in changes] == [
+        ("notes.todos[id=xt_1].completed", {"text": "明天去车站"}),
+        ("notes.todos[id=xt_1].updatedAt", {"text": "明天去车站"}),
+    ]
 
 
 def test_app_of_reads_the_planners_cell_id():
