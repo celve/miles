@@ -139,6 +139,11 @@ asyncio.run(main())
 _FRAME_CMD = f"PYTHONPATH=/opt/x11-chrome:/opt/x11-chrome/lib python3 -c {shlex.quote(_FRAME_PY)}"
 
 
+class FrameReadError(InfraAbort):
+    """The in-sandbox DevTools read of the frame text failed: an infra failure while learning masks or reopening an
+    app, and a recorded gap in an episode's frames."""
+
+
 class MaskError(RuntimeError):
     """The app's no-op runs could not be made: the launcher's search never brought it to the front."""
 
@@ -245,7 +250,9 @@ async def read_frame(session: x11_chrome.ChromeSession) -> dict:
     """The page's on-screen text with boxes, read over DevTools from inside the sandbox."""
     result = await session.run(_FRAME_CMD, user="root", timeout_s=60)
     if result.exit_code:
-        raise RuntimeError(f"frame text read exited {result.exit_code}: {(result.stderr or '')[-500:]}")
+        raise FrameReadError(
+            "FrameReadFailed", f"frame text read exited {result.exit_code}: {(result.stderr or '')[-500:]}"
+        )
     return json.loads(result.stdout)
 
 
@@ -268,9 +275,9 @@ class FramedScreen:
         (self.frames / f"{self.frame}.png").write_bytes(png)
         try:
             body = await read_frame(self._screen.session)
-        except InfraAbort:
-            raise
         except Exception as e:
+            if isinstance(e, InfraAbort) and not isinstance(e, FrameReadError):
+                raise
             self.errors.append(f"frame {self.frame}: {type(e).__name__}: {e}"[:500])
             return png
         frame = {"schema": FRAME_SCHEMA, "frame": self.frame, "viewport": body["viewport"], "texts": body["texts"]}
