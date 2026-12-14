@@ -24,12 +24,42 @@ from miles.rollout.agentic.errors import InfraAbort
 
 
 def test_the_admitted_rows_load_and_the_pending_one_is_refused_by_id(tmp_path):
-    rows, checks = smoke.load(smoke.export(tmp_path), tmp_path)
-    assert [c["check"] for c in checks if not c["ok"]] == []
+    loaded = smoke.load(smoke.export(tmp_path), tmp_path)
+    assert [c["check"] for c in loaded.checks if not c["ok"]] == []
     for case in smoke.CASES.values():
         record = smoke.record_for(case)
         records.materialize(record)
-        assert rows[record.id] == records.prompt_row(record)
+        source, row = loaded.row_for(case)
+        assert row == records.prompt_row(record) and source == ("agent_cli" if case.record == "main" else "s4")
+
+
+def test_an_admitted_case_runs_the_row_the_training_path_wrote_not_a_rebuilt_one(monkeypatch, tmp_path):
+    written = smoke.write_prompts
+
+    def marked(files, prompts):
+        rows = written(files, prompts)
+        for row in rows:
+            row["metadata"]["reset"]["marker"] = "agent_cli"
+        return rows
+
+    monkeypatch.setattr(smoke, "write_prompts", marked)
+    loaded = smoke.load(smoke.export(tmp_path), tmp_path)
+    for name in ("mobilegym/success", "desktop/success"):
+        assert loaded.row_for(smoke.CASES[name])[1]["metadata"]["reset"]["marker"] == "agent_cli"
+    assert "marker" not in loaded.row_for(smoke.CASES["mobilegym/pending_in_s4"])[1]["metadata"]["reset"]
+
+
+async def test_the_smoke_hands_the_agent_its_own_screen_back_even_when_it_fails(monkeypatch, tmp_path):
+    opened = agent.open_screen
+
+    def broken(out):
+        assert agent.open_screen is smoke.observed_screen
+        raise OSError("disk full")
+
+    monkeypatch.setattr(smoke, "export", broken)
+    with pytest.raises(OSError):
+        await smoke.smoke(tmp_path, ["desktop/no_op"], 1)
+    assert agent.open_screen is opened
 
 
 def test_the_launchers_prepare_command_loads_the_same_rows_as_load_cua_synth(monkeypatch, tmp_path):
@@ -123,9 +153,9 @@ def _fake_sandboxes(monkeypatch, verdict, start=None):
 
 async def test_a_case_runs_through_agent_run_and_its_mismatches_are_reported(monkeypatch, tmp_path):
     _fake_sandboxes(monkeypatch, Verdict(score=1.0, success=True, details={"reward": 1.0}))
-    rows, _ = smoke.load(smoke.export(tmp_path), tmp_path)
+    loaded = smoke.load(smoke.export(tmp_path), tmp_path)
     case = smoke.CASES["mobilegym/invalid_format"]
-    outcome = await smoke.run_case(case, rows[smoke.record_for(case).id])
+    outcome = await smoke.run_case(case, loaded)
     assert outcome["ok"], outcome["problems"]
     assert outcome["got"] == {
         "reward": -1.0,
@@ -135,7 +165,7 @@ async def test_a_case_runs_through_agent_run_and_its_mismatches_are_reported(mon
         "raw": 1.0,
     }
     case = smoke.CASES["mobilegym/partial"]
-    outcome = await smoke.run_case(case, rows[smoke.record_for(case).id])
+    outcome = await smoke.run_case(case, loaded)
     assert "reward: expected 0.0, got 1.0" in outcome["problems"]
 
 
@@ -149,7 +179,7 @@ async def test_a_case_runs_through_agent_run_and_its_mismatches_are_reported(mon
 )
 async def test_a_desktop_episode_checks_its_start_state_read_off_the_guest(monkeypatch, tmp_path, start, ok):
     _fake_sandboxes(monkeypatch, Verdict(score=0.0, success=False, details={"raw_score": 0.0}), start=start)
-    rows, _ = smoke.load(smoke.export(tmp_path), tmp_path)
+    loaded = smoke.load(smoke.export(tmp_path), tmp_path)
     case = smoke.CASES["desktop/no_op"]
-    outcome = await smoke.run_case(case, rows[smoke.record_for(case).id])
+    outcome = await smoke.run_case(case, loaded)
     assert outcome["start"] == start and outcome["ok"] is ok

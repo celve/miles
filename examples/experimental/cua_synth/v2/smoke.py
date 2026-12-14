@@ -298,8 +298,20 @@ def _write(path: Path, rows: list[RuntimeTaskRecord]) -> None:
     path.write_text("".join(r.model_dump_json() + "\n" for r in rows))
 
 
-def load(files: Exported, out: Path) -> tuple[dict[str, dict], list[dict]]:
-    """The prompt rows by record id, the admitted ones as the agent's prompt-data CLI writes them, and the load checks.
+@dataclass(frozen=True)
+class Loaded:
+    cli: dict[str, dict]  # the admitted rows by id, as the agent's prompt-data CLI wrote them for training
+    s4: dict[str, dict]  # every other row, built as S4 builds a prompt row from a record no manifest admits
+    checks: list[dict]
+
+    def row_for(self, case: "Case") -> tuple[str, dict]:
+        """The row a case runs, and where it came from: an admitted record's only from the training path."""
+        record_id = record_for(case).id
+        return ("agent_cli", self.cli[record_id]) if case.record == "main" else ("s4", self.s4[record_id])
+
+
+def load(files: Exported, out: Path) -> Loaded:
+    """The prompt rows, the admitted ones as the agent's prompt-data CLI writes them, and the load checks.
 
     The launcher's own ``prepare`` emits that CLI for ``--cua-synth-catalog``; test_smoke runs the command it emits on
     this export and compares it with ``load_cua_synth``, as no launcher runs here."""
@@ -324,9 +336,9 @@ def load(files: Exported, out: Path) -> tuple[dict[str, dict], list[dict]]:
             error=refused,
         ),
     ]
-    by_id = {row["metadata"]["id"]: row for row in rows}
-    by_id |= {r.id: records.prompt_row(r) for r in records.read_records([files.pending, files.s4])}
-    return by_id, checks
+    cli = {row["metadata"]["id"]: row for row in rows}
+    s4 = {r.id: records.prompt_row(r) for r in records.read_records([files.pending, files.s4]) if r.id not in cli}
+    return Loaded(cli, s4, checks)
 
 
 def write_prompts(files: Exported, prompts: Path) -> list[dict]:
@@ -346,9 +358,10 @@ def record_for(case: Case) -> RuntimeTaskRecord:
     return {"main": main, "pending": pending(main), "verifier_error": verifier_error(main)}[case.record]
 
 
-async def run_case(case: Case, row: dict) -> dict:
+async def run_case(case: Case, loaded: Loaded) -> dict:
     """One episode through ``agent.run`` on its prompt row, and how it compares with ``case.expect``; a desktop
     episode's start state is read off the guest after its reset (``observed_screen``)."""
+    source, row = loaded.row_for(case)
     start: dict = {}
     _START.set(start)
     with ScriptedPolicy(case.replies, case.filler) as policy:
@@ -357,7 +370,7 @@ async def run_case(case: Case, row: dict) -> dict:
             aborted = None
         except InfraAbort as e:
             result, aborted = None, f"{e.exit_status}: {e}"
-    outcome = {"check": f"{case.substrate}/{case.name}", "instruction_shown": policy.instruction}
+    outcome = {"check": f"{case.substrate}/{case.name}", "row": source, "instruction_shown": policy.instruction}
     problems = []
     if policy.instruction != record_for(case).instruction:
         problems.append("the model was not shown the record's instruction")
@@ -417,22 +430,35 @@ def start_state(outcomes: dict[str, dict]) -> list[dict]:
 
 
 async def smoke(out: Path, names: list[str], concurrency: int) -> list[dict]:
-    # the agent opens its screen through this name; the wrapper only reads the guest, before the first turn
-    agent.open_screen = observed_screen
-    files = export(out)
-    rows, checks = load(files, out)
+    with _observed():
+        return await _smoke(out, names, concurrency)
+
+
+@contextlib.contextmanager
+def _observed():
+    """The agent opens its screen through ``observed_screen`` for the smoke only; the wrapper only reads the guest."""
+    opened, agent.open_screen = agent.open_screen, observed_screen
+    try:
+        yield
+    finally:
+        agent.open_screen = opened
+
+
+async def _smoke(out: Path, names: list[str], concurrency: int) -> list[dict]:
+    loaded = load(export(out), out)
+    checks = list(loaded.checks)
     for check in checks:
         print(json.dumps(check, ensure_ascii=False), flush=True)
     gate = asyncio.Semaphore(concurrency)
 
     async def one(name: str) -> dict:
         async with gate:
-            outcome = await run_case(CASES[name], rows[record_for(CASES[name]).id])
+            outcome = await run_case(CASES[name], loaded)
         print(json.dumps({k: v for k, v in outcome.items() if k != "details"}, ensure_ascii=False), flush=True)
         return outcome
 
     outcomes = {o["check"]: o for o in await asyncio.gather(*(one(n) for n in names))}
-    checks += [{k: v for k, v in o.items()} for o in outcomes.values()]
+    checks += list(outcomes.values())
     for check in start_state(outcomes):
         print(json.dumps(check, ensure_ascii=False), flush=True)
         checks.append(check)
