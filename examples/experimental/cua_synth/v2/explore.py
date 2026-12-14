@@ -13,8 +13,8 @@ against its cell with ``Planner.fail``:
 | --- | --- |
 | ``seed_invalid`` | a seeded start patch fails ``check_record`` or the scope check, or a text it must show is in no value it
 writes or already in the app's unseeded start |
-| ``seed_unseen`` | a seed's text never appears, untruncated and uncovered, in a frame of the trimmed trajectory before
-the explorer first types or presses a key |
+| ``seed_unseen`` | a seed's text is not on the start screen, untruncated and uncovered, or the app's unseeded start
+screen shows it too (``witnessed``); a seed shown only later is deferred |
 | ``empty`` | the masked change is navigation only (``diff.drop_reason``) |
 | ``second_app`` | an app other than the cell's may have written it (``diff.drop_reason``) |
 | ``too_deep`` | the trimmed trajectory takes more than 70% of the turn cap |
@@ -274,15 +274,14 @@ class FramedScreen:
         return png
 
 
-def seen_on(frames: Path, text: str, last: int) -> int | None:
-    """The first frame up to ``last`` whose untruncated on-screen text holds ``text``."""
-    for path in sorted(frames.glob("*.json"), key=lambda p: int(p.stem)):
-        body = json.loads(path.read_text())
-        if body["frame"] > last:
-            break
-        if any(text in t["text"] and not t["truncated"] for t in body["texts"]):
-            return body["frame"]
-    return None
+def witnessed(frames: Path, stock_frame: dict, text: str) -> bool:
+    """Whether the start screen shows ``text`` untruncated and the app's unseeded start screen does not: the two
+    resets differ only by the seed, so the text on screen is the seeded record's."""
+    start = frames / "0.json"
+    if not start.exists():
+        return False
+    shown = any(text in t["text"] and not t["truncated"] for t in json.loads(start.read_text())["texts"])
+    return shown and not any(text in t["text"] for t in stock_frame["texts"])
 
 
 # ---- judging and trimming a trace ------------------------------------------------------------------------------
@@ -295,40 +294,29 @@ class Assessment:
     cut: int | None  # ``diff.trim``: None when only the end bundle shows the whole change
     depth: int  # actions in the trimmed trajectory
     changes: tuple[str, ...]  # the masked change, ``source:path``
-    seen: dict[str, int | None] = field(default_factory=dict)  # each seed text and the frame it showed on
-    last_frame: int = 0  # the trimmed trajectory's last frame
+    seen: dict[str, int | None] = field(default_factory=dict)  # each seed text and the frame it showed on (0 or None)
 
 
 def max_depth(family: str) -> int:
     return int(TURN_CAPS[family] * MAX_DEPTH_SHARE)
 
 
-def assess(trace: Trace, masks: Masks, app: str, seeds: tuple[Seed, ...], frames: Path) -> Assessment:
+def assess(
+    trace: Trace, masks: Masks, app: str, seeds: tuple[Seed, ...], frames: Path, stock_frame: dict | None = None
+) -> Assessment:
     """The try's drop, if any, in ``DROPS`` order, with its trimmed depth and masked change; a seed counts as seen only
-    within the trimmed trajectory, whose frames the author gets, and before the explorer first types or presses a
-    key."""
+    on the start screen against the app's unseeded one (``witnessed``), a sighting the author always gets."""
     changes = material(diff(trace.start, trace.last), masks)
     paths = tuple(f"{c.source}:{c.path}" for c in changes)
     cut = trim(trace, masks)
     depth = len(trace.steps) if cut is None else cut
-    last = _last_bundle(trace, cut).frame or 0
-    witness = min(last, _before_input(trace))
-    seen = {text: seen_on(frames, text, witness) for seed in seeds for text in seed.shown}
+    seen = {text: 0 if witnessed(frames, stock_frame, text) else None for seed in seeds for text in seed.shown}
     scope = drop_reason(trace, masks, [app])
     if any(frame is None for frame in seen.values()):
         drop = "seed_unseen"
     else:
         drop = scope or ("too_deep" if depth > max_depth(trace.family) else None)
-    return Assessment(drop, scope, cut, depth, paths, seen, last)
-
-
-def _before_input(trace: Trace) -> int:
-    """The last frame before the explorer first types or presses a key: past it, a seed's text on screen may be text
-    the explorer wrote rather than the seeded record."""
-    for bundle in trace.steps:
-        if (bundle.meta.get("action") or {}).get("name") in ("type", "key"):
-            return (bundle.frame or 1) - 1
-    return trace.last.frame or 0
+    return Assessment(drop, scope, cut, depth, paths, seen)
 
 
 def _last_bundle(trace: Trace, cut: int | None) -> Bundle:
@@ -382,7 +370,8 @@ SEARCH = ("搜索", "Search")  # the launcher's search capsule, by locale
 class MaskStore:
     """Each app's no-op masks, learned once per run from three episodes on fresh resets (left alone; left over a
     minute; home and reopened through the launcher's search) and saved at ``<out>/masks/<app>.json``, beside the app's
-    stock state (``<app>.stock.json``, the first run's unseeded start); every no-op run's sandbox seconds, failed
+    stock state (``<app>.stock.json``: the first run's unseeded start and its start screen's text); every no-op run's
+    sandbox seconds, failed
     ones included, add up in ``setup_s.json``."""
 
     def __init__(self, out: Path, spec: SandboxSpec):
@@ -393,7 +382,7 @@ class MaskStore:
         return self.dir / f"{app}.json"
 
     def stock(self, app: str) -> dict:
-        """The app's sources at an unseeded reset: its own store and the os store."""
+        """The app at an unseeded reset: its own store (``app``), the os store and the start screen (``frame``)."""
         return json.loads((self.dir / f"{app}.stock.json").read_text())
 
     def setup_s(self) -> dict[str, float]:
@@ -402,16 +391,19 @@ class MaskStore:
 
     async def get(self, cell: Cell, task: MobileGymTask) -> Masks:
         async with self._locks.setdefault(cell.app, asyncio.Lock()):
-            if self.path(cell.app).exists() and (self.dir / f"{cell.app}.stock.json").exists():
+            saved = self.dir / f"{cell.app}.stock.json"
+            if self.path(cell.app).exists() and saved.exists() and "frame" in json.loads(saved.read_text()):
                 return Masks.from_dict(json.loads(self.path(cell.app).read_text()))
-            runs = [await self._noop(cell, task, kind) for kind in ("still", "wait", "reopen")]
+            screen: dict = {}
+            runs = [await self._noop(cell, task, kind, screen) for kind in ("still", "wait", "reopen")]
             masks = learn_masks(runs, family="mobilegym", app=cell.app, template=task.template)
-            stock = {"app": runs[0].start.sources["apps"].get(cell.app), "os": runs[0].start.sources["os"]}
-            (self.dir / f"{cell.app}.stock.json").write_text(json.dumps(stock, ensure_ascii=False))
+            start = runs[0].start.sources
+            stock = {"app": start["apps"].get(cell.app), "os": start["os"], "frame": screen}
+            saved.write_text(json.dumps(stock, ensure_ascii=False))
             self.path(cell.app).write_text(json.dumps(masks.to_dict(), ensure_ascii=False, indent=1))
             return masks
 
-    async def _noop(self, cell: Cell, task: MobileGymTask, kind: str) -> NoopRun:
+    async def _noop(self, cell: Cell, task: MobileGymTask, kind: str, screen: dict) -> NoopRun:
         evidence = self.dir / "noop" / cell.app / kind
         if evidence.exists():
             shutil.rmtree(evidence)
@@ -419,6 +411,8 @@ class MaskStore:
         try:
             async with x11_chrome.open_session(task, self.spec, evidence=evidence) as session:
                 await session.observe()
+                if kind == "still":
+                    screen.update(await read_frame(session))
                 if kind == "wait":
                     await parity.act(session, "wait", {"seconds": parity.NOOP_WAIT_S})
                 elif kind == "reopen":
@@ -535,7 +529,10 @@ class Explorer:
         for attempt in range(INFRA_RERUNS + 1):
             try:
                 masks = await self.masks.get(cell, bare)
-                if why := next(filter(None, (s.problem(self.masks.stock(cell.app)) for s in seeds)), None):
+                stock = self.masks.stock(cell.app)
+                if why := next(
+                    filter(None, (s.problem({"app": stock["app"], "os": stock["os"]}) for s in seeds)), None
+                ):
                     return self._close(t, home, {**row, "drop": "seed_invalid", "error": why})
                 episode = await self._episode(t, record, task, verifier, home, row, attempt)
                 trace = complete(home / "raw")
@@ -547,7 +544,7 @@ class Explorer:
                 traceback.print_exc()
         else:
             return self._close(t, home, {**row, "drop": "infra"})
-        a = assess(trace, masks, cell.app, seeds, home / "raw" / "frames")
+        a = assess(trace, masks, cell.app, seeds, home / "raw" / "frames", stock["frame"])
         row |= {
             "exit_status": episode["exit_status"],
             "turns": episode["pillar1"]["turns"],

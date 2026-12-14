@@ -37,7 +37,7 @@ SEEDED = Seed({"apps": {"notes": {"notes": [{"id": "s1", "title": "王小明的�
 def cached_masks(out: Path, app: str = "notes") -> None:
     (out / "masks").mkdir(exist_ok=True)
     (out / "masks" / f"{app}.json").write_text(json.dumps(Masks().to_dict()))
-    (out / "masks" / f"{app}.stock.json").write_text(json.dumps({"app": {}, "os": {}}))
+    (out / "masks" / f"{app}.stock.json").write_text(json.dumps({"app": {}, "os": {}, "frame": {"texts": []}}))
 
 
 def planner(tmp_path) -> Planner:
@@ -198,25 +198,22 @@ def test_a_change_first_reached_past_seventy_percent_of_the_cap_is_too_deep(tmp_
     assert (a.drop, a.depth) == (None, cap)
 
 
-def test_a_seed_sighting_counts_only_within_the_trimmed_trajectory(tmp_path):
-    trace = record_trace(tmp_path, [snapshot(NEW), snapshot(NEW), snapshot(NEW)], frames={3: ["王小明的笔记"]})
-    a = assess(trace, Masks(), "notes", (SEEDED,), tmp_path / "frames")
-    assert (a.drop, a.cut, a.last_frame, a.seen) == ("seed_unseen", 1, 1, {"王小明的笔记": None})
+def stock_screen(*texts: str) -> dict:
+    return {"texts": [{"text": t, "box": [0, 0, 9, 9], "truncated": False} for t in texts]}
 
 
-def test_a_seed_text_first_on_screen_after_the_explorer_types_is_not_a_sighting(tmp_path):
-    typed = record_trace(
-        tmp_path / "typed", [snapshot(OLD), snapshot(NEW)], frames={2: ["王小明的笔记"]}, actions=("click", "type")
+def test_a_seed_is_witnessed_only_on_the_start_screen_and_only_where_the_unseeded_one_lacks_it(tmp_path):
+    shown = record_trace(tmp_path / "shown", [snapshot(NEW)], frames={0: ["王小明的笔记", "全部"]})
+    a = assess(shown, Masks(), "notes", (SEEDED,), tmp_path / "shown" / "frames", stock_screen("全部"))
+    assert (a.drop, a.seen) == (None, {"王小明的笔记": 0})
+    also_stock = assess(
+        shown, Masks(), "notes", (SEEDED,), tmp_path / "shown" / "frames", stock_screen("王小明的笔记")
     )
-    assert assess(typed, Masks(), "notes", (SEEDED,), tmp_path / "typed" / "frames").drop == "seed_unseen"
-    keyed = record_trace(
-        tmp_path / "keyed", [snapshot(OLD), snapshot(NEW)], frames={1: ["王小明的笔记"]}, actions=("key", "click")
+    assert (also_stock.drop, also_stock.seen) == ("seed_unseen", {"王小明的笔记": None})
+    later = record_trace(tmp_path / "later", [snapshot(OLD), snapshot(NEW)], frames={1: ["王小明的笔记"]})
+    assert (
+        assess(later, Masks(), "notes", (SEEDED,), tmp_path / "later" / "frames", stock_screen()).drop == "seed_unseen"
     )
-    assert assess(keyed, Masks(), "notes", (SEEDED,), tmp_path / "keyed" / "frames").drop == "seed_unseen"
-    before = record_trace(
-        tmp_path / "before", [snapshot(OLD), snapshot(NEW)], frames={1: ["王小明的笔记"]}, actions=("click", "type")
-    )
-    assert assess(before, Masks(), "notes", (SEEDED,), tmp_path / "before" / "frames").seen == {"王小明的笔记": 1}
 
 
 def test_no_op_runs_book_their_seconds_even_when_they_fail_and_a_mask_without_its_stock_is_relearned(
@@ -244,7 +241,7 @@ def test_no_op_runs_book_their_seconds_even_when_they_fail_and_a_mask_without_it
 
 def test_an_unseen_seed_drops_a_try_that_also_changed_nothing_as_seed_unseen(tmp_path):
     trace = record_trace(tmp_path, [snapshot(OLD, app="settings")])
-    a = assess(trace, Masks(), "notes", (SEEDED,), tmp_path / "frames")
+    a = assess(trace, Masks(), "notes", (SEEDED,), tmp_path / "frames", stock_screen())
     assert (a.drop, a.scope) == ("seed_unseen", "empty")
 
 
@@ -257,18 +254,14 @@ def test_a_seed_shows_only_text_it_writes_and_the_stock_state_lacks():
     assert also_stock.problem(stock) == "'购物清单' is already in the unseeded start state"
 
 
-def test_a_seed_never_shown_untruncated_drops_the_try_first(tmp_path):
-    trace = record_trace(tmp_path, [snapshot(NEW)], frames={0: ["王小明的…"], 1: ["其他"]})
+def test_a_seed_shown_truncated_is_not_witnessed(tmp_path):
+    trace = record_trace(tmp_path, [snapshot(NEW)])
     frames = tmp_path / "frames"
     body = json.loads((frames / "0.json").read_text())
     body["texts"] = [{"text": "王小明的笔记", "box": [0, 0, 9, 9], "truncated": True}]
     (frames / "0.json").write_text(json.dumps(body))
-    a = assess(trace, Masks(), "notes", (SEEDED,), frames)
+    a = assess(trace, Masks(), "notes", (SEEDED,), frames, stock_screen())
     assert (a.drop, a.scope, a.seen) == ("seed_unseen", None, {"王小明的笔记": None})
-    (frames / "1.json").write_text(
-        json.dumps({**body, "frame": 1, "texts": [{**body["texts"][0], "truncated": False}]})
-    )
-    assert assess(trace, Masks(), "notes", (SEEDED,), frames).seen == {"王小明的笔记": 1}
 
 
 def test_the_trimmed_trace_ends_on_the_trimmed_step_with_its_frames(tmp_path):

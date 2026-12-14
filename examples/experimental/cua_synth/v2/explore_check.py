@@ -96,6 +96,15 @@ TYPED = Seed(
     {"apps": {"notes": {"todos": [{**UNSEEN.patch["apps"]["notes"]["todos"][0], "text": "Groceries"}, *STOCK_TODOS]}}},
     ("Groceries",),
 )
+# the hidden to-do's text is a button of the new-note screen the explorer opens: UI text is no sighting of the seed
+BUTTON_TEXT = Seed(
+    {
+        "apps": {
+            "notes": {"todos": [{**UNSEEN.patch["apps"]["notes"]["todos"][0], "text": "创建思维笔记"}, *STOCK_TODOS]}
+        }
+    },
+    ("创建思维笔记",),
+)
 STOCK_TEXT = Seed(
     {
         "apps": {
@@ -136,6 +145,7 @@ CASES = {
         Case("too_deep", [*[WAIT] * (explore.max_depth("mobilegym") - NOTE_DEPTH + 1), *NEW_NOTE, DONE], "too_deep"),
         Case("seed_unseen", [*NEW_NOTE, DONE], "seed_unseen", seeds=(UNSEEN,)),
         Case("seed_typed_by_explorer", [*NEW_NOTE, DONE], "seed_unseen", seeds=(TYPED,)),
+        Case("seed_button_text", [*NEW_NOTE, DONE], "seed_unseen", seeds=(BUTTON_TEXT,)),
         # a seed whose text the stock notes already show proves nothing: the negative control of seed_unseen
         Case("seed_stock_text", [DONE], "seed_invalid", seeds=(STOCK_TEXT,)),
         Case(
