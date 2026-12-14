@@ -26,7 +26,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import path_steps
+from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import path_steps, resolve
 from examples.experimental.cua_synth.v2.bundle import Bundle
 from examples.experimental.cua_synth.v2.inventory import Cell, Operation
 from examples.experimental.cua_synth.v2.planner import SATURATED_AT, ChangeSignature
@@ -43,8 +43,12 @@ ANY = "*"
 def workflow_steps(path: str) -> tuple[str, ...]:
     """The steps with each row selector and list index as ``*``: ``notes.todos[id=xt_1].completed`` is
     (notes, todos, *, completed)."""
+    return _wildcard(path_steps(path))
+
+
+def _wildcard(steps: list) -> tuple[str, ...]:
     out: list[str] = []
-    for step in path_steps(path):
+    for step in steps:
         out += [step[0], ANY] if isinstance(step, tuple) else [ANY if step.isdigit() else step]
     return tuple(out)
 
@@ -57,29 +61,36 @@ def change_kind(entry: Entry) -> str:
     return "set"
 
 
-# (app, list steps, field or None for a new row) -> operation, for a write that sets a value; each from the MobileGym
+def _place(entry: Entry) -> tuple[list, Any, tuple[str, ...]]:
+    """The list a change lands in, the path step naming its row, and the field it changes: a field reached through a
+    row selector or index (``notes.notes[id=x].pinned``) is the field of a row in that list, as a row entry names it.
+    """
+    steps = path_steps(entry.path)
+    if entry.entity != "field":
+        return steps, None, (entry.field,) if entry.field else ()
+    at = next((i for i in reversed(range(len(steps))) if isinstance(steps[i], tuple) or steps[i].isdigit()), None)
+    if at is None:
+        return steps, None, ()
+    step = steps[at]
+    return [*steps[:at], step[0]] if isinstance(step, tuple) else steps[:at], step, tuple(steps[at + 1 :])
+
+
+# (app, list steps, change kind, field steps) -> operation, for a write that sets a value; each from the MobileGym
 # inventory's evidence for that cell (a field cleared, as Restore clears trashedAt, is unclassified)
-OPERATIONS: dict[tuple[str, tuple[str, ...], str | None], Operation] = {
-    ("notes", ("notes", "notes"), None): "create",  # NoteEditorPage.tsx:182 addNote
-    ("notes", ("notes", "notes"), "title"): "edit",  # NoteEditorPage.tsx:188 updateNote title and content
-    ("notes", ("notes", "notes"), "content"): "edit",
-    ("notes", ("notes", "notes"), "pinned"): "organize",  # NotesListPage.tsx:268 updateNote({pinned})
-    ("notes", ("notes", "notes"), "trashedAt"): "delete",  # NotesListPage.tsx:282 sets trashedAt
+OPERATIONS: dict[tuple[str, tuple[str, ...], str, tuple[str, ...]], Operation] = {
+    ("notes", ("notes", "notes"), "added", ()): "create",  # NoteEditorPage.tsx:182 addNote
+    ("notes", ("notes", "notes"), "set", ("title",)): "edit",  # NoteEditorPage.tsx:188 updateNote title and content
+    ("notes", ("notes", "notes"), "set", ("content",)): "edit",
+    ("notes", ("notes", "notes"), "set", ("pinned",)): "organize",  # NotesListPage.tsx:268 updateNote({pinned})
+    ("notes", ("notes", "notes"), "set", ("trashedAt",)): "delete",  # NotesListPage.tsx:282 sets trashedAt
 }
 
 
-def shape(entry: Entry) -> tuple[tuple[str, ...], str | None]:
-    """The list an entry's change lands in and the field it sets: ``notes.notes[id=x].pinned`` is
-    ((notes, notes), pinned)."""
-    path = workflow_steps(entry.path)
-    if entry.entity == "new_row":
-        return path, None
-    if entry.entity == "row":
-        return path, entry.field
-    if ANY in path:
-        at = len(path) - 1 - path[::-1].index(ANY)
-        return path[:at], ".".join(path[at + 1 :]) or None
-    return path, None
+def shape(entry: Entry) -> tuple[tuple[str, ...], str, tuple[str, ...]]:
+    """The list an entry's change lands in, its change kind and the field it sets: ``notes.notes[id=x].pinned`` is
+    ((notes, notes), set, (pinned,)); a new row's fields are left out, since adding the row is the change."""
+    rows, _, field = _place(entry)
+    return _wildcard(rows), change_kind(entry), () if entry.entity == "new_row" else field
 
 
 def operation_of(spec: Spec, start: Bundle) -> Operation | None:
@@ -110,23 +121,38 @@ class Key:
 def key(spec: Spec, cell: Cell, reset: dict | None, start: Bundle) -> Key:
     operation = operation_of(spec, start) or UNCLASSIFIED
     required = spec.required()
-    workflow = [[e.source, workflow_steps(e.path), e.entity, e.field, change_kind(e)] for e in required]
+    places = [(e, *_place(e)) for e in required]
+    workflow = [[e.source, _wildcard(rows), field, change_kind(e)] for e, rows, _, field in places]
     signature = {"family": cell.family, "app": spec.app, "operation": operation, "kind": cell.kind,
                  "entries": sorted(workflow, key=_canonical)}  # fmt: skip
-    # paths parsed as the verifier parses them: two spellings of one path are one list, a quoted dotted key one step
-    concrete = [[e.source, path_steps(e.path), e.entity, _row(e, start, spec.actor), e.field, change_kind(e),
-                 value_of(e, start)] for e in required]  # fmt: skip
+    concrete = [[e.source, rows, _row(e, step, rows, start, spec.actor), field, change_kind(e),
+                 value_of(e, start)] for e, rows, step, field in places]  # fmt: skip
     instance = {"signature": signature, "entries": sorted(concrete, key=_canonical), "reset": reset or {}}
     return Key(ChangeSignature(_digest(signature)), _digest(instance), operation, {"signature": signature,
                "instance": instance})  # fmt: skip
 
 
-def _row(entry: Entry, start: Bundle, actor: dict) -> str | None:
-    """The identity of the row an edited-row entry selects, as the compiler finds it (its id, else its position)."""
-    if entry.entity != "row":
+def _row(entry: Entry, step: Any, rows: list, start: Bundle, actor: dict) -> str | None:
+    """The identity of the row a change lands on, as the compiler finds it (its id, else its position), however the
+    spec names the row: by a row entry's key, or by a selector or index in a field's path."""
+    if entry.entity == "row":
+        found, listed = row_of(entry, start, actor)
+    elif step is None:
         return None
-    found, rows = row_of(entry, start, actor)
-    return identity(found) or f"[{rows.index(found)}]"
+    else:
+        listed = start.sources.get(entry.source)
+        for part in rows:
+            listed = resolve(
+                listed, f"{part[0]}[{part[1]}={part[2]}]" if isinstance(part, tuple) else json.dumps([part])
+            )
+        if not isinstance(listed, list):
+            return str(step)
+        hits = [r for r in listed if isinstance(r, dict) and str(r.get(step[1])) == step[2]] if isinstance(step, tuple) \
+            else listed[int(step) : int(step) + 1]  # fmt: skip
+        if len(hits) != 1:
+            return str(step)
+        found = hits[0]
+    return identity(found) or f"[{listed.index(found)}]"
 
 
 @dataclass

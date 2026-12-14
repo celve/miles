@@ -87,6 +87,14 @@ def test_two_spellings_of_one_path_are_one_workflow_and_one_instance(start):
     assert dedup.workflow_steps('notes.["a.b"]') != dedup.workflow_steps("notes.a.b")
 
 
+def test_a_field_reached_through_a_row_selector_is_the_row_entry_naming_that_row(start):
+    by_key = key(spec(row("title", "Groceries")), start)
+    by_selector = key(spec({"class": "required", "path": "notes.notes[id=xn_1].title", "value": {"target": "Groceries"}}),
+                      start)  # fmt: skip
+
+    assert (by_key.signature, by_key.instance) == (by_selector.signature, by_selector.instance)
+
+
 def test_another_reset_is_another_instance(start):
     a = key(spec(row("title", "Groceries")), start)
     b = key(spec(row("title", "Groceries")), start, reset={"apps": ["notes"], "patches": [{"op": "x"}]})
