@@ -5,6 +5,7 @@ import httpx
 import pytest
 from examples.experimental.cua_synth.record import Verdict
 from examples.experimental.cua_synth.runtime_catalog import RuntimeTaskRecord
+from examples.experimental.cua_synth.v2.smoke import ScriptedPolicy, wechat_record
 from examples.experimental.pillar1 import agent
 from examples.experimental.pillar1.actions import Click, Key, Type
 from examples.experimental.pillar1.records import prompt_row
@@ -28,7 +29,7 @@ class FakeScreen:
     def __init__(self, family="mobilegym", max_turns=20, refuse=()):
         self.family, self.max_turns, self.size = family, max_turns, (576, 1280)
         self.instruction, self.session = "Create a note at the drawn seed.", object()
-        self.acted, self.observed, self.refuse = [], [], refuse
+        self.acted, self.observed, self.refuse, self.ended = [], [], refuse, []
 
     async def act(self, action):
         self.acted.append(action)
@@ -38,6 +39,9 @@ class FakeScreen:
     async def observe(self, action):
         self.observed.append(action)
         return f"png{len(self.observed)}".encode()
+
+    def end_episode(self, stop_reason, answer):
+        self.ended.append((stop_reason, answer))
 
 
 class FakeVerifier:
@@ -138,6 +142,16 @@ async def test_the_turn_cap_judges_the_state_without_an_answer():
 async def test_a_context_refusal_scores_zero_unjudged():
     result, _, verifier, _ = await episode("Action: key(keys='Return')", None)
     assert (result["reward"], result["exit_status"], verifier.calls) == (0.0, "model_refused", [])
+
+
+@pytest.mark.parametrize(
+    "replies,ended",
+    [(("I am finished.",), [("FORMAT_ERROR", None)]), (("Action: wait(1)", None), [("MAX_STEPS", None)])]
+    + [(("Action: done()",), [])],
+)
+async def test_an_early_exit_tells_the_screen_how_the_episode_ended(replies, ended):
+    _, screen, _, _ = await episode(*replies)
+    assert screen.ended == ended
 
 
 async def test_a_verifier_error_discards_the_sample():
@@ -290,3 +304,29 @@ def test_write_prompts_takes_splits_after_or_before_the_catalog(monkeypatch, cap
     agent.main(["--write-prompts", "out.jsonl", "a.jsonl.gz", "--split", "train", "--split", "held_out"])
     agent.main(["--write-prompts", "out.jsonl", "a.jsonl.gz"])
     assert [(len(c), s) for c, s in calls] == [(2, ["train"]), (1, ["train", "held_out"]), (1, ["train"])]
+
+
+@pytest.mark.parametrize("evidence", [False, True])
+async def test_run_saves_the_trace_and_each_screenshot_shown_only_where_evidence_is_named(
+    monkeypatch, tmp_path, evidence
+):
+    opened = []
+
+    @contextlib.asynccontextmanager
+    async def screen(task, spec, **kwargs):
+        opened.append(kwargs)
+        yield FakeScreen()
+
+    monkeypatch.setattr(agent, "open_screen", screen)
+    monkeypatch.setattr(agent.Config, "verifier", lambda self, record: FakeVerifier(Verdict(score=1.0, success=True)))
+    row = prompt_row(wechat_record())
+    with ScriptedPolicy(["Action: click(x=1, y=2)", "Action: done()"]) as policy:
+        kwargs = {"evidence": tmp_path / "trace"} if evidence else {}
+        result = await agent.run(policy.base_url, row["prompt"], metadata=row["metadata"], **kwargs)
+    assert result["exit_status"] == "done"
+    if evidence:
+        assert opened == [{"evidence": tmp_path / "trace"}]
+        frames = sorted((tmp_path / "trace" / "frames").iterdir())
+        assert [(p.name, p.read_bytes()) for p in frames] == [("0.png", b"png1"), ("1.png", b"png2")]
+    else:
+        assert opened == [{}] and not (tmp_path / "trace").exists()

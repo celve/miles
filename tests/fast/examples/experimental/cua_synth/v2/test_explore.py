@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from examples.experimental.cua_synth.v2 import explore
@@ -113,6 +114,45 @@ def test_an_infra_failure_reruns_the_try_then_books_it(tmp_path, monkeypatch):
     row = asyncio.run(Explorer(tmp_path, p, base_url="http://unused").run_try())
     assert len(opened) == explore.INFRA_RERUNS + 1 and len(row["infra"]) == explore.INFRA_RERUNS + 1
     assert row["drop"] == "infra" and p.state.tries[0].reason == "infra"
+
+
+def test_a_frame_read_failing_while_masks_are_learned_reruns_the_try_then_books_it(tmp_path, monkeypatch):
+    class Session:
+        async def observe(self):
+            return b""
+
+        async def run(self, cmd, **kwargs):
+            return SimpleNamespace(exit_code=1, stdout="", stderr="cdp: connection refused")
+
+    class Opened:
+        async def __aenter__(self):
+            return Session()
+
+        async def __aexit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(explore.x11_chrome, "open_session", lambda *a, **k: Opened())
+    p = planner(tmp_path)
+    row = asyncio.run(Explorer(tmp_path, p, base_url="http://unused").run_try())
+    assert row["drop"] == "infra" and len(row["infra"]) == explore.INFRA_RERUNS + 1
+    assert all("FrameReadError" in line for line in row["infra"])
+
+
+def test_a_frame_read_failing_mid_episode_is_recorded_not_raised(tmp_path):
+    async def run(cmd, **kwargs):
+        return SimpleNamespace(exit_code=1, stdout="", stderr="cdp: connection refused")
+
+    class Screen:
+        family, size, max_turns, instruction = "mobilegym", (576, 1280), 20, "t"
+        session = SimpleNamespace(run=run)
+        act = end_episode = None
+
+        async def observe(self, action):
+            return b"png"
+
+    framed = explore.FramedScreen(Screen(), tmp_path)
+    assert asyncio.run(framed.observe(None)) == b"png"
+    assert framed.errors == ["frame 0: FrameReadError: frame text read exited 1: cdp: connection refused"]
 
 
 def test_an_incomplete_trace_is_rerun_then_booked_as_infra(tmp_path, monkeypatch):
