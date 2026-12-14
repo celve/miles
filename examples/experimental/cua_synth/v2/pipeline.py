@@ -53,7 +53,7 @@ from examples.experimental.cua_synth.calls import CallLog, ModelCall, read_calls
 from examples.experimental.cua_synth.generator import ChatClient, Completion, CostLedger, Generator
 from examples.experimental.cua_synth.runtime_catalog import RuntimeTaskRecord
 from examples.experimental.cua_synth.v2 import admit, dedup, explore, funnel
-from examples.experimental.cua_synth.v2.bundle import Trace
+from examples.experimental.cua_synth.v2.bundle import Trace, write_atomic
 from examples.experimental.cua_synth.v2.diff import Masks
 from examples.experimental.cua_synth.v2.export_manifest import manifest_path, record_digest, write_manifest
 from examples.experimental.cua_synth.v2.judge import Judge
@@ -685,9 +685,7 @@ def _read(path: Path) -> dict | None:
 
 def _write_json(path: Path, body: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text(json.dumps(body, ensure_ascii=False, indent=1, default=str))
-    os.replace(tmp, path)
+    write_atomic(path, json.dumps(body, ensure_ascii=False, indent=1, default=str).encode())
 
 
 def _rel(path: Path, out: Path) -> str:
