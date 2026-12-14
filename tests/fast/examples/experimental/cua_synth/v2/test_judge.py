@@ -1,0 +1,261 @@
+"""The S5 judge's inputs and family rule, repair's freeze, and the P3 calibration harness on fixture rollouts built
+from real r4 traces (design §5, D1, A1, A5)."""
+
+import json
+
+import pytest
+from examples.experimental.cua_synth.calls import read_calls
+from examples.experimental.cua_synth.v2 import calibrate
+from examples.experimental.cua_synth.v2.judge import Evidence, Judge, messages
+from examples.experimental.cua_synth.v2.repair import check_frozen
+from examples.experimental.cua_synth.v2.spec import Entry, Spec, SpecError
+
+from tests.fast.examples.experimental.cua_synth.v2 import author_cases as cases
+from tests.fast.examples.experimental.cua_synth.v2 import s5_cases as fx
+
+MASKS = cases.masks("notes")
+
+
+def rollout(tmp_path, n, edit=None):
+    return fx.write_rollout(tmp_path / "rollouts", n, edit)
+
+
+def judge(tmp_path, answer=None):
+    gen, chat = fx.generator(answer or fx.todo_judge(), tmp_path / "calls.jsonl", "glm-judge")
+    return Judge(gen, family="glm", author_family="qwen"), chat
+
+
+def test_the_judge_sees_the_instruction_answer_diff_and_key_frames_never_the_verifier(tmp_path):
+    r = rollout(tmp_path, 0)
+    j, chat = judge(tmp_path)
+
+    verdict = j.label(
+        Evidence.of_trace("Tick off the to-do", r.trace_dir, MASKS), MASKS, context={"state": "policy:0"}
+    )
+
+    sent = chat.requests[0]
+    assert set(sent["body"]) == {"request", "final_answer", "changes", "screenshots", "reply_schema"}
+    assert sent["body"]["final_answer"] == "done" and sent["images"] == 2
+    assert [c["path"] for c in sent["body"]["changes"]] == [fx.DONE, "notes.todos[id=xt_1].updatedAt"]
+    text = json.dumps(sent["messages"], ensure_ascii=False)
+    assert not any(word in text for word in ("assertions", "expected_changes", '"class"', '明天去车站\\" '))
+    assert verdict.verdict == "completed" and verdict.mode == "frames"
+    [call] = read_calls(tmp_path / "calls.jsonl")
+    assert (call.stage, call.context) == ("judge", {"state": "policy:0", "mode": "frames"})
+
+
+def test_diff_only_mode_sends_no_screenshot(tmp_path):
+    r = rollout(tmp_path, 0)
+    evidence = Evidence.of_trace("Tick off the to-do", r.trace_dir, MASKS, frames=False)
+
+    content = messages(evidence, MASKS)[1]["content"]
+
+    assert [p["type"] for p in content] == ["text"]
+    assert "none" in json.loads(content[0]["text"])["screenshots"]
+
+
+def test_the_same_prompt_is_judged_once(tmp_path):
+    r = rollout(tmp_path, 0)
+    j, chat = judge(tmp_path)
+    evidence = Evidence.of_trace("Tick off the to-do", r.trace_dir, MASKS)
+
+    assert j.label(evidence, MASKS) == j.label(evidence, MASKS)
+    assert len(chat.requests) == 1
+
+
+@pytest.mark.parametrize("family, author", [("qwen", "qwen"), ("Qwen ", "qwen"), ("", "qwen")])
+def test_the_judge_is_never_the_authors_family(family, author, tmp_path):
+    gen, _ = fx.generator(fx.todo_judge(), tmp_path / "calls.jsonl")
+
+    with pytest.raises(ValueError):
+        Judge(gen, family=family, author_family=author)
+
+
+# ---- repair's freeze ----------------------------------------------------------------------------------------------
+
+
+def frozen_spec():
+    app, reply, _ = cases.CASES["clock.enable_alarm"]
+    return Spec.from_reply(reply, app)
+
+
+def revised(**changes):
+    entries = [e.model_copy(deep=True) for e in frozen_spec().entries]
+    for i, update in changes.items():
+        entries[int(i[1:])] = entries[int(i[1:])].model_copy(update=update)
+    return entries
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        revised(e1={"cls": "forbidden"}),
+        revised(e0={"match": "any_of", "options": [True]}),
+        [*revised(), Entry.model_validate({"class": "forbidden", "path": "clock.settings"})],
+        revised()[:1],
+    ],
+    ids=["reclass an incidental", "change a match mode", "add a forbidden entry", "drop an incidental"],
+)
+def test_repair_may_change_classes_of_unrequired_entries_and_match_modes(entries):
+    check_frozen(frozen_spec(), entries)
+
+
+@pytest.mark.parametrize(
+    "entries, error",
+    [
+        (revised(e0={"value": {"target": False}}), "entry 0 is frozen"),
+        (revised(e0={"cls": "incidental"}), "entry 0 is frozen"),
+        (revised()[1:], "entry 0 is frozen"),
+        (revised(e1={"cls": "required"}), "adds no required entry"),
+    ],
+    ids=["a required value", "a required class", "a required entry moved", "a new required entry"],
+)
+def test_repair_never_touches_what_s3_froze(entries, error):
+    with pytest.raises(SpecError, match=error):
+        check_frozen(frozen_spec(), entries)
+
+
+# ---- calibration --------------------------------------------------------------------------------------------------
+
+
+def calibration_set(tmp_path):
+    """Eight labelled rollouts over two workflows; the judge fixture misreads a hidden word count without screens."""
+    edits = [
+        (None, "completed", "policy"),
+        (fx.wrong_record, "failed", "policy"),
+        (fx.untouched, "failed", "solver"),
+        (fx.edited(settings={"showWordCount": False}), "failed", "policy"),
+        (fx.edited(stamp=5), "completed", "solver"),
+        (fx.edited(todos={"xt_2": True}), "failed", "policy"),
+        (fx.edited(todos={"xt_4": True}, stamp=6), "failed", "solver"),
+        (fx.edited(stamp=7), "completed", "policy"),
+    ]
+    rows = []
+    for n, (edit, label, actor) in enumerate(edits):
+        r = rollout(tmp_path, n, edit)
+        rows.append({"rollout": str(r.trace_dir.parent), "label": label, "family": "notes", "actor": actor,
+                     "workflow": f"notes/todo-{n % 2}", "instruction": "Tick off the to-do"})  # fmt: skip
+    manifest = tmp_path / "manifest.jsonl"
+    manifest.write_text("\n".join(json.dumps(r) for r in rows))
+    return manifest
+
+
+def calibration_judge(body, images):
+    seen = fx.changes(body)
+    if fx.WORD_COUNT in seen and not images:
+        return {"verdict": "cant_tell", "reason": "no screen shows the word count"}
+    if fx.WORD_COUNT in seen:
+        return {"verdict": "completed", "reason": "misread"}
+    return fx.todo_judge()(body, images)
+
+
+def test_the_calibration_report_scores_each_arm_by_family_and_actor(tmp_path):
+    items = calibrate.load_manifest(calibration_set(tmp_path))
+    j, _ = judge(tmp_path, calibration_judge)
+
+    result, rows = calibrate.calibrate(j, items, lambda trace: MASKS)
+
+    frames, bare = result["frames"]["overall"], result["diff_only"]["overall"]
+    assert (frames["labelled"], frames["correct"], frames["false_completed"], frames["failures"]) == (8, 7, 1, 5)
+    assert frames["false_completed_rate"] == 0.2 and not frames["meets_bar"]
+    assert (bare["correct"], bare["false_completed"], bare["abstained"]) == (7, 0, 1)
+    assert set(result["frames"]["by_actor"]) == {"policy", "solver"}
+    assert result["frames"]["by_actor"]["solver"]["accuracy"] == 1.0
+    text = calibrate.render(result)
+    assert "frames     overall" in text and "diff_only  actor=policy" in text
+
+
+def test_calibration_splits_by_workflow():
+    items = [calibrate.Item(f"r{n}", "failed", "notes", "policy", f"w{n % 5}") for n in range(40)]
+
+    halves = calibrate.split(items)
+
+    assert halves["dev"] and halves["eval"]
+    assert not {i.workflow for i in halves["dev"]} & {i.workflow for i in halves["eval"]}
+
+
+def test_evaluation_refuses_a_judge_not_frozen_on_the_development_half(tmp_path, monkeypatch):
+    frozen, url, masks = tmp_path / "frozen.json", "http://judge:30000/v1", "none"
+    dev = [calibrate.Item("r0", "failed", "notes", "policy", "w-dev")]
+    evaluation = [calibrate.Item("r1", "failed", "notes", "policy", "w-eval")]
+    with pytest.raises(ValueError, match="freeze it"):
+        calibrate.check_frozen(frozen, "glm-judge", url, masks, evaluation)
+    calibrate.freeze(frozen, "glm-judge", url, masks, dev)
+    calibrate.check_frozen(frozen, "glm-judge", url, masks, evaluation)
+    for model, endpoint, mask in (("glm-judge-2", url, masks), ("glm-judge", "http://other/v1", masks),
+                                  ("glm-judge", url, "sha256:other")):  # fmt: skip
+        with pytest.raises(ValueError, match="changed since it was frozen"):
+            calibrate.check_frozen(frozen, model, endpoint, mask, evaluation)
+    with pytest.raises(ValueError, match="development half"):
+        calibrate.check_frozen(frozen, "glm-judge", url, masks, dev)
+    monkeypatch.setattr(calibrate, "prompt_digest", lambda: "sha256:edited")
+    with pytest.raises(ValueError, match="changed since it was frozen"):
+        calibrate.check_frozen(frozen, "glm-judge", url, masks, evaluation)
+
+
+def test_the_masks_digest_follows_their_content(tmp_path):
+    folder = tmp_path / "masks"
+    folder.mkdir()
+    (folder / "notes.json").write_text(json.dumps(MASKS.to_dict()))
+    first = calibrate.masks_digest(folder)
+
+    (folder / "notes.json").write_text(json.dumps({**MASKS.to_dict(), "patterns": []}))
+
+    assert calibrate.masks_digest(None) == "none"
+    assert calibrate.masks_digest(folder) != first
+
+
+@pytest.mark.parametrize("module", ["judge", "author", "diff"])
+def test_the_frozen_prompt_covers_how_the_judges_input_is_built(module, monkeypatch):
+    import inspect
+
+    from examples.experimental.cua_synth.v2 import judge as judge_mod
+
+    before = judge_mod.prompt_digest()
+    real = inspect.getsource
+    monkeypatch.setattr(
+        judge_mod.inspect,
+        "getsource",
+        lambda m: real(m) + "# edited" if m.__name__.endswith(f".{module}") else real(m),
+    )
+
+    assert judge_mod.prompt_digest() != before
+
+
+def test_a_rollout_without_key_frames_is_reported_apart_from_both_arms(tmp_path):
+    import shutil
+
+    items = calibrate.load_manifest(calibration_set(tmp_path))
+    shutil.rmtree(items[1].trace_dir / "frames")
+    j, chat = judge(tmp_path, calibration_judge)
+
+    result, rows = calibrate.calibrate(j, items, lambda trace: MASKS)
+
+    assert result["incomplete"] == [items[1].rollout]
+    assert result["frames"]["overall"]["labelled"] == result["diff_only"]["overall"]["labelled"] == 7
+    assert len({r["call_id"] for r in rows["frames"]} & {r["call_id"] for r in rows["diff_only"]}) == 0
+    assert "incomplete (no end bundle or no key frames), left out of both arms: 1" in calibrate.render(result)
+    assert result["meets_bar"] is False
+
+
+def test_the_bar_is_never_met_without_a_labelled_failure():
+    rows = [{"label": "completed", "verdict": "completed", "family": "notes", "actor": "policy"}] * 10
+
+    assert not calibrate.metrics(rows)["meets_bar"]
+
+
+def test_the_calibration_cli_prints_the_report_against_an_endpoint(tmp_path, capsys):
+    from examples.experimental.cua_synth.v2.smoke import ScriptedPolicy
+
+    manifest = calibration_set(tmp_path)
+    reply = json.dumps({"verdict": "failed", "reason": "fixture"})
+    server = ScriptedPolicy([], filler=reply)
+    with server:
+        args = ["--manifest", str(manifest), "--freeze", str(tmp_path / "frozen.json"), "--base-url", server.base_url,
+                "--model", "judge", "--family", "glm", "--author-family", "qwen", "--out", str(tmp_path / "out")]  # fmt: skip
+        assert calibrate.main([*args, "--split", "dev"]) == 0
+        assert calibrate.main([*args, "--split", "eval"]) == 0
+
+    printed = capsys.readouterr().out
+    assert printed.count("frames     overall") == 2
+    assert json.loads((tmp_path / "out" / "report-eval.json").read_text())["split"] == "eval"
