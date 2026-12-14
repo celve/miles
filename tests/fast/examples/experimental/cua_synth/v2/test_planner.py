@@ -1,0 +1,303 @@
+"""Design §6: the planner picks the least-covered cell, skips held-out families, stops at the stuck and saturation
+limits, freezes each try's seed before the explorer sees it, and resumes from its saved state."""
+
+import json
+
+import pytest
+from examples.experimental.cua_synth.splits import assign_splits
+from examples.experimental.cua_synth.substrate import World
+from examples.experimental.cua_synth.v2.inventory import Cell, Evidence, Inventory
+from examples.experimental.cua_synth.v2.planner import Planner, PlannerError, try_seed
+from examples.experimental.cua_synth.v2.stub_desktop import stub
+
+
+def _cell(app: str, op: str = "create", **kw) -> Cell:
+    fields = {"family": app, "evidence": (Evidence(source="audit", ref=f"{app}:x"),), "added_in": 1, **kw}
+    return Cell(substrate="mobilegym", app=app, app_name=app.title(), operation=op, **fields)
+
+
+def _inv(*cells: Cell) -> Inventory:
+    return Inventory(substrate="mobilegym", version=1, cells=cells)
+
+
+SPLITS = {"notes": "train", "clock": "train", "sms": "train", "wechat": "held_out"}
+
+
+def _open(tmp_path, inv=None, splits=SPLITS, **kw) -> Planner:
+    inv = inv or _inv(_cell("notes"), _cell("clock"), _cell("sms"))
+    return Planner.open(
+        tmp_path / "state.json", [inv] if isinstance(inv, Inventory) else inv, splits, run_seed="r", **kw
+    )
+
+
+def _cells_of(planner: Planner, n: int) -> list[str]:
+    return [planner.next_try()[0].cell_id for _ in range(n)]
+
+
+def test_ties_spread_over_cells_by_pending_then_id(tmp_path):
+    p = _open(tmp_path)
+    assert _cells_of(p, 4) == [
+        "mobilegym/clock/clock/create",
+        "mobilegym/notes/notes/create",
+        "mobilegym/sms/sms/create",
+        "mobilegym/clock/clock/create",
+    ]
+
+
+def test_the_cell_with_fewest_accepted_distinct_workflows_goes_first(tmp_path):
+    p = _open(tmp_path)
+    picked = []
+    # Each pick is closed with this outcome: an accepted signature, or None for a failure.
+    for outcome in ["a", "a", None, "a", "b", "a", "x"]:
+        t, _ = p.next_try()
+        picked.append(t.cell_id.split("/")[1])
+        p.fail(t.id, "x") if outcome is None else p.accept(t.id, outcome, "s")
+    # A failed sms still beats cells with a workflow; a repeated signature in notes adds no workflow.
+    assert picked == ["clock", "notes", "sms", "sms", "clock", "notes", "notes"]
+
+
+def test_held_out_families_are_never_picked(tmp_path):
+    p = _open(tmp_path, _inv(_cell("notes"), _cell("wechat")))
+    assert set(_cells_of(p, 5)) == {"mobilegym/notes/notes/create"}
+    assert p.report()["not_supported"]["held_out"] == 1
+
+
+def test_calc_and_vscode_are_skipped_when_the_split_holds_them_out(tmp_path):
+    desktop = stub()
+    splits = {c.family: "held_out" if c.family in ("calc", "vscode") else "train" for c in desktop.cells}
+    p = Planner.open(tmp_path / "s.json", [desktop], splits, run_seed="r", allow_provisional=True)
+    families = {p.next_try()[0].cell_id.split("/")[1] for _ in range(len(desktop.cells))}
+    assert families == {"chrome", "gimp", "impress", "writer", "thunderbird", "vlc", "os"}
+
+
+def test_a_policy_that_trains_on_calc_or_vscode_is_refused(tmp_path):
+    desktop = stub()
+    all_train = assign_splits(
+        [World(id=c.family, family=c.family) for c in desktop.cells], held_out_fraction=0, seed="s"
+    )
+    with pytest.raises(PlannerError, match=r"\['calc', 'vscode'\] must stay held out"):
+        Planner.open(tmp_path / "s.json", [desktop], all_train.families, run_seed="r", allow_provisional=True)
+
+
+def _chrome_only() -> Inventory:
+    return Inventory(substrate="desktop", version=1, cells=tuple(c for c in stub().cells if c.family == "chrome"))
+
+
+def test_a_policy_that_trains_on_calc_is_refused_even_when_the_inventory_has_no_calc(tmp_path):
+    with pytest.raises(PlannerError, match="must stay held out"):
+        Planner.open(tmp_path / "s.json", [_chrome_only()], {"chrome": "train", "calc": "train"}, run_seed="r")
+
+
+def test_a_reached_calc_operation_is_never_handed_out(tmp_path):
+    splits = {"chrome": "train", "calc": "held_out"}
+    p = Planner.open(tmp_path / "s.json", [_chrome_only()], splits, run_seed="r", allow_provisional=True)
+    t, _ = p.next_try()
+    p.add_operation(try_id=t.id, substrate="desktop", family="calc", app="calc", app_name="Calc", operation="edit")
+    picked = {p.next_try()[0].cell_id.split("/")[1] for _ in range(8)}
+    assert picked == {"chrome"}
+
+
+def test_resume_rechecks_the_saved_policy_and_refuses_an_old_state(tmp_path):
+    path = tmp_path / "s.json"
+    splits = {"chrome": "train", "calc": "held_out"}
+    Planner.open(path, [_chrome_only()], splits, run_seed="r")
+    saved = json.loads(path.read_text())
+    path.write_text(json.dumps({**saved, "splits": {**splits, "calc": "train"}}))
+    with pytest.raises(PlannerError, match="must stay held out"):
+        Planner.open(path, [_chrome_only()], {**splits, "calc": "train"}, run_seed="r")
+    path.write_text(json.dumps({**saved, "schema_version": 1}))
+    with pytest.raises(PlannerError, match="state version 1"):
+        Planner.open(path, [_chrome_only()], splits, run_seed="r")
+
+
+def test_a_family_missing_from_the_split_policy_refuses_the_planner(tmp_path):
+    with pytest.raises(PlannerError, match="no split"):
+        _open(tmp_path, _inv(_cell("gallery")))
+
+
+def test_deferred_kinds_and_provisional_cells_are_not_handed_out(tmp_path):
+    inv = _inv(_cell("notes"), _cell("clock", kind="query"), _cell("sms", basis="provisional", evidence=()))
+    p = _open(tmp_path, inv)
+    assert set(_cells_of(p, 4)) == {"mobilegym/notes/notes/create"}
+    r = p.report()
+    assert (r["supported"], r["not_supported"], r["provisional"]["cells"]) == (1, {"held_out": 0, "deferred": 1}, 1)
+
+
+def test_provisional_cells_are_handed_out_to_a_probe_and_counted_apart(tmp_path):
+    p = _open(tmp_path, _inv(_cell("sms", basis="provisional", evidence=())), allow_provisional=True)
+    t, _ = p.next_try()
+    assert t.cell_id == "mobilegym/sms/sms/create"
+    p.fail(t.id, "x")
+    r = p.report()
+    assert (r["supported"], r["attempted"], r["provisional"]["attempted"]) == (0, 0, 1)
+
+
+def _only(tmp_path) -> Planner:
+    return _open(tmp_path, _inv(_cell("notes")))
+
+
+NOTES = "mobilegym/notes/notes/create"
+
+
+def test_four_failures_leave_a_cell_open_and_the_fifth_makes_it_stuck_until_released(tmp_path):
+    p = _only(tmp_path)
+    for _ in range(4):
+        p.fail(p.next_try()[0].id, "empty diff")
+    assert p.report()["stuck"] == []
+    p.fail(p.next_try()[0].id, "empty diff")
+    assert p.next_try() is None
+    assert p.report()["stuck"] == [NOTES]
+    p.release_stuck(NOTES)
+    assert p.next_try() is not None
+
+
+def test_a_pending_success_does_not_reopen_a_stuck_cell(tmp_path):
+    p = _only(tmp_path)
+    tries = [p.next_try()[0] for _ in range(6)]
+    for t in tries[:5]:
+        p.fail(t.id, "x")
+    p.accept(tries[5].id, "sig", "added a todo")
+    assert p.next_try() is None
+
+
+def test_failures_count_in_the_order_tries_close(tmp_path):
+    p = _only(tmp_path)
+    tries = [p.next_try()[0] for _ in range(6)]
+    p.accept(tries[5].id, "sig", "added a todo")
+    for t in tries[:5]:
+        p.fail(t.id, "x")
+    assert p.next_try() is None
+
+
+def test_an_accept_closed_between_failures_splits_them_whatever_the_issue_order(tmp_path):
+    p = _only(tmp_path)
+    tries = [p.next_try()[0] for _ in range(6)]
+    for t in tries[:4]:
+        p.fail(t.id, "x")
+    p.accept(tries[5].id, "sig", "added a todo")
+    p.fail(tries[4].id, "x")
+    assert p.next_try() is not None
+
+
+def test_an_accept_resets_the_failure_count(tmp_path):
+    p = _only(tmp_path)
+    for _ in range(4):
+        p.fail(p.next_try()[0].id, "x")
+    p.accept(p.next_try()[0].id, "sig", "added a todo")
+    for _ in range(4):
+        p.fail(p.next_try()[0].id, "x")
+    assert p.next_try() is not None
+
+
+def test_four_accepts_with_one_signature_leave_a_cell_open_and_the_fifth_saturates_it(tmp_path):
+    p = _only(tmp_path)
+    for i in range(4):
+        p.accept(p.next_try()[0].id, "same", f"todo {i}")
+    p.accept(p.next_try()[0].id, "other", "pinned")
+    t, _ = p.next_try()
+    p.accept(t.id, "same", "todo 5")
+    assert p.next_try() is None
+    assert p.report()["saturated"] == [NOTES]
+
+
+def test_distinct_signatures_do_not_saturate(tmp_path):
+    p = _only(tmp_path)
+    for i in range(10):
+        p.accept(p.next_try()[0].id, f"sig-{i}", "x")
+    assert p.next_try() is not None
+
+
+def test_the_seed_is_saved_before_the_try_is_returned(tmp_path):
+    p = _only(tmp_path)
+    t, brief = p.next_try()
+    saved = json.loads((tmp_path / "state.json").read_text())["tries"]
+    assert saved == [t.model_dump(mode="json")]
+    assert t.seed == try_seed("r", t.cell_id, 0)
+    assert brief.try_id == t.id
+
+
+def test_seeds_differ_per_attempt_and_survive_resume_and_closing(tmp_path):
+    p = _only(tmp_path)
+    first, second = p.next_try()[0], p.next_try()[0]
+    assert first.seed != second.seed
+    p.fail(first.id, "x")
+    resumed = _only(tmp_path)
+    assert [t.seed for t in resumed.state.tries] == [first.seed, second.seed]
+    assert resumed.brief(second.id).value_seeds == p.brief(second.id).value_seeds
+
+
+def test_another_run_seed_gives_other_seeds(tmp_path):
+    a = Planner.open(tmp_path / "a.json", [_inv(_cell("notes"))], SPLITS, run_seed="a").next_try()[0]
+    b = Planner.open(tmp_path / "b.json", [_inv(_cell("notes"))], SPLITS, run_seed="b").next_try()[0]
+    assert a.seed != b.seed
+
+
+def test_resume_continues_and_refuses_other_inputs(tmp_path):
+    p = _open(tmp_path)
+    t, _ = p.next_try()
+    p.accept(t.id, "s", "x")
+    resumed = _open(tmp_path)
+    assert resumed.report()["accepted"] == 1
+    assert resumed.next_try()[0].id != t.id
+    with pytest.raises(PlannerError, match="splits"):
+        _open(tmp_path, splits={**SPLITS, "notes": "held_out"})
+    with pytest.raises(PlannerError, match="base"):
+        _open(tmp_path, _inv(_cell("notes"), _cell("clock")))
+
+
+def test_a_try_closes_once(tmp_path):
+    p = _only(tmp_path)
+    t, _ = p.next_try()
+    p.fail(t.id, "x")
+    with pytest.raises(PlannerError, match="already failed"):
+        p.accept(t.id, "s", "x")
+
+
+def test_an_operation_reached_outside_the_inventory_is_added_in_a_new_version(tmp_path):
+    p = _only(tmp_path)
+    t, _ = p.next_try()
+    cell = p.add_operation(
+        try_id=t.id, substrate="mobilegym", family="notes", app="notes", app_name="Notes", operation="delete"
+    )
+    inv = p.state.inventories["mobilegym"]
+    assert (inv.version, cell.added_in, cell.evidence) == (2, 2, (Evidence(source="explorer", ref=t.id),))
+    assert inv.history[-1].added == ("mobilegym/notes/notes/delete",)
+    assert _only(tmp_path).state.inventories["mobilegym"].version == 2
+    assert p.next_try()[1].wording == "in Notes, delete or remove something"
+    again = p.add_operation(
+        try_id=t.id, substrate="mobilegym", family="notes", app="notes", app_name="Notes", operation="delete"
+    )
+    assert again == cell and p.state.inventories["mobilegym"].version == 2
+
+
+def test_a_probe_try_turns_a_provisional_cell_demonstrated(tmp_path):
+    desktop = stub()
+    splits = {c.family: "held_out" if c.family in ("calc", "vscode") else "train" for c in desktop.cells}
+    p = Planner.open(tmp_path / "s.json", [desktop], splits, run_seed="r", allow_provisional=True)
+    t, _ = p.next_try()
+    family, op = t.cell_id.split("/")[1], t.cell_id.split("/")[3]
+    cell = p.add_operation(try_id=t.id, substrate="desktop", family=family, app=family, app_name="x", operation=op)
+    assert cell.basis == "demonstrated" and p.state.inventories["desktop"].history[-1].demonstrated == (t.cell_id,)
+
+
+def test_the_report_keeps_supported_attempted_accepted_and_stuck_apart(tmp_path):
+    p = _open(tmp_path, _inv(_cell("notes"), _cell("clock"), _cell("sms"), _cell("wechat")))
+    clock, notes = p.next_try()[0], p.next_try()[0]
+    p.accept(clock.id, "s", "x")
+    p.fail(notes.id, "x")
+    r = p.report()
+    assert (r["supported"], r["attempted"], r["accepted"], r["stuck"]) == (3, 2, 1, [])
+    assert r["tries"] == {"pending": 0, "accepted": 1, "failed": 1}
+
+
+def test_the_brief_carries_the_cell_memory_values_and_a_capped_depth(tmp_path):
+    p = _only(tmp_path)
+    for i in range(12):
+        p.accept(p.next_try()[0].id, f"s{i}", f"added todo {i}")
+    _, brief = p.next_try()
+    assert brief.wording == "in Notes, create something new"
+    assert brief.memory == tuple(f"added todo {i}" for i in range(2, 12))
+    assert len(set(brief.value_seeds)) == 3
+    assert brief.depth_target == 12
+    fresh = Planner.open(tmp_path / "fresh.json", [_inv(_cell("notes"))], SPLITS, run_seed="r")
+    assert fresh.next_try()[1].depth_target == 3

@@ -17,7 +17,8 @@ async def emulate_phone(page: cdp.Page) -> None:
 
 
 def load_adapter():
-    """The recipe's ``mobilegym_adapter``, its browser driver stood in for by this page's DevTools errors."""
+    """The recipe's ``mobilegym_adapter``, whose stand-in for the browser driver takes a page script that threw on this
+    DevTools page (``ScriptError``) as the driver's ``Error``; any other DevTools failure stays the sandbox's."""
     adapter = importlib.import_module("mobilegym_adapter")
-    adapter.install_playwright_stub(error=cdp.CdpError)
+    adapter.install_playwright_stub(error=cdp.ScriptError)
     return adapter
