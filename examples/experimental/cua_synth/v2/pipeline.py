@@ -20,10 +20,11 @@ on (S4's and S5's, ``calls.s5.jsonl`` for the judge and repair, ``result.json``)
 
 **Resume.** Everything lives on disk; running the same command on the same ``<out>`` first finishes every try the
 planner still holds pending, from its furthest saved stage: a written ``result.json`` is booked; a saved candidate
-reruns S4 if ``s4.json`` is missing (its interrupted rollouts moved aside) and then S5 from the saved rollouts, reusing
-saved confirming or solver rollouts only when they ran the final verifier S5 reaches again; a kept explorer trace is
-authored again; anything earlier is moved aside and the same try (its seed fixed) is explored again. S5's state is in
-memory only, so a crash inside S5 costs its judge and repair calls once more.
+(``pipeline.json``) reruns S4 if ``s4.json`` is missing or torn, numbering its rollouts after the interrupted run's
+(a rollout directory, once claimed, keeps its number), and then S5 from the saved rollouts, reusing saved confirming or
+solver rollouts only when they ran the final verifier S5 reaches again; a kept explorer trace is authored again;
+anything earlier is moved aside and the same try (its seed fixed) is explored again. S5's state is in memory only, so a
+crash inside S5 costs its judge and repair calls once more. Closed tries get their bookkeeping back too (``reconcile``).
 
     python -m examples.experimental.cua_synth.v2.pipeline run <out> --base-url URL --policy-url URL \\
         --policy-checkpoint ID --solver-url URL --solver-checkpoint ID --judge-url URL --judge-family F \\
@@ -129,19 +130,20 @@ class Pipeline(funnel.Funnel):
         )
         k = dedup.key(spec, cell, cand.record.reset, trace.start)
         self.discover(row["try_id"], cell, k.operation)
-        state = {"schema": SCHEMA, "try_id": row["try_id"], "cell_id": row["cell_id"], "row": out, "key": _key(k)}
+        # the candidate S4 runs is kept here, written whole, since S4 rewrites its own candidate.json in place
+        state = {"schema": SCHEMA, "try_id": row["try_id"], "cell_id": row["cell_id"], "row": out, "key": _key(k),
+                 "candidate": cand.model_dump(mode="json", by_alias=True)}  # fmt: skip
         if verdict := self.index.check(cid, k):
             (home / "dedup.json").write_text(json.dumps({**state, "verdict": verdict}, ensure_ascii=False, indent=1))
             return self._lose(home, out, "dedup", f"dedup:{verdict}", _holders(self.index, cid, k))
         self.index.claim(cid, k)
-        cand.save(self.candidate_home(slug))
         _write_json(self.candidate_home(slug) / "pipeline.json", state)
         return await self.finish(slug)
 
     async def finish(self, slug: str) -> dict:
         """S4, S5 and emit for the candidate saved under ``slug``, from what its directory already holds."""
         chome = self.candidate_home(slug)
-        cand = Candidate.load(chome)
+        cand = Candidate.model_validate(json.loads((chome / "pipeline.json").read_text())["candidate"])
         s4 = _read(chome / "s4.json")
         attempts = _read(chome / S4_ATTEMPTS) or {}
         if s4 is None or s4.get("record_digest") != _digest(cand):
@@ -322,7 +324,7 @@ class Pipeline(funnel.Funnel):
         try:
             if (chome / "result.json").exists():
                 return self.book(slug)
-            if (chome / "candidate.json").exists() and (chome / "pipeline.json").exists():
+            if _read(chome / "pipeline.json") is not None:
                 return await self.finish(slug)
             row = _read(home / "explore.json")
             if row is not None and row.get("drop") is None and (home / "trace" / "trace.json").exists():
@@ -417,11 +419,15 @@ def write_log(out: Path, slug: str) -> Path:
     rows = _rollouts(chome / "rollouts")
     attempts = _read(chome / S4_ATTEMPTS) or {}
     s4_dirs, before = set(attempts.get("rollouts", [])), set(attempts.get("before", []))
+    open_ = _incomplete(chome / "rollouts")
     if (s4 := _read(chome / "s4.json")) is not None:
         events.append({"event": "s4", **s4, "attempts": [r for r in rows if r["rollout_id"] in s4_dirs - before],
-                       "interrupted": [r for r in rows if r["rollout_id"] in before]})  # fmt: skip
+                       "interrupted": [r for r in rows if r["rollout_id"] in before],
+                       "incomplete": {"attempts": [n for n in open_ if n in s4_dirs - before],
+                                      "interrupted": [n for n in open_ if n in before]}})  # fmt: skip
     if (s5 := _read(chome / "s5.json")) is not None:
         extra = [r for r in rows if s4_dirs and r["rollout_id"] not in s4_dirs]
+        s5 = {**s5, "incomplete_extra": [n for n in open_ if s4_dirs and n not in s4_dirs]}
         events.append({"event": "s5", **s5, "extra": extra, "held_out": _read(chome / HELD_OUT / "held_out.json")})
     if (result := _read(chome / "result.json")) is not None:
         events.append({"event": "result", **result})
@@ -595,11 +601,17 @@ def _mend_tail(path: Path) -> None:
 
 
 def _set_aside_torn(folder: Path) -> None:
-    """Move a rollout whose ``rollout.json`` a kill left half-written out of ``folder``, kept for the log."""
+    """Rename a ``rollout.json`` a kill left half-written to ``rollout.json.torn``: its directory keeps its number, so
+    the call records naming it still name that attempt, and loaders skip it as an incomplete one."""
     for name in _numbered(folder):
-        if (folder / name / "rollout.json").exists() and _read(folder / name / "rollout.json") is None:
-            (torn := folder.with_name(f"{folder.name}.torn")).mkdir(exist_ok=True)
-            shutil.move(str(folder / name), torn / f"{name}-{len(list(torn.iterdir()))}")
+        row = folder / name / "rollout.json"
+        if row.exists() and _read(row) is None:
+            row.rename(row.with_name("rollout.json.torn"))
+
+
+def _incomplete(folder: Path) -> list[str]:
+    """Rollouts claimed but never finished: killed mid-episode, or torn."""
+    return [n for n in _numbered(folder) if not (folder / n / "rollout.json").exists()]
 
 
 def _save_held_out(chome: Path, s5: admit.S5) -> None:
@@ -663,7 +675,7 @@ def _read(path: Path) -> dict | None:
     """The JSON at ``path``; None when it is missing or a kill left it half-written."""
     try:
         return json.loads(path.read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (OSError, ValueError):  # a JSON or UTF-8 decoding error alike
         return None
 
 

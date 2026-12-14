@@ -71,10 +71,20 @@ def test_row_selectors_and_indices_are_canonicalized_out_of_the_signature(start)
     def tick(todo):
         return spec({"class": "required", "path": f"notes.todos[id={todo}].completed", "value": {"target": True}})
 
-    assert dedup.canonical_path("contacts.list.3.name") == "contacts.list.*.name"
-    assert dedup.canonical_path("notes.todos[id=xt_1].completed") == "notes.todos[*].completed"
+    assert dedup.workflow_steps("contacts.list.3.name") == ("contacts", "list", "*", "name")
+    assert dedup.workflow_steps("notes.todos[id=xt_1].completed") == ("notes", "todos", "*", "completed")
     a, b = key(tick("xt_1"), start), key(tick("xt_2"), start)
     assert a.signature == b.signature and a.instance != b.instance
+
+
+def test_two_spellings_of_one_path_are_one_workflow_and_one_instance(start):
+    def view(path):
+        return key(spec({"class": "required", "path": path, "value": {"target": "list"}}), start)
+
+    plain, quoted = view("notes.settings.notesViewMode"), view('notes.settings.["notesViewMode"]')
+
+    assert (plain.signature, plain.instance) == (quoted.signature, quoted.instance)
+    assert dedup.workflow_steps('notes.["a.b"]') != dedup.workflow_steps("notes.a.b")
 
 
 def test_another_reset_is_another_instance(start):
@@ -102,6 +112,7 @@ def test_the_authors_new_row_label_and_what_repair_may_change_do_not_change_the_
         (new_note(), "create"),
         ([row("pinned", True)], "organize"),
         ([row("trashedAt", 1797273300000)], "delete"),
+        ([row("trashedAt", None)], None),  # Restore clears trashedAt: organize by the inventory, not a delete
         ([{"class": "required", "path": "notes.notes[id=xn_1].pinned", "value": {"target": True}}], "organize"),
         ([row("title", "Groceries")], "edit"),
         ([{"class": "required", "path": "notes.settings.notesViewMode", "value": {"target": "list"}}], "settings"),
@@ -111,8 +122,8 @@ def test_the_authors_new_row_label_and_what_repair_may_change_do_not_change_the_
            "value": {"target": "x"}}], None),
     ],
 )  # fmt: skip
-def test_the_operation_is_what_the_spec_alone_shows_by_the_inventorys_evidence(entries, operation):
-    assert dedup.operation_of(spec(*entries)) == operation
+def test_the_operation_is_what_the_spec_alone_shows_by_the_inventorys_evidence(entries, operation, start):
+    assert dedup.operation_of(spec(*entries), start) == operation
 
 
 def test_the_goal_the_planner_handed_out_does_not_change_the_signature(start):

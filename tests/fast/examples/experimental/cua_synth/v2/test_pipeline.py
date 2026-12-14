@@ -126,7 +126,7 @@ class FakeTries(Tries):
             spec = Spec.model_validate(candidate.spec)
             record = task_record(spec, compile_spec(spec, trace.start, trace.last), trace.record)
             ran = set(attempts["rollouts"])
-        done = [p for p in base.iterdir() if p.name.isdigit() and p.name not in ran
+        done = [p for p in base.iterdir() if p.name.isdigit() and p.name not in ran and (p / "rollout.json").exists()
                 and json.loads((p / "rollout.json").read_text())["actor"] == actor.role]  # fmt: skip
         edit, reward = plan[phase][len(done)]
         infra = reward == INFRA
@@ -317,7 +317,8 @@ def killed_in_s5(tmp_path, plans):
 def test_a_half_written_s4_summary_reruns_s4(tmp_path):
     plans = plan_of(notes__todo_done=ADMITTED)
     home = killed_in_s5(tmp_path, plans)
-    (home / "s4.json").write_text('{"schema": "cua_synth.v2.s4/1", "lab')
+    (home / "s4.json").write_bytes('{"schema": "cua_synth.v2.s4/1", "label": "明'.encode()[:-1])  # cut mid-character
+    (home / "candidate.json").write_text('{"schema": "cua_synth.v2.cand')  # S4 rewrites it in place
 
     again = make(tmp_path, [], plans)
     (row,) = go(again, 0)
@@ -326,17 +327,29 @@ def test_a_half_written_s4_summary_reruns_s4(tmp_path):
     assert (home / "s4.json.aside-0").exists()
 
 
-def test_a_half_written_extra_rollout_beside_a_whole_s4_summary_is_set_aside(tmp_path):
-    plans = plan_of(notes__todo_done=ADMITTED)
-    home = killed_in_s5(tmp_path, plans)
-    (home / "rollouts" / "9").mkdir()
-    (home / "rollouts" / "9" / "rollout.json").write_text('{"schema"')
+def test_a_half_written_extra_rollout_keeps_its_number_and_the_next_extra_takes_a_new_one(tmp_path):
+    sole = {"policy": [(fx.edited(settings={"showWordCount": False}), 0.0), (fx.wrong_record, 0.0),
+                       (fx.untouched, 0.0), (fx.wrong_record, 0.0)], "solver": [(fx.untouched, 0.0)] * 2,
+            "confirm": [(SUCCESS, 1.0)]}  # fmt: skip
+    plans = plan_of(notes__todo_done=sole)
+    killed = make(tmp_path, ["notes.todo_done"], plans, kill_at=7)  # the confirming episode
+    killed.judge = JudgeChat(fx.todo_judge(tolerate=(fx.WORD_COUNT,)))
+    with pytest.raises(Killed):
+        go(killed, 1)
+    home = tmp_path / "candidates" / cid(killed.planner.state.tries[0].id)
+    (home / "rollouts" / "6").mkdir()  # the confirming episode the kill cut off mid-write
+    (home / "rollouts" / "6" / "rollout.json").write_text('{"schema"')
 
     again = make(tmp_path, [], plans)
+    again.judge = JudgeChat(fx.todo_judge(tolerate=(fx.WORD_COUNT,)))
     (row,) = go(again, 0)
 
-    assert row["stage"] == "emitted" and again.tries.episodes == 0
-    assert (home / "rollouts.torn" / "9-0" / "rollout.json").exists()
+    assert (row["stage"], row["label"]) == ("emitted", "trainable")
+    assert (home / "rollouts" / "6" / "rollout.json.torn").exists() and (
+        home / "rollouts" / "7" / "rollout.json"
+    ).exists()
+    s5 = next(json.loads(line) for line in (tmp_path / "log" / f"{cid(row['try_id'])}.jsonl").open() if '"s5"' in line)
+    assert ([r["rollout_id"] for r in s5["extra"]], s5["incomplete_extra"]) == (["7"], ["6"])
 
 
 def test_a_half_written_funnel_row_or_call_log_line_is_mended_on_restart(tmp_path):
