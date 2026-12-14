@@ -169,7 +169,7 @@ class MobileGym:
         return result
 
     async def snapshot(self, start: bool) -> dict:
-        """The state and route the judge reads, at reset for ``start`` or now, stamped with the counters."""
+        """The state and route the judge reads (at reset for ``start``, else what it judged, else now), with the counters."""
         snap = await self._adapter_call("snapshot", lambda page: self.adapter.snapshot(page, start=start))
         if start:
             return {**snap, "frame": None, "step": 0, "episode": None}

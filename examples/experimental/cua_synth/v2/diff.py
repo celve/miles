@@ -3,7 +3,8 @@
 A change's ``keys`` locate it: a dict key is a string, and a list row is ``(field, value)``, the first of
 ``ID_FIELDS`` (bench_env's ``StateComparator`` order) that every row of the list carries with distinct values. A list
 whose rows have no such field changes as a whole, with the rows it ``added`` and ``removed``. ``Change.path`` renders
-the keys in ``mobilegym_synth.resolve``'s grammar (``chats[id=c1].unread``) when it can be read back that way.
+the keys in ``mobilegym_synth.resolve``'s grammar, ``chats[id=c1].unread`` or ``alarms["deskclock:a.2"]`` for a key
+with dots, when it can be read back that way.
 
 Only the state sources are diffed (``STATE_SOURCES``): the route says where the screen is, not what the episode did.
 
@@ -17,6 +18,7 @@ Only the state sources are diffed (``STATE_SOURCES``): the route says where the 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -28,8 +30,8 @@ STATE_SOURCES = {"mobilegym": ("apps", "os")}
 MASKS_SCHEMA = "cua_synth.v2.masks/1"
 MIN_NOOP_RUNS = 3
 WILDCARD = "*"
-# characters resolve's path grammar cannot carry inside a key or a selector value
-_UNSAFE = frozenset(".[]=")
+# a key resolve's grammar reads bare; any other key is written as a JSON-quoted literal ["a.b"]
+_PLAIN = re.compile(r'[^.\[\]"]+')
 
 Key = str | tuple[str, str]
 
@@ -51,8 +53,13 @@ class Change:
 
     @property
     def resolvable(self) -> bool:
-        """Whether ``path`` reads back to this value through ``mobilegym_synth.resolve``."""
-        return all(_safe(k) if isinstance(k, str) else _safe(k[0]) and _safe(k[1]) for k in self.keys)
+        """Whether ``path`` reads back to this value through ``mobilegym_synth.resolve``: a row selector needs a bare
+        field before it and a value without ``]``."""
+        return all(
+            isinstance(k, str)
+            or (i > 0 and _bare(self.keys[i - 1]) and _bare(k[0]) and "=" not in k[0] and k[1] and "]" not in k[1])
+            for i, k in enumerate(self.keys)
+        )
 
     def signature(self) -> tuple:
         return (self.source, self.keys, self.kind, _canonical(self.after))
@@ -61,7 +68,9 @@ class Change:
 def render(keys: Sequence[Key]) -> str:
     out = ""
     for key in keys:
-        if isinstance(key, str):
+        if isinstance(key, str) and not _bare(key):
+            out += f"[{json.dumps(key, ensure_ascii=False)}]"
+        elif isinstance(key, str):
             out += f".{key}" if out else key
         else:
             out += f"[{key[0]}={key[1]}]"
@@ -132,8 +141,8 @@ def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
 
 
-def _safe(text: str) -> bool:
-    return bool(text) and not (_UNSAFE & set(text))
+def _bare(key: Key) -> bool:
+    return isinstance(key, str) and _PLAIN.fullmatch(key) is not None
 
 
 # ---- volatile masks ---------------------------------------------------------------------------------------------
@@ -237,14 +246,40 @@ def _signatures(changes: Iterable[Change]) -> frozenset:
     return frozenset(c.signature() for c in changes)
 
 
-def drop_reason(changes: Sequence[Change], apps: Collection[str]) -> str | None:
-    """Why a masked diff yields no single-app task: ``empty``, or ``second_app`` when it changes an app outside ``apps``.
+# the apps that write each part of MobileGym's os store (the longest matching prefix wins); the rest is the system's
+OS_OWNERS: dict[tuple[str, ...], frozenset[str]] = {
+    ("providers", "contacts"): frozenset({"contacts"}),
+    ("providers", "media"): frozenset({"gallery"}),
+    ("providers", "sms"): frozenset({"sms"}),
+    ("services", "alarm_manager"): frozenset({"clock"}),
+    ("hardware", "alarmSet"): frozenset({"clock"}),
+    ("fileSystem",): frozenset({"file_manager", "gallery"}),
+    ("settings",): frozenset({"settings"}),
+    ("hardware",): frozenset({"settings"}),
+    ("telephony",): frozenset({"settings"}),
+    ("preferences",): frozenset({"settings"}),
+}
 
-    ``os`` state is no second app: the app under test writes some of it, such as the media store Gallery keeps."""
+
+def owners(change: Change) -> frozenset[str] | None:
+    """The apps that may have written ``change``: its own app, ``OS_OWNERS``'s for an os path, None for the system's."""
+    if change.source == "apps":
+        return frozenset(change.keys[:1])
+    for prefix, apps in sorted(OS_OWNERS.items(), key=lambda item: -len(item[0])):
+        if change.keys[: len(prefix)] == prefix:
+            return apps
+    return None
+
+
+def drop_reason(changes: Sequence[Change], apps: Collection[str]) -> str | None:
+    """Why a masked diff yields no single-app task: ``empty``, or ``second_app`` when it changes state only an app
+    outside ``apps`` writes, in that app's own store or its part of the os store (``OS_OWNERS``)."""
     if not changes:
         return "empty"
-    if any(c.source == "apps" and (not c.keys or c.keys[0] not in apps) for c in changes):
-        return "second_app"
+    for change in changes:
+        written_by = owners(change)
+        if written_by is not None and not written_by & set(apps):
+            return "second_app"
     return None
 
 
@@ -252,26 +287,28 @@ def drop_reason(changes: Sequence[Change], apps: Collection[str]) -> str | None:
 
 NEW = "<new>"
 NOW = "<now>"
-# a value stamped from the clock: epoch milliseconds within a day of the capture's own time
+# fields an app stamps from the clock on any edit (bench_env ignores contacts' too); scheduled times are not among them
+AUTO_STAMPS = frozenset({"updatedAt"})
 _CLOCK_WINDOW_MS = 24 * 3600 * 1000
 
 
 def run_signature(start: Bundle, end: Bundle, masks: Masks) -> list[str]:
     """What a run changed, less what differs between two runs of the same actions by construction alone.
 
-    The identity of a row the run added (generated afresh each run) becomes ``<new>``, and an epoch-millisecond value
-    within a day of ``end``'s clock becomes ``<now>``; two runs reached the same masked end state when these are equal.
+    The identity of a row the run added (generated afresh each run) becomes ``<new>``, and an ``AUTO_STAMPS`` field's
+    epoch milliseconds within a day of ``end``'s clock become ``<now>``; two runs reached the same masked end state when
+    these are equal.
     """
     changes = masks.apply(diff(start, end))
     added = {c.keys[-1] for c in changes if c.kind == "added" and c.keys and isinstance(c.keys[-1], tuple)}
     now = ((end.sources.get("os") or {}).get("time") or {}).get("timestamp")
 
-    def value(v):
+    def value(v, stamp=False):
         if isinstance(v, dict):
-            return {k: NEW if (k, str(x)) in added else value(x) for k, x in v.items()}
+            return {k: NEW if (k, str(x)) in added else value(x, k in AUTO_STAMPS) for k, x in v.items()}
         if isinstance(v, list):
             return [value(x) for x in v]
-        if isinstance(now, int) and isinstance(v, int) and not isinstance(v, bool) and abs(v - now) < _CLOCK_WINDOW_MS:
+        if stamp and isinstance(now, int) and isinstance(v, int) and abs(v - now) < _CLOCK_WINDOW_MS:
             return NOW
         return v
 
@@ -283,8 +320,8 @@ def run_signature(start: Bundle, end: Bundle, masks: Masks) -> list[str]:
             c.source,
             [key(k) for k in c.keys],
             c.kind,
-            value(c.before),
-            value(c.after),
+            value(c.before, bool(c.keys) and c.keys[-1] in AUTO_STAMPS),
+            value(c.after, bool(c.keys) and c.keys[-1] in AUTO_STAMPS),
             value(list(c.added)),
             value(list(c.removed)),
         ]

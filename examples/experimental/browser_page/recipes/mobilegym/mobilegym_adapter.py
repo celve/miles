@@ -192,6 +192,7 @@ class _Episode:
     record: dict
     init_obs: Any
     max_steps: int
+    judged: dict | None = None
 
 
 _episode: _Episode | None = None
@@ -256,10 +257,13 @@ def _current(page) -> _Episode:
 
 
 async def snapshot(page, *, start: bool = False) -> dict:
-    """The state and route the judge reads: its initial observation for ``start``, else the page's now."""
+    """The state and route the judge reads: its initial observation for ``start``, the final one it judged once
+    ``reward`` has scored, else the page's now."""
     episode = _current(page)
     if start:
         return {"state": episode.init_obs.state, "route": episode.init_obs.route or {}}
+    if episode.judged is not None:
+        return episode.judged
     apps = list(episode.task.apps)
     state = await episode.env.get_state(required_apps=apps or None)
     return {"state": state, "route": await episode.env.get_route() or {}}
@@ -276,7 +280,7 @@ async def reward(page, task) -> dict:
     # Controller.run re-fetches the final state of the task's apps for the judge
     final = await snapshot(page)
     try:
-        return await score(
+        report = await score(
             record,
             episode.task,
             episode.init_obs,
@@ -284,6 +288,8 @@ async def reward(page, task) -> dict:
             facts,
             episode.max_steps,
         )
+        episode.judged = final
+        return report
     finally:
         episode.task.teardown(episode.env)
 

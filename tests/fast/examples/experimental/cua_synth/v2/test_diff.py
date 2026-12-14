@@ -52,10 +52,26 @@ def test_a_list_without_row_identity_changes_whole_with_its_added_and_removed_ro
     assert (reordered.kind, reordered.added, reordered.removed) == ("changed", (), ())
 
 
-def test_a_key_the_assertion_grammar_cannot_carry_is_marked_unresolvable():
-    before = state({"files": {"byPath": {}}}, kind="start")
-    (change,) = diff(before, state({"files": {"byPath": {"/sdcard/a.jpg": 1}}}))
-    assert change.keys == ("files", "byPath", "/sdcard/a.jpg") and not change.resolvable
+def test_a_key_with_dots_reads_back_as_a_quoted_literal():
+    alarms = {"com.android.deskclock:a2": {"enabled": False, "triggerAtMs": 1}}
+    end = state(
+        os={
+            "services": {
+                "alarm_manager": {
+                    "alarms": {**alarms, "com.android.deskclock:a2": {"enabled": True, "triggerAtMs": 1}}
+                }
+            }
+        }
+    )
+    (change,) = diff(state(os={"services": {"alarm_manager": {"alarms": alarms}}}, kind="start"), end)
+    assert change.path == 'services.alarm_manager.alarms["com.android.deskclock:a2"].enabled' and change.resolvable
+    assert mobilegym_synth.resolve(end.sources["os"], change.path) is True
+
+
+def test_a_row_selector_after_a_literal_key_is_marked_unresolvable():
+    before = state({"files": {"a.b": [{"id": "r1", "n": 0}]}}, kind="start")
+    (change,) = diff(before, state({"files": {"a.b": [{"id": "r1", "n": 1}]}}))
+    assert change.path == 'files["a.b"][id=r1].n' and not change.resolvable
 
 
 def test_the_route_is_where_the_screen_is_not_what_changed():
@@ -126,6 +142,20 @@ def test_drops_an_empty_change_and_one_in_a_second_app_but_not_the_os_store_an_a
     assert drop_reason(diff(start, wechat), ["gallery"]) == "second_app"
 
 
+def test_an_os_edit_only_a_second_app_writes_is_dropped_and_its_own_app_keeps_it():
+    alice = {"id": "c_alice", "starred": False}
+    start = state(os={"providers": {"media": {"favorites": []}, "contacts": {"contacts": [alice]}}}, kind="start")
+    starred = {"media": {"favorites": ["/a.jpg"]}, "contacts": {"contacts": [{**alice, "starred": True}]}}
+    changes = diff(start, state(os={"providers": starred}))
+    assert drop_reason(changes, ["gallery"]) == "second_app"
+    assert drop_reason(changes, ["gallery", "contacts"]) is None
+    assert (
+        drop_reason(diff(start, state(os={"providers": starred, "time": {"timestamp": 1}})), ["gallery"])
+        == "second_app"
+    )
+    assert drop_reason(diff(start, state(os={**start.sources["os"], "time": {"timestamp": 1}})), ["gallery"]) is None
+
+
 def test_two_runs_of_the_same_actions_match_up_to_generated_ids_and_clock_stamps():
     def run(note_id, now, title="Groceries"):
         start = state({"notes": {"notes": NOTE}}, {"time": {"timestamp": now - 60_000}}, kind="start")
@@ -136,3 +166,14 @@ def test_two_runs_of_the_same_actions_match_up_to_generated_ids_and_clock_stamps
     first = run_signature(*run("flqe7ax3", 1_797_265_522_000), masks)
     assert first == run_signature(*run("wjumajtw", 1_797_299_000_000), masks)
     assert first != run_signature(*run("wjumajtw", 1_797_299_000_000, title="Grocery"), masks)
+
+
+def test_a_scheduled_time_is_compared_as_it_is_not_as_a_clock_stamp():
+    def run(trigger_at):
+        alarms = {"deskclock:a2": {"enabled": False, "triggerAtMs": 0}}
+        start = state(os={"time": {"timestamp": 1_797_265_522_000}, "alarms": alarms}, kind="start")
+        moved = {"deskclock:a2": {"enabled": True, "triggerAtMs": trigger_at}}
+        return start, state(os={"time": {"timestamp": 1_797_265_582_000}, "alarms": moved})
+
+    masks = Masks(frozenset({("os", ("time",))}))
+    assert run_signature(*run(1_797_300_000_000), masks) != run_signature(*run(1_797_300_060_000), masks)

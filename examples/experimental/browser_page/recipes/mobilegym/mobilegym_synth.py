@@ -48,8 +48,11 @@ OPS = (
     "new_contains_exactly_once",
     "any_of",
 )
-# an assertion path step that picks list rows by a field, as resolve reads it: contacts[name=Alice]
-SELECTOR = re.compile(r"^(?P<field>[^[]+)\[(?P<key>[^=]+)=(?P<value>[^]]+)\]$")
+# an assertion path's steps: a key, a row selector contacts[name=Alice], or a quoted literal key ["a.b"] holding dots
+_KEY = r'[^.\[\]"]+(?:\[[^="\]]+=[^\]]+\])?'
+_LITERAL = r'\["(?:[^"\\]|\\.)*"\]'
+_PATH = re.compile(rf"(?:{_KEY}|{_LITERAL})(?:\.{_KEY}|\.?{_LITERAL})*")
+_PATH_STEP = re.compile(rf'(?P<literal>{_LITERAL})|(?P<field>[^.\[\]"]+)(?:\[(?P<key>[^="\]]+)=(?P<value>[^\]]+)\])?')
 _RESAMPLE_TRIES = 16
 # the fields that name a list row, in the order a new row is told from an edited one
 ROW_IDS = ("id", "key")
@@ -199,6 +202,10 @@ def _check_assertion(assertion: Any) -> None:
         raise InvalidRecord(f"assertion source must be one of {SOURCES}")
     if not isinstance(assertion.get("path", ""), str):
         raise InvalidRecord("assertion path must be a string")
+    try:
+        path_steps(assertion.get("path", ""))
+    except ValueError as e:
+        raise InvalidRecord(str(e)) from e
 
 
 def load_task(flow, record: dict):
@@ -290,15 +297,30 @@ def judge_task(task, record: dict):
 # ---- assertions -----------------------------------------------------------------------------------------------
 
 
+def path_steps(path: str) -> list[str | tuple[str, str, str]]:
+    """``path``'s steps: a key, or ``(field, key, value)`` for a row selector. A ValueError if it is not a path."""
+    if path and _PATH.fullmatch(path) is None:
+        raise ValueError(
+            f'assertion path step of {path!r} is not a key, a row selector field[key=value] or ["literal"]'
+        )
+    return [
+        (
+            json.loads(step["literal"][1:-1])
+            if step["literal"]
+            else step["field"] if step["key"] is None else (step["field"], step["key"], step["value"])
+        )
+        for step in _PATH_STEP.finditer(path)
+    ]
+
+
 def resolve(root: Any, path: str) -> Any:
     current = root
-    for part in path.split(".") if path else []:
-        selector = SELECTOR.match(part)
-        if selector:
-            rows = current.get(selector.group("field")) if isinstance(current, dict) else None
+    for part in path_steps(path):
+        if isinstance(part, tuple):
+            field, key, value = part
+            rows = current.get(field) if isinstance(current, dict) else None
             if not isinstance(rows, list):
                 return None
-            key, value = selector.group("key"), selector.group("value")
             current = next((r for r in rows if isinstance(r, dict) and str(r.get(key)) == value), None)
         elif isinstance(current, dict):
             current = current.get(part)

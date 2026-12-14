@@ -131,3 +131,28 @@ async def test_offline_verify_refuses_what_it_cannot_score_as_the_sandbox_did():
         await verify(judge, start, end, Episode("COMPLETE", 1))
     with pytest.raises(ValueError, match="start bundle"):
         await verify(record(["notes"], [NEW_NOTE]), end, end, Episode("COMPLETE", 1))
+
+
+class TickingEnv(FakeEnv):
+    async def get_state(self, *, required_apps=None):
+        self.state["os"]["time"] += 1
+        return await super().get_state(required_apps=required_apps)
+
+
+async def test_the_end_bundle_is_the_state_the_live_judge_scored_not_a_later_read():
+    clock = {"source": "os", "path": "time", "op": "eq", "expected": 100}
+    rec = record(["notes"], [clock])
+    adapter.MOBILEGYM_ROOT = ROOT
+    task, max_steps = adapter.offline_task(rec)
+    from bench_env.env.base import Observation
+
+    page = object()
+    init_obs = Observation(state=copy.deepcopy(START), route={"app": "notes", "path": "/"})
+    adapter._episode = adapter._Episode(page, TickingEnv(edit(time=99)), task, rec, init_obs, max_steps)
+    episode = {"stop_reason": "COMPLETE", "steps": 1, "answer": None}
+    live = await adapter.reward(page, {**rec, "episode": episode})
+
+    start = Bundle.from_snapshot("mobilegym", "start", await adapter.snapshot(page, start=True))
+    end = Bundle.from_snapshot("mobilegym", "end", {**await adapter.snapshot(page), "episode": episode})
+    assert end.sources["os"]["time"] == 100
+    assert live["is_correct"] and await verify(rec, start, end) == live

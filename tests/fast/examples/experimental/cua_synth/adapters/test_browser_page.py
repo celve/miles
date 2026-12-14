@@ -393,7 +393,7 @@ def test_a_record_on_a_benchmark_test_template_is_refused(suffix):
     ],
 )
 def test_a_record_sets_up_and_judges_only_its_worlds_apps(sub, reset, verifier):
-    with pytest.raises(ValueError, match="not in world 'notes'|outside the task's apps|must start at"):
+    with pytest.raises(ValueError, match="not in world 'notes'|outside the task's apps|must start at|path step"):
         sub.to_native(record(verifier=verifier, reset=reset))
     relative = {"assertions": GOOD["assertions"], "expected_changes": ["sort", "os.wifi", "apps.notes.notes"]}
     assert sub.to_native(record(verifier=relative))["verifier"]["expected_changes"] == relative["expected_changes"]

@@ -198,6 +198,20 @@ def test_an_assertion_reads_every_os_path_such_as_the_media_store_gallery_writes
     mobilegym_synth.check_scope({**FREE, "verifier": {"kind": "assert", "assertions": [favorite]}}, ["notes"])
 
 
+def test_an_os_key_with_dots_is_read_as_a_quoted_literal_and_a_malformed_path_is_refused():
+    path = 'services.alarm_manager.alarms["com.android.deskclock:a2"].enabled'
+    enabled = {"source": "os", "path": path, "op": "eq", "expected": True}
+    final = copy.deepcopy(STATE)
+    final["os"]["services"] = {"alarm_manager": {"alarms": {"com.android.deskclock:a2": {"enabled": True}}}}
+    assert mobilegym_synth.assertion_check(enabled, judge_input(STATE, final), ["clock"])["passed"]
+    assert not mobilegym_synth.assertion_check(enabled, judge_input(STATE, STATE), ["clock"])["passed"]
+    for bad in ('alarms["a2"', "alarms..x", "alarms."):
+        with pytest.raises(mobilegym_synth.InvalidRecord, match="path step"):
+            mobilegym_synth.check_record(
+                {**FREE, "verifier": {"kind": "assert", "assertions": [{**enabled, "path": bad}]}}
+            )
+
+
 def test_new_contains_finds_only_rows_the_episode_added():
     final = copy.deepcopy(STATE)
     final["apps"]["notes"]["notes"].append({"id": "n2", "title": "Groceries", "body": "milk"})
