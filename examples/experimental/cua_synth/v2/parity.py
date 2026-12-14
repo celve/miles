@@ -14,6 +14,7 @@ Run from the celve/miles checkout with the AgentENV variables (``E2B_API_URL``, 
     python -m examples.experimental.cua_synth.v2.parity record <out> [trace ...]
     python -m examples.experimental.cua_synth.v2.parity noop <out> [app ...]
     python -m examples.experimental.cua_synth.v2.parity replay <out> [trace ...]
+    python -m examples.experimental.cua_synth.v2.parity rescore <out> [trace ...]   # replays compared again, offline
     python -m examples.experimental.cua_synth.v2.parity report <out>
 """
 
@@ -44,7 +45,8 @@ from examples.experimental.pillar1.x11_chrome import session as x11_chrome
 
 # a swipe up from the gesture bar: MobileGym's home gesture on the 576x1280 X11 phone
 HOME = ("drag", {"x1": 288, "y1": 1272, "x2": 288, "y2": 700})
-NOOP_WAIT_S = 10.0
+# past a minute, so the no-op resets straddle one: apps seed strings like "16:17" from the reset's clock
+NOOP_WAIT_S = 65.0
 
 
 def record(trace_id: str, app: str, instruction: str, assertions: list, changes: list) -> dict:
@@ -324,13 +326,6 @@ async def _record(out: Path, ids: list[str]) -> list[dict]:
             row["offline"] = await verify_trace(trace)
             row["equal"] = row["offline"] == row["live"]
             row["episode"] = vars(trace.end.episode) if trace.end and trace.end.episode else None
-            changes = diff(trace.start, trace.last)
-            row["changes"] = [c.source + ":" + c.path for c in changes]
-            app = rec["synth"]["apps"][0]
-            if (masks := _masks(out, app)) is not None:
-                masked = masks.apply(changes)
-                row |= {"masked": [c.source + ":" + c.path for c in masked], "drop": drop_reason(masked, [app])}
-                row["trim"] = trim(trace, masks)
         except Exception as e:
             row["exception"] = f"{type(e).__name__}: {e}"
             traceback.print_exc()
@@ -380,17 +375,7 @@ async def _replay(out: Path, ids: list[str]) -> list[dict]:
             original = Trace.load(out / "traces" / trace_id)
             ran = [(a["name"], a["args"]) for a in original.actions]
             row |= await _episode(rec, ran, answer, end, out / "replay" / trace_id)
-            replayed = Trace.load(out / "replay" / trace_id)
-            app = rec["synth"]["apps"][0]
-            masks, reset_masks = _masks(out, app) or Masks(), _masks(out, app, ".resets") or Masks()
-            start_left = reset_masks.apply(diff(original.start, replayed.start))
-            first, second = (run_signature(t.start, t.last, masks) for t in (original, replayed))
-            row |= {
-                "same_start": not start_left,
-                "same": not start_left and first == second,
-                "differences": sorted(set(first) ^ set(second))[:10]
-                + [c.source + ":" + c.path for c in start_left][:10],
-            }
+            row |= _compare(out, trace_id)
         except Exception as e:
             row["exception"] = f"{type(e).__name__}: {e}"
             traceback.print_exc()
@@ -399,7 +384,30 @@ async def _replay(out: Path, ids: list[str]) -> list[dict]:
     return rows
 
 
+def _rescore(out: Path, ids: list[str]) -> list[dict]:
+    """The replay comparison again, from the saved original and replayed traces, under the current masks."""
+    rows = [{"id": trace_id, "rescored": True, **_compare(out, trace_id)} for trace_id in ids]
+    for row in rows:
+        print(json.dumps({k: row.get(k) for k in ("id", "same", "differences")}), flush=True)
+    return rows
+
+
+def _compare(out: Path, trace_id: str) -> dict:
+    original, replayed = Trace.load(out / "traces" / trace_id), Trace.load(out / "replay" / trace_id)
+    app = TRACES[trace_id][0]["synth"]["apps"][0]
+    masks, reset_masks = _masks(out, app) or Masks(), _masks(out, app, ".resets") or Masks()
+    start_left = reset_masks.apply(diff(original.start, replayed.start))
+    first, second = (run_signature(t.start, t.last, masks) for t in (original, replayed))
+    return {
+        "same_start": not start_left,
+        "same": not start_left and first == second,
+        "differences": sorted(set(first) ^ set(second))[:10] + [c.source + ":" + c.path for c in start_left][:10],
+    }
+
+
 def _report(out: Path) -> dict:
+    """The three runs' counts, and each recorded trace's masked change, drop and trim, from its saved bundles."""
+
     def rows(name):
         path = out / f"{name}.jsonl"
         latest = {}
@@ -409,6 +417,18 @@ def _report(out: Path) -> dict:
         return latest
 
     recorded, replayed = rows("record"), rows("replay")
+    traces = {}
+    for trace_id in recorded:
+        trace, app = Trace.load(out / "traces" / trace_id), TRACES[trace_id][0]["synth"]["apps"][0]
+        masks = _masks(out, app) or Masks()
+        masked = masks.apply(diff(trace.start, trace.last))
+        traces[trace_id] = {
+            "masks": app if _masks(out, app) else None,
+            "masked": [c.source + ":" + c.path for c in masked],
+            "drop": drop_reason(masked, [app]),
+            "trim": trim(trace, masks),
+            "steps": len(trace.steps),
+        }
     return {
         "traces": len(TRACES),
         "recorded": len(recorded),
@@ -418,26 +438,31 @@ def _report(out: Path) -> dict:
         "same_masked_end": sum(bool(r.get("same")) for r in replayed.values()),
         "not_equal": sorted(i for i, r in recorded.items() if not r.get("equal")),
         "not_same": sorted(i for i, r in replayed.items() if not r.get("same")),
+        "by_trace": traces,
     }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("mode", choices=("record", "noop", "replay", "report"))
+    parser.add_argument("mode", choices=("record", "noop", "replay", "rescore", "report"))
     parser.add_argument("out", type=Path)
     parser.add_argument("names", nargs="*")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     if args.mode == "report":
-        print(json.dumps(_report(args.out), indent=1))
+        report = json.dumps(_report(args.out), ensure_ascii=False, indent=1)
+        (args.out / "report.json").write_text(report)
+        print(report)
         return
-    if args.mode == "noop":
+    if args.mode == "rescore":
+        rows = _rescore(args.out, args.names or list(TRACES))
+    elif args.mode == "noop":
         names = args.names or sorted({rec["synth"]["apps"][0] for rec, *_ in TRACES.values()})
         rows = asyncio.run(_noop(args.out, names))
     else:
         names = args.names or list(TRACES)
         rows = asyncio.run((_record if args.mode == "record" else _replay)(args.out, names))
-    with open(args.out / f"{args.mode}.jsonl", "a") as f:
+    with open(args.out / f"{'replay' if args.mode == 'rescore' else args.mode}.jsonl", "a") as f:
         for row in rows:
             f.write(
                 json.dumps({**row, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, ensure_ascii=False)
