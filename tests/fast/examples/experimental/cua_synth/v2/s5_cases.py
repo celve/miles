@@ -86,10 +86,15 @@ def write_rollout(
     eligible: bool = True,
     exit_status: str = "done",
     valid: bool = True,
+    record: dict | None = None,
 ) -> Rollout:
-    """``rollouts/<n>`` from a parity trace, its end bundle replaced by ``edit(start, end)``."""
+    """``rollouts/<n>`` from a parity trace, its end bundle replaced by ``edit(start, end)`` and, after the freeze, its
+    ``record`` the one the episode ran."""
     path = Path(folder) / str(n)
     cases.write_trace(trace_id, path / "trace")
+    if record is not None:
+        meta = json.loads((path / "trace" / "trace.json").read_text())
+        (path / "trace" / "trace.json").write_text(json.dumps({**meta, "record": record}, ensure_ascii=False))
     trace = Trace.load(path / "trace")
     if edit is not None:
         edit(trace.start, trace.end).save(path / "trace" / "end.json.gz")
@@ -127,3 +132,14 @@ def untouched(start: Bundle, end: Bundle) -> Bundle:
 
 def wrong_record(start: Bundle, end: Bundle) -> Bundle:
     return edited(todos={"xt_1": False, "xt_2": True})(start, end)
+
+
+def explorer_judge(explorer_changes: dict, tolerate=()):
+    """Completed when the state changed exactly as the explorer's did, give or take ``tolerate`` and stamps."""
+
+    def answer(body: dict, images: int) -> dict:
+        seen = {p: v for p, v in changes(body).items() if not p.endswith("updatedAt") and p not in tolerate}
+        same = seen == {p: v for p, v in explorer_changes.items() if not p.endswith("updatedAt")}
+        return {"verdict": "completed" if same else "failed", "reason": "fixture"}
+
+    return answer

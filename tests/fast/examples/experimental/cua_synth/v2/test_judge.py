@@ -175,16 +175,51 @@ def test_calibration_splits_by_workflow():
 
 
 def test_evaluation_refuses_a_judge_not_frozen_on_the_development_half(tmp_path, monkeypatch):
-    frozen = tmp_path / "frozen.json"
+    frozen, url = tmp_path / "frozen.json", "http://judge:30000/v1"
+    dev = [calibrate.Item("r0", "failed", "notes", "policy", "w-dev")]
+    evaluation = [calibrate.Item("r1", "failed", "notes", "policy", "w-eval")]
     with pytest.raises(ValueError, match="freeze it"):
-        calibrate.check_frozen(frozen, "glm-judge")
-    calibrate.freeze(frozen, "glm-judge")
-    calibrate.check_frozen(frozen, "glm-judge")
-    with pytest.raises(ValueError, match="changed since it was frozen"):
-        calibrate.check_frozen(frozen, "glm-judge-2")
+        calibrate.check_frozen(frozen, "glm-judge", url, evaluation)
+    calibrate.freeze(frozen, "glm-judge", url, dev)
+    calibrate.check_frozen(frozen, "glm-judge", url, evaluation)
+    for model, endpoint in (("glm-judge-2", url), ("glm-judge", "http://other:30000/v1")):
+        with pytest.raises(ValueError, match="changed since it was frozen"):
+            calibrate.check_frozen(frozen, model, endpoint, evaluation)
+    with pytest.raises(ValueError, match="development half"):
+        calibrate.check_frozen(frozen, "glm-judge", url, dev)
     monkeypatch.setattr(calibrate, "prompt_digest", lambda: "sha256:edited")
     with pytest.raises(ValueError, match="changed since it was frozen"):
-        calibrate.check_frozen(frozen, "glm-judge")
+        calibrate.check_frozen(frozen, "glm-judge", url, evaluation)
+
+
+def test_the_frozen_prompt_covers_how_the_judges_input_is_built(monkeypatch):
+    from examples.experimental.cua_synth.v2 import judge as judge_mod
+
+    before = judge_mod.prompt_digest()
+    monkeypatch.setattr(judge_mod.inspect, "getsource", lambda f: "edited" if f is judge_mod.messages else "")
+
+    assert judge_mod.prompt_digest() != before
+
+
+def test_a_rollout_without_key_frames_is_reported_apart_from_both_arms(tmp_path):
+    import shutil
+
+    items = calibrate.load_manifest(calibration_set(tmp_path))
+    shutil.rmtree(items[1].trace_dir / "frames")
+    j, chat = judge(tmp_path, calibration_judge)
+
+    result, rows = calibrate.calibrate(j, items, lambda trace: MASKS)
+
+    assert result["incomplete"] == [items[1].rollout]
+    assert result["frames"]["overall"]["labelled"] == result["diff_only"]["overall"]["labelled"] == 7
+    assert len({r["call_id"] for r in rows["frames"]} & {r["call_id"] for r in rows["diff_only"]}) == 0
+    assert "incomplete (no end bundle or no key frames), left out of both arms: 1" in calibrate.render(result)
+
+
+def test_the_bar_is_never_met_without_a_labelled_failure():
+    rows = [{"label": "completed", "verdict": "completed", "family": "notes", "actor": "policy"}] * 10
+
+    assert not calibrate.metrics(rows)["meets_bar"]
 
 
 def test_the_calibration_cli_prints_the_report_against_an_endpoint(tmp_path, capsys):

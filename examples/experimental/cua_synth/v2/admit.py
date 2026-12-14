@@ -6,20 +6,28 @@ the layout agreed with S4):
 
 1. The judge labels the explorer's end, every valid rollout's end (with key frames) and every compiled probe (diff
    only). An instruction it calls ambiguous or not visible drops the candidate; it is never rewritten.
+   Any judgement, however late, that flags the instruction drops it.
 2. Held-out evidence, reserved before any comparison: with two or more decided, eligible, reward-1, judge-completed S4
    rollouts, the first is the blind positive; the independent negative, a wrong record with the same value or a
-   forbidden edit, is built on the frozen spec over the positive's end (else the explorer's).
+   forbidden edit, is built on the frozen spec over a success's or the explorer's end, distinct from every explorer
+   probe where a base allows. Held-out evidence is withheld by identity (start and end state), so a probe or rollout
+   holding the same states is withheld with it. With no negative at all the candidate is held.
 3. ``incidental.incidental_step`` over the other judge-completed rollouts, every probe's and the negative's targets
    protected.
 4. Verifier and judge are compared on state alone over every decided state but the held-out ones; while they disagree,
-   at most ``rounds`` repairs, each recompiled, gated (S3.4) and re-scored. Disagreement after the cap drops it.
-5. Admission: the held-out positive scores 1 and the negative 0; verifier and judge agree on every decided state; at
-   most one can't-tell, and only when neither answer could change admission or the label; at least one decided
-   failure with a material change; at least one eligible, reward-1, judge-completed S4 success; when the sole success
-   shaped the verifier, a fresh confirming rollout; the solver when the policy has no success and none ran.
+   at most ``rounds`` (0–2) repairs. A change, incidental or repaired, stands only when it compiles, passes the gate
+   (S3.4) and leaves every original probe of the frozen spec at 0; then every state is re-scored. Disagreement after
+   the cap drops the candidate.
+5. Admission: no verifier error; the held-out positive scores 1 and the negative 0; verifier and judge agree on every
+   decided state; at most one can't-tell, and only when neither answer, checked for agreement too, could change
+   admission or the label; at least one decided failure with a material change besides the held-out negative; at least
+   one eligible, reward-1,
+   judge-completed S4 success; when the sole success shaped the verifier, a fresh confirming rollout; the solver when
+   the policy has no success and none ran.
 
-A result that needs rollouts is ``pending`` with ``needs`` (``confirm``, ``solver``); the driver runs them with S4 and
-calls ``resume``, which judges and scores them against the frozen final verifier without repairing again.
+A result that needs rollouts is ``pending`` with ``needs`` (``confirm``, ``solver``); the driver runs them with S4 on the
+final record and calls ``resume``, which takes only new episodes run on the final verifier, judges and scores them, and
+decides again without repairing.
 
     s5 = S5(spec, explorer_dir, load_rollouts(cand / "rollouts"), judge, repairer, masks, label=tries.label)
     outcome = await s5.run()
@@ -30,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import json
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
@@ -115,19 +124,26 @@ class State:
     targets: tuple[str, ...] = ()
     judgement: Judgement | None = None
     score: float | None = None
+    error: str | None = None
+
+    @functools.cached_property
+    def key(self) -> str:
+        """The evidence's identity: the states it starts and ends in."""
+        return _canonical([self.start.sources, self.end.sources])
 
     @property
     def verdict(self) -> str:
         return self.judgement.verdict
 
-    def agrees(self) -> bool:
-        return (self.score == 1.0) == (self.verdict == "completed")
+    def agrees(self, verdict: str | None = None) -> bool:
+        return (self.score == 1.0) == ((verdict or self.verdict) == "completed")
 
     def success(self, verdict: str | None = None) -> bool:
         """An eligible, reward-1, judge-completed attempt."""
         r = self.rollout
         return (
             r is not None
+            and self.score is not None
             and r.valid
             and r.eligible
             and r.reward_for(self.score) == 1.0
@@ -135,9 +151,12 @@ class State:
         )
 
     def to_dict(self) -> dict:
-        out = {"id": self.id, "kind": self.kind, "score": self.score, "frames": [p.name for p in self.frames]}
+        out = {"id": self.id, "kind": self.kind, "score": self.score, "error": self.error,
+               "frames": [p.name for p in self.frames]}  # fmt: skip
         if self.rollout is not None:
-            out |= {"actor": self.rollout.actor, "reward": self.rollout.reward_for(self.score)}
+            r = self.rollout
+            reward = None if self.score is None else r.reward_for(self.score)
+            out |= {"actor": r.actor, "eligible": r.eligible, "exit_status": r.exit_status, "reward": reward}
         return out | {"judge": None if self.judgement is None else self.judgement.to_dict()}
 
 
@@ -154,6 +173,10 @@ class Outcome:
     def to_dict(self) -> dict:
         out = dataclasses.asdict(self) | {"needs": list(self.needs)}
         return out | {"spec": None if self.spec is None else self.spec.to_dict()}
+
+
+class _Dropped(Exception):
+    """The judge called the instruction ambiguous or not visible."""
 
 
 class S5:
@@ -174,6 +197,8 @@ class S5:
     ):
         if repairer.family != judge.family:
             raise ValueError(f"repair runs in the judge's family {judge.family!r}, not {repairer.family!r}")
+        if isinstance(rounds, bool) or not isinstance(rounds, int) or not 0 <= rounds <= REPAIR_ROUNDS:
+            raise ValueError(f"repair rounds are 0 to {REPAIR_ROUNDS}, not {rounds!r}")
         self.frozen = self.spec = spec
         self.explorer_dir, self.explorer = Path(explorer_dir), Trace.load(explorer_dir)
         self.start, self.explorer_end = self.explorer.start, self.explorer.last
@@ -182,69 +207,86 @@ class S5:
         self.rounds, self.mobilegym_root, self.candidate, self.out = rounds, mobilegym_root, candidate, out
         self.record = self._record(spec)
         self.states: list[State] = []
-        self.held: set[str] = set()
+        self.held: list[State] = []
+        self.controls: list[State] = []
         self.shaped: set[str] = set()
         self.log: dict[str, Any] = {"schema": SCHEMA, "candidate": candidate, "rounds_cap": rounds, "repairs": []}
 
     # ---- run ------------------------------------------------------------------------------------------------
 
     async def run(self) -> Outcome:
+        try:
+            return self._finish(await self._run())
+        except _Dropped as e:
+            return self._finish(Outcome("dropped", str(e)))
+
+    async def _run(self) -> Outcome:
         explorer = State(
             "explorer", "explorer", self.start, self.explorer_end, self._frames(self.explorer, self.explorer_dir)
         )
         self.states = [explorer, *(self._rollout_state(r, "rollout") for r in self.rollouts)]
         await self._judge(self.states)
-        await self._add_probes(self.spec)
-        if issue := self._instruction_issue():
-            return self._finish(Outcome("dropped", issue))
+        await self._add_probes(self.frozen)
 
         positive = self._held_out_positive()
-        negative = self._negative(positive)
-        self.held = {s.id for s in (positive, negative) if s is not None}
+        negative, base, independent = self._negative(positive)
         self.log["held_out"] = {"positive": positive and positive.id, "negative": negative and negative.id,
-                                "negative_base": self._negative_base}  # fmt: skip
-        if negative is not None and not any(s is negative for s in self.states):
-            self.states.append(negative)
-            await self._judge([negative])
+                                "negative_base": base, "independent": independent}  # fmt: skip
+        if negative is None:
+            return Outcome("held", "no wrong-record, collateral or forbidden negative can be built")
+        self.held = [s for s in (positive, negative) if s is not None]
+        self.states.append(negative)
+        await self._judge([negative])
+        self.controls = [s for s in self.states if s.kind == "probe" and not self._withheld(s)]
 
         await self._incidental()
         await self._score(self.states)
-        disagreeing = self._disagreeing(exclude=self.held)
+        disagreeing = self._disagreeing(withhold=True)
         used = 0
         while disagreeing and used < self.rounds:
             used += 1
             await self._repair(used, disagreeing)
-            disagreeing = self._disagreeing(exclude=self.held)
+            disagreeing = self._disagreeing(withhold=True)
         self.log["rounds_used"] = used
         if disagreeing:
             ids = [s.id for s in disagreeing]
-            return self._finish(Outcome("dropped", f"verifier and judge still disagree after {used} repairs: {ids}"))
-        return self._finish(self._decide())
+            return Outcome("dropped", f"verifier and judge still disagree after {used} repairs: {ids}")
+        return self._decide()
 
     async def resume(self, *, confirm: Iterable[Rollout] = (), solver: Iterable[Rollout] = ()) -> Outcome:
-        """Judge and score rollouts run after the freeze, then decide again; no repair follows."""
-        added = [self._rollout_state(r, "confirm") for r in confirm if r.valid]
-        added += [self._rollout_state(r, "rollout") for r in solver if r.valid]
-        self.rollouts += [s.rollout for s in added if s.kind == "rollout"]
+        """Judge and score new episodes run on the final verifier, then decide again; no repair follows."""
+        confirm, solver = [r for r in confirm if r.valid], [r for r in solver if r.valid]
+        seen = {s.rollout.rollout_id for s in self.states if s.rollout is not None}
+        for r in [*confirm, *solver]:
+            if r.rollout_id in seen:
+                raise ValueError(f"rollout {r.rollout_id} is already one of this candidate's episodes")
+            if r.trace.record.get("verifier") != self.record["verifier"]:
+                raise ValueError(f"rollout {r.rollout_id} ran another verifier than the frozen final one")
+            seen.add(r.rollout_id)
+        added = [self._rollout_state(r, "confirm") for r in confirm]
+        added += [self._rollout_state(r, "rollout") for r in solver]
+        self.rollouts += solver
         self.states += added
-        await self._judge(added)
+        try:
+            await self._judge(added)
+        except _Dropped as e:
+            return self._finish(Outcome("dropped", str(e)))
         await self._score(added)
-        if issue := self._instruction_issue():
-            return self._finish(Outcome("dropped", issue))
         return self._finish(self._decide())
 
     # ---- decision -------------------------------------------------------------------------------------------
 
     def _decide(self) -> Outcome:
-        by_id = {s.id: s for s in self.states}
-        for held in sorted(self.held):
-            state = by_id[held]
+        errors = [s for s in self.states if s.error]
+        if errors:
+            return Outcome("held", f"the verifier raised on {[s.id for s in errors]}: {errors[0].error}")
+        for state in self.held:
             want = 1.0 if state.kind == "rollout" else 0.0
             if state.score != want:
                 return Outcome("held", f"held-out {state.kind} {state.id} scores {state.score} after the last repair")
         disagreeing = self._disagreeing()
         if disagreeing:
-            return Outcome("held", f"verifier and judge disagree on {[s.id for s in disagreeing]} after the freeze")
+            return Outcome("held", f"verifier and judge disagree on {[s.id for s in disagreeing]}")
         unsure = [s for s in self.states if not s.judgement.decided]
         if len(unsure) > 1:
             return Outcome("held", f"{len(unsure)} can't-tell states: {[s.id for s in unsure]}")
@@ -270,6 +312,9 @@ class S5:
         def outcome(status: str, reason: str = "", label: str | None = None, needs: Sequence[str] = ()) -> Outcome:
             return Outcome(status, reason, label, tuple(needs), successes)
 
+        clash = [s.id for s in self.states if s.id in imputed and not s.agrees(imputed[s.id])]
+        if clash:
+            return outcome("held", f"verifier and judge disagree on {clash}")
         needs = ["solver"] if policy == 0 and solver is None else []
         if len(wins) == 1 and wins[0].rollout.rollout_id in self.shaped:
             confirms = [s for s in self.states if s.kind == "confirm"]
@@ -282,19 +327,19 @@ class S5:
         label = self.label_of(policy, solver)
         if label == "held" or not wins:
             return outcome("held", "no eligible, reward-1, judge-completed S4 success", label)
-        if not any(verdict(s) == "failed" and s.score == 0.0 and self._changed(s) for s in self.states):
+        failures = [s for s in self.states if verdict(s) == "failed" and s.score == 0.0 and s not in self.held]
+        if not any(self._changed(s) for s in failures):
             return outcome("dropped", "no decided failure with a material change", label)
         return outcome("admitted", label=label)
 
-    def _disagreeing(self, exclude: set[str] = frozenset()) -> list[State]:
-        return [s for s in self.states if s.id not in exclude and s.judgement.decided and not s.agrees()]
+    def _disagreeing(self, *, withhold: bool = False) -> list[State]:
+        return [
+            s for s in self.states
+            if s.judgement.decided and s.score is not None and not s.agrees() and not (withhold and self._withheld(s))
+        ]  # fmt: skip
 
-    def _instruction_issue(self) -> str | None:
-        flagged = [s for s in self.states if s.judgement.instruction != "clear"]
-        if not flagged:
-            return None
-        s = flagged[0]
-        return f"the judge called the instruction {s.judgement.instruction} on {s.id}: {s.judgement.reason}"
+    def _withheld(self, state: State) -> bool:
+        return any(state.key == h.key for h in self.held)
 
     # ---- held-out evidence ----------------------------------------------------------------------------------
 
@@ -303,30 +348,34 @@ class S5:
                 and s.verdict == "completed"]  # fmt: skip
         return wins[0] if len(wins) >= 2 else None
 
-    def _negative(self, positive: State | None) -> State | None:
-        """A wrong record with the same value or a forbidden edit, from the frozen spec, on a state repair never sees."""
-        self._negative_base = None
-        for base in (positive, None) if positive is not None else (None,):
-            self._negative_base = "explorer" if base is None else base.id
-            start, end = (base.start, base.end) if base is not None else (self.start, self.explorer_end)
+    def _negative(self, positive: State | None) -> tuple[State | None, str | None, bool]:
+        """A wrong record with the same value or a forbidden edit from the frozen spec, its base, and whether it
+        differs from every explorer probe; the first that differs, else the first built."""
+        probes = {s.key for s in self.states if s.kind == "probe"}
+        # a base the frozen verifier accepts, so its mutation is a failure and not an undone side effect
+        accepted = [s for s in self.states if s.kind == "rollout" and s.verdict == "completed"
+                    and s.rollout.reward == 1.0 and s is not positive]  # fmt: skip
+        fallback = None
+        for base in [*([positive] if positive else []), *accepted, self.states[0]]:
             try:
-                built = gate.probes(self.frozen, start, end, mobilegym_root=self.mobilegym_root)
+                built = gate.probes(self.frozen, base.start, base.end, mobilegym_root=self.mobilegym_root)
             except SpecError:
                 continue
             for kind in NEGATIVE_KINDS:
                 for probe in built:
-                    if probe.bundle is not None and probe.name.split(":")[0] == kind:
-                        if base is None:  # the same mutation as the explorer's probe: that state becomes the negative
-                            state = next(s for s in self.states if s.id == f"probe:{probe.name}")
-                            state.id, state.kind = f"negative:{probe.name}", "negative"
-                            return state
-                        return State(f"negative:{probe.name}", "negative", start, probe.bundle, targets=probe.targets)
-        self._negative_base = None
-        return None
+                    if probe.bundle is None or probe.name.split(":")[0] != kind:
+                        continue
+                    state = State(
+                        f"negative:{probe.name}", "negative", base.start, probe.bundle, targets=probe.targets
+                    )
+                    if state.key not in probes:
+                        return state, base.id, True
+                    fallback = fallback or (state, base.id)
+        return (*fallback, False) if fallback else (None, None, False)
 
     async def _incidental(self) -> None:
         completed = {s.rollout.rollout_id: s.end for s in self.states
-                     if s.kind == "rollout" and s.verdict == "completed" and s.id not in self.held}  # fmt: skip
+                     if s.kind == "rollout" and s.verdict == "completed" and not self._withheld(s)}  # fmt: skip
         protected = [t for s in self.states if s.kind in ("probe", "negative") for t in s.targets]
         args = dict(held_out=(), masks=self.masks, protected=protected)
         spec, added = incidental_step(self.spec, self.start, self.explorer_end, completed, **args)
@@ -337,12 +386,9 @@ class S5:
         self.log["incidental"] = {"completed": sorted(completed), "added": added, "contributors": contributors}
         if not added:
             return
-        record = self._record(spec)
-        report = await gate.offline_gate(
-            spec, record, self.start, self.explorer_end, mobilegym_root=self.mobilegym_root
-        )
-        if not report.passed:
-            self.log["incidental"]["gate"] = report.to_dict()
+        record, refused = await self._check_change(spec)
+        if refused:
+            self.log["incidental"] |= refused
             return
         self.spec, self.record = spec, record
         self.shaped |= set(contributors)
@@ -363,17 +409,33 @@ class S5:
         except Exception as e:  # a refused reply is in the call log; the round is spent
             entry["error"] = f"{type(e).__name__}: {e}"[:500]
             return
-        record = self._record(spec)
-        report = await gate.offline_gate(
-            spec, record, self.start, self.explorer_end, mobilegym_root=self.mobilegym_root
-        )
         entry |= {"reason": why, "entries": [e.model_dump(by_alias=True, mode="json") for e in spec.entries]}
-        if not report.passed:
-            entry["gate"] = report.to_dict()
+        record, refused = await self._check_change(spec)
+        if refused:
+            entry |= refused
             return
         self.spec, self.record = spec, record
         await self._add_probes(spec)
         await self._score(self.states)
+
+    async def _check_change(self, spec: Spec) -> tuple[dict, dict]:
+        """The record of a changed spec, and why the change is refused: a failed gate, or an original probe that now
+        passes."""
+        record = self._record(spec)
+        report = await gate.offline_gate(
+            spec, record, self.start, self.explorer_end, mobilegym_root=self.mobilegym_root
+        )
+        if not report.passed:
+            return record, {"gate": report.to_dict()}
+        passing = []
+        for s in self.controls:
+            try:
+                score = await gate.state_score(record, s.start, s.end, mobilegym_root=self.mobilegym_root)
+            except Exception:  # a control the new verifier cannot score is not one it still rejects
+                score = None
+            if score != 0.0:
+                passing.append(s.id)
+        return record, {"controls": passing} if passing else {}
 
     # ---- states ---------------------------------------------------------------------------------------------
 
@@ -387,33 +449,40 @@ class S5:
 
     async def _add_probes(self, spec: Spec) -> None:
         """Each probe of ``spec`` not already held, judged and scored."""
-        seen = {_canonical(s.end.sources) for s in self.states if s.kind in ("probe", "negative")}
+        seen = {s.key for s in self.states if s.kind in ("probe", "negative")}
         new = []
         for probe in gate.probes(spec, self.start, self.explorer_end, mobilegym_root=self.mobilegym_root):
-            if probe.bundle is None or _canonical(probe.bundle.sources) in seen:
+            if probe.bundle is None:
                 continue
-            seen.add(_canonical(probe.bundle.sources))
-            name = f"probe:{probe.name}"
-            if any(s.id == name for s in self.states):
-                name = f"probe:{probe.name}@{len(self.log['repairs'])}"
-            new.append(State(name, "probe", self.start, probe.bundle, targets=probe.targets))
+            state = State(f"probe:{probe.name}", "probe", self.start, probe.bundle, targets=probe.targets)
+            if state.key in seen:
+                continue
+            seen.add(state.key)
+            if any(s.id == state.id for s in self.states):
+                state.id = f"{state.id}@{len(self.log['repairs'])}"
+            new.append(state)
         self.states += new
         await self._judge(new)
         await self._score(new)
 
     async def _judge(self, states: Iterable[State]) -> None:
+        """Label each state not yet labelled; a flag on the instruction drops the candidate at once."""
         for s in states:
             if s.judgement is None:
                 evidence = Evidence(self.spec.instruction, s.start, s.end, s.frames)
                 context = {"candidate": self.candidate, "state": s.id}
                 s.judgement = await asyncio.to_thread(self.judge.label, evidence, self.masks, context=context)
+                if s.judgement.instruction != "clear":
+                    raise _Dropped(f"the judge called the instruction {s.judgement.instruction} on {s.id}: "
+                                   f"{s.judgement.reason}")  # fmt: skip
 
     async def _score(self, states: Iterable[State]) -> None:
         for s in states:
             try:
                 s.score = await gate.state_score(self.record, s.start, s.end, mobilegym_root=self.mobilegym_root)
-            except Exception:  # a verifier that raises on a saved state fails it
-                s.score = 0.0
+                s.error = None
+            except Exception as e:  # kept apart: an error is neither a pass nor a failure
+                s.score, s.error = None, f"{type(e).__name__}: {e}"[:300]
 
     def _record(self, spec: Spec) -> dict:
         return task_record(spec, compile_spec(spec, self.start, self.explorer_end), self.explorer.record)
@@ -435,7 +504,7 @@ class S5:
 
 
 def _comparable(outcome: Outcome) -> tuple:
-    return outcome.status, outcome.label, outcome.needs
+    return outcome.status, outcome.label if outcome.status == "admitted" else None, outcome.needs
 
 
 def _canonical(value: Any) -> str:

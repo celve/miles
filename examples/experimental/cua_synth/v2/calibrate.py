@@ -4,11 +4,12 @@ independent labels, and report how often it is right.
 The manifest is JSONL, one rollout per line: ``{"rollout": <dir>, "label": "completed"|"failed", "family": <app family>,
 "actor": <policy|solver|...>, "workflow": <id>}``, with an optional ``instruction`` (else the trace record's). A rollout
 dir is S4's ``rollouts/<n>`` (holding ``trace/``) or a trace dir itself. Items split into development and evaluation
-halves by workflow, so no workflow is in both. The judge's prompt and model are frozen on the development half
-(``--freeze`` writes the file) and the evaluation half refuses to run under any other prompt or model. Every rollout
-is judged twice, with its key frames and diff-only, since probe states have no screens. The report gives, per arm,
-overall and by family and by actor: correct ÷ all labelled, false completed ÷ independently labelled failures, and
-abstentions apart; the bar is ≥90% correct and ≤5% false completed on the evaluation half.
+halves by a fixed hash of their workflow. Running the development half freezes the judge (``--freeze`` writes the
+prompt digest, model, endpoint and the development workflows), and the evaluation half refuses any other judge or any
+workflow the development half held. Every rollout with an end bundle and key frames is judged twice, with its frames
+and diff-only, since probe states have no screens; the rest are reported apart as incomplete. The report gives, per
+arm, overall and by family and by actor: correct ÷ all labelled, false completed ÷ independently labelled failures, and
+abstentions apart; the bar is ≥90% correct and ≤5% false completed, over at least one failure, on the evaluation half.
 
     python -m examples.experimental.cua_synth.v2.calibrate --manifest m.jsonl --split dev --freeze frozen.json \
         --base-url http://judge:30000/v1 --model <judge> --family glm --author-family qwen --masks <out>/masks --out cal/
@@ -28,9 +29,10 @@ from examples.experimental.cua_synth.calls import bound_log
 from examples.experimental.cua_synth.generator import ChatClient, CostLedger, Generator
 from examples.experimental.cua_synth.v2.bundle import Trace
 from examples.experimental.cua_synth.v2.diff import Masks
-from examples.experimental.cua_synth.v2.judge import Evidence, Judge, prompt_digest
+from examples.experimental.cua_synth.v2.judge import Evidence, Judge, frame_paths, prompt_digest
 
 LABELS = ("completed", "failed")
+DEV_SHARE = 0.5
 ARMS = ("frames", "diff_only")
 BAR = {"accuracy": 0.90, "false_completed_rate": 0.05}
 
@@ -59,33 +61,40 @@ def load_manifest(path: Path) -> list[Item]:
     return [Item(**json.loads(line)) for line in lines if line.strip()]
 
 
-def half(workflow: str, dev_share: float = 0.5) -> str:
+def half(workflow: str) -> str:
     """The half a workflow falls in, fixed by its id alone."""
     point = int(hashlib.sha256(workflow.encode()).hexdigest()[:8], 16) / 0x1_0000_0000
-    return "dev" if point < dev_share else "eval"
+    return "dev" if point < DEV_SHARE else "eval"
 
 
-def split(items: Sequence[Item], dev_share: float = 0.5) -> dict[str, list[Item]]:
+def split(items: Sequence[Item]) -> dict[str, list[Item]]:
     halves: dict[str, list[Item]] = {"dev": [], "eval": []}
     for item in items:
-        halves[half(item.workflow, dev_share)].append(item)
+        halves[half(item.workflow)].append(item)
     return halves
 
 
-def freeze(path: Path, model: str) -> dict:
-    frozen = {"prompt": prompt_digest(), "model": model}
+def judge_identity(model: str, base_url: str) -> dict:
+    return {"prompt": prompt_digest(), "model": model, "base_url": base_url.rstrip("/"), "dev_share": DEV_SHARE}
+
+
+def freeze(path: Path, model: str, base_url: str, dev: Sequence[Item]) -> dict:
+    frozen = judge_identity(model, base_url) | {"dev_workflows": sorted({i.workflow for i in dev})}
     Path(path).write_text(json.dumps(frozen, indent=1))
     return frozen
 
 
-def check_frozen(path: Path, model: str) -> None:
-    """Refuse an evaluation under a prompt or model other than the one frozen on the development half."""
+def check_frozen(path: Path, model: str, base_url: str, evaluation: Sequence[Item]) -> None:
+    """Refuse an evaluation by a judge other than the one frozen on the development half, or on its workflows."""
     if not Path(path).exists():
         raise ValueError(f"no frozen judge at {path}: freeze it on the development half first")
     frozen = json.loads(Path(path).read_text())
-    now = {"prompt": prompt_digest(), "model": model}
-    if frozen != now:
-        raise ValueError(f"the judge changed since it was frozen: {frozen} is now {now}")
+    seen = {k: frozen.get(k) for k in judge_identity(model, base_url)}
+    if seen != judge_identity(model, base_url):
+        raise ValueError(f"the judge changed since it was frozen: {seen} is now {judge_identity(model, base_url)}")
+    shared = sorted({i.workflow for i in evaluation} & set(frozen.get("dev_workflows") or ()))
+    if shared:
+        raise ValueError(f"workflows {shared} were in the development half")
 
 
 def judge_items(
@@ -112,9 +121,9 @@ def metrics(rows: Sequence[dict]) -> dict:
            "abstained": abstained, "accuracy": _rate(correct, labelled),
            "false_completed_rate": _rate(false_completed, failures), "abstention_rate": _rate(abstained, labelled)}  # fmt: skip
     out["meets_bar"] = (
-        labelled > 0
+        failures > 0
         and out["accuracy"] >= BAR["accuracy"]
-        and (failures == 0 or out["false_completed_rate"] <= BAR["false_completed_rate"])
+        and out["false_completed_rate"] <= BAR["false_completed_rate"]
     )
     return out
 
@@ -132,15 +141,24 @@ def report(rows_by_arm: dict[str, list[dict]]) -> dict:
     return out
 
 
+def complete(item: Item, masks_for: Callable[[Trace], Masks]) -> bool:
+    """Whether a rollout can be judged in both arms: an end bundle, and key frames on disk."""
+    trace = Trace.load(item.trace_dir)
+    return trace.end is not None and bool(frame_paths(trace, item.trace_dir, masks_for(trace)))
+
+
 def calibrate(judge: Judge, items: Sequence[Item], masks_for: Callable[[Trace], Masks]) -> tuple[dict, dict]:
-    """The report over ``items`` in both arms, and the judged rows behind it."""
-    rows = {arm: judge_items(judge, items, masks_for, frames=arm == "frames") for arm in ARMS}
-    return report(rows), rows
+    """The report over the complete ``items`` in both arms, the incomplete ones apart, and the judged rows."""
+    paired = [i for i in items if complete(i, masks_for)]
+    rows = {arm: judge_items(judge, paired, masks_for, frames=arm == "frames") for arm in ARMS}
+    result = report(rows) | {"incomplete": [i.rollout for i in items if i not in paired]}
+    return result, rows
 
 
 def render(result: dict) -> str:
     lines = [f"{'arm':<10} {'slice':<22} {'n':>4} {'correct':>8} {'false compl.':>13} {'abstain':>8}  bar"]
-    for arm, parts in result.items():
+    for arm in ARMS:
+        parts = result[arm]
         slices = [("overall", parts["overall"])]
         slices += [(f"family={k}", m) for k, m in parts["by_family"].items()]
         slices += [(f"actor={k}", m) for k, m in parts["by_actor"].items()]
@@ -150,6 +168,7 @@ def render(result: dict) -> str:
                 f"{arm:<10} {name:<22} {m['labelled']:>4} {m['accuracy']:>8.1%} {fc:>13} {m['abstained']:>8}"
                 f"  {'met' if m['meets_bar'] else 'not met'}"
             )
+    lines.append(f"incomplete (no end bundle or no key frames), left out of both arms: {len(result['incomplete'])}")
     return "\n".join(lines)
 
 
@@ -169,7 +188,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--split", choices=("dev", "eval"), required=True)
     parser.add_argument("--freeze", type=Path, required=True, help="written on dev, required to match on eval")
-    parser.add_argument("--dev-share", type=float, default=0.5)
     parser.add_argument("--base-url", required=True)
     parser.add_argument("--model", required=True)
     parser.add_argument("--family", required=True, help="the judge's model family")
@@ -178,16 +196,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
 
+    items = split(load_manifest(args.manifest))[args.split]
     if args.split == "eval":
-        check_frozen(args.freeze, args.model)
-    items = split(load_manifest(args.manifest), args.dev_share)[args.split]
+        check_frozen(args.freeze, args.model, args.base_url, items)
     args.out.mkdir(parents=True, exist_ok=True)
     generator = Generator(ChatClient.from_env(base_url=args.base_url, model=args.model, temperature=0.0), CostLedger())
     with bound_log([generator], args.out / "calls.jsonl"):
         judge = Judge(generator, family=args.family, author_family=args.author_family)
         result, rows = calibrate(judge, items, masks_from(args.masks))
     if args.split == "dev":
-        freeze(args.freeze, args.model)
+        freeze(args.freeze, args.model, args.base_url, items)
     body = {"split": args.split, "prompt": prompt_digest(), "model": args.model, "report": result, "rows": rows}
     (args.out / f"report-{args.split}.json").write_text(json.dumps(body, ensure_ascii=False, indent=1))
     print(render(result))

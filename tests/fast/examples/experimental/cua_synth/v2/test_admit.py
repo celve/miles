@@ -112,8 +112,12 @@ def test_a_policy_with_no_success_and_no_solver_rollouts_needs_the_solver(tmp_pa
 
 
 def test_a_decided_failure_with_a_material_change_is_required(tmp_path, monkeypatch):
-    # with no probe built, only rollouts can be the failure
-    monkeypatch.setattr(admit_mod.gate, "probes", lambda *a, **k: [])
+    # with no explorer probe, only rollouts can be the failure; the held-out negative is checked on its own
+
+    async def no_probes(self, spec):
+        return None
+
+    monkeypatch.setattr(admit_mod.S5, "_add_probes", no_probes)
     ok, _, _ = make(tmp_path / "ok", [(None, 1.0), (fx.wrong_record, 0.0)], fx.todo_judge())
     empty, _, _ = make(tmp_path / "empty", [(None, 1.0), (fx.untouched, 0.0)], fx.todo_judge())
     none, _, _ = make(tmp_path / "none", [(None, 1.0), (SUCCESS, 1.0)], fx.todo_judge())
@@ -147,21 +151,32 @@ def cant_tell_on(path_value):
 
 
 @pytest.mark.parametrize(
-    "rollouts, status",
+    "rollouts, reason",
     [
-        # 2 or 3 successes are both trainable: the can't-tell changes nothing
-        ([(None, 1.0), (SUCCESS, 1.0), (fx.edited(stamp=7), 1.0), (fx.wrong_record, 0.0)], "admitted"),
+        # no success either way, the solver's included: held for that, not for the can't-tell
+        (
+            [
+                (fx.wrong_record, 0.0),
+                (fx.untouched, 0.0),
+                (fx.edited(todos={"xt_2": True}, stamp=7), 0.0),
+                (fx.untouched, 0.0, "solver"),
+            ],
+            "no eligible",
+        ),
         # 3 or 4 successes: trainable or easy
-        ([(None, 1.0), (SUCCESS, 1.0), (fx.edited(stamp=7), 1.0), (fx.edited(stamp=8), 1.0)], "held"),
+        (
+            [(None, 1.0), (SUCCESS, 1.0), (fx.edited(stamp=7), 1.0), (fx.edited(stamp=8), 1.0)],
+            "can't-tell on policy:2",
+        ),
     ],
-    ids=["cannot change the label", "could change the label"],
+    ids=["cannot change admission", "could change the label"],
 )
-def test_one_cant_tell_is_allowed_only_when_it_cannot_change_admission_or_the_label(rollouts, status, tmp_path):
+def test_one_cant_tell_is_allowed_only_when_it_cannot_change_admission_or_the_label(rollouts, reason, tmp_path):
     s5, *_ = make(tmp_path, rollouts, fx.todo_judge(overrides=cant_tell_on(7)))
 
     outcome = run(s5)
 
-    assert outcome.status == status, outcome.reason
+    assert outcome.status == "held" and reason in outcome.reason, outcome.reason
     assert [s["id"] for s in log(tmp_path)["states"] if s["judge"]["verdict"] == "cant_tell"] == ["policy:2"]
 
 
@@ -203,7 +218,7 @@ def test_held_out_evidence_is_reserved_and_kept_out_of_the_incidental_step(tmp_p
     assert (held["positive"], held["negative"], held["negative_base"]) == (
         "policy:0",
         "negative:wrong_record:0",
-        "policy:0",
+        "policy:1",
     )
     assert seen["completed"] == {"1"}
     negative = next(s for s in s5.states if s.id == held["negative"])
@@ -238,30 +253,30 @@ def test_a_held_out_positive_the_repair_breaks_holds_the_candidate(tmp_path):
 
 def test_a_held_out_negative_the_repair_relaxes_holds_the_candidate(tmp_path):
     # list view: the only negative is the explorer's own collateral probe, which hides the word count
-    hidden = fx.edited(settings={"notesViewMode": "list", "showWordCount": False})
+    stamp = "notes.todos[id=xt_1].updatedAt"
+    hidden = fx.edited(settings={"notesViewMode": "list", "showWordCount": False}, stamp=5)
     rollouts = [(hidden, 0.0), (fx.untouched, 0.0), (fx.untouched, 0.0), (fx.untouched, 0.0)]
 
     def judge(body, images):
         seen = fx.changes(body)
-        ok = seen.get("notes.settings.notesViewMode") == "list" and set(seen) <= {
-            "notes.settings.notesViewMode",
-            fx.WORD_COUNT,
-        }
+        ok = seen.get("notes.settings.notesViewMode") == "list"
+        ok = ok and set(seen) <= {"notes.settings.notesViewMode", fx.WORD_COUNT, stamp}
         # the rollout's screenshots show a reason to hide the count; the probe's bare diff does not
         ok = ok and (fx.WORD_COUNT not in seen or images > 0)
         return {"verdict": "completed" if ok else "failed", "reason": "fixture"}
 
     app, reply, _ = cases.CASES["notes.list_view"]
     spec = Spec.from_reply(reply, app)
-    relax = entries_with(spec, {"class": "incidental", "path": fx.WORD_COUNT})
+    relax = entries_with(spec, {"class": "incidental", "path": stamp}, {"class": "incidental", "path": fx.WORD_COUNT})
     s5, _, repair = make(tmp_path, rollouts, judge, spec=spec, repairs=[relax], trace_id="notes.list_view")
 
     outcome = run(s5)
 
     record = log(tmp_path)
-    assert record["held_out"] == {"positive": None, "negative": "negative:collateral", "negative_base": "explorer"}
-    assert record["incidental"]["added"] == []  # the negative's target is protected
-    assert "negative:collateral" not in [d["state"] for d in repair.requests[0]["body"]["disagreements"]]
+    assert record["held_out"] == {"positive": None, "negative": "negative:collateral", "negative_base": "explorer",
+                                  "independent": False}  # fmt: skip
+    assert record["incidental"]["added"] == [f"apps.{stamp}"]  # the negative's target is protected
+    assert [d["state"] for d in repair.requests[0]["body"]["disagreements"]] == ["policy:0"]
     assert outcome.status == "held" and "held-out negative negative:collateral scores 1.0" in outcome.reason
 
 
@@ -323,7 +338,8 @@ def test_repair_newly_yielding_zero_of_four_runs_the_solver_after_the_freeze(tmp
     assert (outcome.status, outcome.needs) == ("pending", ("solver",))
 
     solver = [
-        fx.write_rollout(tmp_path / "more", n, edit, actor="solver") for n, edit in ((4, None), (5, fx.untouched))
+        fx.write_rollout(tmp_path / "more", n, edit, actor="solver", record=s5.record)
+        for n, edit in ((4, None), (5, fx.untouched))
     ]
     outcome = asyncio.run(s5.resume(solver=solver))
 
@@ -347,7 +363,7 @@ def test_a_sole_positive_that_shaped_the_verifier_needs_a_fresh_confirming_rollo
     assert log(tmp_path)["incidental"] == {"completed": ["0"], "added": ["apps.notes.settings.showWordCount"],
                                            "contributors": ["0"]}  # fmt: skip
     assert (outcome.status, outcome.needs) == ("pending", ("confirm",))
-    confirmed = asyncio.run(s5.resume(confirm=[fx.write_rollout(tmp_path / "more", 4, SUCCESS)]))
+    confirmed = asyncio.run(s5.resume(confirm=[fx.write_rollout(tmp_path / "more", 4, SUCCESS, record=s5.record)]))
     assert (confirmed.status, confirmed.label) == ("admitted", "trainable")
 
 
@@ -355,7 +371,7 @@ def test_a_failed_fresh_confirmation_holds_the_candidate(tmp_path):
     s5, *_ = sole_success(tmp_path, fx.edited(settings={"showWordCount": False}))
     run(s5)
 
-    outcome = asyncio.run(s5.resume(confirm=[fx.write_rollout(tmp_path / "more", 4, fx.untouched)]))
+    outcome = asyncio.run(s5.resume(confirm=[fx.write_rollout(tmp_path / "more", 4, fx.untouched, record=s5.record)]))
 
     assert outcome.status == "held" and "confirming" in outcome.reason
 
@@ -367,3 +383,121 @@ def test_a_sole_positive_that_shaped_nothing_needs_no_confirmation(tmp_path):
 
     assert (outcome.status, outcome.label) == ("admitted", "trainable")
     assert log(tmp_path)["incidental"]["added"] == []
+
+
+# ---- round 1 regressions ------------------------------------------------------------------------------------------
+
+
+def test_a_negative_that_coincides_with_an_explorer_probe_withholds_that_probe_by_identity(tmp_path):
+    # every success equals the explorer's end, so the negative can only be the explorer's own wrong-record probe
+    def wrong_record_looks_fine(body):
+        seen = fx.changes(body)
+        if seen.get(fx.OTHER) is True and fx.DONE not in seen:
+            return {"verdict": "completed", "reason": "a to-do is ticked"}
+        return None
+
+    rollouts = [(None, 1.0), (None, 1.0), (fx.untouched, 0.0), (fx.untouched, 0.0)]
+    s5, _, repair = make(tmp_path, rollouts, fx.todo_judge(overrides=wrong_record_looks_fine), repairs=[KEEP] * 2)
+
+    outcome = run(s5)
+
+    assert repair.requests == []
+    record = log(tmp_path)["held_out"]
+    assert record["negative"] == "negative:wrong_record:0" and record["independent"] is False
+    assert outcome.status == "held" and "negative:wrong_record:0" in outcome.reason
+
+
+def test_a_negative_is_built_distinct_from_every_explorer_probe_where_a_base_allows(tmp_path):
+    rollouts = [(None, 1.0), (SUCCESS, 1.0), (fx.wrong_record, 0.0), (fx.untouched, 0.0)]
+    s5, *_ = make(tmp_path, rollouts, fx.todo_judge())
+
+    outcome = run(s5)
+
+    record = log(tmp_path)["held_out"]
+    assert (record["negative_base"], record["independent"]) == ("policy:1", True)
+    assert outcome.status == "admitted"
+
+
+def test_a_single_win_on_the_alarm_task_runs_to_a_decision(tmp_path):
+    app, reply, _ = cases.CASES["clock.enable_alarm"]
+    mirror = 'services.alarm_manager.alarms["com.android.deskclock:a2"]'
+    seen = {"clock.alarms[id=a2].enabled": True}
+    rollouts = [(None, 1.0), (fx.untouched, 0.0), (fx.untouched, 0.0), (fx.untouched, 0.0)]
+    s5, *_ = make(tmp_path, rollouts, fx.explorer_judge(seen, tolerate=(mirror,)), spec=Spec.from_reply(reply, app),
+                  trace_id="clock.enable_alarm")  # fmt: skip
+
+    outcome = run(s5)
+
+    assert (outcome.status, outcome.label) == ("admitted", "trainable")
+
+
+def test_an_original_control_never_passes_after_a_repair(tmp_path):
+    # the judge accepts ticking another to-do too; a repair allowing it would let the original collateral probe pass
+    rollouts = [(None, 1.0), (SUCCESS, 1.0), (fx.wrong_record, 0.0), (fx.untouched, 0.0)]
+    allow = entries_with(todo_spec(), {"class": "incidental", "path": fx.OTHER})
+    s5, _, repair = make(tmp_path, rollouts, fx.todo_judge(tolerate=(fx.OTHER,)), repairs=[allow, allow])
+
+    outcome = run(s5)
+
+    assert len(repair.requests) == 2
+    assert all(r["controls"] == ["probe:collateral"] for r in log(tmp_path)["repairs"])
+    assert outcome.status == "dropped"
+
+
+def test_a_cant_tell_whose_other_answer_would_disagree_holds_the_candidate(tmp_path):
+    rollouts = [(None, 1.0), (SUCCESS, 1.0), (fx.edited(stamp=7), 1.0), (fx.wrong_record, 0.0)]
+    s5, *_ = make(tmp_path, rollouts, fx.todo_judge(overrides=cant_tell_on(7)))
+
+    outcome = run(s5)
+
+    assert outcome.status == "held" and "can't-tell on policy:2" in outcome.reason
+
+
+def test_an_instruction_flag_on_a_state_judged_late_drops_the_candidate(tmp_path):
+    def flag_the_negative(body):
+        seen = fx.changes(body)
+        if seen.get(fx.OTHER) is True and seen.get("notes.todos[id=xt_1].updatedAt") == 1797273300000:
+            return {"verdict": "failed", "reason": "which to-do?", "instruction": "not_visible"}
+        return None
+
+    rollouts = [(None, 1.0), (SUCCESS, 1.0), (fx.wrong_record, 0.0), (fx.untouched, 0.0)]
+    s5, *_ = make(tmp_path, rollouts, fx.todo_judge(overrides=flag_the_negative))
+
+    outcome = run(s5)
+
+    assert outcome.status == "dropped" and "not_visible on negative:" in outcome.reason
+
+
+def test_a_confirmation_must_be_a_new_episode_on_the_final_verifier(tmp_path):
+    s5, *_ = sole_success(tmp_path, fx.edited(settings={"showWordCount": False}))
+    run(s5)
+
+    with pytest.raises(ValueError, match="already"):
+        asyncio.run(s5.resume(confirm=[s5.rollouts[0]]))
+    with pytest.raises(ValueError, match="verifier"):
+        asyncio.run(s5.resume(confirm=[fx.write_rollout(tmp_path / "more", 4, SUCCESS)]))
+
+
+@pytest.mark.parametrize("rounds", [-1, 3])
+def test_the_repair_cap_is_at_most_two(rounds, tmp_path):
+    with pytest.raises(ValueError, match="rounds"):
+        make(tmp_path, [(None, 1.0)], fx.todo_judge(), rounds=rounds)
+
+
+def test_a_verifier_error_holds_the_candidate_and_is_not_a_failure(tmp_path, monkeypatch):
+    real = admit_mod.gate.state_score
+
+    async def raising(record, start, end, **kw):
+        if end.sources["apps"]["notes"]["settings"].get("showWordCount") is False:
+            raise KeyError("showWordCount")
+        return await real(record, start, end, **kw)
+
+    monkeypatch.setattr(admit_mod.gate, "state_score", raising)
+    rollouts = [(None, 1.0), (SUCCESS, 1.0), (fx.edited(settings={"showWordCount": False}), 0.0), (fx.untouched, 0.0)]
+    s5, *_ = make(tmp_path, rollouts, fx.todo_judge())
+
+    outcome = run(s5)
+
+    assert outcome.status == "held" and "KeyError" in outcome.reason
+    states = {s["id"]: s for s in log(tmp_path)["states"]}
+    assert states["policy:2"]["score"] is None and states["policy:2"]["eligible"] is True
