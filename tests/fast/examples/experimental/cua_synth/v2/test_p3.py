@@ -22,8 +22,13 @@ def candidate(tmp_path, task=TASK):
 SHOWN = "Add a to-do on the date the reset rendered"
 
 
-def rollout(tmp_path, n, *, task=TASK, folder="rollouts", edit=None, reward=0.0, valid=True, shown=SHOWN):
+def rollout(tmp_path, n, *, task=TASK, folder="rollouts", edit=None, reward=0.0, valid=True, shown=SHOWN, passed=None):
     r = fx.write_rollout(tmp_path / "candidates" / task / folder, n, edit, reward=reward, valid=valid)
+    body = json.loads((r.trace_dir.parent / "rollout.json").read_text())
+    passed = float(reward == 1.0) if passed is None else passed
+    report = {"reward": reward, "is_correct": reward == 1.0, "signals": {"passed": passed}} if passed != "unscored" else {}
+    body["pillar1"] |= {"details": json.dumps(report)} if report else {}
+    (r.trace_dir.parent / "rollout.json").write_text(json.dumps(body))
     if shown is not None:
         first = {"stage": "s4-policy", "context": {"rollout": f"{folder}/{n}", "turn": 1}, "messages": [
             {"role": "system", "content": "rules"},
@@ -82,6 +87,19 @@ def test_the_manifest_takes_a_decided_independent_label_over_the_verifiers_and_d
     assert {m["instruction"] for m in manifest} == {SHOWN}
     items = [calibrate.Item(**m) for m in manifest]
     assert calibrate.split(items)[calibrate.half(TASK)] == items
+
+
+def test_the_verifiers_label_is_its_state_verdict_not_the_episodes_correctness(tmp_path):
+    candidate(tmp_path)
+    right_state_never_done = rollout(tmp_path, 0, reward=0.5, passed=1.0)
+    unscored = rollout(tmp_path, 1, passed="unscored")
+    rollout(tmp_path, 2, reward=0.5, passed=0.0)
+
+    manifest, table = p3.manifest_rows(p3.rollouts(tmp_path), {}, "policy", require=frozenset())
+
+    assert [(t["verifier"], t["used"]) for t in table] == [("completed", "completed"), (None, None), ("failed", "failed")]
+    assert [m["rollout"] for m in manifest][0] == str(right_state_never_done.trace_dir.parent)
+    assert str(unscored.trace_dir.parent) not in {m["rollout"] for m in manifest}
 
 
 def test_a_half_that_needs_independent_labels_refuses_a_rollout_without_one(tmp_path):

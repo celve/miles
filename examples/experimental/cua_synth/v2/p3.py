@@ -10,9 +10,11 @@ Every upstream train task (``runtime_catalog.mobilegym``) is an S4 candidate wit
       <folder>/<n>/{rollout.json, trace/}     folder ``rollouts`` for the policy, ``solver-<name>`` for a solver
 
 A task's workflow is its task id, so the development and evaluation halves (``calibrate.half``) never share a task.
+The verifier's label is the upstream verifier's state verdict, MobileGym's ``signals.passed`` in the saved report (the
+signal the v2 path reads), not the rollout's ``state_success``, which on upstream rows is the episode's ``is_correct``
+and so fails a right state that never called done (design A3); a rollout the verifier never scored has none.
 A rollout's instruction is the one its actor was shown, read from its first logged turn: MobileGym's reset renders some
-prompts against the live date, so the catalog's text can differ. The verifier's label is the rollout's
-``state_success``; an independent label, where the labeller gave one, replaces it in the manifest, and every
+prompts against the live date, so the catalog's text can differ. An independent label, where the labeller gave one, replaces it in the manifest, and every
 evaluation-half rollout must have one (``cant_tell`` excludes it). Packets carry an instruction, the final answer, the masked start→end changes and every frame, under
 ids that name neither the actor nor the task; the key that maps them back is written beside the packets' folder.
 
@@ -104,8 +106,19 @@ def rollouts(out: Path, folder: str = POLICY_FOLDER) -> list[dict]:
                 if key not in shown:
                     raise ValueError(f"{path.parent}: no logged first turn names the instruction its actor was shown")
                 found.append({**row, "dir": str(path.parent), "task": home.name, "record": record,
-                              "instruction": shown[key]})  # fmt: skip
+                              "instruction": shown[key], "verifier": verifier_state(row)})  # fmt: skip
     return found
+
+
+def verifier_state(row: dict) -> str | None:
+    """The upstream verifier's state verdict for a rollout: ``completed`` or ``failed`` from MobileGym's
+    ``signals.passed``, or None where the verifier never ran or reported no such signal."""
+    details = (row.get("pillar1") or {}).get("details")
+    try:
+        passed = ((json.loads(details) if isinstance(details, str) else details or {}).get("signals") or {})["passed"]
+    except (KeyError, TypeError, ValueError):
+        return None
+    return None if passed is None else ("completed" if passed >= 1.0 else "failed")
 
 
 def shown_instructions(home: Path) -> dict[str, str]:
@@ -213,20 +226,21 @@ def manifest_rows(
     rows: Sequence[dict], labels: dict[str, dict], actor: str, *, require: frozenset[str] = INDEPENDENT_HALVES
 ) -> tuple[list[dict], list[dict]]:
     """The calibration manifest (independent label where given and decided, else the verifier's) and its label
-    table: every rollout's verifier label, independent label and the one used (None when excluded). A rollout in a
-    half named by ``require`` without an independent label is refused, never filled from the verifier."""
+    table: every rollout's verifier label, independent label and the one used (None when excluded: ``cant_tell``, or
+    no label at all). A rollout in a half named by ``require`` without an independent label is refused, never filled
+    from the verifier."""
     if missing := [r["dir"] for r in rows if calibrate.half(r["task"]) in require and packet_id(r["dir"]) not in labels]:
         raise ValueError(f"{len(missing)} rollouts of the {sorted(require)} half have no independent label: {missing[:5]}")
     manifest, table = [], []
     for row in rows:
-        verifier = "completed" if row["state_success"] else "failed"
+        verifier = row["verifier"]
         given = labels.get(packet_id(row["dir"]))
         independent = given["label"] if given else None
         used = None if independent == "cant_tell" else independent or verifier
         table.append({"rollout": row["dir"], "packet": packet_id(row["dir"]), "workflow": row["task"],
                       "half": calibrate.half(row["task"]), "verifier": verifier, "independent": independent,
                       "used": used, "eligible": row["eligible"], "exit_status": row["exit_status"]})  # fmt: skip
-        if independent == "cant_tell":
+        if used is None:
             continue
         manifest.append({"rollout": row["dir"], "label": used, "family": row["record"].family, "actor": actor,
                          "workflow": row["task"], "instruction": row["instruction"]})  # fmt: skip
