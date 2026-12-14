@@ -19,8 +19,9 @@ S4 and S5 decide what is trainable.
     python -m examples.experimental.cua_synth.v2.funnel report <out>
 
 Needs what ``explore`` needs (AgentENV, the MobileGym template, ``MOBILEGYM_ROOT``); the author is served at
-``--author-base-url``, by default the explorer's endpoint. Desktop cells run as ``explore`` runs them
-(``--inventory inventory/desktop.json --allow-provisional``), with the template's masks from ``desktop_spec.masks()``.
+``--author-base-url``, by default the explorer's endpoint. Desktop cells take
+``--inventory examples/experimental/cua_synth/v2/inventory/desktop.json``, and its provisional cells also
+``--allow-provisional``; their masks are the template's, from ``desktop_spec.masks()``.
 """
 
 from __future__ import annotations
