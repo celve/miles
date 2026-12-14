@@ -229,3 +229,11 @@ async def test_a_desktop_trace_without_an_end_bundle_fails_the_case(tmp_path):
     assert problems == ["no end bundle was saved"] and facts["errors"] == [
         "end capture after the episode raised InfraAbort: lost"
     ]
+
+
+async def test_a_desktop_case_refuses_a_directory_an_earlier_run_left(monkeypatch, tmp_path):
+    _fake_sandboxes(monkeypatch, Verdict(score=0.0, success=False, details={"raw_score": 0.0}))
+    loaded = smoke.load(smoke.export(tmp_path), tmp_path)
+    (tmp_path / "traces" / "desktop" / "no_op").mkdir(parents=True)
+    with pytest.raises(FileExistsError, match="earlier trace"):
+        await smoke.run_case(smoke.CASES["desktop/no_op"], loaded, tmp_path / "traces")

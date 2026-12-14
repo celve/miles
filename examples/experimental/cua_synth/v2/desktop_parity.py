@@ -28,6 +28,7 @@ import asyncio
 import base64
 import io
 import json
+import shutil
 import struct
 import time
 import traceback
@@ -136,7 +137,7 @@ APPS = {
     "gedit_new": (["gedit"], {}, 3),
     "writer": (["soffice", "--writer", REPORT], {"report.docx": REPORT}, 8),
     "writer_new": (["soffice", "--writer"], {}, 8),
-    "impress": (["soffice", "--impress"], {}, 8),
+    "impress": (["soffice", "--impress"], {}, 12),
     "vlc": (["vlc"], {}, 5),
     "gimp": (["gimp", RED], {"red.png": RED}, 20),
     "gimp_new": (["gimp"], {}, 20),
@@ -194,7 +195,8 @@ GIMP_INVERT = [click(302, 62), Wait(1.0), click(324, 364), Wait(2.0)]
 GIMP_OVERWRITE = [click(16, 62), Wait(1.0), click(108, 372), Wait(3.0)]
 GIMP_PREFS = [click(54, 62), Wait(1.0), click(110, 648), Wait(3.0)]
 CHROME_APPEARANCE = [key("ctrl+l"), Type("chrome://settings/appearance"), key("Return"), Wait(3.0)]
-IMPRESS_TITLE = [click(846, 332), Wait(1.0), Type("Roadmap"), key("Escape"), key("Escape")]
+# the first key enters the placeholder's text: typed with the rest it was once reordered ("Radmapo")
+IMPRESS_TITLE = [click(846, 332), Wait(1.5), Type("R"), Wait(1.0), Type("oadmap"), key("Escape"), key("Escape")]
 LIST_LINES = f"lines = (text({LIST!r}) or '').split()\n"
 DOCUMENT = "word/document.xml"
 
@@ -430,7 +432,9 @@ def _spec() -> SandboxSpec:
 async def _episode(
     rec: RuntimeTaskRecord, actions: list[Action], answer: str | None, end: str, evidence: Path
 ) -> dict:
-    """One scripted episode from a fresh reset on Pillar 1's path, scored live; the trace lands in ``evidence``."""
+    """One scripted episode from a fresh reset on Pillar 1's path, scored live; the trace lands in ``evidence``, any
+    earlier one there removed first so it cannot stand in for an episode that captured nothing."""
+    shutil.rmtree(evidence, ignore_errors=True)
     started = time.monotonic()
     verifier = Verifier()
     verifier.check(rec)
@@ -515,11 +519,16 @@ def _rescore(out: Path, ids: list[str]) -> list[dict]:
 
 
 def _compare(out: Path, trace_id: str) -> dict:
+    """Whether a replay reached the original's masked end state: starts equal up to the reset masks, and changes
+    equal up to both masks (a path two untouched resets already disagree on carries nothing the actions decided), each
+    bundle seen as ``desktop_evidence.replay_view``."""
     original, replayed = Trace.load(out / "traces" / trace_id), Trace.load(out / "replay" / trace_id)
     family = _app(trace_id)
     masks, reset_masks = _masks(out, family) or Masks(), _masks(out, family, ".resets") or Masks()
     start_left = reset_masks.apply(diff(original.start, replayed.start))
-    first, second = (run_signature(t.start, t.last, masks) for t in (original, replayed))
+    both = Masks(masks.patterns | reset_masks.patterns)
+    view = desktop_evidence.replay_view
+    first, second = (run_signature(view(t.start), view(t.last), both) for t in (original, replayed))
     return {
         "same_start": not start_left,
         "same": not start_left and first == second,

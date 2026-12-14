@@ -1,7 +1,12 @@
 """Desktop evidence bundles: parsing what the guest read, diff and masks by file path and config key, and offline
 scoring of a saved pair by a v2 python-reward verifier."""
 
+import base64
+import io
 import json
+import struct
+import zipfile
+import zlib
 
 import pytest
 from examples.experimental.cua_synth.v2 import desktop_evidence as de
@@ -191,3 +196,64 @@ async def test_verify_dispatches_a_desktop_pair_and_a_saved_trace(tmp_path):
     writer.add(start)
     writer.add(end)
     assert await verify_trace(Trace.load(tmp_path)) == {"score": 1.0, "success": True, "raw_score": 1.0, "error": None}
+
+
+def office(document: str, modified: str, guid: str, when=(2026, 1, 1, 0, 0, 0)) -> dict:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        z.writestr(zipfile.ZipInfo("docProps/core.xml", when), f"<dcterms:modified>{modified}</dcterms:modified>")
+        z.writestr(zipfile.ZipInfo("word/document.xml", when), f'<w:t>{document}</w:t><a:fld id="{guid}"/>')
+    return {"base64": base64.b64encode(out.getvalue()).decode()}
+
+
+def png_file(pixel: bytes, stamp: bytes) -> dict:
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"tIME", stamp)
+    data += chunk(b"zTXt", b"Raw profile type exif\x00\x00" + zlib.compress(stamp))
+    data += chunk(b"IDAT", zlib.compress(b"\x00" + pixel)) + chunk(b"IEND", b"")
+    return {"base64": base64.b64encode(data).decode()}
+
+
+AT = 1_797_270_000.0
+
+
+def view(files=None, config=None):
+    sources = {"files": files or {}, "config": config or {}, "gsettings": {}, "gate": None}
+    return de.replay_view(Bundle("desktop", "end", sources, step=1, meta={"at": AT})).sources
+
+
+def test_an_office_document_is_compared_by_its_members_without_its_save_dates_or_field_guids():
+    guid_a, guid_b = "{8CF6D06F-5191-4A75-AF66-87E81F000001}", "{91AA602E-290F-4E48-B13E-A273C2700002}"
+    saved = view({DOC: office("Approved.", "2026-12-15T03:39:20Z", guid_a)})
+    again = view({DOC: office("Approved.", "2026-12-15T03:44:04Z", guid_b, when=(2026, 12, 15, 3, 44, 4))})
+    other = view({DOC: office("Rejected.", "2026-12-15T03:39:20Z", guid_a)})
+    assert saved == again and saved != other
+    assert saved["files"][DOC]["zip"]["docProps/core.xml"] == "<dcterms:modified><now></dcterms:modified>"
+
+
+def test_a_png_is_compared_by_its_critical_chunks_and_pixels_only():
+    red, red_later, cyan = (
+        png_file(b"\xff\x00\x00", b"\x07\xea"),
+        png_file(b"\xff\x00\x00", b"\x07\xeb"),
+        png_file(b"\x00\xff\xff", b"\x07\xea"),
+    )
+    assert view({DOC: red}) == view({DOC: red_later}) != view({DOC: cyan})
+
+
+def test_only_a_time_named_value_from_the_runs_own_clock_is_set_aside():
+    webkit_us = str(int((AT + 60 + 11_644_473_600) * 1e6))
+    config = {
+        PREFS: {
+            "profile": {"last_engagement_time": webkit_us, "exit_type": "Normal"},
+            "browser": {"show_home_button": True, "check_count": int(AT)},
+            "alarm": {"trigger_time": int((AT + 30 * 86400) * 1000), "updated_date": AT * 1000},
+        }
+    }
+    assert view(config=config)["config"][PREFS] == {
+        "profile": {"last_engagement_time": "<now>", "exit_type": "Normal"},
+        "browser": {"show_home_button": True, "check_count": int(AT)},
+        "alarm": {"trigger_time": int((AT + 30 * 86400) * 1000), "updated_date": "<now>"},
+    }

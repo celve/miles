@@ -10,7 +10,7 @@ The two records (MobileGym WeChat, ``mobilegym-assert`` with a native ``apps`` +
 stand-in answers ``/v1/chat/completions`` with fixed replies (``None`` is the session's context-length refusal;
 ``filler`` answers every turn after them), and the case checks the episode's ``reward``, ``pillar1.state_success`` and
 ``pillar1.eligible``, or the ``InfraAbort`` that discards the sample; a desktop case also checks the evidence trace it
-saved under ``<out>/traces``, early exits included (``bundle_check``). A pending record, beside an admitted one in a file
+saved under a fresh ``<out>/traces/run-*``, early exits included (``bundle_check``). A pending record, beside an admitted one in a file
 whose manifest does not bind it, runs in S4 yet fails training import. Prints one JSON line per check and exits 1 on
 any mismatch. Needs the AgentENV variables (``E2B_API_URL``, ``E2B_SANDBOX_URL``, ``E2B_API_KEY_FILE``) and the
 MobileGym template this checkout builds (``python -m examples.experimental.pillar1.x11_chrome.templates mobilegym``).
@@ -22,6 +22,7 @@ import base64
 import contextlib
 import json
 import sys
+import tempfile
 import threading
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -373,6 +374,8 @@ async def run_case(case: Case, loaded: Loaded, traces: Path | None = None) -> di
     start: dict = {}
     _START.set(start)
     evidence = traces / case.substrate / case.name if traces is not None and case.substrate == "desktop" else None
+    if evidence is not None and evidence.exists():
+        raise FileExistsError(f"{evidence} holds an earlier trace, which could pass for an episode that saved none")
     _EVIDENCE.set(evidence)
     with ScriptedPolicy(case.replies, case.filler) as policy:
         try:
@@ -488,14 +491,16 @@ async def _smoke(out: Path, names: list[str], concurrency: int) -> list[dict]:
     for check in checks:
         print(json.dumps(check, ensure_ascii=False), flush=True)
     gate = asyncio.Semaphore(concurrency)
+    (out / "traces").mkdir(exist_ok=True)
+    traces = Path(tempfile.mkdtemp(dir=out / "traces", prefix="run-"))
 
     async def one(name: str) -> dict:
         async with gate:
-            outcome = await run_case(CASES[name], loaded, out / "traces")
+            outcome = await run_case(CASES[name], loaded, traces)
         print(json.dumps({k: v for k, v in outcome.items() if k != "details"}, ensure_ascii=False), flush=True)
         return outcome
 
-    outcomes = {o["check"]: o for o in await asyncio.gather(*(one(n) for n in names))}
+    outcomes = {o["check"]: o for o in await asyncio.gather(*(one(n) for n in dict.fromkeys(names)))}
     checks += list(outcomes.values())
     for check in start_state(outcomes):
         print(json.dumps(check, ensure_ascii=False), flush=True)

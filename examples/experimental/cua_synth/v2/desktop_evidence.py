@@ -17,16 +17,26 @@ A v2 desktop verifier is a pure function of the start and end bundles. It runs a
 ``to_dict()``, and prints ``REWARD: x``; ``v2_verdict`` scores 1 when x is 1, else 0, live and offline alike. Live, it
 runs in the guest under the generated-verifier guard; offline, ``score`` runs it in a child Python with no inherited
 environment, in a scratch directory holding only the script and the two bundles.
+
+``replay_view`` is a bundle as two runs of the same actions are compared (``desktop_parity``): what an app regenerates
+on every save or from its own clock is set aside, the rest kept as captured.
 """
 
 from __future__ import annotations
 
+import base64
+import dataclasses
+import hashlib
+import io
 import json
 import re
+import struct
 import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+import zipfile
+import zlib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -164,3 +174,91 @@ def score(record: Mapping, start: Bundle, end: Bundle, episode: Episode | None =
         except subprocess.TimeoutExpired:
             verdict = parse_reward("", "", 124)  # what coreutils timeout leaves in the guest
     return v2_verdict(verdict) if verify.get("reward") == V2_REWARD else verdict
+
+
+# ---- comparing two runs ------------------------------------------------------------------------------------------
+
+NOW, GUID = "<now>", "<guid>"
+# a config key named for a time, whose value is the run's own clock (Unix s, ms or µs, or Chrome's µs since 1601)
+CLOCK_KEY = re.compile(r"time|timestamp|date|modified", re.I)
+_WEBKIT_EPOCH_S = 11_644_473_600
+_DAY_S = 24 * 3600
+# the members an office document rewrites on every save: its metadata, dated by the save
+_METADATA_MEMBER = re.compile(r"^(docProps/.*|meta\.xml)$")
+_ISO = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?")
+_GUID = re.compile(r"\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}")
+
+
+def replay_view(bundle: Bundle) -> Bundle:
+    """``bundle`` with what no two runs share by construction replaced: an office document's zip as its members, its
+    metadata's dates as ``<now>`` and LibreOffice's per-save field GUIDs as ``<guid>``; a PNG as its critical chunks
+    (ancillary ones are metadata by the PNG spec: EXIF, XMP, tIME, the colour profile); a config value under a
+    time-named key that is the run's own clock (within a day of the capture) as ``<now>``."""
+    at = bundle.meta.get("at")
+    sources = dict(bundle.sources)
+    sources["files"] = {path: _file_view(value) for path, value in (sources.get("files") or {}).items()}
+    sources["config"] = _clock_view(sources.get("config") or {}, at)
+    return dataclasses.replace(bundle, sources=sources)
+
+
+def _file_view(value: Any) -> Any:
+    if not isinstance(value, dict) or "base64" not in value:
+        return value
+    data = base64.b64decode(value["base64"])
+    if data[:4] == b"PK\x03\x04":
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                return {"zip": {name: _member_view(name, z.read(name)) for name in sorted(z.namelist())}}
+        except zipfile.BadZipFile:
+            return value
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return _png_view(data) or value
+    return value
+
+
+def _member_view(name: str, data: bytes) -> Any:
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return {"sha256": hashlib.sha256(data).hexdigest()}
+    if _METADATA_MEMBER.match(name):
+        text = _ISO.sub(NOW, text)
+    return _GUID.sub(GUID, text)
+
+
+def _png_view(data: bytes) -> dict | None:
+    critical, pixels, i = {}, b"", 8
+    try:
+        while i < len(data):
+            (length,) = struct.unpack(">I", data[i : i + 4])
+            kind, body = data[i + 4 : i + 8].decode("ascii"), data[i + 8 : i + 8 + length]
+            if kind == "IDAT":
+                pixels += body
+            elif kind[0].isupper():
+                critical[kind] = body.hex()
+            i += 12 + length
+        critical["IDAT"] = hashlib.sha256(zlib.decompress(pixels)).hexdigest()
+    except (struct.error, UnicodeDecodeError, zlib.error):
+        return None
+    return {"png": critical}
+
+
+def _clock_view(value: Any, at: float | None, key: str = "") -> Any:
+    if isinstance(value, dict):
+        return {k: _clock_view(v, at, str(k)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clock_view(v, at, key) for v in value]
+    if at is not None and CLOCK_KEY.search(key) and _is_clock(value, at):
+        return NOW
+    return value
+
+
+def _is_clock(value: Any, at: float) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return False
+    try:
+        number = float(value)
+    except ValueError:
+        return False
+    seconds = (number / 1e3, number / 1e6, number / 1e6 - _WEBKIT_EPOCH_S, number)
+    return any(abs(s - at) < _DAY_S for s in seconds)
