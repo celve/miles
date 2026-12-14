@@ -11,7 +11,7 @@ import pytest
 from examples.experimental.cua_synth.calls import CallLog, read_calls
 from examples.experimental.cua_synth.generator import Completion, CostLedger, Generator
 from examples.experimental.cua_synth.v2 import pipeline
-from examples.experimental.cua_synth.v2.bundle import Trace
+from examples.experimental.cua_synth.v2.bundle import Bundle, Trace
 from examples.experimental.cua_synth.v2.explore import _slug
 from examples.experimental.cua_synth.v2.inventory import Cell, Evidence, Inventory
 from examples.experimental.cua_synth.v2.planner import Planner
@@ -30,7 +30,8 @@ NOTES = Cell(
 )  # fmt: skip
 SUCCESS = fx.edited(stamp=1797273300000)
 # per trace: the policy's and the solver's rollouts, (end edit, reward)
-ADMITTED = {"policy": [(None, 1.0), (fx.wrong_record, 0.0), (fx.untouched, 0.0), (SUCCESS, 1.0)]}
+INFRA = "infra"
+ADMITTED = {"policy": [(None, INFRA), (None, 1.0), (fx.wrong_record, 0.0), (fx.untouched, 0.0), (SUCCESS, 1.0)]}
 UNSOLVED = {"policy": [(fx.untouched, 0.0)] * 4, "solver": [(fx.untouched, 0.0)] * 2}
 ONE_WIN = {"policy": [(None, 1.0), (fx.untouched, 0.0), (fx.untouched, 0.0), (fx.untouched, 0.0)]}
 
@@ -85,15 +86,15 @@ class AuthorClient:
 
     model = "fixture-author"
 
-    def __init__(self, explorer: FakeExplorer, kill: bool = False):
-        self.explorer, self.kill, self.calls = explorer, kill, 0
+    def __init__(self, explorer: FakeExplorer, kill: bool = False, replies: dict | None = None):
+        self.explorer, self.kill, self.calls, self.replies = explorer, kill, 0, replies or {}
 
     def complete(self, messages):
         self.calls += 1
         if self.kill:
             raise Killed
         trace_id = json.loads((self.explorer.out / "tries" / self.current() / "explore.json").read_text())["trace_id"]
-        reply = cases.CASES[trace_id][1].model_dump_json(by_alias=True)
+        reply = self.replies.get(trace_id) or cases.CASES[trace_id][1].model_dump_json(by_alias=True)
         return Completion(text=reply, prompt_tokens=10, completion_tokens=5, raw="{}", status=200)
 
     def current(self) -> str:
@@ -118,19 +119,20 @@ class FakeTries(Tries):
         plan = self.plans[trace.record["task_id"]]
         if not (base.parent / "s4.json").exists():
             phase, record = actor.role, None
-            ran = set()
+            ran: set[str] = set()
         else:  # S5's extra episodes, on the final record
             phase = "confirm" if actor.role == "policy" else "extra_solver"
             spec = Spec.model_validate(candidate.spec)
             record = task_record(spec, compile_spec(spec, trace.start, trace.last), trace.record)
-            ran = pipeline.s4_rollouts(base.parent)
+            ran = set(json.loads((base.parent / pipeline.S4_ATTEMPTS).read_text())["rollouts"])
         done = [p for p in base.iterdir() if p.name.isdigit() and p.name not in ran
                 and json.loads((p / "rollout.json").read_text())["actor"] == actor.role]  # fmt: skip
         edit, reward = plan[phase][len(done)]
-        fx.write_rollout(base, n, edit, trace_id=self.trace_of(candidate), actor=actor.role, reward=reward,
-                         record=record)  # fmt: skip
+        infra = reward == INFRA
+        fx.write_rollout(base, n, edit, trace_id=self.trace_of(candidate), actor=actor.role,
+                         reward=0.0 if infra else reward, record=record, valid=not infra)  # fmt: skip
         body = json.loads((base / str(n) / "rollout.json").read_text())
-        body |= {"success": bool(body["eligible"] and reward == 1.0), "checkpoint": actor.checkpoint}
+        body |= {"success": bool(not infra and body["eligible"] and reward == 1.0), "checkpoint": actor.checkpoint}
         (base / str(n) / "rollout.json").write_text(json.dumps(body))
         return body
 
@@ -152,22 +154,24 @@ def judge_answer(body: dict, images: int) -> dict:
 
 
 class JudgeChat(fx.FakeChat):
-    def __init__(self, answer=judge_answer, kill: bool = False):
+    def __init__(self, answer=judge_answer, kill_after: int | None = None):
         super().__init__(answer, "glm-judge")
-        self.kill = kill
+        self.kill_after = kill_after
 
     def complete(self, messages):
-        if self.kill:
+        if self.kill_after is not None and len(self.requests) >= self.kill_after:
             raise Killed
         return super().complete(messages)
 
 
-def make(out: Path, traces: list[str], plans: dict, *, author_kill=False, judge_kill=False, kill_at=None):
+def make(
+    out: Path, traces: list[str], plans: dict, *, author_kill=False, judge_kill=False, kill_at=None, replies=None
+):
     explorer = FakeExplorer(out, traces)
-    author = Generator(AuthorClient(explorer, author_kill), CostLedger(), explorer.log)
+    author = Generator(AuthorClient(explorer, author_kill, replies), CostLedger(), explorer.log)
     tries = FakeTries(out, plans, kill_at)
     return pipeline.Pipeline(
-        explorer, author, tries, JudgeChat(kill=judge_kill), judge_family="glm", author_family="qwen",
+        explorer, author, tries, JudgeChat(kill_after=3 if judge_kill else None), judge_family="glm", author_family="qwen",
         mobilegym_root=ROOT,
     )  # fmt: skip
 
@@ -220,14 +224,20 @@ def test_a_run_emits_a_trainable_record_pillar1_imports_and_logs_every_loss(tmp_
     assert {s: v["lost"] for s, v in summary["stages"].items()} == {
         "explore": 0, "author": 0, "gate": 0, "static": 0, "dedup": 1, "s4": 0, "s5": 2, "emit": 0}  # fmt: skip
     assert summary["cost"]["calls"]["author"] == 4 and summary["per_trainable"]["calls"]["judge"] > 0
+    s4 = next(e for e in first if e["event"] == "s4")
+    assert [r["valid"] for r in s4["attempts"]] == [False, True, True, True, True]
+    s5 = next(e for e in first if e["event"] == "s5")
+    negative = next(x for x in s5["held_out"]["states"] if x["kind"] == "negative")
+    home = tmp_path / "candidates" / cid(rows[0]["try_id"])
+    assert Bundle.load(home / negative["end"]).meta["probe"] == negative["id"].removeprefix("negative:")
 
 
-def test_a_settings_change_in_an_edit_cell_adds_the_settings_operation(tmp_path):
-    p = make(tmp_path, ["notes.list_view"], plan_of(notes__list_view=ONE_WIN))
+def test_a_settings_change_in_an_edit_cell_adds_the_settings_operation_though_s5_holds_it(tmp_path):
+    p = make(tmp_path, ["notes.list_view"], plan_of(notes__list_view=UNSOLVED))
 
     (row,) = go(p, 1)
 
-    assert row["stage"] == "emitted"
+    assert row["reason"] == "s5:held"
     assert "mobilegym/notes/notes/settings" in {c.id for c in p.planner.cells()}
 
 
@@ -242,8 +252,8 @@ def test_a_sole_positive_that_needs_confirming_gets_a_fresh_rollout_on_the_final
 
     assert (row["stage"], row["label"]) == ("emitted", "trainable")
     home = tmp_path / "candidates" / cid(row["try_id"])
-    extra = sorted({p.name for p in (home / "rollouts").iterdir()} - pipeline.s4_rollouts(home))
-    assert extra == ["6"]
+    attempts = set(json.loads((home / pipeline.S4_ATTEMPTS).read_text())["rollouts"])
+    assert sorted({p.name for p in (home / "rollouts").iterdir()} - attempts) == ["6"]
 
 
 @pytest.mark.parametrize("where", ["author", "s4", "s5"])
@@ -262,9 +272,73 @@ def test_a_run_killed_mid_try_finishes_it_from_disk(tmp_path, where):
     assert [(r["stage"], r["label"]) for r in rows] == [("emitted", "trainable")]
     assert again.explorer.explored == [] and again.planner.state.tries[0].status == "accepted"
     home = tmp_path / "candidates" / cid(t.id)
-    assert again.tries.episodes == (4 if where != "s5" else 0)
+    assert again.tries.episodes == (5 if where != "s5" else 0)
     assert (home / "rollouts.aside-0").is_dir() == (where == "s4")
     assert len(records.load_cua_synth([tmp_path / "emit" / "train.jsonl"])) == 1
+    judged = [c for c in read_calls(home / pipeline.S5_CALLS) if c.stage == "judge"]
+    assert pipeline.report(tmp_path)["cost"]["calls"]["judge"] == len(judged) > (3 if where == "s5" else 0)
+
+
+@pytest.mark.parametrize("booking", ["accept", "fail"])
+def test_a_run_killed_right_after_the_planner_booked_a_try_writes_its_row_and_log_on_restart(tmp_path, booking):
+    plans = plan_of(notes__todo_done=ADMITTED)
+    killed = make(tmp_path, ["notes.todo_done", "notes.todo_done"], plans)
+    original = getattr(killed.planner, booking)
+
+    def book_then_die(*args, **kwargs):
+        original(*args, **kwargs)
+        raise Killed
+
+    setattr(killed.planner, booking, book_then_die)
+    with pytest.raises(Killed):
+        go(killed, 2)
+    t = killed.planner.state.tries[0 if booking == "accept" else 1]
+    assert not (tmp_path / "tries" / _slug(t.id) / "funnel.json").exists()
+
+    go(make(tmp_path, [], plans), 0)
+
+    row = json.loads((tmp_path / "tries" / _slug(t.id) / "funnel.json").read_text())
+    want = ("emitted", None) if booking == "accept" else ("dedup", "dedup:duplicate")
+    assert (row["stage"], row["reason"]) == want
+    events = [json.loads(line)["event"] for line in (tmp_path / "log" / f"{cid(t.id)}.jsonl").open()]
+    assert events[0] == "try" and events[-2:] == ["result", "cost"]
+
+
+def test_a_half_written_s4_summary_or_extra_rollout_is_set_aside_and_redone(tmp_path):
+    plans = plan_of(notes__todo_done=ADMITTED)
+    with pytest.raises(Killed):
+        go(make(tmp_path, ["notes.todo_done"], plans, judge_kill=True), 1)
+    home = tmp_path / "candidates" / cid(_slug(make(tmp_path, [], plans).planner.state.tries[0].id))
+    (home / "s4.json").write_text('{"schema": "cua_synth.v2.s4/1", "lab')
+    (home / "rollouts" / "9").mkdir()
+    (home / "rollouts" / "9" / "rollout.json").write_text('{"schema"')
+
+    again = make(tmp_path, [], plans)
+    (row,) = go(again, 0)
+
+    assert row["stage"] == "emitted" and again.tries.episodes == 5
+    assert (home / "rollouts.aside-0" / "9" / "rollout.json").exists()
+
+
+def test_a_task_s5_finds_unsolved_by_the_policy_asks_the_solver_on_the_final_verifier(tmp_path):
+    reply = cases.CASES["notes.todo_done"][1].model_dump(by_alias=True)
+    reply["entries"].append({"class": "incidental", "path": fx.WORD_COUNT})
+    forbid = {"entries": [*reply["entries"][:-1], {"class": "forbidden", "path": fx.WORD_COUNT}], "reason": "fixture"}
+    plan = {"policy": [(fx.edited(settings={"showWordCount": False}), 1.0), (fx.wrong_record, 0.0),
+                       (fx.untouched, 0.0), (fx.wrong_record, 0.0)],
+            "extra_solver": [(fx.untouched, 0.0), (None, 1.0)]}  # fmt: skip
+    p = make(tmp_path, ["notes.todo_done"], plan_of(notes__todo_done=plan),
+             replies={"notes.todo_done": json.dumps(reply, ensure_ascii=False)})  # fmt: skip
+    p.judge = JudgeChat(lambda body, images: forbid if "disagreements" in body else fx.todo_judge()(body, images))
+
+    (row,) = go(p, 1)
+
+    assert (row["stage"], row["label"]) == ("emitted", "reserve")
+    home = tmp_path / "candidates" / cid(row["try_id"])
+    attempts = set(json.loads((home / pipeline.S4_ATTEMPTS).read_text())["rollouts"])
+    extra = [json.loads((home / "rollouts" / n / "rollout.json").read_text())
+             for n in sorted({p.name for p in (home / "rollouts").iterdir()} - attempts)]  # fmt: skip
+    assert [r["actor"] for r in extra] == ["solver", "solver"]
 
 
 def test_a_run_killed_before_the_explorer_finished_explores_the_same_try_again(tmp_path):

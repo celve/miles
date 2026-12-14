@@ -63,19 +63,44 @@ def test_another_field_or_change_kind_is_another_workflow():
 @pytest.mark.parametrize(
     "entries, operation",
     [
-        ([{"class": "required", "path": "notes.notes", "entity": "new_row", "field": "title", "value": {"target": "a"}}],
-         "create"),
         ([{"class": "required", "path": "notes.settings.notesViewMode", "value": {"target": "list"}}], "settings"),
+        ([{"class": "required", "path": "contacts.blocked", "entity": "member", "change": "removed",
+           "value": {"target": "x"}}], "delete"),
+        ([{"class": "required", "path": "notes.notes", "entity": "new_row", "field": "title", "value": {"target": "a"}}],
+         None),
         ([{"class": "required", "path": "notes.settings.notesViewMode", "value": {"target": "list"}},
           {"class": "required", "path": "notes.notes", "entity": "new_row", "field": "title",
-           "value": {"target": "a"}}], "edit"),
-        ([{"class": "required", "path": "notes.todos[id=xt_1].completed", "value": {"target": True}}], "edit"),
+           "value": {"target": "a"}}], None),
+        ([{"class": "required", "path": "notes.todos[id=xt_1].completed", "value": {"target": True}}], None),
     ],
 )  # fmt: skip
-def test_the_operation_is_the_one_the_spec_shows_else_the_cells(entries, operation):
+def test_the_operation_is_what_the_spec_alone_shows(entries, operation):
     spec = Spec.model_validate({"app": "notes", "instruction": "x", "entries": entries})
 
-    assert dedup.operation_of(spec, NOTES) == operation
+    assert dedup.operation_of(spec) == operation
+
+
+def test_the_goal_the_planner_handed_out_does_not_change_the_signature():
+    organize = NOTES.model_copy(update={"operation": "organize"})
+    pin = rename("Groceries").model_copy(deep=True)
+    pin.entries[0].field, pin.entries[0].value.target = "pinned", True
+
+    assert dedup.key(pin, NOTES, RESET).signature == dedup.key(pin, organize, RESET).signature
+
+
+def test_the_authors_new_row_label_and_what_repair_may_change_do_not_change_the_instance():
+    def note(row: str = "", match: str = "exact", options: tuple = ()) -> Spec:
+        entries = [{"class": "required", "path": "notes.notes", "entity": "new_row", "row": row, "field": field,
+                    "value": {"target": value}, "match": match, "options": list(options)}
+                   for field, value in (("title", "Groceries"), ("content", "milk"))]  # fmt: skip
+        return Spec.model_validate({"app": "notes", "instruction": "Add it", "entries": entries})
+
+    keys = {
+        dedup.key(s, NOTES, RESET).instance
+        for s in (note(), note("the new note"), note(match="any_of", options=("b", "a")))
+    }
+
+    assert len(keys) == 1
 
 
 def test_the_index_refuses_a_held_instance_and_frees_it_on_release():

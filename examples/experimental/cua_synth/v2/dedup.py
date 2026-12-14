@@ -4,13 +4,16 @@ A task's **signature** names its workflow: (family, app, operation, cell kind, a
 canonical path, entity, field and change kind). Row selectors and list indices in a path become ``*``, so generated
 ids, row positions and the record a task names never split a workflow; the author's free-text role and the
 instruction's wording are left out. Its **instance key** adds what makes one task of that workflow concrete: each
-required entry's natural key, target or discovered value, match mode and options, and the reset (``record.reset``).
+required entry's exact path, natural key and target or discovered value, and the reset (``record.reset``). Only what
+S3 freezes goes in: the author's new-row label (the compiler allows one new row per list), match modes and options,
+which S5's repair may change, are left out, so the final spec keys as the frozen one does.
 
 Against the candidates still pending and those accepted, a new candidate is a ``duplicate`` when its instance key is
 already held, and over the ``instance_cap`` when its signature already holds ``MAX_INSTANCES`` instances.
 
-The operation is the cell's unless the spec shows another one unambiguously (``operation_of``): a new row is ``create``,
-a removed member ``delete``, a change only under an app's ``settings`` is ``settings``.
+The operation is what the spec alone shows (``operation_of``), never the goal the planner handed out: every required
+change under an app's ``settings`` is ``settings``, every one a removed member is ``delete``; anything else, a new row
+included (a note, a message, a post and a payment are all new rows), is ``unclassified``.
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ MAX_INSTANCES = SATURATED_AT
 _SELECTOR = re.compile(r"\[[^\]]*\]")
 _INDEX = re.compile(r"(?<=\.)\d+(?=\.|$)")
 Verdict = Literal["duplicate", "instance_cap"]
+UNCLASSIFIED = "unclassified"
 
 
 def canonical_path(path: str) -> str:
@@ -47,19 +51,17 @@ def change_kind(entry: Entry) -> str:
     return "set"
 
 
-def operation_of(spec: Spec, cell: Cell) -> Operation:
-    """The operation the spec's required entries show, when every one shows the same; else the cell's."""
+def operation_of(spec: Spec) -> Operation | None:
+    """The operation every required entry shows the same way, or None."""
     shown = set()
     for e in spec.required():
-        if e.entity == "new_row":
-            shown.add("create")
+        if _setting(e):
+            shown.add("settings")
         elif e.entity == "member" and e.change == "removed":
             shown.add("delete")
-        elif _setting(e):
-            shown.add("settings")
         else:
             shown.add(None)
-    return shown.pop() if len(shown) == 1 and None not in shown else cell.operation
+    return shown.pop() if len(shown) == 1 else None
 
 
 def _setting(entry: Entry) -> bool:
@@ -80,30 +82,14 @@ class Key:
 
 
 def key(spec: Spec, cell: Cell, reset: dict | None) -> Key:
-    operation = operation_of(spec, cell)
+    operation = operation_of(spec) or UNCLASSIFIED
     required = spec.required()
     workflow = [[e.source, canonical_path(e.path), e.entity, e.field, change_kind(e)] for e in required]
     signature = {"family": cell.family, "app": spec.app, "operation": operation, "kind": cell.kind,
                  "entries": sorted(workflow, key=_canonical)}  # fmt: skip
-    concrete = sorted(
-        (
-            [
-                e.source,
-                e.path,
-                e.entity,
-                e.field,
-                change_kind(e),
-                e.key,
-                e.row,
-                e.value and e.value.model_dump(),
-                e.match,
-                e.options,
-            ]  # fmt: skip
-            for e in required
-        ),
-        key=_canonical,
-    )
-    instance = {"signature": signature, "entries": concrete, "reset": reset or {}}
+    concrete = [[e.source, e.path, e.entity, e.field, change_kind(e), e.key, e.value and e.value.model_dump()]
+                for e in required]  # fmt: skip
+    instance = {"signature": signature, "entries": sorted(concrete, key=_canonical), "reset": reset or {}}
     return Key(ChangeSignature(_digest(signature)), _digest(instance), operation, {"signature": signature,
                "instance": instance})  # fmt: skip
 

@@ -76,6 +76,8 @@ STAGES = (*funnel.STAGES, "dedup", "s4", "s5", "emit")
 EMITTED = "emitted"
 FILES = {"trainable": "train.jsonl", "reserve": "reserve.jsonl"}  # easy is logged, not emitted
 S5_CALLS = "calls.s5.jsonl"
+S4_ATTEMPTS = "s4_attempts.json"  # every rollout directory S4 made, infra attempts included
+HELD_OUT = "held_out"
 
 
 class Pipeline(funnel.Funnel):
@@ -126,6 +128,7 @@ class Pipeline(funnel.Funnel):
             cid, spec, compile_spec(spec, trace.start, trace.last), home / "trace", split=split
         )
         k = dedup.key(spec, cell, cand.record.reset)
+        self.discover(row["try_id"], cell, k.operation)
         state = {"schema": SCHEMA, "try_id": row["try_id"], "cell_id": row["cell_id"], "row": out, "key": _key(k)}
         if verdict := self.index.check(cid, k):
             (home / "dedup.json").write_text(json.dumps({**state, "verdict": verdict}, ensure_ascii=False, indent=1))
@@ -141,8 +144,11 @@ class Pipeline(funnel.Funnel):
         cand = Candidate.load(chome)
         s4 = _read(chome / "s4.json")
         if s4 is None or s4.get("record_digest") != _digest(cand):
-            _aside(chome / "rollouts")
+            for stale in ("rollouts", "s4.json", S4_ATTEMPTS):
+                _aside(chome / stale)
             s4 = await self.tries.run(cand)
+        if not (chome / S4_ATTEMPTS).exists():  # S5's extra episodes start only once this is written
+            _write_json(chome / S4_ATTEMPTS, {"rollouts": sorted(_numbered(chome / "rollouts"), key=int)})
         # an unsolved S4 still goes to S5, whose judge and incidental step may turn a scored-0 episode into a success
         if s4["label"] == "held" and s4["reason"] != "unsolved":
             return self.close(slug, "s4", f"s4:{s4['reason']}", s4.get("error"))
@@ -153,6 +159,7 @@ class Pipeline(funnel.Funnel):
 
     async def s5(self, slug: str, cand: Candidate) -> admit.Outcome:
         chome, explorer_dir = self.candidate_home(slug), Path(cand.explorer)
+        _set_aside_torn(chome / "rollouts")
         ran = s4_rollouts(chome)
         spec, masks = Spec.model_validate(cand.spec), self.masks_of(cand)
         generator = Generator(self.judge, self.ledger, CallLog(chome / S5_CALLS))
@@ -164,6 +171,7 @@ class Pipeline(funnel.Funnel):
                 label=label, rounds=self.rounds, mobilegym_root=self.mobilegym_root, candidate=cand.id, out=chome,
             )  # fmt: skip
             outcome = await s5.run()
+            _save_held_out(chome, s5)
             if outcome.status != "pending":
                 return outcome
             trace = Trace.load(explorer_dir)
@@ -199,10 +207,14 @@ class Pipeline(funnel.Funnel):
 
     def emit(self, slug: str, cand: Candidate, outcome: admit.Outcome) -> dict:
         state = json.loads((self.candidate_home(slug) / "pipeline.json").read_text())
-        k = _unkey(state["key"])
+        cell = self.explorer.cell(state["cell_id"])
+        k = dedup.key(outcome.spec, cell, cand.record.reset)
+        if k.instance != state["key"]["instance"]:  # S5 changes no frozen entry; a final key that differs is a bug
+            return self.close(
+                slug, "emit", "emit:key_changed", {"claimed": state["key"]["instance"], "final": k.instance}
+            )
         if verdict := self.index.check(candidate_id(slug), k, accepted_only=True):
             return self.close(slug, "emit", f"emit:{verdict}", _holders(self.index, candidate_id(slug), k))
-        cell = self.explorer.cell(state["cell_id"])
         trace = Trace.load(Path(cand.explorer))
         final = Candidate.from_authored(
             cand.id, outcome.spec, compile_spec(outcome.spec, trace.start, trace.last), Path(cand.explorer),
@@ -245,14 +257,13 @@ class Pipeline(funnel.Funnel):
         rebuild(self.out)
         if t.status == "pending":
             self.planner.accept(t.id, result["signature"], result["record"]["instruction"])
-            self._add_operation(t.id, state)
         return self._write(home, {**out, "stage": EMITTED, "reason": None, "detail": None, "candidate": candidate_id(slug),
                                   "label": result["label"], "id": result["record"]["id"]})  # fmt: skip
 
-    def _add_operation(self, try_id: str, state: dict) -> None:
-        cell = self.explorer.cell(state["cell_id"])
-        operation = state["key"]["operation"]
-        if operation == cell.operation:
+    def discover(self, try_id: str, cell, operation: str) -> None:
+        """A classified operation the try reached outside its cell joins the inventory once the try passes the
+        static rules, whatever happens to it later."""
+        if operation in (dedup.UNCLASSIFIED, cell.operation):
             return
         self.planner.add_operation(
             try_id=try_id, substrate=cell.substrate, family=cell.family, app=cell.app, app_name=cell.app_name,
@@ -267,6 +278,30 @@ class Pipeline(funnel.Funnel):
         return next(t for t in self.planner.state.tries if t.id == try_id)
 
     # ---- resume -----------------------------------------------------------------------------------------------
+
+    def reconcile(self) -> None:
+        """Finish the bookkeeping a kill cut short on tries the planner already closed: a written result is booked
+        again, a loss booked before its funnel row gets that row back from the planner's reason, and every try's log
+        and the emitted files are rewritten."""
+        for t in list(self.planner.state.tries):
+            if t.status == "pending":
+                continue
+            slug = explore._slug(t.id)
+            if (self.candidate_home(slug) / "result.json").exists():
+                self.book(slug)
+            elif not (self.explorer.out / "tries" / slug / "funnel.json").exists():
+                self._recover_row(t, slug)
+            write_log(self.out, slug)
+        rebuild(self.out)
+
+    def _recover_row(self, t, slug: str) -> None:
+        home = self.explorer.out / "tries" / slug
+        explored = _read(home / "explore.json")
+        row = {"schema": funnel.SCHEMA, "try_id": t.id, "cell_id": t.cell_id, "stage": stage_of(t.reason),
+               "reason": t.reason, "detail": "recovered from the planner: the run stopped before this row was written",
+               "not_run": None if explored is None else "exit_status" not in explored,
+               "explore_calls": (explored or {}).get("calls"), "sandbox_s": (explored or {}).get("sandbox_s")}  # fmt: skip
+        self._write(home, row)
 
     def unfinished(self) -> list[str]:
         return [t.id for t in self.planner.state.tries if t.status == "pending"]
@@ -296,7 +331,7 @@ class Pipeline(funnel.Funnel):
 
 async def run(pipeline: Pipeline, candidates: int, concurrency: int) -> list[dict]:
     """Every try left pending by an earlier run, then up to ``candidates`` new ones, ``concurrency`` at once."""
-    rebuild(pipeline.out)
+    pipeline.reconcile()
     left = pipeline.unfinished()
     rows: list[dict] = []
     started = 0
@@ -369,11 +404,14 @@ def write_log(out: Path, slug: str) -> Path:
             events.append({"event": event, **({"spec": body} if event == "author" else body)})
     if (state := _read(chome / "pipeline.json")) is not None:
         events.append({"event": "dedup", "verdict": None, "key": state["key"], "candidate": _rel(chome, out)})
+    _set_aside_torn(chome / "rollouts")
+    rows = _rollouts(chome / "rollouts")
+    attempts = set((_read(chome / S4_ATTEMPTS) or {}).get("rollouts", []))
     if (s4 := _read(chome / "s4.json")) is not None:
-        ran, rows = s4_rollouts(chome), _rollouts(chome / "rollouts")
-        events.append({"event": "s4", **s4, "rollouts": [r for r in rows if r["rollout_id"] in ran]})
-        if (s5 := _read(chome / "s5.json")) is not None:
-            events.append({"event": "s5", **s5, "extra": [r for r in rows if r["rollout_id"] not in ran]})
+        events.append({"event": "s4", **s4, "attempts": [r for r in rows if r["rollout_id"] in attempts]})
+    if (s5 := _read(chome / "s5.json")) is not None:
+        extra = [r for r in rows if attempts and r["rollout_id"] not in attempts]
+        events.append({"event": "s5", **s5, "extra": extra, "held_out": _read(chome / HELD_OUT / "held_out.json")})
     if (result := _read(chome / "result.json")) is not None:
         events.append({"event": "result", **result})
     elif (row := _read(home / "funnel.json")) is not None:
@@ -418,11 +456,18 @@ def _cost(out: Path, slug: str, explored: dict) -> dict:
     }
 
 
+def _logged_after_reply(call: ModelCall) -> bool:
+    """The explorer and S4 log a call once its reply is in, so its `started_at` is its end; `Generator` stamps the start."""
+    return call.stage == "explore" or (call.stage or "").startswith("s4-")
+
+
 def replay(calls: list[ModelCall], gpus: dict[str, float], key) -> CostLedger:
     """A ledger of logged calls on their own clock: engine-busy GPU-hours of each model with a GPU count."""
     ledger = CostLedger(gpus=gpus)
     for c in calls:
         start = datetime.fromisoformat(c.started_at).timestamp()
+        if _logged_after_reply(c):
+            start -= c.wall_s
         if c.error is None or c.reply is not None:
             done = Completion(text=c.reply or "", prompt_tokens=c.prompt_tokens, completion_tokens=c.completion_tokens)
             ledger.add(c.model, done, c.wall_s, key=f"{c.model} {key(c)}", start=start)
@@ -457,13 +502,11 @@ def report(out: Path) -> dict:
     labels = Counter(r["label"] for r in emitted)
     admitted, trainable = len(emitted), labels.get("trainable", 0)
     gpus = (_read(out / "pipeline.json") or {}).get("gpus", {})
-    calls = _distinct([c for p in sorted(out.glob("**/calls*.jsonl")) for c in read_calls(p)])
+    calls = [c for p in _call_logs(out) for c in read_calls(p)]
     ledger = replay(calls, gpus, key=lambda c: c.stage)
     by_role = dict(Counter(c.stage for c in calls))
     sandbox = sum(r.get("sandbox_s") or 0.0 for r in rows) + sum(
-        r.get("elapsed_s") or 0.0
-        for p in out.glob("candidates/*/*/*/rollout.json")
-        for r in [json.loads(p.read_text())]
+        r.get("elapsed_s") or 0.0 for p in out.glob("candidates/*/*/*/rollout.json") for r in [_read(p) or {}]
     )
     mask_s = sum(explore.MaskStore(out, SandboxSpec()).setup_s().values())
     gpu_hours = round(ledger.total_gpu_hours, 6) if gpus else None
@@ -491,14 +534,10 @@ def report(out: Path) -> dict:
     }
 
 
-def _distinct(calls: list[ModelCall]) -> list[ModelCall]:
-    """Each call once: the explorer's and author's calls are also copied beside their try."""
-    seen, kept = set(), []
-    for c in calls:
-        if c.call_id not in seen:
-            seen.add(c.call_id)
-            kept.append(c)
-    return kept
+def _call_logs(out: Path) -> list[Path]:
+    """Every log a call was first written to: the explorer's and author's, and each candidate's S4 and S5 logs (the
+    copies beside each try are left out)."""
+    return [p for p in [out / "calls.jsonl", *sorted(out.glob("candidates/*/calls*.jsonl"))] if p.exists()]
 
 
 def _planner_report(out: Path) -> dict:
@@ -512,8 +551,45 @@ def _planner_report(out: Path) -> dict:
 
 def s4_rollouts(chome: Path) -> set[str]:
     """The rollouts S4 counted, as ``s4.json`` lists them; later ones in ``rollouts/`` are S5's extra episodes."""
-    s4 = json.loads((chome / "s4.json").read_text())
+    s4 = _read(chome / "s4.json") or {}
     return {str(n) for phase in ("policy", "solver") for n in (s4.get(phase) or {}).get("rollouts", [])}
+
+
+def stage_of(reason: str | None) -> str:
+    """The stage a planner failure reason names (``funnel`` and this driver prefix theirs; the explorer's are bare)."""
+    prefixes = {"author:": "author", "gate:": "gate", "rule:": "static", "dedup:": "dedup", "s4:": "s4",
+                "s5:": "s5", "emit:": "emit"}  # fmt: skip
+    return next((stage for p, stage in prefixes.items() if (reason or "").startswith(p)), "explore")
+
+
+def _numbered(folder: Path) -> list[str]:
+    return [p.name for p in folder.iterdir() if p.name.isdigit()] if folder.is_dir() else []
+
+
+def _set_aside_torn(folder: Path) -> None:
+    """Move a rollout whose ``rollout.json`` a kill left half-written out of ``folder``, kept for the log."""
+    for name in _numbered(folder):
+        if (folder / name / "rollout.json").exists() and _read(folder / name / "rollout.json") is None:
+            (torn := folder.with_name(f"{folder.name}.torn")).mkdir(exist_ok=True)
+            shutil.move(str(folder / name), torn / f"{name}-{len(list(torn.iterdir()))}")
+
+
+def _save_held_out(chome: Path, s5: admit.S5) -> None:
+    """The held-out states S5 built in memory (the positive is a saved rollout; the negative a mutated end)."""
+    out = chome / HELD_OUT
+    states = []
+    for state in s5.held:
+        entry = {"id": state.id, "kind": state.kind, "targets": list(state.targets)}
+        if state.rollout is None:
+            out.mkdir(parents=True, exist_ok=True)
+            state.start.save(out / f"{state.kind}.start.json.gz")
+            state.end.save(out / f"{state.kind}.end.json.gz")
+            entry |= {"start": f"{HELD_OUT}/{state.kind}.start.json.gz", "end": f"{HELD_OUT}/{state.kind}.end.json.gz"}
+        else:
+            entry["rollout"] = state.rollout.rollout_id
+        states.append(entry)
+    if states:
+        _write_json(out / "held_out.json", {"held_out": s5.log.get("held_out"), "states": states})
 
 
 def candidate_id(slug: str) -> str:
@@ -537,10 +613,6 @@ def _key(k: dedup.Key) -> dict:
     return {"signature": k.signature, "instance": k.instance, "operation": k.operation, "body": k.body}
 
 
-def _unkey(body: dict) -> dedup.Key:
-    return dedup.Key(body["signature"], body["instance"], body["operation"], body["body"])
-
-
 def _holders(index: dedup.Index, cid: str, k: dedup.Key) -> list[str]:
     return sorted(c for c, h in index.held.items() if c != cid and k.signature == h.signature)
 
@@ -560,7 +632,11 @@ def _aside(path: Path) -> None:
 
 
 def _read(path: Path) -> dict | None:
-    return json.loads(path.read_text()) if path.exists() else None
+    """The JSON at ``path``; None when it is missing or a kill left it half-written."""
+    try:
+        return json.loads(path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
 
 
 def _write_json(path: Path, body: dict) -> None:
@@ -615,7 +691,12 @@ def main(argv: list[str] | None = None) -> None:
     go.add_argument("--run-seed", default="cua-synth-v2")
     go.add_argument("--inventory", type=Path, default=None)
     go.add_argument("--mobilegym-root", default=None)
-    go.add_argument("--gpus", nargs="*", default=[], help="MODEL=N: the GPUs serving each model, for GPU-hours")
+    go.add_argument(
+        "--gpus",
+        nargs="*",
+        default=[],
+        help="MODEL=N: the GPUs serving each model name, for GPU-hours; calls of one model name share one engine pool",
+    )
     show = sub.add_parser("report", help="write and print the summary of a run")
     show.add_argument("out", type=Path)
     args = parser.parse_args(argv)
