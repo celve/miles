@@ -488,12 +488,15 @@ def _assertion(entry: Entry, start: Bundle, actor: dict) -> dict:
     if entry.entity == "member":
         op = "contains" if entry.change == "added" else "not_contains"
         return {"source": entry.source, "path": entry.path, "op": op, "expected": values[0]}
-    # a row: a selector path for a one-field match, else a list match on every match field and the field itself
+    # a row is found at the start by its natural key and the acting user, then followed by its identity, which a
+    # change to a key field (a rename) leaves alone
+    row, rows = row_of(entry, start, actor)
+    id_field = _id_field(rows)
+    if id_field and id_field in row and _SELECTOR_VALUE.fullmatch(str(row[id_field])):
+        return _eq(entry.source, f"{entry.path}[{id_field}={row[id_field]}].{_step(entry.field)}", values)
     match = row_match(entry, start, actor)
-    if len(match) == 1:
-        ((k, v),) = match.items()
-        if _BARE.fullmatch(k) and _SELECTOR_VALUE.fullmatch(str(v)) and not isinstance(v, bool):
-            return _eq(entry.source, f"{entry.path}[{k}={v}].{_step(entry.field)}", values)
+    if entry.field in match:
+        raise SpecError(f"{entry.source}:{entry.path}: a row with no identity cannot be renamed by its own key")
     options = [{"source": entry.source, "path": entry.path, "op": "contains",
                 "expected": {**match, entry.field: v}} for v in values]  # fmt: skip
     return options[0] if len(options) == 1 else {"op": "any_of", "expected": options}
@@ -541,9 +544,14 @@ def entry_scope(entry: Entry, start: Bundle, actor: dict) -> str:
     return bench_path(entry.source, entry.path)
 
 
+def _id_field(rows: list) -> str | None:
+    """The field bench_env's StateComparator names a list's rows by: the first of ``BENCH_ID_FIELDS`` its first row holds."""
+    return next((f for f in BENCH_ID_FIELDS if rows and isinstance(rows[0], dict) and f in rows[0]), None)
+
+
 def _row_path(entry: Entry, start: Bundle, actor: dict) -> str:
     row, rows = row_of(entry, start, actor)
-    field = next((f for f in BENCH_ID_FIELDS if rows and isinstance(rows[0], dict) and f in rows[0]), None)
+    field = _id_field(rows)
     selector = f"[{field}={row[field]}]" if field and field in row else f"[{rows.index(row)}]"
     return bench_path(entry.source, entry.path) + selector
 
