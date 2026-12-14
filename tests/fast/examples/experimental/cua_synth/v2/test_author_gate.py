@@ -584,6 +584,75 @@ def test_a_stamp_a_later_edit_sets_on_a_new_row_varies_but_must_be_present(title
     assert score(record, trace, edited_new_note(trace, title=titles[-1])) == 0.0
 
 
+def calendar_event(field, value, cls="incidental"):
+    return {"class": cls, "path": "calendar.events", "entity": "new_row", "row": "the new calendar event",
+            "field": field, "value": {"target": value}}  # fmt: skip
+
+
+# LIN-3995's funnel reply: the title asked for, every other field the app filled in allowed
+CALENDAR_EVENT = cases.reply(
+    "在日历里新建一个日程，标题写“读书笔记”并保存。",
+    [calendar_event("title", "读书笔记", "required"), calendar_event("type", "event"),
+     calendar_event("calendarAccount", "小米日历"), calendar_event("allDay", False),
+     calendar_event("alarmEnabled", False), calendar_event("reminderMinutesBefore", 15),
+     calendar_event("startTs", 1797208200000), calendar_event("endTs", 1797211800000)],
+    [{"text": "读书笔记", "entry": 0}],
+)  # fmt: skip
+
+
+def test_a_new_row_on_a_list_that_starts_empty_passes_the_gate_and_rejects_a_wrapped_row(tmp_path):
+    trace = cases.load("calendar.create", tmp_path, fixture=cases.CALENDAR)
+    spec = Spec.from_reply(CALENDAR_EVENT, "calendar")
+    record = task_record(spec, compile_spec(spec, trace.start, trace.last), trace.record)
+    sources = copy.deepcopy(dict(trace.last.sources))
+    sources["apps"]["calendar"]["events"] = [[row] for row in sources["apps"]["calendar"]["events"]]
+
+    assert run_gate(spec, record, trace.start, trace.last).passed
+    assert score(record, trace, dataclasses.replace(trace.last, sources=sources)) == 0.0
+
+
+def test_a_new_row_wrapped_alone_on_a_list_with_rows_scores_zero(tmp_path):
+    trace, spec, record = candidate("notes.create", tmp_path)
+    sources = copy.deepcopy(dict(trace.last.sources))
+    notes = sources["apps"]["notes"]["notes"]
+    notes[:] = [[r] if r["title"] == "Groceries" else r for r in notes]
+
+    assert run_gate(spec, record, trace.start, trace.last).passed
+    assert score(record, trace, dataclasses.replace(trace.last, sources=sources)) == 0.0
+
+
+def played(trace, history):
+    sources = copy.deepcopy(dict(trace.start.sources))
+    settings = {"playback": {"crossfade": False, "gapless": True}}
+    sources["apps"]["spotify"] = {"playHistory": history, "settings": settings}
+    return sources
+
+
+def test_the_forbidden_probe_passes_over_a_row_added_to_a_list_without_identity(tmp_path):
+    # Spotify's playTrack adds play history rows with no id, which bench_env diffs as one addition
+    trace = cases.load("notes.create", tmp_path)
+    now = trace.last.sources["os"]["time"]["timestamp"]
+    song = {"id": "t1", "title": "晴天", "artist": "周杰伦", "cover": "c", "coverLarge": "c", "duration": "4:29"}
+    row = {"sourceType": "album", "sourceId": "al_1", "sourceTitle": "叶惠美", "track": song, "timestamp": now}
+    start = dataclasses.replace(trace.start, sources=played(trace, []))
+    end = dataclasses.replace(trace.last, sources=played(trace, [row]))
+    entries = [
+        {"class": "required", "path": "spotify.playHistory", "entity": "new_row", "field": "sourceTitle",
+         "value": {"target": "叶惠美"}},
+        *[{"class": "incidental", "path": "spotify.playHistory", "entity": "new_row", "field": f,
+           "value": {"target": row[f]}} for f in ("sourceType", "sourceId", "track")],
+    ]  # fmt: skip
+    spec = Spec.from_reply(
+        cases.reply('Play the album "叶惠美"', entries, [{"text": "叶惠美", "entry": 0}]), "spotify"
+    )
+    record = task_record(spec, compile_spec(spec, start, end), trace.record)
+
+    report = run_gate(spec, record, start, end)
+
+    assert {c.name: c.detail for c in report.checks}["probe:forbidden"] == "scored 0.0, wants 0.0"
+    assert report.passed
+
+
 def test_a_user_set_time_near_the_clock_stays_pinned(tmp_path):
     # Notes sets alarmAt from the reminder the user picks; a wrong reminder must fail even if the right one was "now"
     trace = cases.load("notes.create", tmp_path)
