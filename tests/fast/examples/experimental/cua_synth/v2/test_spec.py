@@ -324,21 +324,25 @@ def test_a_stamp_a_later_edit_sets_is_unpinned_but_must_be_present(monkeypatch):
     assert {"source": "apps", "path": "todo.items[text=Swim].color", "op": "changed"} in verifier["assertions"]
 
 
-def test_a_new_row_on_a_list_that_starts_empty_is_also_read_through_its_selector():
-    start = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": []}}}
-    end = {
-        **START,
-        "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": [{"id": "n1", "text": "Swim"}]}},
-    }
+@pytest.mark.parametrize("rows", [[], ROWS], ids=["empty list", "list with rows"])
+def test_a_new_row_is_also_read_through_its_selector(rows):
+    start = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": rows}}}
+    added = rows + [{"id": "n1", "text": "Swim"}]
+    end = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": added}}}
 
     verifier = compiled([entry("todo.items", "Swim", entity="new_row", field="text")], start=start, end=end)
 
     assert {"source": "apps", "path": "todo.items[text=Swim].text", "op": "eq", "expected": "Swim"} in verifier[
         "assertions"
     ]
-    assert "todo.items[text=Swim].text" not in str(
-        compiled([entry("todo.items", "Swim", entity="new_row", field="text")])
-    )
+
+
+def test_a_new_row_no_required_value_tells_apart_is_refused():
+    rows = ROWS + [{"id": "n1", "text": "Gym"}]
+    end = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": rows}}}
+
+    with pytest.raises(SpecError, match="no required field tells the new row"):
+        compiled([entry("todo.items", "Gym", entity="new_row", field="text")], end=end)
 
 
 def test_an_undeclared_field_on_the_clock_stays_pinned():
