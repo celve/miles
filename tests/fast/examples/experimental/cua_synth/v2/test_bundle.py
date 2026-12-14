@@ -26,7 +26,7 @@ def test_a_bundle_round_trips_through_its_versioned_file(tmp_path):
     "change,match",
     [
         ({"schema": "cua_synth.v2.bundle/0"}, "schema"),
-        ({"family": "desktop"}, "family"),
+        ({"family": "harbor"}, "family"),
         ({"kind": "middle"}, "kind"),
         ({"sources": {"apps": {}, "os": {}}}, "sources"),
         ({"step": -1}, "step"),

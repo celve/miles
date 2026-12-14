@@ -48,8 +48,9 @@ class FakeVerifier:
     def __init__(self, verdict):
         self.verdict, self.calls = verdict, []
 
-    async def verify(self, record, session, answer=None, *, end=None):
+    async def verify(self, record, session, answer=None, *, end=None, gate=None):
         self.calls.append((record.id, session, answer))
+        self.gates = [*getattr(self, "gates", []), gate]
         return self.verdict
 
 
@@ -200,6 +201,7 @@ async def test_typed_shell_scores_zero_on_a_desktop_only(family, reward):
     assert result["reward"] == reward and len(verifier.calls) == 1
     assert result["pillar1"]["gate"] == (agent.GATE if family == "desktop" else None)
     assert result["pillar1"]["score"] == 0.6
+    assert verifier.gates == [result["pillar1"]["gate"]]
 
 
 async def test_terminal_attempts_are_counted_on_a_desktop():
