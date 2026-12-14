@@ -14,8 +14,9 @@ the layout agreed with S4):
    repair sees, the material diff as the packet renders it: any state showing held-out evidence is withheld
    from the incidental step, the loop and repair, and scored once, after the last repair. With no negative at all the
    candidate is held.
-3. ``incidental.incidental_step`` over the other judge-completed rollouts, every probe's and the negative's targets
-   protected.
+3. ``incidental.incidental_step`` over the other judge-completed rollouts, each diffed against its own reset, every
+   probe's and the negative's targets protected and any field one of their resets seeded differently refused as reset
+   noise, logged by rollout.
 4. Verifier and judge are compared on state alone over every decided state but the held-out ones; while they disagree,
    at most ``rounds`` (0–2) repairs. A change, incidental or repaired, stands only when it compiles, passes the gate
    (S3.4) and leaves every original probe of the frozen spec at 0; then every visible state is re-scored. Disagreement
@@ -264,7 +265,7 @@ class S5:
         for r in [*confirm, *solver]:
             if r.rollout_id in seen:
                 raise ValueError(f"rollout {r.rollout_id} is already one of this candidate's episodes")
-            if r.trace.record.get("verifier") != self.record["verifier"]:
+            if _verifier(r.trace.record) != _verifier(self.record):
                 raise ValueError(f"rollout {r.rollout_id} ran another verifier than the frozen final one")
             seen.add(r.rollout_id)
         added = [self._rollout_state(r, "confirm") for r in confirm]
@@ -396,16 +397,17 @@ class S5:
         return (*fallback, False) if fallback else (None, None, False)
 
     async def _incidental(self) -> None:
-        completed = {s.rollout.rollout_id: s.end for s in self.states
+        completed = {s.rollout.rollout_id: (s.start, s.end) for s in self.states
                      if s.kind == "rollout" and s.verdict == "completed" and not self._withheld(s)}  # fmt: skip
         protected = [t for s in self.states if s.kind in ("probe", "negative") for t in s.targets]
         args = dict(held_out=(), masks=self.masks, protected=protected)
-        spec, added = incidental_step(self.spec, self.start, self.explorer_end, completed, **args)
+        spec, added, noise = incidental_step(self.spec, self.start, self.explorer_end, completed, **args)
         contributors = sorted(
-            rid for rid, end in completed.items()
-            if set(incidental_step(self.spec, self.start, self.explorer_end, {rid: end}, **args)[1]) & set(added)
+            rid for rid, ends in completed.items()
+            if set(incidental_step(self.spec, self.start, self.explorer_end, {rid: ends}, **args)[1]) & set(added)
         )  # fmt: skip
-        self.log["incidental"] = {"completed": sorted(completed), "added": added, "contributors": contributors}
+        self.log["incidental"] = {"completed": sorted(completed), "added": added, "contributors": contributors,
+                                  "reset_noise": noise}  # fmt: skip
         if not added:
             return
         record, refused = await self._check_change(spec)
@@ -535,3 +537,8 @@ def _raw(state: State) -> str:
 
 def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _verifier(record) -> object:
+    """A record's verifier: a MobileGym row's ``verifier``, a desktop row's ``verify``."""
+    return record.get("verifier", record.get("verify"))

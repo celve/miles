@@ -23,13 +23,14 @@ from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from examples.experimental.cua_synth.v2 import snapshot_diff
 from examples.experimental.cua_synth.v2.bundle import Bundle, Trace
 
-ID_FIELDS = ("id", "wxid", "mid", "uid", "bookId", "chatId", "contactId", "messageId", "key")
 STATE_SOURCES = {"mobilegym": ("apps", "os"), "desktop": ("files", "config", "gsettings")}
 MASKS_SCHEMA = "cua_synth.v2.masks/1"
 MIN_NOOP_RUNS = 3
 WILDCARD = "*"
+ANY_ROW = (WILDCARD, WILDCARD)
 # a key resolve's grammar reads bare; any other key is written as a JSON-quoted literal ["a.b"]
 _PLAIN = re.compile(r'[^.\[\]"]+')
 
@@ -78,67 +79,22 @@ def render(keys: Sequence[Key]) -> str:
 
 
 def diff(start: Bundle, end: Bundle, sources: Sequence[str] | None = None) -> list[Change]:
-    """Every change from ``start`` to ``end`` in the family's state sources, in a stable order."""
+    """Every change from ``start`` to ``end`` in the family's state sources, in a stable order; a desktop document is
+    read as its paragraphs (``snapshot_diff.document``)."""
     if start.family != end.family:
         raise ValueError(f"cannot diff a {start.family} bundle against a {end.family} one")
+    view = snapshot_diff.state if start.family == "desktop" else dict
+    before, after = view(start.sources), view(end.sources)
     changes: list[Change] = []
     for source in sources or STATE_SOURCES[start.family]:
-        _diff(source, (), start.sources.get(source), end.sources.get(source), changes)
+        found: list = []
+        snapshot_diff.walk((), before.get(source), after.get(source), found)
+        changes += [Change(source, *c) for c in found]
     return changes
 
 
-def _diff(source: str, keys: tuple, before: Any, after: Any, out: list[Change]) -> None:
-    if isinstance(before, dict) and isinstance(after, dict):
-        for k in sorted(set(before) | set(after), key=str):
-            key = k if isinstance(k, tuple) else str(k)
-            if k not in after:
-                out.append(Change(source, (*keys, key), "removed", before=before[k]))
-            elif k not in before:
-                out.append(Change(source, (*keys, key), "added", after=after[k]))
-            else:
-                _diff(source, (*keys, key), before[k], after[k], out)
-        return
-    if isinstance(before, list) and isinstance(after, list):
-        identity = _identity_field(before, after)
-        if identity is not None:
-            # a row's key is its (field, value) selector, never a dict key
-            rows_before = {(identity, str(r[identity])): r for r in before}
-            rows_after = {(identity, str(r[identity])): r for r in after}
-            _diff(source, keys, rows_before, rows_after, out)
-            return
-        if _canonical(before) != _canonical(after):
-            added, removed = _multiset_difference(after, before), _multiset_difference(before, after)
-            out.append(Change(source, keys, "changed", before, after, tuple(added), tuple(removed)))
-        return
-    if _canonical(before) != _canonical(after):
-        out.append(Change(source, keys, "changed", before, after))
-
-
-def _identity_field(before: list, after: list) -> str | None:
-    rows = before + after
-    if not rows or not all(isinstance(r, dict) for r in rows):
-        return None
-    for name in ID_FIELDS:
-        if all(name in r and isinstance(r[name], (str, int)) and not isinstance(r[name], bool) for r in rows):
-            if all(len({str(r[name]) for r in side}) == len(side) for side in (before, after)):
-                return name
-    return None
-
-
-def _multiset_difference(a: list, b: list) -> list:
-    remaining = [_canonical(x) for x in b]
-    out = []
-    for item in a:
-        c = _canonical(item)
-        if c in remaining:
-            remaining.remove(c)
-        else:
-            out.append(item)
-    return out
-
-
 def _canonical(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+    return snapshot_diff.canonical(value)
 
 
 def _bare(key: Key) -> bool:
@@ -164,7 +120,8 @@ def _general(keys: tuple[Key, ...]) -> tuple[Key, ...]:
 
 @dataclass(frozen=True)
 class Masks:
-    """Paths that change with nothing done, by source; a row selector's value is ``*``, matching any row."""
+    """Paths that change with nothing done, by source; a row selector's value is ``*``, matching any row of that field,
+    and ``ANY_ROW`` and a ``*`` key match any row and any key."""
 
     patterns: frozenset[tuple[str, tuple[Key, ...]]] = frozenset()
     meta: dict = field(default_factory=dict, compare=False)
@@ -197,9 +154,9 @@ def _under(keys: tuple[Key, ...], pattern: tuple[Key, ...]) -> bool:
         return False
     for k, p in zip(keys, pattern, strict=False):
         if isinstance(p, str):
-            if k != p:
+            if k != p and not (p == WILDCARD and isinstance(k, str)):
                 return False
-        elif isinstance(k, str) or k[0] != p[0] or p[1] not in (WILDCARD, k[1]):
+        elif isinstance(k, str) or p[0] not in (WILDCARD, k[0]) or p[1] not in (WILDCARD, k[1]):
             return False
     return True
 
@@ -240,6 +197,13 @@ def trim(trace: Trace, masks: Masks) -> int | None:
         if _signatures(material(diff(trace.start, bundle), masks)) == target:
             return bundle.step
     return None
+
+
+def taken(trace: Trace) -> int:
+    """The actions an episode took: its captured steps, or its end's count where none was captured (a desktop trace
+    holds only a start and an end bundle)."""
+    episode = trace.last.episode
+    return len(trace.steps) if trace.steps or episode is None else episode.steps
 
 
 def _signatures(changes: Iterable[Change]) -> frozenset:
@@ -291,21 +255,45 @@ def owners(change: Change) -> frozenset[str] | None:
     return None
 
 
-# os state bench_env's side-effect check ignores as navigation (``BaseTask.always_ignore``): which app is open, not
-# what any app wrote
+# Navigation: state that says where the user is or what they looked at, never what they changed. First what bench_env's
+# side-effect check never counts (``BaseTask.always_ignore``, bench_env/task/base.py:137 at the template's 5fbd3f34be)
+# less its derived mirrors, os alarm_manager and media_session, then what an app writes on navigation alone, each beside
+# its writer in MobileGym.
 NAVIGATION = Masks(
     frozenset(
-        ("os", keys)
-        for keys in (
-            ("runningApps",),
-            ("activeAppId",),
-            ("activeTaskId",),
-            ("isLauncherVisible",),
-            ("isRecentsVisible",),
-            ("tasks",),
-            ("services", "taskManager"),
-            ("services", "keyboard"),
-        )
+        [
+            ("os", ("time",)),
+            ("os", ("runningApps",)),
+            ("os", ("activeAppId",)),
+            ("os", ("activeTaskId",)),
+            ("os", ("isLauncherVisible",)),
+            ("os", ("isRecentsVisible",)),
+            ("os", ("tasks",)),
+            ("os", ("services", "taskManager")),
+            ("os", ("services", "keyboard")),
+            ("os", ("providers", "contacts", "contacts", ANY_ROW, "updatedAt")),
+            ("os", ("providers", "contacts", "contacts", ANY_ROW, "lastContactedAt")),
+            ("apps", ("answer_sheet",)),
+            ("apps", (WILDCARD, "_temp")),
+            # system/Calendar/state.ts:51 setSelectedDate, on tapping or jumping to a day; bench_env's query tasks
+            # allow it (calendar/tasks.py:323)
+            ("apps", ("calendar", "selectedDateTs")),
+            # system/Browser/state.ts:49-97 switch and point tabs, and :102 records each page shown (BrowserApp.tsx:226),
+            # which nothing removes; a tab opened or closed is a row added or removed, and stays a change
+            ("apps", ("browser", "activeTabId")),
+            ("apps", ("browser", "tabs", ANY_ROW, "url")),
+            ("apps", ("browser", "tabs", ANY_ROW, "title")),
+            ("apps", ("browser", "visitedUrls")),
+            # apps/Alipay/pages/ChatPage.tsx:53 marks a chat read on opening it, and Alipay offers no read control:
+            # bookkeeping, unlike SMS's mark read and unread (system/Sms/components/ConversationListPage.tsx:186)
+            ("apps", ("alipay", "conversations", ANY_ROW, "lastReadAt")),
+            # apps/TencentMeeting/state.ts:452, on opening a scheduled meeting; its query tasks allow it (tasks.py:373).
+            # activeMeeting is not here: starting or chatting in a meeting is what StartFastMeeting and ChatInMeeting check
+            ("apps", ("tencent_meeting", "currentScheduledMeeting")),
+            # apps/Weather/pages/WeatherDailyForecastPage.tsx:213 caches yesterday's weather on opening the daily
+            # forecast (utils/weatherStore.ts:198); bench_env reads it nowhere. Found by the browse run
+            ("apps", ("weather", "bundlesByCityId", WILDCARD, "historicalYesterday")),
+        ]
     )
 )
 

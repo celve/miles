@@ -3,9 +3,10 @@ training entry point (``pillar1.agent.run`` on ``records.materialize``, the reco
 call), and labelled by how often the policy solves it.
 
 The **policy** makes 4 rollouts; the **solver** makes 2 only if the policy solved none. Each is an OpenAI-compatible
-endpoint given by URL, each chat request under a deadline. An infra failure (``InfraAbort``: sandbox, transport, a model
-request refused or past its deadline, verifier error, or a trace missing its end bundle) is rerun until the phase has
-its valid attempts, at most 3 reruns per candidate over both phases; past that the candidate is held, not rejected. A
+endpoint given by URL, each chat request under a deadline, each pointing in its own coordinates (a pixel solver
+beside a ``grid1000`` policy, as it trains). An infra failure (``InfraAbort``: sandbox, transport, a model request
+refused or past its deadline, verifier error, or a trace missing its end bundle) is rerun until the phase has its valid
+attempts, at most 3 reruns per candidate over both phases; past that the candidate is held, not rejected. A
 rollout succeeds when it is valid, eligible and rewarded 1
 (A3); S5 adds judge confirmation and recomputes the label with ``label``.
 
@@ -29,10 +30,10 @@ On-disk layout, read by S5 (LIN-3993) and the emit step:
       utility/<n>/              the same, for utility.py's group-of-8 sample
 
     python -m examples.experimental.cua_synth.v2.tries run <out> <candidate id>... --policy-url URL \\
-        --policy-checkpoint ID --solver-url URL --solver-checkpoint ID [--concurrency 4]
+        --policy-checkpoint ID --solver-url URL --solver-checkpoint ID [--solver-coordinates pixel] [--concurrency 4]
 
 Needs the AgentENV variables (``E2B_API_URL``, ``E2B_SANDBOX_URL``, ``E2B_API_KEY_FILE``) and the MobileGym template the
-record pins. MobileGym only until desktop evidence bundles exist.
+record pins.
 """
 
 from __future__ import annotations
@@ -52,7 +53,7 @@ from examples.experimental.cua_synth.calls import CallLog, ModelCall
 from examples.experimental.cua_synth.runtime_catalog import RuntimeTaskRecord
 from examples.experimental.cua_synth.v2.bundle import BundleError, Trace
 from examples.experimental.cua_synth.v2.export_manifest import record_digest
-from examples.experimental.cua_synth.v2.spec import Spec
+from examples.experimental.cua_synth.v2.spec import Spec, task_record
 from examples.experimental.pillar1 import agent, records
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -63,7 +64,7 @@ ROLLOUT_SCHEMA = "cua_synth.v2.rollout/1"
 CALLS = "calls.jsonl"
 S4_SCHEMA = "cua_synth.v2.s4/1"
 POLICY_TRIES, SOLVER_TRIES, MAX_RERUNS = 4, 2, 3
-REQUEST_TIMEOUT_S = 600.0
+REQUEST_TIMEOUT_S = 120.0  # P3 (LIN-3997) measured iter_39 at 22.8 s max per turn, 32 at once
 # the episode owns these keys of a chat request (training's build_chat_request_kwargs reserves them too)
 RESERVED_REQUEST_KEYS = frozenset({"messages"})
 LABELS = ("trainable", "reserve", "easy", "held")
@@ -75,6 +76,7 @@ ROLLOUT_FIELDS = (
     "actor",
     "model",
     "checkpoint",
+    "coordinates",
     "record_digest",
     "valid",
     "infra_error",
@@ -112,12 +114,15 @@ class Actor:
     checkpoint: str
     request_kwargs: dict[str, Any] = field(default_factory=dict)
     timeout_s: float = REQUEST_TIMEOUT_S
+    coordinates: agent.Coordinates | None = None  # None: PILLAR1_COORDINATES, as training reads it
 
     def __post_init__(self):
         if reserved := sorted(RESERVED_REQUEST_KEYS & set(self.request_kwargs)):
             raise ValueError(f"the {self.role}'s request options may not set {reserved}")
         if not (math.isfinite(self.timeout_s) and self.timeout_s > 0):
             raise ValueError(f"the {self.role}'s request timeout must be finite and positive, not {self.timeout_s}")
+        if self.coordinates is not None and self.coordinates not in agent.COORDINATES:
+            raise ValueError(f"the {self.role}'s coordinates are one of {agent.COORDINATES}, not {self.coordinates!r}")
 
     @property
     def model(self) -> str:
@@ -139,9 +144,13 @@ class Candidate(BaseModel):
         cls, candidate_id: str, spec: Spec, verifier: dict, explorer: Path, *, split: str = "train"
     ) -> Candidate:
         """The pending v2 row for ``compile_spec``'s ``verifier``: the explorer's pinned template and native reset (its
-        apps and seed patches), with the spec's instruction."""
+        apps and seed patches), with the spec's instruction; a desktop one is the explorer's record with the spec's
+        instruction and ``python-reward`` verifier (``spec.task_record``)."""
         trace = Trace.load(explorer)
         task = trace.record
+        if trace.family == "desktop":
+            row = task_record(spec, verifier, {**task, "id": f"cua_synth:{candidate_id}", "split": split})
+            return cls(id=candidate_id, record=row, spec=spec.to_dict(), explorer=str(explorer))
         reset: dict[str, Any] = {"apps": list(task["apps"])}
         if task.get("patches"):
             reset["patches"] = task["patches"]
@@ -239,6 +248,7 @@ class Tries:
         log = CallLog(self.home(candidate.id) / CALLS)
         async with self.gate:
             dest, started = _claim(base), time.monotonic()
+            coordinates = actor.coordinates or agent.Config.from_env().coordinates
             row: dict[str, Any] = dict.fromkeys(ROLLOUT_FIELDS)
             row |= {
                 "schema": ROLLOUT_SCHEMA,
@@ -247,6 +257,7 @@ class Tries:
                 "actor": actor.role,
                 "model": actor.model,
                 "checkpoint": actor.checkpoint,
+                "coordinates": coordinates,
                 "record_digest": record_digest(candidate.record),
                 "valid": False,
                 "success": False,
@@ -260,6 +271,7 @@ class Tries:
                     evidence=dest / "trace",
                     request_timeout_s=actor.timeout_s,
                     on_call=_call_log(log, actor, candidate.id, dest),
+                    coordinates=coordinates,
                 )
             except InfraAbort as e:
                 row["infra_error"] = f"{e.exit_status}: {e}"[:2000]
@@ -427,6 +439,11 @@ def actor_args(parser: argparse.ArgumentParser, role: Role, required: bool = Tru
     parser.add_argument(f"--{role}-checkpoint", required=required, help="recorded with each rollout and label")
     parser.add_argument(f"--{role}-request", default="{}", help="JSON merged into each chat request (model, sampling)")
     parser.add_argument(f"--{role}-timeout", type=float, default=REQUEST_TIMEOUT_S, help="seconds per chat request")
+    parser.add_argument(
+        f"--{role}-coordinates",
+        choices=agent.COORDINATES,
+        help="the space of its points (default PILLAR1_COORDINATES)",
+    )
 
 
 def actor_from(args: argparse.Namespace, role: Role) -> Actor | None:
@@ -434,7 +451,14 @@ def actor_from(args: argparse.Namespace, role: Role) -> Actor | None:
     if given[f"{role}_url"] is None:
         return None
     request = json.loads(given[f"{role}_request"])
-    return Actor(role, given[f"{role}_url"], given[f"{role}_checkpoint"], request, timeout_s=given[f"{role}_timeout"])
+    return Actor(
+        role,
+        given[f"{role}_url"],
+        given[f"{role}_checkpoint"],
+        request,
+        timeout_s=given[f"{role}_timeout"],
+        coordinates=given[f"{role}_coordinates"],
+    )
 
 
 async def _run(args: argparse.Namespace) -> list[dict]:

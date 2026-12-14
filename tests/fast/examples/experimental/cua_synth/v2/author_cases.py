@@ -22,6 +22,8 @@ from examples.experimental.cua_synth.v2.spec import AuthorReply
 FIXTURE = Path(__file__).parent / "fixtures" / "parity_r4.json.gz"
 # two LIN-3992 S4 rollouts that post the same WeChat moment about a minute apart, packed the same way
 WECHAT = Path(__file__).parent / "fixtures" / "wechat_moments.json.gz"
+# LIN-3995's P2 funnel try calendar/create@0 (template mobilegym-x11-57da304ea4): one event added to an empty list
+CALENDAR = Path(__file__).parent / "fixtures" / "calendar_create.json.gz"
 VIEWPORT = (576, 1280)
 
 

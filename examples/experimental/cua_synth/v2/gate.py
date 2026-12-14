@@ -30,9 +30,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import path_steps, resolve
+from examples.experimental.cua_synth.v2 import desktop_spec
 from examples.experimental.cua_synth.v2 import verify as offline
 from examples.experimental.cua_synth.v2.bundle import Bundle, Episode, Trace
-from examples.experimental.cua_synth.v2.diff import Masks, diff, render, trim
+from examples.experimental.cua_synth.v2.diff import Masks, diff, render, taken, trim
 from examples.experimental.cua_synth.v2.frames import Frame, shown_on
 from examples.experimental.cua_synth.v2.spec import (
     BOOKKEEPING,
@@ -106,14 +107,21 @@ class _Context:
 
 
 async def state_score(record: dict, start: Bundle, end: Bundle, *, mobilegym_root=None) -> float:
-    """1.0 when ``end`` satisfies ``record`` from ``start``, whatever stop reason the episode had."""
+    """1.0 when ``end`` satisfies ``record`` from ``start``, whatever stop reason the episode had; a desktop verifier
+    that errs raises, as a MobileGym one does."""
     report = await offline.verify(record, start, end, Episode("COMPLETE", end.step), mobilegym_root=mobilegym_root)
+    if end.family == "desktop":
+        if report["error"] is not None:
+            raise RuntimeError(f"the desktop verifier failed: {report['error']}")
+        return 1.0 if report["success"] else 0.0
     return 1.0 if report["is_correct"] else 0.0
 
 
 async def offline_gate(spec: Spec, record: dict, start: Bundle, end: Bundle, *, mobilegym_root=None) -> GateReport:
     built = probes(spec, start, end, mobilegym_root=mobilegym_root)
-    cases = [("start_start", start, 0.0, ""), ("start_end", end, 1.0, "")]
+    # a desktop end is scored only as the settle step took it, so nothing done is the start's state on the end's capture
+    unchanged = dataclasses.replace(end, sources=start.sources) if end.family == "desktop" else start
+    cases = [("start_start", unchanged, 0.0, ""), ("start_end", end, 1.0, "")]
     cases += [(f"probe:{p.name}", p.bundle, 0.0, p.missing) for p in built]
     cases += [(f"malformed:{p.name}", p.bundle, 0.0, "") for p in malformed(spec, start, end)]
     checks = []
@@ -134,6 +142,8 @@ async def offline_gate(spec: Spec, record: dict, start: Bundle, end: Bundle, *, 
 
 def probes(spec: Spec, start: Bundle, end: Bundle, *, mobilegym_root=None) -> list[Probe]:
     """Every probe of the spec, built on ``end`` or reported missing."""
+    if end.family == "desktop":
+        return [_probe(name, end, mutate) for name, mutate in desktop_spec.probe_mutations(spec, start, end)]
     expected = compile_spec(spec, start, end)["expected_changes"]
     ctx = _Context(spec, start, end, _unexpected_filter(expected, mobilegym_root))
     out = []
@@ -156,6 +166,8 @@ def _probe(name: str, end: Bundle, mutate: Callable[[dict], str | None]) -> Prob
     if missing is not None:
         return Probe(name, None, missing=missing)
     bundle = dataclasses.replace(end, sources=sources, meta={**end.meta, "probe": name})
+    if end.family == "desktop":
+        return Probe(name, bundle, tuple(desktop_spec.scope_path(c.source, c.keys) for c in diff(end, bundle)))
     return Probe(name, bundle, tuple(bench_path(c.source, c.path) for c in diff(end, bundle) if c.resolvable))
 
 
@@ -279,7 +291,13 @@ def _forbidden(ctx: _Context, sources: dict) -> str | None:
     entry = ctx.spec.required()[0]
     head = path_steps(entry.path)[0]
     head = head[0] if isinstance(head, tuple) else head
-    if _mutate_first(_leaves(sources[entry.source].get(head), f"{entry.source}.{head}"), ctx.forbidden):
+    # a row the episode added, with an identity or not, is diffed whole as one addition: a field of it is never a
+    # forbidden edit
+    changes = diff(ctx.start, ctx.end)
+    added = {_canonical(c.after) for c in changes if c.kind == "added"}
+    added |= {_canonical(row) for c in changes for row in c.added}
+    leaves = _leaves(sources[entry.source].get(head), f"{entry.source}.{head}", skip=added)
+    if _mutate_first(leaves, ctx.forbidden):
         return None
     return "no field of the task's state is forbidden"
 
@@ -297,6 +315,9 @@ def _mutate_first(leaves: Iterator[tuple[str, Any, Any]], forbidden: Callable[[s
 
 def malformed(spec: Spec, start: Bundle, end: Bundle) -> list[Probe]:
     """About ten broken copies of the end state, each of which a verifier scores 0 without raising."""
+    if end.family == "desktop":
+        cases = desktop_spec.malformed_mutations(spec)
+        return [p for name, mutate in cases if (p := _probe(name, end, mutate)).bundle is not None]
     entry = spec.required()[0]
     container = entry.path if entry.entity != "field" else _parent_path(entry.path)
 
@@ -324,8 +345,20 @@ def malformed(spec: Spec, start: Bundle, end: Bundle) -> list[Probe]:
         "container_null": at(container, lambda v: None),
         "container_retyped": at(container, lambda v: {"0": v} if isinstance(v, list) else [v]),
         "values_wrapped": at(container, _wrap_values),
+        "added_row_wrapped": lambda sources: _wrap_added(spec, start, sources),
     }
     return [p for name, mutate in cases.items() if (p := _probe(name, end, mutate)).bundle is not None]
+
+
+def _wrap_added(spec: Spec, start: Bundle, sources: dict) -> str | None:
+    """Each new row the spec names wrapped in a list where it stands, the list's other rows left as they are."""
+    groups = new_row_groups(spec)
+    for group in groups:
+        rows = resolve(sources[group[0].source], group[0].path)
+        if isinstance(rows, list):
+            found = new_rows_in(group, start, rows)
+            rows[:] = [[r] if any(r is f for f in found) else r for r in rows]
+    return None if groups else "no new row"
 
 
 def _put(holder: dict, key: str, value: Any) -> None:
@@ -373,8 +406,8 @@ def seed_texts(patches: list) -> list[str]:
 def static_rules(
     spec: Spec, trace: Trace, frames: list[Frame], *, masks: Masks | None = None, seeded: list[str] | None = None
 ) -> list[Check]:
-    steps = trim(trace, masks) if masks is not None else len(trace.steps)
-    steps = len(trace.steps) if steps is None else steps
+    steps = trim(trace, masks) if masks is not None else None
+    steps = taken(trace) if steps is None else steps
     texts = seed_texts(trace.record.get("patches") or []) if seeded is None else seeded
     return [visibility(spec, trace.start, frames), seeded_shown(texts, frames), trajectory(steps, trace.family)]
 
@@ -441,8 +474,9 @@ def _replace(root: Any, path: str, make: Callable[[Any], Any]) -> bool:
     return True
 
 
-def _leaves(value: Any, path: str) -> Iterator[tuple[str, Any, Any]]:
-    """Each scalar under ``value``: its bench_env change path, rows named by their identity, and its holder and key."""
+def _leaves(value: Any, path: str, skip: set[str] = frozenset()) -> Iterator[tuple[str, Any, Any]]:
+    """Each scalar under ``value``: its bench_env change path, rows named by their identity, and its holder and key;
+    a row whose canonical form is in ``skip`` is passed over."""
     if isinstance(value, dict):
         for key in sorted(value, key=str):
             child = value[key]
@@ -451,11 +485,11 @@ def _leaves(value: Any, path: str) -> Iterator[tuple[str, Any, Any]]:
             if _is_scalar(child):
                 yield f"{path}.{key}", value, key
             else:
-                yield from _leaves(child, f"{path}.{key}")
+                yield from _leaves(child, f"{path}.{key}", skip)
     elif isinstance(value, list):
         for i, row in enumerate(value):
-            if isinstance(row, dict):
-                yield from _leaves(row, f"{path}[{identity(row) or i}]")
+            if isinstance(row, dict) and _canonical(row) not in skip:
+                yield from _leaves(row, f"{path}[{identity(row) or i}]", skip)
 
 
 def _unexpected_filter(expected_changes: list[str], mobilegym_root) -> Callable[[str, Any], bool]:

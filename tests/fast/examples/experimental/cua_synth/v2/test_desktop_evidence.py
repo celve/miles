@@ -108,7 +108,7 @@ def test_the_diff_is_keyed_by_file_path_and_config_key():
         ("config", (PREFS, "browser", "show_home_button")),
         ("gsettings", ("org.gnome.gedit.preferences.editor", "editor-font")),
     }
-    assert {c.after for c in changes if c.source == "files"} == {"eggs\nmilk\n"}
+    assert [(c.added, c.removed) for c in changes if c.source == "files"] == [(("milk",), ())]
 
 
 def test_masks_from_three_no_op_runs_hide_a_volatile_key_and_keep_the_edit():
