@@ -1,0 +1,155 @@
+"""S5's independent judge: does an end state fulfil the instruction? (design §5, D1).
+
+The judge sees the instruction, the episode's final answer, the material start→end diff and, in frames mode, the
+trace's key frames. It never sees the verifier or the spec. It answers ``completed``, ``failed`` or ``cant_tell`` with a
+reason, and says whether the instruction itself is clear. Probe states are mutated bundles with no screens, so they are
+judged in diff-only mode. Its model is an OpenAI-compatible endpoint of a family other than the author's; which one is
+P3's calibration's pick, so the judge takes any ``Generator``.
+
+    judge = Judge(generator, family="glm", author_family="qwen")
+    verdict = judge.label(Evidence.of_trace(instruction, trace_dir, masks), masks, context={"state": "rollout:0"})
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import inspect
+import json
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+from examples.experimental.cua_synth.generator import Generator
+from examples.experimental.cua_synth.v2.author import describe, key_frames
+from examples.experimental.cua_synth.v2.bundle import Bundle, Trace
+from examples.experimental.cua_synth.v2.diff import Masks, diff, material
+from pydantic import BaseModel, ConfigDict, Field
+
+STAGE = "judge"
+VERDICTS = ("completed", "failed", "cant_tell")
+
+SYSTEM = """You check whether a phone-use agent did what a user asked. You see the user's request, the agent's final
+answer, every change the episode made to the phone's state (before and after), and, when given, screenshots from the
+episode. Judge the end state alone: whether the phone's state now fulfils the request. How the episode ended and how
+many steps it took do not matter.
+
+- "completed": every part of the request holds in the end state, on the record the user means, and nothing the user
+  did not ask for was changed in a way they would object to.
+- "failed": a part is missing, partial or wrong (a wrong value, or the right value on the wrong record), or the episode
+  changed something the user did not ask for.
+- "cant_tell": the evidence does not decide it. Say what is missing.
+
+Also rate the request itself: "clear"; "ambiguous" when two reasonable readings lead to different end states; or
+"not_visible" when it asks for or names something the user could not have seen on screen.
+Reply with one JSON object only."""
+
+
+class JudgeReply(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    verdict: Literal["completed", "failed", "cant_tell"]
+    reason: str
+    instruction: Literal["clear", "ambiguous", "not_visible"] = Field(
+        default="clear", description="whether the request itself can be followed as written"
+    )
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """One end state as the judge sees it; no ``frames`` is diff-only mode."""
+
+    instruction: str
+    start: Bundle
+    end: Bundle
+    frames: tuple[Path, ...] = ()
+
+    @classmethod
+    def of_trace(cls, instruction: str, trace_dir: Path, masks: Masks, *, frames: bool = True) -> Evidence:
+        trace = Trace.load(trace_dir)
+        return cls(instruction, trace.start, trace.last, frame_paths(trace, trace_dir, masks) if frames else ())
+
+
+@dataclass(frozen=True)
+class Judgement:
+    verdict: str
+    reason: str
+    instruction: str
+    mode: str  # "frames" or "diff_only"
+    call_id: str
+    digest: str
+
+    @property
+    def decided(self) -> bool:
+        return self.verdict != "cant_tell"
+
+    def to_dict(self) -> dict:
+        return dict(self.__dict__)
+
+
+class Judge:
+    """Labels end states through ``generator``, one logged call per distinct prompt."""
+
+    def __init__(self, generator: Generator, *, family: str, author_family: str):
+        check_families(family, author_family)
+        self.generator, self.family = generator, family.strip().lower()
+        self._seen: dict[str, Judgement] = {}
+
+    def label(self, evidence: Evidence, masks: Masks, *, context: dict | None = None) -> Judgement:
+        prompt = messages(evidence, masks)
+        digest = _digest(prompt)
+        if digest in self._seen:
+            return self._seen[digest]
+        call_id = f"judge-{digest[:16]}"
+        mode = "frames" if evidence.frames else "diff_only"
+        reply = self.generator.ask(
+            prompt, JudgeReply, stage=STAGE, call_id=call_id, context={**(context or {}), "mode": mode}
+        )
+        judgement = Judgement(reply.verdict, reply.reason, reply.instruction, mode, call_id, digest)
+        self._seen[digest] = judgement
+        return judgement
+
+
+def check_families(judge: str, author: str) -> None:
+    """D1: the judge, and the repair that shares its family, is never the author's family."""
+    if not judge.strip() or not author.strip():
+        raise ValueError("name the judge's and the author's model families")
+    if judge.strip().lower() == author.strip().lower():
+        raise ValueError(f"the judge's family {judge!r} is the author's: D1 needs another family")
+
+
+def frame_paths(trace: Trace, trace_dir: Path, masks: Masks) -> tuple[Path, ...]:
+    """The trace's key frames that have a screenshot on disk."""
+    folder = Path(trace_dir) / "frames"
+    return tuple(p for n in key_frames(trace, masks) if (p := folder / f"{n}.png").exists())
+
+
+def messages(evidence: Evidence, masks: Masks) -> list[dict]:
+    episode = evidence.end.episode
+    body: dict[str, Any] = {
+        "request": evidence.instruction,
+        "final_answer": episode.answer if episode else None,
+        "changes": [describe(c) for c in material(diff(evidence.start, evidence.end), masks)],
+        "screenshots": len(evidence.frames) or "none: judge from the changes alone",
+        "reply_schema": JudgeReply.model_json_schema(),
+    }
+    content: list[dict] = [{"type": "text", "text": json.dumps(body, ensure_ascii=False, indent=1)}]
+    for path in evidence.frames:
+        content.append({"type": "text", "text": f"screenshot {path.stem}"})
+        content.append({"type": "image_url", "image_url": {"url": _data_url(path)}})
+    return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": content}]
+
+
+def prompt_digest() -> str:
+    """What freezing the judge's prompt pins: the modules that build what it sees, constants included."""
+    code = "".join(inspect.getsource(sys.modules[f.__module__]) for f in (messages, describe, diff))
+    return "sha256:" + hashlib.sha256(code.encode()).hexdigest()
+
+
+def _data_url(path: Path) -> str:
+    return "data:image/png;base64," + base64.b64encode(Path(path).read_bytes()).decode()
+
+
+def _digest(prompt: Sequence[dict]) -> str:
+    return hashlib.sha256(json.dumps(prompt, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
