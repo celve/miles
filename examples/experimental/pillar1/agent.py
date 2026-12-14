@@ -12,8 +12,12 @@ Each request carries the last two screenshots. The verifier then judges the sand
 | how the episode ended | reward |
 | --- | --- |
 | ``done`` or the turn cap | ``verdict.score``; 0 when a desktop episode typed shell or code (LIN-2761's gate) |
-| a reply without exactly one valid action | -1, not judged |
-| the session refused a turn as too long for the context | 0, not judged |
+| a reply without exactly one valid action | -1, not judged (a cua_synth v2 row is judged, for its state) |
+| the session refused a turn as too long for the context | 0, not judged (a cua_synth v2 row is judged, for its state) |
+
+Each result keeps three values apart (design §4): ``reward``, the training reward above; ``pillar1.state_success``, the
+verifier's verdict on the end state alone (None when not judged); and ``pillar1.eligible``, whether the episode itself
+counts: ``done`` called within the cap, a valid format, no refusal and, on a desktop, no typed code.
 
 A verdict with ``error`` set, and every sandbox, transport or verifier infra failure, raise ``InfraAbort``: the sample
 is discarded. No ``bash`` and no Pillar 2 tool exist here, and nothing on this path runs Playwright.
@@ -57,10 +61,12 @@ from examples.experimental.pillar1.actions import (
 )
 from examples.experimental.pillar1.prompt import observation_turn, system_prompt, task_turn
 from examples.experimental.pillar1.records import (
+    CUA_SYNTH,
     SPLITS,
     RecordError,
     WebHarborTasks,
     kind_of,
+    load_cua_synth,
     materialize,
     prompt_row,
     source_of,
@@ -174,19 +180,25 @@ async def run_episode(
     prompt = system_prompt(screen=screen.size, coordinates=coordinates, max_turns=screen.max_turns)
     messages = [{"role": "system", "content": prompt}, task_turn(screen.instruction, await screen.observe(None))]
     answer, end = None, "max_turns"
+
+    async def early(reward: float, end: str) -> dict:
+        # a v2 row's state is judged on every exit, so S4 can compare it with the judge's
+        verdict = await _judge(record, verifier, screen, None, end) if source_of(record) == CUA_SYNTH else None
+        return _result(reward, end, log, started, verdict)
+
     for turn in range(1, screen.max_turns + 1):
         asked = time.monotonic()
         reply = await chat(trim_images(messages, KEEP_SCREENSHOTS), turn == 1)
         log.model_s += time.monotonic() - asked
         if reply is None:
-            return _result(0.0, "model_refused", log, started)
+            return await early(0.0, "model_refused")
         messages.append(reply)
         log.turns = turn
         try:
             action = parse(reply.get("content") or "", screen=screen.size, coordinates=coordinates)
         except FormatError as e:
             log.format_error = str(e)
-            return _result(FORMAT_FAILURE_REWARD, "format_error", log, started)
+            return await early(FORMAT_FAILURE_REWARD, "format_error")
         log.actions.append(describe(action))
         if isinstance(action, Done):
             # the verifiers read None as "never called done", which scores MobileGym as overdue
@@ -199,10 +211,15 @@ async def run_episode(
         except InputError as e:
             refused, log.refused = str(e), log.refused + 1
         messages.append(observation_turn(await screen.observe(action), turn=turn, refused=refused))
-    verdict = await verifier.verify(record, screen.session, answer)
+    verdict = await _judge(record, verifier, screen, answer, end)
+    return _result(0.0 if log.gate else verdict.score, end, log, started, verdict)
+
+
+async def _judge(record: RuntimeTaskRecord, verifier: Verifier, screen: Screen, answer: str | None, end: str):
+    verdict = await verifier.verify(record, screen.session, answer, end=end)
     if verdict.error is not None:
         raise InfraAbort("VerifierError", f"{record.id}: {verdict.error}")
-    return _result(0.0 if log.gate else verdict.score, end, log, started, verdict)
+    return verdict
 
 
 def _watch(action, screen: Screen, log: EpisodeLog) -> None:
@@ -227,6 +244,8 @@ def _result(reward: float, end: str, log: EpisodeLog, started: float, verdict=No
         "gate": log.gate,
         "format_error": log.format_error,
         "elapsed_s": round(elapsed, 3),
+        "state_success": None if verdict is None else verdict.success,
+        "eligible": end == "done" and log.gate is None,
     }
     if verdict is not None:
         details = json.dumps(verdict.details, ensure_ascii=False, default=str)
@@ -288,10 +307,15 @@ def _lines(prompt_data) -> list[str]:
     return [line for line in Path(path).read_text().split("\n") if line.strip()]
 
 
-def write_prompts(out: Path, catalog: list[Path], *, splits: list[str]) -> dict:
-    """The prompt data of ``catalog``'s judgeable records (``records.prompt_row``), and what was left out and why."""
+def write_prompts(out: Path, catalog: list[Path], *, splits: list[str], cua_synth: list[Path] = ()) -> dict:
+    """The prompt data of ``catalog``'s judgeable records (``records.prompt_row``), and what was left out and why;
+    ``cua_synth`` files are v2 exports, each imported only as its S6 manifest admits it (``records.load_cua_synth``).
+    """
     verifier = Config.from_env().make_verifier(osworld=True)
     records = verifier.load(catalog, splits=splits)
+    for record in (v2 := load_cua_synth(cua_synth, splits=splits)):
+        verifier.check(record)
+    records += v2
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("".join(json.dumps(prompt_row(r)) + "\n" for r in records))
     out.with_suffix(".excluded.json").write_text(json.dumps(verifier.excluded, indent=1, ensure_ascii=False))
@@ -304,8 +328,16 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--write-prompts", type=Path, required=True, help="the JSONL to write")
     parser.add_argument("--split", action="append", choices=SPLITS, help="repeatable; default train")
     parser.add_argument("catalog", type=Path, nargs="+", help="per-source catalog JSONL (.jsonl or .jsonl.gz)")
+    parser.add_argument(
+        "--cua-synth",
+        type=Path,
+        action="append",
+        default=[],
+        help="repeatable; a v2 export with its S6 manifest beside",
+    )
     args = parser.parse_args(argv)
-    print(json.dumps(write_prompts(args.write_prompts, args.catalog, splits=args.split or ["train"]), indent=1))
+    summary = write_prompts(args.write_prompts, args.catalog, splits=args.split or ["train"], cua_synth=args.cua_synth)
+    print(json.dumps(summary, indent=1))
 
 
 if __name__ == "__main__":

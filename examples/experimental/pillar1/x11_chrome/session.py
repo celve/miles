@@ -4,7 +4,7 @@
         png = await session.observe()                       # the X11 screen at the start page
         await session.xdotool("mousemove", "628", "360", "click", "1")
         png = await session.observe("click", x=628, y=360)  # after each action: wait for the page, record, screenshot
-        verdict = await session.verify(answer="...")        # None when the agent never called done
+        verdict = await session.verify(answer="...", end="done")  # answer None when the agent never called done
 
 The agent sees the X11 root window and acts through xdotool as the sandbox's agent user. Only the grader reads Chrome, over
 its DevTools port, from inside the sandbox. A sandbox, transport or verifier-setup failure raises ``InfraAbort``.
@@ -25,13 +25,20 @@ from examples.experimental.browser_page.page_client import PageClient
 from examples.experimental.browser_page.sandbox import SandboxSpec, open_e2b
 from examples.experimental.cua_synth.adapters.harbor_worlds import classify, webharbor_test_sh
 from examples.experimental.cua_synth.record import Verdict
-from examples.experimental.pillar1.records import MobileGymTask, WebHarborTask
+from examples.experimental.pillar1.records import MobileGymTask, RecordError, WebHarborTask
 from examples.experimental.pillar1.x11_chrome import templates
 
 from miles.rollout.agentic.errors import InfraAbort
 
 AGENT_USER = "ubuntu"
 DISPLAY = ":0"
+# How a Pillar 1 episode ended, as MobileGym's grader names its stop reasons; a refused turn ran out of room.
+STOP_REASONS = {
+    "done": "COMPLETE",
+    "max_turns": "MAX_STEPS",
+    "format_error": "FORMAT_ERROR",
+    "model_refused": "MAX_STEPS",
+}
 
 
 class InputError(ValueError):
@@ -102,7 +109,8 @@ class ChromeSession:
         except Exception as e:
             raise InfraAbort("X11ChromeCommandFailed", f"{command[:200]}: {e!r}") from e
 
-    async def verify(self, answer: str | None) -> Verdict:
+    async def verify(self, answer: str | None, end: str | None = None) -> Verdict:
+        """Judge the state; ``end`` is how the episode ended (``STOP_REASONS``), by default ``done`` iff an answer."""
         raise NotImplementedError
 
 
@@ -113,7 +121,7 @@ class WebHarborSession(ChromeSession):
         super().__init__(sandbox, client, template)
         self.task_dir, self.instruction = task.task_dir, task.record.instruction
 
-    async def verify(self, answer: str | None) -> Verdict:
+    async def verify(self, answer: str | None, end: str | None = None) -> Verdict:
         await self.client.finish(answer)
         config = tomllib.loads((self.task_dir / "task.toml").read_text())
         env = {**config["environment"]["env"], **config["verifier"].get("env", {})}
@@ -150,30 +158,44 @@ class WebHarborSession(ChromeSession):
 
 
 class MobileGymSession(ChromeSession):
-    """Judged by MobileGym's own judge on the page's final state, through the recipe's adapter."""
+    """Judged by MobileGym's own judge on the page's final state, through the recipe's adapter.
+
+    A v2 task (``reward == "success"``) scores 1 exactly when MobileGym calls the episode correct, and its verdict's
+    ``success`` is the state alone (``signals.passed``: goal reached, nothing else changed), whatever the termination.
+    """
 
     def __init__(self, sandbox, client: _Client, template: templates.X11Template, task: MobileGymTask, reset: dict):
         super().__init__(sandbox, client, template)
         # the prompt MobileGym renders at the task's seed, and its own step limit
         self.task, self.instruction, self.max_steps = task.task, reset["instruction"], reset["max_steps"]
+        self.reward = task.reward
 
-    async def verify(self, answer: str | None) -> Verdict:
-        stop_reason = "MAX_STEPS" if answer is None else "COMPLETE"
+    async def verify(self, answer: str | None, end: str | None = None) -> Verdict:
+        stop_reason = STOP_REASONS[end or ("max_turns" if answer is None else "done")]
         episode = {"stop_reason": stop_reason, "steps": self.steps, "answer": answer}
         report = await self.client.task_reward({**self.task, "episode": episode})
-        return Verdict(
-            score=report["reward"], success=report["is_correct"], details=report, error=report.get("error") or None
-        )
+        error = report.get("error") or None
+        if self.reward == "success":
+            passed = (report.get("signals") or {}).get("passed")
+            if passed is None:
+                error = error or "the MobileGym report has no signals.passed, the state verdict"
+            score = 1.0 if report["is_correct"] else 0.0
+            return Verdict(score=score, success=bool(passed), details=report, error=error)
+        return Verdict(score=report["reward"], success=report["is_correct"], details=report, error=error)
 
 
 @contextlib.asynccontextmanager
 async def open_session(
     task: WebHarborTask | MobileGymTask, spec: SandboxSpec | None = None
 ) -> AsyncIterator[ChromeSession]:
-    """Boot ``task``'s template and reset it; the sandbox is killed on exit. ``spec``'s own template is ignored."""
+    """Boot ``task``'s template and reset it; the sandbox is killed on exit. ``spec``'s own template is ignored, and a
+    task pinned to a template (v2) opens exactly that one or is refused."""
     webharbor = isinstance(task, WebHarborTask)
     template = templates.webharbor_template(task.task_dir) if webharbor else templates.mobilegym_x11_template()
-    spec = dataclasses.replace(spec or SandboxSpec(), template=template.alias)
+    pin = None if webharbor else task.template
+    if pin is not None and pin != template.alias:
+        raise RecordError(f"{task.record.id}: pinned to template {pin}, but this checkout builds {template.alias}")
+    spec = dataclasses.replace(spec or SandboxSpec(), template=pin or template.alias)
     async with open_e2b(spec) as sandbox:
         url = f"{spec.scheme}://{sandbox.get_host(templates.PORT)}"
         client = _Client(url, traffic_token=sandbox.traffic_access_token, timeout_s=spec.request_timeout_s)
