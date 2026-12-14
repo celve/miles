@@ -30,6 +30,7 @@ STATE_SOURCES = {"mobilegym": ("apps", "os")}
 MASKS_SCHEMA = "cua_synth.v2.masks/1"
 MIN_NOOP_RUNS = 3
 WILDCARD = "*"
+ANY_ROW = (WILDCARD, WILDCARD)
 # a key resolve's grammar reads bare; any other key is written as a JSON-quoted literal ["a.b"]
 _PLAIN = re.compile(r'[^.\[\]"]+')
 
@@ -164,7 +165,8 @@ def _general(keys: tuple[Key, ...]) -> tuple[Key, ...]:
 
 @dataclass(frozen=True)
 class Masks:
-    """Paths that change with nothing done, by source; a row selector's value is ``*``, matching any row."""
+    """Paths that change with nothing done, by source; a row selector's value is ``*``, matching any row of that field,
+    and ``ANY_ROW`` and a ``*`` key match any row and any key."""
 
     patterns: frozenset[tuple[str, tuple[Key, ...]]] = frozenset()
     meta: dict = field(default_factory=dict, compare=False)
@@ -197,9 +199,9 @@ def _under(keys: tuple[Key, ...], pattern: tuple[Key, ...]) -> bool:
         return False
     for k, p in zip(keys, pattern, strict=False):
         if isinstance(p, str):
-            if k != p:
+            if k != p and not (p == WILDCARD and isinstance(k, str)):
                 return False
-        elif isinstance(k, str) or k[0] != p[0] or p[1] not in (WILDCARD, k[1]):
+        elif isinstance(k, str) or p[0] not in (WILDCARD, k[0]) or p[1] not in (WILDCARD, k[1]):
             return False
     return True
 
@@ -271,21 +273,42 @@ def owners(change: Change) -> frozenset[str] | None:
     return None
 
 
-# os state bench_env's side-effect check ignores as navigation (``BaseTask.always_ignore``): which app is open, not
-# what any app wrote
+# Navigation: state that says where the user is or what they looked at, never what they changed. First what bench_env's
+# side-effect check never counts (``BaseTask.always_ignore``, bench_env/task/base.py:137 at the template's 5fbd3f34be)
+# less its derived mirrors, os alarm_manager and media_session, then what an app writes on navigation alone, each beside
+# its writer in MobileGym.
 NAVIGATION = Masks(
     frozenset(
-        ("os", keys)
-        for keys in (
-            ("runningApps",),
-            ("activeAppId",),
-            ("activeTaskId",),
-            ("isLauncherVisible",),
-            ("isRecentsVisible",),
-            ("tasks",),
-            ("services", "taskManager"),
-            ("services", "keyboard"),
-        )
+        [
+            ("os", ("time",)),
+            ("os", ("runningApps",)),
+            ("os", ("activeAppId",)),
+            ("os", ("activeTaskId",)),
+            ("os", ("isLauncherVisible",)),
+            ("os", ("isRecentsVisible",)),
+            ("os", ("tasks",)),
+            ("os", ("services", "taskManager")),
+            ("os", ("services", "keyboard")),
+            ("os", ("providers", "contacts", "contacts", ANY_ROW, "updatedAt")),
+            ("os", ("providers", "contacts", "contacts", ANY_ROW, "lastContactedAt")),
+            ("apps", ("answer_sheet",)),
+            ("apps", (WILDCARD, "_temp")),
+            # system/Calendar/state.ts:51 setSelectedDate, on tapping or jumping to a day; bench_env's query tasks
+            # allow it (calendar/tasks.py:323)
+            ("apps", ("calendar", "selectedDateTs")),
+            # system/Browser/state.ts:49-97 switch and point tabs, and :102 records each page shown (BrowserApp.tsx:226),
+            # which nothing removes; a tab opened or closed is a row added or removed, and stays a change
+            ("apps", ("browser", "activeTabId")),
+            ("apps", ("browser", "tabs", ANY_ROW, "url")),
+            ("apps", ("browser", "tabs", ANY_ROW, "title")),
+            ("apps", ("browser", "visitedUrls")),
+            # apps/Alipay/pages/ChatPage.tsx:53 marks a chat read on opening it, and Alipay offers no read control:
+            # bookkeeping, unlike SMS's mark read and unread (system/Sms/components/ConversationListPage.tsx:186)
+            ("apps", ("alipay", "conversations", ANY_ROW, "lastReadAt")),
+            # apps/TencentMeeting/state.ts:452, on opening a scheduled meeting; its query tasks allow it (tasks.py:373).
+            # activeMeeting is not here: starting or chatting in a meeting is what StartFastMeeting and ChatInMeeting check
+            ("apps", ("tencent_meeting", "currentScheduledMeeting")),
+        ]
     )
 )
 

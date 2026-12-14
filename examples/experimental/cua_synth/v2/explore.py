@@ -84,7 +84,7 @@ NOT_RUN = ("seed_invalid", "infra", APP_LAUNCH)
 # Every text node and filled field on the page, with its box in X11 screen pixels (the page is the whole --app
 # window, scaled by the device scale factor); text that is hidden, fully clipped, covered by another layer at its
 # centre, or in a password field is left out, and cut-off text is truncated.
-FRAME_JS = r"""(() => {
+_PAGE_JS = r"""
   const s = devicePixelRatio, x0 = screenX, y0 = screenY + (outerHeight - innerHeight) * s
   const screenBox = r => [x0 + r.left * s, y0 + r.top * s, x0 + r.right * s, y0 + r.bottom * s].map(Math.round)
   const visible = e => !e.checkVisibility || e.checkVisibility({opacityProperty: true, visibilityProperty: true})
@@ -108,7 +108,11 @@ FRAME_JS = r"""(() => {
     const onTop = hit && (hit === e || e.contains(hit) || hit.contains(e))
     return onTop ? {truncated: cut || !inside} : null
   }
-  const texts = []
+"""
+FRAME_JS = (
+    "(() => {"
+    + _PAGE_JS
+    + r"""  const texts = []
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
   for (let n; (n = walker.nextNode());) {
     const text = n.textContent.replace(/\s+/g, ' ').trim(), e = n.parentElement
@@ -127,16 +131,39 @@ FRAME_JS = r"""(() => {
   }
   return {viewport: [Math.round(innerWidth * s), Math.round(innerHeight * s)], texts}
 })()"""
-# run as root in the sandbox, beside the guest server's own DevTools client
-_FRAME_PY = f"""import asyncio, json, aiohttp, cdp
+)
+# MobileGym's declared navigation controls on screen (``data-trigger``, its DOM tagging contract; a control that
+# changes state carries ``data-action`` instead), each with its id, params and box, as FRAME_JS finds text
+TRIGGERS_JS = (
+    "(() => {"
+    + _PAGE_JS
+    + r"""  const triggers = []
+  for (const e of document.querySelectorAll('[data-trigger]')) {
+    const r = e.getBoundingClientRect()
+    if (!visible(e) || r.width < 1 || r.height < 1 || !clip(e, r)) continue
+    triggers.push({id: e.dataset.trigger, params: e.dataset.triggerParams || null, box: screenBox(r)})
+  }
+  return {triggers}
+})()"""
+)
+
+
+def _page_cmd(js: str) -> str:
+    """A shell command that prints ``js`` evaluated on the page, run as root in the sandbox beside the guest server's
+    own DevTools client."""
+    py = f"""import asyncio, json, aiohttp, cdp
 async def main():
     async with aiohttp.ClientSession() as http:
         tabs = await cdp.list_tabs(http)
         async with cdp.open_tab(http, tabs[0]) as page:
-            print(json.dumps(await page.evaluate({json.dumps(FRAME_JS)}, 30), ensure_ascii=False))
+            print(json.dumps(await page.evaluate({json.dumps(js)}, 30), ensure_ascii=False))
 asyncio.run(main())
 """
-_FRAME_CMD = f"PYTHONPATH=/opt/x11-chrome:/opt/x11-chrome/lib python3 -c {shlex.quote(_FRAME_PY)}"
+    return f"PYTHONPATH=/opt/x11-chrome:/opt/x11-chrome/lib python3 -c {shlex.quote(py)}"
+
+
+_FRAME_CMD = _page_cmd(FRAME_JS)
+_TRIGGERS_CMD = _page_cmd(TRIGGERS_JS)
 
 
 class FrameReadError(InfraAbort):
@@ -254,6 +281,16 @@ async def read_frame(session: x11_chrome.ChromeSession) -> dict:
             "FrameReadFailed", f"frame text read exited {result.exit_code}: {(result.stderr or '')[-500:]}"
         )
     return json.loads(result.stdout)
+
+
+async def read_triggers(session: x11_chrome.ChromeSession) -> list[dict]:
+    """The navigation triggers on screen (``TRIGGERS_JS``), read as ``read_frame`` reads text."""
+    result = await session.run(_TRIGGERS_CMD, user="root", timeout_s=60)
+    if result.exit_code:
+        raise FrameReadError(
+            "FrameReadFailed", f"trigger read exited {result.exit_code}: {(result.stderr or '')[-500:]}"
+        )
+    return json.loads(result.stdout)["triggers"]
 
 
 class FramedScreen:
@@ -377,11 +414,18 @@ def write_trimmed(trace: Trace, cut: int | None, raw: Path, dest: Path) -> Trace
 
 
 SEARCH = ("搜索", "Search")  # the launcher's search capsule, by locale
+NOOP_KINDS = ("still", "wait", "reopen", "browse")
+OPENS_APP = frozenset({"reopen", "browse"})
+# MobileGym's back gesture on the 576x1280 X11 phone: a swipe in from the left edge (os/SystemShell.tsx edge gesture)
+BACK = ("drag", {"x1": 2, "y1": 640, "x2": 320, "y2": 640})
+TAB_BAR_TOP = 1150  # a trigger whose box starts below this sits in the app's bottom tab bar
+BROWSE_WAIT_S = 1.0
 
 
 class MaskStore:
-    """Each app's no-op masks, learned once per run from three episodes on fresh resets (left alone; left over a
-    minute; home and reopened through the launcher's search) and saved at ``<out>/masks/<app>.json``, beside the app's
+    """Each app's no-op masks, learned once per run from ``NOOP_KINDS`` on fresh resets (left alone; left over a
+    minute; home and reopened through the launcher's search; reopened and its main screens visited, ``browse``) and
+    saved at ``<out>/masks/<app>.json``, beside the app's
     stock state (``<app>.stock.json``: the first run's unseeded start and its start screen's text); every no-op run's
     sandbox seconds, failed
     ones included, add up in ``setup_s.json``."""
@@ -407,8 +451,8 @@ class MaskStore:
             if self.path(cell.app).exists() and saved.exists() and "frame" in json.loads(saved.read_text()):
                 return Masks.from_dict(json.loads(self.path(cell.app).read_text()))
             screen: dict = {}
-            runs = [await self._noop(cell, task, kind, screen) for kind in ("still", "wait", "reopen")]
-            masks = learn_masks(runs, family="mobilegym", app=cell.app, template=task.template)
+            runs = [await self._noop(cell, task, kind, screen) for kind in NOOP_KINDS]
+            masks = learn_masks(runs, family="mobilegym", app=cell.app, template=task.template, kinds=list(NOOP_KINDS))
             start = runs[0].start.sources
             stock = {"app": start["apps"].get(cell.app), "os": start["os"], "frame": screen}
             saved.write_text(json.dumps(stock, ensure_ascii=False))
@@ -429,6 +473,8 @@ class MaskStore:
                     await parity.act(session, "wait", {"seconds": parity.NOOP_WAIT_S})
                 elif kind == "reopen":
                     await reopen(session, cell)
+                elif kind == "browse":
+                    await browse(session, cell)
                 await session.verify(None, "max_turns")
         finally:
             spent = self.setup_s()
@@ -436,7 +482,7 @@ class MaskStore:
             self.dir.mkdir(parents=True, exist_ok=True)
             (self.dir / "setup_s.json").write_text(json.dumps(spent, sort_keys=True))
         trace = complete(evidence)
-        return NoopRun(trace.start, trace.last, opened_app=kind == "reopen")
+        return NoopRun(trace.start, trace.last, opened_app=kind in OPENS_APP)
 
 
 async def reopen(session: x11_chrome.ChromeSession, cell: Cell) -> None:
@@ -451,6 +497,58 @@ async def reopen(session: x11_chrome.ChromeSession, cell: Cell) -> None:
     front = ((await session.client.snapshot()).get("state") or {}).get("os", {}).get("activeAppId")
     if front != cell.app:
         raise MaskError(f"{cell.app}: the launcher's search brought {front!r} to the front")
+
+
+async def browse(session: x11_chrome.ChromeSession, cell: Cell) -> None:
+    """Reopen the app, then visit its main screens: each tab of its bottom tab bar (the start screen alone when it has
+    none), and from each, its first list item (a trigger with params) and its first other trigger, each left again by
+    the back gesture. Only declared navigation is tapped (``TRIGGERS_JS``), so whatever this changes, navigation alone
+    changes: read-marking on opening a chat, a selected tab or item."""
+    await reopen(session, cell)
+    triggers = await read_triggers(session)
+    tabs = sorted((t for t in triggers if t["box"][1] >= TAB_BAR_TOP), key=lambda t: t["box"][0])
+    tapped: set[str] = set()
+    for tab in tabs or [None]:
+        if tab is not None:
+            await _tap(session, tab)
+        home = await _where(session)
+        for pick in _openings(await read_triggers(session), tapped):
+            tapped.add(pick["id"])
+            await _tap(session, pick)
+            await _return(session, cell, home)
+
+
+def _openings(triggers: list[dict], tapped: set[str]) -> list[dict]:
+    """A screen's first not yet tapped list item and first other trigger, the tab bar and back controls left out."""
+    fresh = [t for t in triggers if t["box"][1] < TAB_BAR_TOP and t["id"] != "system.back" and t["id"] not in tapped]
+    item = next((t for t in fresh if t["params"]), None)
+    other = next((t for t in fresh if not t["params"]), None)
+    return [t for t in (item, other) if t is not None]
+
+
+async def _tap(session: x11_chrome.ChromeSession, trigger: dict) -> None:
+    x0, y0, x1, y1 = trigger["box"]
+    await parity.act(session, "click", {"x": (x0 + x1) // 2, "y": (y0 + y1) // 2})
+    await parity.act(session, "wait", {"seconds": BROWSE_WAIT_S})
+
+
+async def _where(session: x11_chrome.ChromeSession) -> tuple[str | None, str]:
+    snapshot = await session.client.snapshot()
+    front = ((snapshot.get("state") or {}).get("os") or {}).get("activeAppId")
+    return front, json.dumps(snapshot.get("route") or {}, sort_keys=True)
+
+
+async def _return(session: x11_chrome.ChromeSession, cell: Cell, home: tuple[str | None, str]) -> None:
+    """Back to the screen ``home`` names: the back gesture, reopening the app if that left it; refused after three."""
+    for _ in range(3):
+        if await _where(session) == home:
+            return
+        await parity.act(session, *BACK)
+        await parity.act(session, "wait", {"seconds": BROWSE_WAIT_S})
+        if (await _where(session))[0] != cell.app:
+            await reopen(session, cell)
+    if await _where(session) != home:
+        raise MaskError(f"{cell.app}: browsing could not get back to {home[1]}")
 
 
 def app_names(cell: Cell) -> tuple[str, ...]:
