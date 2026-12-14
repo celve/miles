@@ -1,0 +1,247 @@
+import asyncio
+import json
+import os
+from pathlib import Path
+
+import pytest
+from examples.experimental.cua_synth.v2 import explore
+from examples.experimental.cua_synth.v2.bundle import Bundle, Trace, TraceWriter
+from examples.experimental.cua_synth.v2.diff import Masks
+from examples.experimental.cua_synth.v2.explore import Explorer, Seed, assess, explore_prompt, write_trimmed
+from examples.experimental.cua_synth.v2.inventory import Cell, Evidence, Inventory
+from examples.experimental.cua_synth.v2.planner import CellBrief, Planner
+from examples.experimental.cua_synth.v2.verify import verify_trace
+
+from miles.rollout.agentic.errors import InfraAbort
+
+NOTES = Cell(
+    substrate="mobilegym",
+    family="notes",
+    app="notes",
+    app_name="Notes (笔记)",
+    operation="create",
+    evidence=(Evidence(source="audit", ref="notes:x"),),
+    added_in=1,
+)
+BRIEF = CellBrief(
+    try_id="mobilegym/notes/notes/create@3",
+    cell_id=NOTES.id,
+    wording="in Notes (笔记), create something new",
+    memory=("added a note titled 周末聚餐",),
+    value_seeds=("李华", "128", "读书笔记"),
+    depth_target=6,
+)
+SEEDED = Seed({"apps": {"notes": {"notes": [{"id": "s1", "title": "王小明的笔记"}]}}}, ("王小明的笔记",))
+
+
+def planner(tmp_path) -> Planner:
+    inv = Inventory(substrate="mobilegym", version=1, cells=(NOTES,))
+    return Planner.open(tmp_path / "planner.json", [inv], {"notes": "train"}, run_seed="r")
+
+
+def test_the_prompt_holds_the_cell_wording_memory_values_and_depth_only():
+    prompt = explore_prompt(BRIEF)
+    assert "in Notes (笔记), create something new" in prompt
+    assert "- added a note titled 周末聚餐" in prompt and "make a different kind of change" in prompt
+    assert "李华, 128, 读书笔记" in prompt and "about 6 steps" in prompt
+    assert BRIEF.try_id not in prompt and "seed" not in prompt.lower()
+    assert "already made" not in explore_prompt(BRIEF.model_copy(update={"memory": ()}))
+
+
+def test_a_try_runs_its_prompt_on_the_pinned_template_with_its_seed_frozen_in_the_task(tmp_path):
+    t, brief = planner(tmp_path).next_try()
+    record = explore.explore_record(NOTES, brief, (SEEDED,))
+    task = explore.explore_task(record, t)
+    assert record.instruction == explore_prompt(brief) and record.template == explore.records.mobilegym_pin()
+    assert task.task["task_seed"] == t.seed and task.task["patches"] == [SEEDED.patch]
+    assert (
+        task.task["apps"] == ["notes"]
+        and "patches" not in explore.explore_task(explore.explore_record(NOTES, brief), t).task
+    )
+
+
+@pytest.mark.parametrize(
+    "patch, why",
+    [
+        ({"apps": {"clock": {"alarms": []}}}, "outside the task's apps"),
+        ({"apps": {"notes": {}}, "screen": {}}, "state patch objects"),
+        ({"os": {"providers": {"contacts": {}}}}, "outside the task's apps"),
+    ],
+)
+def test_a_seed_that_fails_the_record_checks_is_dropped_before_any_sandbox(tmp_path, monkeypatch, patch, why):
+    monkeypatch.setattr(explore, "open_screen", None)
+    p = planner(tmp_path)
+    ex = Explorer(tmp_path, p, base_url="http://unused", seeds={NOTES.id: (Seed(patch, ("x",)),)})
+    row = asyncio.run(ex.run_try())
+    assert row["drop"] == "seed_invalid" and why in row["error"]
+    assert p.state.tries[0].status == "failed" and p.state.tries[0].reason == "seed_invalid"
+    assert json.loads((tmp_path / "tries" / explore._slug(row["try_id"]) / "explore.json").read_text()) == row
+
+
+def test_an_infra_failure_reruns_the_try_then_books_it(tmp_path, monkeypatch):
+    opened = []
+
+    class Broken:
+        async def __aenter__(self):
+            opened.append(1)
+            raise InfraAbort("SandboxCreateFailed", "no capacity")
+
+        async def __aexit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(explore, "open_screen", lambda *a, **k: Broken())
+    (tmp_path / "masks").mkdir()
+    (tmp_path / "masks" / "notes.json").write_text(json.dumps(Masks().to_dict()))
+    p = planner(tmp_path)
+    row = asyncio.run(Explorer(tmp_path, p, base_url="http://unused").run_try())
+    assert len(opened) == explore.INFRA_RERUNS + 1 and len(row["infra"]) == explore.INFRA_RERUNS + 1
+    assert row["drop"] == "infra" and p.state.tries[0].reason == "infra"
+
+
+# ---- assessing a trace -----------------------------------------------------------------------------------------
+
+
+def snapshot(notes, app="notes", step=0, frame=None, todos=()):
+    state = {"apps": {"notes": {"notes": notes, "todos": list(todos)}, "clock": {"alarms": []}}, "os": {}}
+    state["os"]["activeAppId"] = app
+    return {"state": state, "route": {}, "step": step, "frame": frame}
+
+
+def record_trace(path: Path, steps: list[dict], frames: dict[int, list[str]] | None = None) -> Trace:
+    """A trace whose step ``i`` reaches ``steps[i-1]``; ``frames`` gives each frame's on-screen texts."""
+    writer = TraceWriter(path, family="mobilegym", record={"task_id": "t"}, template="mobilegym-x11-x")
+    writer.add(Bundle.from_snapshot("mobilegym", "start", snapshot([{"id": "n1", "title": "old"}])))
+    for i, snap in enumerate(steps, 1):
+        meta = {"action": {"name": "click", "args": {"x": i, "y": i}}}
+        writer.add(Bundle.from_snapshot("mobilegym", "step", {**snap, "step": i, "frame": i}, meta))
+    end = {**(steps[-1] if steps else snapshot([{"id": "n1", "title": "old"}])), "step": len(steps)}
+    end["episode"] = {"stop_reason": "COMPLETE", "steps": len(steps), "answer": ""}
+    writer.add(Bundle.from_snapshot("mobilegym", "end", {**end, "frame": len(steps)}))
+    (path / "frames").mkdir(exist_ok=True)
+    for n in range(len(steps) + 1):
+        (path / "frames" / f"{n}.png").write_bytes(b"png")
+        texts = [{"text": t, "box": [0, 0, 9, 9], "truncated": False} for t in (frames or {}).get(n, [])]
+        (path / "frames" / f"{n}.json").write_text(json.dumps({"frame": n, "viewport": [576, 1280], "texts": texts}))
+    return Trace.load(path)
+
+
+OLD = [{"id": "n1", "title": "old"}]
+NEW = [*OLD, {"id": "n2", "title": "milk"}]
+
+
+def test_a_note_made_in_two_of_three_steps_is_kept_with_depth_two(tmp_path):
+    trace = record_trace(tmp_path, [snapshot(OLD, step=1), snapshot(NEW), snapshot(NEW)])
+    a = assess(trace, Masks(), "notes", (), tmp_path / "frames")
+    assert (a.drop, a.scope, a.cut, a.depth, a.changes) == (None, None, 2, 2, ("apps:notes.notes[id=n2]",))
+
+
+def test_a_trace_that_only_navigated_is_dropped_empty(tmp_path):
+    trace = record_trace(tmp_path, [snapshot(OLD, app="settings"), snapshot(OLD)])
+    assert assess(trace, Masks(), "notes", (), tmp_path / "frames").drop == "empty"
+
+
+def test_a_change_made_in_another_app_is_dropped_second_app(tmp_path):
+    other = snapshot(OLD, app="clock")
+    other["state"]["apps"]["clock"]["alarms"] = [{"id": "a1", "enabled": True}]
+    trace = record_trace(tmp_path, [snapshot(NEW), snapshot(OLD, app="clock") | {}, other])
+    assert assess(trace, Masks(), "notes", (), tmp_path / "frames").drop == "second_app"
+
+
+def test_a_change_first_reached_past_seventy_percent_of_the_cap_is_too_deep(tmp_path):
+    cap = explore.max_depth("mobilegym")
+    deep = record_trace(tmp_path / "deep", [snapshot(OLD)] * cap + [snapshot(NEW)])
+    assert (assess(deep, Masks(), "notes", (), tmp_path / "deep" / "frames").drop, cap) == ("too_deep", 14)
+    edge = record_trace(tmp_path / "edge", [snapshot(OLD)] * (cap - 1) + [snapshot(NEW)])
+    a = assess(edge, Masks(), "notes", (), tmp_path / "edge" / "frames")
+    assert (a.drop, a.depth) == (None, cap)
+
+
+def test_a_seed_never_shown_untruncated_drops_the_try_first(tmp_path):
+    trace = record_trace(tmp_path, [snapshot(NEW)], frames={0: ["王小明的…"], 1: ["其他"]})
+    frames = tmp_path / "frames"
+    body = json.loads((frames / "0.json").read_text())
+    body["texts"] = [{"text": "王小明的笔记", "box": [0, 0, 9, 9], "truncated": True}]
+    (frames / "0.json").write_text(json.dumps(body))
+    a = assess(trace, Masks(), "notes", (SEEDED,), frames)
+    assert (a.drop, a.scope, a.seen) == ("seed_unseen", None, {"王小明的笔记": None})
+    (frames / "1.json").write_text(
+        json.dumps({**body, "frame": 1, "texts": [{**body["texts"][0], "truncated": False}]})
+    )
+    assert assess(trace, Masks(), "notes", (SEEDED,), frames).seen == {"王小明的笔记": 1}
+
+
+def test_the_trimmed_trace_ends_on_the_trimmed_step_with_its_frames(tmp_path):
+    trace = record_trace(tmp_path / "raw", [snapshot(OLD), snapshot(NEW), snapshot(NEW)])
+    cut = write_trimmed(trace, 2, tmp_path / "raw", tmp_path / "trace")
+    assert [b.step for b in cut.steps] == [1, 2] and len(cut.actions) == 2
+    assert cut.end.sources == trace.steps[1].sources and cut.end.frame == 2
+    assert (cut.end.episode.stop_reason, cut.end.episode.steps, cut.end.meta["trimmed_from"]) == ("COMPLETE", 2, 3)
+    assert "action" not in cut.end.meta
+    assert sorted(p.name for p in (tmp_path / "trace" / "frames").iterdir()) == [
+        f"{n}{s}" for n in range(3) for s in (".json", ".png")
+    ]
+    whole = write_trimmed(trace, None, tmp_path / "raw", tmp_path / "whole")
+    assert len(whole.steps) == 3 and whole.end.sources == trace.end.sources
+
+
+@pytest.mark.skipif(
+    not (Path(os.environ.get("MOBILEGYM_ROOT", "")) / "bench_env").is_dir(), reason="needs a MobileGym checkout"
+)
+def test_a_trimmed_trace_scores_offline(tmp_path):
+    record = {
+        "task_id": "v2.explore",
+        "synth": {"apps": ["notes"]},
+        "instruction": "add milk",
+        "verifier": {
+            "kind": "assert",
+            "assertions": [{"path": "notes.notes", "op": "new_contains", "expected": {"title": "milk"}}],
+            "expected_changes": ["notes"],
+        },
+    }
+    trace = record_trace(tmp_path / "raw", [snapshot(OLD), snapshot(NEW), snapshot(NEW)])
+    cut = write_trimmed(trace, 2, tmp_path / "raw", tmp_path / "trace")
+    assert asyncio.run(verify_trace(cut, record))["reward"] == 1.0
+
+
+# ---- the home-screen icon and the report ---------------------------------------------------------------------------
+
+
+def test_the_reopen_taps_the_app_label_by_either_half_of_its_name():
+    frame = {"texts": [{"text": "笔记", "box": [300, 700, 340, 720], "truncated": False}]}
+    assert explore.icon(NOTES, frame) == (320, 710)
+    phone = NOTES.model_copy(update={"app": "contacts", "app_name": "Phone (电话)"})
+    assert explore.icon(phone, {"texts": []}) == explore.parity.APP_ICONS["contacts"]
+    with pytest.raises(explore.MaskError):
+        explore.icon(NOTES.model_copy(update={"app": "x", "app_name": "X"}), {"texts": []})
+
+
+def test_the_report_counts_scope_over_episodes_that_ran(tmp_path):
+    rows = [
+        {"try_id": "a", "cell_id": "c1", "drop": None, "scope": None, "changes": ["x", "y"], "depth": 4},
+        {"try_id": "b", "cell_id": "c1", "drop": "too_deep", "scope": None, "changes": ["x"], "depth": 16},
+        {"try_id": "c", "cell_id": "c1", "drop": "empty", "scope": "empty", "changes": [], "depth": 0},
+        {"try_id": "d", "cell_id": "c2", "drop": "infra", "changes": []},
+    ]
+    for row in rows:
+        (tmp_path / "tries" / row["try_id"]).mkdir(parents=True)
+        row |= {"calls": 6, "sandbox_s": 30.0}
+        (tmp_path / "tries" / row["try_id"] / "explore.json").write_text(json.dumps(row))
+    r = explore.report(tmp_path)
+    assert r["cells"]["c1"] == {
+        "tries": 3,
+        "ran": 3,
+        "kept": 1,
+        "in_scope_nonempty_rate": 0.667,
+        "diff_size": 1.5,
+        "depth": 10.0,
+        "drops": {"empty": 1, "too_deep": 1},
+        "calls_per_try": 6.0,
+        "sandbox_s_per_try": 30.0,
+    }
+    assert r["cells"]["c2"]["ran"] == 0 and r["cells"]["c2"]["in_scope_nonempty_rate"] is None
+    assert r["overall"]["tries"] == 4 and r["overall"]["drops"] == {"empty": 1, "infra": 1, "too_deep": 1}
+
+
+def test_a_desktop_cell_is_refused_until_its_bundles_exist():
+    with pytest.raises(ValueError, match="only MobileGym"):
+        explore.explore_record(NOTES.model_copy(update={"substrate": "desktop"}), BRIEF)
