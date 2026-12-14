@@ -247,20 +247,23 @@ def _scalar(value: Any) -> bool:
 def compile(spec: Spec, start: Bundle, end: Bundle) -> dict:  # noqa: A001 - spec.compile_spec's desktop half
     """The desktop verifier's checks for ``spec``; ``record`` turns them into a ``python-reward`` source. A list with
     a required member is checked whole: it must hold the explorer's end sequence and differ from the rollout's start by
-    exactly the members the spec names, which ``check`` showed the explorer's change to be."""
+    the explorer's change, whose paragraphs ``check`` showed are the members the spec names; a document's structure
+    (its format, its slides) comes with them."""
     check(spec, start, end)
-    after = snapshot_diff.state(end.sources)
+    before, after = snapshot_diff.state(start.sources), snapshot_diff.state(end.sources)
     assertions, allowed, members = [], [], {}
     for keys, group in _member_lists(spec).items():
         source, path = json.loads(keys)
+        delta = _delta(before, after, source, path)
         if any(e.cls == "required" for e in group):
             expected = snapshot_diff.resolve(after.get(source), path)
-            delta = {change: [_target(e) for e in group if e.change == change] for change in ("added", "removed")}
             assertions.append({"source": source, "keys": path, "op": "sequence", "expected": expected, **delta})
             allowed.append([source, path])
             continue
         added = sum(e.change == "added" for e in group if e.cls == "incidental")
         removed = [_target(e) for e in group if e.cls == "incidental" and e.change == "removed"]
+        added += sum(not _paragraph(v) for v in delta["added"])
+        removed += [v for v in delta["removed"] if not _paragraph(v)]
         members[keys] = {"source": source, "keys": path, "added": added, "removed": removed}
     for entry in spec.entries:
         if entry.entity != "field" or entry.cls == "forbidden":
@@ -296,20 +299,30 @@ def _check_deltas(spec: Spec, before: dict, after: dict) -> None:
         source, path = json.loads(keys)
         if any(e.cls != "required" for e in group):
             raise SpecError(f"{source}:{path}: a list with a required member is checked whole; require its others")
-        old, new = (snapshot_diff.resolve(state.get(source), path) for state in (before, after))
-        if not isinstance(new, list):
+        if not isinstance(snapshot_diff.resolve(after.get(source), path), list):
             raise SpecError(f"{source}:{path}: the explorer's end holds no list there to require members of")
-        old = old if isinstance(old, list) else []
-        delta = {
-            "added": snapshot_diff.multiset_difference(new, old),
-            "removed": snapshot_diff.multiset_difference(old, new),
-        }
-        for change, values in delta.items():
+        for change, values in _delta(before, after, source, path).items():
+            values = [v for v in values if _paragraph(v)]
             named = [_target(e) for e in group if e.change == change]
             if snapshot_diff.canonical(sorted(map(snapshot_diff.canonical, named))) != snapshot_diff.canonical(
                 sorted(map(snapshot_diff.canonical, values))
             ):
                 raise SpecError(f"{source}:{path}: the explorer {change} {values}, but the spec names {named}")
+
+
+def _delta(before: dict, after: dict, source: str, path: list) -> dict:
+    """What the explorer ``added`` to and ``removed`` from the list at ``path``, an absent one being empty."""
+    old, new = (snapshot_diff.resolve(state.get(source), path) for state in (before, after))
+    old, new = (v if isinstance(v, list) else [] for v in (old, new))
+    return {
+        "added": snapshot_diff.multiset_difference(new, old),
+        "removed": snapshot_diff.multiset_difference(old, new),
+    }
+
+
+def _paragraph(value: Any) -> bool:
+    """A member a spec names: not a document's ``{"format"}`` or ``{"slide"}`` structure."""
+    return not isinstance(value, dict)
 
 
 def _assertion(entry: Entry, keys: list) -> dict:
@@ -388,9 +401,9 @@ def _view(sources: dict, source: str, keys: tuple) -> Any:
 
 
 def _put(sources: dict, source: str, keys: tuple, value: Any, *, raw: bool = False) -> None:
-    """Write ``value`` (None removes it) where ``keys`` lead, a document as the text of its paragraphs unless ``raw``."""
+    """Write ``value`` (None removes it) where ``keys`` lead, a document as the file it reads as unless ``raw``."""
     if source == "files" and isinstance(value, list) and not raw:
-        value = "".join(f"{p}\n" for p in value)
+        value = office_file(value) if value and isinstance(value[0], dict) else "".join(f"{p}\n" for p in value)
     holder = sources[source]
     for key in keys[:-1]:
         holder = holder.setdefault(key, {})
@@ -398,6 +411,96 @@ def _put(sources: dict, source: str, keys: tuple, value: Any, *, raw: bool = Fal
         holder.pop(keys[-1], None)
     else:
         holder[keys[-1]] = value
+
+
+_ROLE_TYPES = {"subtitle": "subTitle"}  # a role's PowerPoint placeholder type, where the two names differ
+_ROLE_CLASSES = {"body": "outline"}  # and its Impress presentation class
+
+
+def office_file(view: list) -> dict:
+    """A captured office file whose ``snapshot_diff.document`` view is ``view``; a paragraph a presentation cannot
+    place goes in a text box on its last slide."""
+    kind, items = view[0]["format"], view[1:]
+    texts = [_xml_text(p) for p in items if _paragraph(p)]
+    if kind == "docx":
+        body = "".join(f'<w:p><w:r><w:t xml:space="preserve">{t}</w:t></w:r></w:p>' for t in texts)
+        return _zipped({"word/document.xml": f"<w:document {_NS['w']}><w:body>{body}</w:body></w:document>"})
+    if kind == "odt":
+        body = "".join(f"<text:p>{t}</text:p>" for t in texts)
+        return _odf("text", f"<office:text>{body}</office:text>")
+    slides: list[dict] = []
+    for item in items:
+        if not _paragraph(item):
+            slides.append({})
+            continue
+        where = snapshot_diff.LOCATED.match(item)
+        if not slides:
+            slides.append({})
+        slide = slides[min(int(where.group(1)), len(slides)) - 1] if where else slides[-1]
+        label = (where.group(2), where.group(3)) if where else ("text", "extra")
+        slide.setdefault(label, []).append(_xml_text(item[where.end() :] if where else item))
+    if kind == "pptx":
+        return _pptx(slides)
+    return _odf("presentation", f"<office:presentation>{''.join(map(_odp_page, slides))}</office:presentation>")
+
+
+def _xml_text(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+_NS = {
+    "w": 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"',
+    "p": 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"',
+    "odf": 'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0"',
+}
+
+
+def _pptx(slides: list[dict]) -> dict:
+    slide_type = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"
+    ids = "".join(f'<p:sldId id="{256 + i}" r:id="rId{i + 1}"/>' for i in range(len(slides)))
+    rels = "".join(
+        f'<Relationship Id="rId{i + 1}" Type="{slide_type}" Target="slides/slide{i + 1}.xml"/>'
+        for i in range(len(slides))
+    )
+    parts = {
+        "ppt/presentation.xml": f"<p:presentation {_NS['p']}><p:sldIdLst>{ids}</p:sldIdLst></p:presentation>",
+        "ppt/_rels/presentation.xml.rels": (
+            f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rels}</Relationships>'
+        ),
+    }
+    for i, shapes in enumerate(slides, 1):
+        tree = ""
+        for (role, _), paragraphs in shapes.items():
+            ph = "" if role == "text" else f'<p:nvPr><p:ph type="{_ROLE_TYPES.get(role, role)}"/></p:nvPr>'
+            body = "".join(f"<a:p><a:r><a:t>{t}</a:t></a:r></a:p>" for t in paragraphs)
+            tree += f"<p:sp><p:nvSpPr>{ph}</p:nvSpPr><p:txBody>{body}</p:txBody></p:sp>"
+        parts[f"ppt/slides/slide{i}.xml"] = f"<p:sld {_NS['p']}><p:cSld><p:spTree>{tree}</p:spTree></p:cSld></p:sld>"
+    return _zipped(parts)
+
+
+def _odp_page(shapes: dict) -> str:
+    frames, notes = "", ""
+    for (role, _), paragraphs in shapes.items():
+        cls = "" if role == "text" else f' presentation:class="{_ROLE_CLASSES.get(role, role)}"'
+        frame = f"<draw:frame{cls}><draw:text-box>{''.join(f'<text:p>{t}</text:p>' for t in paragraphs)}</draw:text-box></draw:frame>"
+        if role == "notes":
+            notes += frame
+        else:
+            frames += frame
+    return f"<draw:page>{frames}{f'<presentation:notes>{notes}</presentation:notes>' if notes else ''}</draw:page>"
+
+
+def _odf(kind: str, body: str) -> dict:
+    content = f"<office:document-content {_NS['odf']}><office:body>{body}</office:body></office:document-content>"
+    return _zipped({"mimetype": f"application/vnd.oasis.opendocument.{kind}", "content.xml": content})
+
+
+def _zipped(parts: dict) -> dict:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        for name, data in parts.items():
+            z.writestr(name, data)
+    return {"base64": base64.b64encode(out.getvalue()).decode()}
 
 
 def _raw(sources: dict, source: str, keys: tuple) -> Any:
@@ -468,14 +571,12 @@ def _reordered(location: list, sources: dict) -> str | None:
     """A required list's members in another order: its first two unequal members swapped."""
     source, keys = location
     members = _view(sources, source, tuple(keys))
-    other = (
-        next((j for j in range(1, len(members)) if not same(members[j], members[0])), None)
-        if isinstance(members, list)
-        else None
-    )
-    if other is None:
+    texts = [i for i, m in enumerate(members) if _paragraph(m)] if isinstance(members, list) else []
+    pair = next(((texts[0], j) for j in texts[1:] if not same(members[j], members[texts[0]])), None)
+    if pair is None:
         return NA + "a list of one value has no other order"
-    members[0], members[other] = members[other], members[0]
+    i, j = pair
+    members[i], members[j] = members[j], members[i]
     _put(sources, source, tuple(keys), members)
     return None
 
@@ -571,7 +672,7 @@ def malformed_mutations(spec: Spec) -> list[tuple[str, Mutation]]:
         ("container_a_list", container([])),
         ("document_bad_base64", lambda s: _documents(s, {"base64": "!!not base64!!"})),
         ("document_not_zip", lambda s: _documents(s, {"base64": base64.b64encode(b"PK\x03\x04junk").decode()})),
-        ("document_bad_xml", lambda s: _documents(s, {"base64": _broken_docx()})),
+        ("document_bad_xml", lambda s: _documents(s, _zipped({"word/document.xml": "<w:document><w:body><w:p>"}))),
         ("document_size_only", lambda s: _documents(s, {"size": 3})),
     ]
 
@@ -583,10 +684,3 @@ def _documents(sources: dict, value: Any) -> str | None:
     for path in files:
         files[path] = copy.deepcopy(value)
     return None
-
-
-def _broken_docx() -> str:
-    out = io.BytesIO()
-    with zipfile.ZipFile(out, "w") as z:
-        z.writestr("word/document.xml", "<w:document xmlns:w='x'><w:body><w:p>")
-    return base64.b64encode(out.getvalue()).decode()

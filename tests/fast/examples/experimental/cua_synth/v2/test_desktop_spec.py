@@ -171,9 +171,33 @@ def test_a_presentations_text_counts_only_in_the_placeholder_the_task_names():
         .replace("TITLE", 'type="subTitle"')
     )
     moved = zipped({**parts, "ppt/slides/slide1.xml": swapped})
-    assert snapshot_diff.document(moved)[0] == "slide 1 subtitle: Roadmap"
+    assert snapshot_diff.document(moved)[2] == "slide 1 subtitle: Roadmap"
     assert scored(record, trace.start, trace.last) == 1.0
     assert scored(record, trace.start, with_file(trace.last, f"{D}/deck.pptx", moved)) == 0.0
+
+
+def deck_with_blank_slide(parts: dict, first: bool) -> dict:
+    blank = '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree/></p:cSld></p:sld>'
+    rel = '<Relationship Id="rId99" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/>'
+    presentation = parts["ppt/presentation.xml"].decode()
+    head, rest = presentation.split("<p:sldIdLst>")
+    listed = '<p:sldId id="257" r:id="rId99"/>'
+    rest = listed + rest if first else rest.replace("</p:sldIdLst>", listed + "</p:sldIdLst>")
+    rels = parts["ppt/_rels/presentation.xml.rels"].decode().replace("</Relationships>", rel + "</Relationships>")
+    return zipped({**parts, "ppt/slides/slide2.xml": blank, "ppt/presentation.xml": f"{head}<p:sldIdLst>{rest}",
+                   "ppt/_rels/presentation.xml.rels": rels})  # fmt: skip
+
+
+def test_a_presentation_is_read_in_its_shown_slide_order_with_its_blank_slides_and_its_format():
+    trace, _, record = compiled("impress-title-pptx")
+    deck = trace.last.sources["files"][f"{D}/deck.pptx"]["base64"]
+    with zipfile.ZipFile(io.BytesIO(base64.b64decode(deck))) as z:
+        parts = {n: z.read(n) for n in z.namelist()}
+    first, last = deck_with_blank_slide(parts, True), deck_with_blank_slide(parts, False)
+    assert snapshot_diff.document(first)[1:4] == [{"slide": 1}, {"slide": 2}, "slide 2 title: Roadmap"]
+    as_text = "slide 1 title: Roadmap\n"
+    for wrong in (first, last, as_text):
+        assert scored(record, trace.start, with_file(trace.last, f"{D}/deck.pptx", wrong)) == 0.0, wrong
 
 
 def test_the_reordered_probe_swaps_two_unequal_paragraphs():
@@ -238,6 +262,8 @@ W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 A = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
 T = 'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"'
 P = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
+R = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+RELS = 'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"'
 DRAW = ('xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" '
         'xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0"')  # fmt: skip
 
@@ -255,6 +281,8 @@ def test_documents_read_as_their_paragraphs_without_deleted_text_or_field_codes(
     )
     pptx = zipped(
         {
+            "ppt/presentation.xml": f"<p:presentation {P} {R}><p:sldIdLst><p:sldId r:id='rId9'/><p:sldId r:id='rId2'/></p:sldIdLst></p:presentation>",
+            "ppt/_rels/presentation.xml.rels": f"<Relationships {RELS}><Relationship Id='rId2' Target='slides/slide10.xml'/><Relationship Id='rId9' Target='/ppt/slides/slide2.xml'/></Relationships>",
             "ppt/slides/slide10.xml": f"<p:sld {A} {P}><p:sp><a:p><a:r><a:t>Ten</a:t></a:r></a:p></p:sp></p:sld>",
             "ppt/slides/slide2.xml": f"<p:sld {A} {P}>{shape('title', 'Road</a:t></a:r><a:r><a:t>map')}{shape('body', 'One')}{shape(None, 'Two')}{shape(None, 'Three')}</p:sld>",
         }
@@ -275,12 +303,16 @@ def test_documents_read_as_their_paragraphs_without_deleted_text_or_field_codes(
         }
     )
     xlsx = zipped({"xl/workbook.xml": "<w/>"})  # fmt: skip
-    assert snapshot_diff.document(docx) == ["Draft report.", "Approved."]
+    assert snapshot_diff.document(docx) == [{"format": "docx"}, "Draft report.", "Approved."]
     assert snapshot_diff.document(pptx) == [
-        "slide 1 title: Roadmap", "slide 1 body: One", "slide 1 text: Two", "slide 1 text 2: Three", "slide 2 text: Ten"
+        {"format": "pptx"}, {"slide": 1}, "slide 1 title: Roadmap", "slide 1 body: One", "slide 1 text: Two",
+        "slide 1 text 2: Three", {"slide": 2}, "slide 2 text: Ten",
     ]  # fmt: skip
-    assert snapshot_diff.document(odp) == ["slide 1 title: Plan", "slide 1 body: Ship", "slide 1 notes: Say hi"]
-    assert snapshot_diff.document(odt) == ["Title", "a bc"]
+    odp_view = [{"format": "odp"}, {"slide": 1}, "slide 1 title: Plan", "slide 1 body: Ship", "slide 1 notes: Say hi"]
+    assert snapshot_diff.document(odp) == odp_view
+    assert snapshot_diff.document(odt) == [{"format": "odt"}, "Title", "a bc"]
+    for view in (snapshot_diff.document(docx), snapshot_diff.document(pptx), odp_view, snapshot_diff.document(odt)):
+        assert snapshot_diff.document(desktop_spec.office_file(view)) == view
     assert snapshot_diff.document(xlsx).startswith("sha256:")
     assert snapshot_diff.document("eggs\n\n  milk \n") == ["eggs", "milk"]
     assert snapshot_diff.document(["milk"]) == {"malformed": ["milk"]}

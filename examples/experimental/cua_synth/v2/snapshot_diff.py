@@ -5,8 +5,10 @@ its checks appended (``reward_source``): the checks are data the compiler wrote,
 ``walk`` in ``diff.Change``, so the author, the judge, the masks and the verifier read one diff.
 
 A desktop bundle's ``files`` are read through ``document``: a text file as its lines, a Word, Writer, PowerPoint or
-Impress file as its paragraphs (each whitespace run one space, blank ones dropped), a presentation's each led by where it
-sits (``slide 1 title: Roadmap``), other bytes as ``sha256:<hex>``; a file the capture could not keep stays as captured. A diff of paragraph lists has no row identity, so a document's
+Impress file as ``{"format": <docx|pptx|odt|odp>}`` then its paragraphs (each whitespace run one space, blank ones
+dropped), a presentation's slides in the order they show, each ``{"slide": n}`` then its paragraphs led by where they
+sit (``slide 1 title: Roadmap``), other bytes as ``sha256:<hex>``; a file the capture could not keep stays as captured.
+A text file's lines are all text, so it never reads as an office document. A diff of paragraph lists has no row identity, so a document's
 change is one change with the paragraphs it ``added`` and ``removed``, counted as a multiset.
 
 ``evaluate(checks, start, end)`` lists why an end fails the checks, which hold:
@@ -31,6 +33,7 @@ import binascii
 import hashlib
 import io
 import json
+import posixpath
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -49,10 +52,11 @@ _TEXT = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
 _P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
 _DRAW = "{urn:oasis:names:tc:opendocument:xmlns:drawing:1.0}"
 _PRES = "{urn:oasis:names:tc:opendocument:xmlns:presentation:1.0}"
-_SLIDE = re.compile(r"ppt/slides/slide(\d+)\.xml")
+_R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+_REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 # a placeholder's role by its PowerPoint ``type`` or Impress ``class``; a shape that is no placeholder is ``text``
 _ROLES = {"ctrTitle": "title", "subTitle": "subtitle", "obj": "body", "outline": "body"}
-LOCATED = re.compile(r"slide \d+ [a-zA-Z]+(?: \d+)?: ")
+LOCATED = re.compile(r"slide (\d+) ([a-zA-Z]+)(?: (\d+))?: ")
 
 
 # ---- the diff ------------------------------------------------------------------------------------------------
@@ -147,28 +151,41 @@ def _office(data: bytes):
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             names = set(z.namelist())
             if "word/document.xml" in names:
-                return _xml_paragraphs([z.read("word/document.xml")], _W + "p", {_W + "t"}, {_W + "tab", _W + "br"})
-            slides = sorted((int(m.group(1)), n) for n in names if (m := _SLIDE.fullmatch(n)))
-            if slides:
-                return _located([_pptx_shapes(ET.fromstring(z.read(n))) for _, n in slides])
+                body = _xml_paragraphs([z.read("word/document.xml")], _W + "p", {_W + "t"}, {_W + "tab", _W + "br"})
+                return [{"format": "docx"}, *body]
+            if "ppt/presentation.xml" in names:
+                slides = [_pptx_shapes(ET.fromstring(z.read(n))) for n in _pptx_slides(z)]
+                return [{"format": "pptx"}, *_located(slides)]
             mimetype = z.read("mimetype").decode("ascii", "replace") if "mimetype" in names else ""
             if mimetype.startswith("application/vnd.oasis.opendocument.") and "content.xml" in names:
                 kind = mimetype.rsplit(".", 1)[-1]
                 if kind == "text":
-                    return _odf_paragraphs(ET.fromstring(z.read("content.xml")))
+                    return [{"format": "odt"}, *_odf_paragraphs(ET.fromstring(z.read("content.xml")))]
                 if kind == "presentation":
                     pages = ET.fromstring(z.read("content.xml")).iter(_DRAW + "page")
-                    return _located([_odp_shapes(page) for page in pages])
+                    return [{"format": "odp"}, *_located([_odp_shapes(page) for page in pages])]
     except (zipfile.BadZipFile, KeyError, ET.ParseError, ValueError, OSError, EOFError):
         return None
     return None
 
 
+def _pptx_slides(z: zipfile.ZipFile) -> list:
+    """The slide parts in the order ``presentation.xml`` lists them, which is the order they show in."""
+    rels = ET.fromstring(z.read("ppt/_rels/presentation.xml.rels"))
+    targets = {r.get("Id"): r.get("Target", "") for r in rels.iter(_REL + "Relationship")}
+    out = []
+    for slide in ET.fromstring(z.read("ppt/presentation.xml")).iter(_P + "sldId"):
+        target = targets[slide.get(_R + "id")]
+        out.append(target[1:] if target.startswith("/") else posixpath.normpath("ppt/" + target))
+    return out
+
+
 def _located(slides: list) -> list:
-    """Each slide's ``(role, paragraphs)`` shapes as ``slide <n> <role>[ <k>]: <paragraph>``, k counting a role's
-    repeats on the slide, so a paragraph's place is part of what it is."""
+    """Each slide as ``{"slide": n}`` then its ``(role, paragraphs)`` shapes as ``slide <n> <role>[ <k>]: <paragraph>``,
+    k counting a role's repeats on the slide, so a paragraph's place is part of what it is and a blank slide shows."""
     out = []
     for number, shapes in enumerate(slides, 1):
+        out.append({"slide": number})
         seen: dict = {}
         for role, paragraphs in shapes:
             seen[role] = seen.get(role, 0) + 1

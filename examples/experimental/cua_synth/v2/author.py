@@ -72,7 +72,8 @@ Rules:
   deleted is entity "field" with {"target": null}. A document with a required paragraph is checked whole, in the order
   the explorer left it: require each paragraph it added or removed, and say where each added one goes. A presentation's
   paragraph is led by its slide and placeholder ("slide 1 title: Roadmap"): the target keeps that lead, the instruction
-  names the place and quotes only the text after it.
+  names the place and quotes only the text after it. An office document's {"format"} and {"slide"} items are its
+  structure: they come with its paragraphs and are never entries.
 - match: "exact", or "any_of" with "options" when the instruction itself names each option.
 - Values are targets, never "discovered".
 Reply with one JSON object only."""
