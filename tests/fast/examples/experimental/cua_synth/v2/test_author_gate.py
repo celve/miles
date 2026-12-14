@@ -523,3 +523,31 @@ def test_a_list_takes_one_new_row_however_its_path_is_spelled(second, entity, tm
 
     with pytest.raises(SpecError, match="at most one new row" if entity == "new_row" else "new row or members"):
         candidate("notes.create", tmp_path, reply=reply)
+
+
+MOMENT = cases.reply(
+    '关闭加好友验证，然后发一条朋友圈，配文为"春天真好"',
+    [{"class": "required", "path": "wechat.settings.privacy.friendConfirmation", "value": {"target": False}},
+     {"class": "required", "path": "wechat.moments", "entity": "new_row", "field": "content",
+      "value": {"target": "春天真好"}},
+     {"class": "incidental", "path": "wechat.moments", "entity": "new_row", "field": "images"}],
+    [{"text": "春天真好", "entry": 1}],
+)  # fmt: skip
+
+
+def test_a_new_rows_clock_stamp_is_not_pinned_so_a_later_run_passes(tmp_path):
+    explorer = cases.load("wechat.moment_a", tmp_path, fixture=cases.WECHAT)
+    later = cases.load("wechat.moment_b", tmp_path, fixture=cases.WECHAT)
+    spec = Spec.from_reply(MOMENT, "wechat")
+    verifier = compile_spec(spec, explorer.start, explorer.last)
+    record = task_record(spec, verifier, explorer.record)
+
+    assert asyncio.run(gate.state_score(record, later.start, later.last, mobilegym_root=ROOT)) == 1.0
+    assert asyncio.run(gate.state_score(record, later.start, later.start, mobilegym_root=ROOT)) == 0.0
+    assert run_gate(spec, record, explorer.start, explorer.last).passed
+    (row,) = [a["expected"] for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once"]
+    assert row == {
+        "content": "春天真好",
+        "userAvatar": "/@app-assets/Wechat/avatars/avatar_64.jpg",
+        "userName": "小明",
+    }

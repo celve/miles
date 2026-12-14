@@ -20,21 +20,23 @@ from examples.experimental.cua_synth.v2.frames import Frame, Text
 from examples.experimental.cua_synth.v2.spec import AuthorReply
 
 FIXTURE = Path(__file__).parent / "fixtures" / "parity_r4.json.gz"
+# two LIN-3992 S4 rollouts that post the same WeChat moment about a minute apart, packed the same way
+WECHAT = Path(__file__).parent / "fixtures" / "wechat_moments.json.gz"
 VIEWPORT = (576, 1280)
 
 
 @functools.cache
-def _packed() -> dict:
-    return json.loads(gzip.decompress(FIXTURE.read_bytes()))
+def _packed(fixture: Path = FIXTURE) -> dict:
+    return json.loads(gzip.decompress(fixture.read_bytes()))
 
 
 def masks(app: str) -> Masks:
     return Masks.from_dict(_packed()["masks"][app])
 
 
-def write_trace(trace_id: str, out: Path, frames: list[Frame] = ()) -> Path:
+def write_trace(trace_id: str, out: Path, frames: list[Frame] = (), fixture: Path = FIXTURE) -> Path:
     """The packed trace unpacked into ``out`` as ``TraceWriter`` writes one, with ``frames`` as its frame texts."""
-    packed, base = _packed()["traces"][trace_id], _packed()["base"]
+    packed, base = _packed(fixture)["traces"][trace_id], _packed(fixture)["base"]
     out.mkdir(parents=True, exist_ok=True)
     names = []
     for body in packed["bundles"]:
@@ -54,8 +56,8 @@ def write_trace(trace_id: str, out: Path, frames: list[Frame] = ()) -> Path:
     return out
 
 
-def load(trace_id: str, tmp_path: Path, frames: list[Frame] = ()) -> Trace:
-    return Trace.load(write_trace(trace_id, tmp_path / trace_id, frames))
+def load(trace_id: str, tmp_path: Path, frames: list[Frame] = (), fixture: Path = FIXTURE) -> Trace:
+    return Trace.load(write_trace(trace_id, tmp_path / trace_id, frames, fixture))
 
 
 def frame(index: int, *texts: str | Text) -> Frame:

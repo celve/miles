@@ -9,8 +9,8 @@ required one, the value the end state must hold and how to match it:
   adds, rows told apart by ``row``) or ``member`` (a value ``added`` to or ``removed`` from a flat list).
 - ``class``: ``required`` (the instruction asks for it), ``incidental`` (allowed, not asked) or ``forbidden``. Every change
   the spec does not allow is forbidden: bench_env's side-effect diff fails it, a new row's other fields are pinned to
-  the explorer's values, and each field its app's store type declares that the explorer's row lacks must stay unset
-  (read through a required value no start row holds). Entries never overlap, an incidental field is a leaf or a
+  the explorer's values (a clock stamp the app wrote during the episode excepted), and each field its app's store
+  type declares that the explorer's row lacks must stay unset (read through a required value no start row holds). Entries never overlap, an incidental field is a leaf or a
   subtree added or removed whole, and a field the app stamps is never forbidden.
 - ``value``: ``target`` (a value the instruction sets, frozen here) or ``discovered`` (``<source>:<path>``, read from the
   start bundle at compile time, matched exactly).
@@ -56,6 +56,8 @@ BOOKKEEPING = frozenset({*BENCH_ID_FIELDS, "createdAt", *AUTO_STAMPS})
 # a list whose rows hold one of these with several values keeps several users' data
 OWNER_FIELDS = ("owner", "ownerId", "userId", "authorId", "senderId", "sender", "accountId")
 MAX_ANY_OF = 16
+# how far outside the episode's own clock readings a new row's stamp may fall: a write lands between two snapshots
+CLOCK_SLACK_MS = 60_000
 _SELECTOR_VALUE = re.compile(r"[^\]]+")
 _BARE = re.compile(r'[^.\[\]"=]+')
 _QUOTED = re.compile(r'"([^"]+)"|“([^”]+)”|「([^」]+)」|『([^』]+)』|《([^》]+)》|\'([^\']+)\'')
@@ -411,12 +413,24 @@ def frozen_fields(group: list[Entry], start: Bundle, end: Bundle) -> dict:
     if unknown:
         raise SpecError(f"{group[0].path}: {unknown} are not fields of this list's rows")
     listed = {e.field for e in group if e.cls != "forbidden"}
-    frozen = {k: v for k, v in row.items() if k not in listed and k not in BOOKKEEPING}
+    stamped = {k for k, v in row.items() if k not in listed and clock_stamp(v, start, end)}
+    frozen = {k: v for k, v in row.items() if k not in listed and k not in BOOKKEEPING and k not in stamped}
     nested = [k for k, v in frozen.items() if isinstance(v, (dict, list))]
     if nested:
         # mobilegym_synth's _matches compares a list or object as a subset, so pinning it would not be exact
         raise SpecError(f"{group[0].path}: a new row's {nested} hold lists or objects, which cannot be pinned exactly")
     return frozen
+
+
+def clock_stamp(value: Any, start: Bundle, end: Bundle) -> bool:
+    """Whether ``value`` is the clock read during the episode, in epoch milliseconds or seconds: an app stamps a new row
+    with it (WeChat's ``moments[].timestamp``), so another run holds another value."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    first, last = (((b.sources.get("os") or {}).get("time") or {}).get("timestamp") for b in (start, end))
+    if not all(isinstance(t, (int, float)) and not isinstance(t, bool) for t in (first, last)):
+        return False
+    return any(first - CLOCK_SLACK_MS <= value * scale <= last + CLOCK_SLACK_MS for scale in (1, 1000))
 
 
 def row_fields(group: list[Entry]) -> dict:
