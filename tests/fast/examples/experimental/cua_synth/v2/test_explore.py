@@ -74,14 +74,15 @@ def test_a_try_runs_its_prompt_on_the_pinned_template_with_its_seed_frozen_in_th
         ({"os": {"providers": {"contacts": {}}}}, "outside the task's apps"),
     ],
 )
-def test_a_seed_that_fails_the_record_checks_is_dropped_before_any_sandbox(tmp_path, monkeypatch, patch, why):
-    monkeypatch.setattr(explore, "open_screen", None)
-    p = planner(tmp_path)
-    ex = Explorer(tmp_path, p, base_url="http://unused", seeds={NOTES.id: Seed(patch, ("x",))})
-    row = asyncio.run(ex.run_try())
-    assert row["drop"] == "seed_invalid" and why in row["error"]
-    assert p.state.tries[0].status == "failed" and p.state.tries[0].reason == "seed_invalid"
-    assert json.loads((tmp_path / "tries" / explore._slug(row["try_id"]) / "explore.json").read_text()) == row
+def test_a_seed_that_fails_the_record_checks_is_refused_as_training_would(tmp_path, patch, why):
+    t, brief = planner(tmp_path).next_try()
+    with pytest.raises(explore.RecordError, match=why):
+        explore.explore_task(explore.explore_record(NOTES, brief, Seed(patch, ("x",))), t)
+
+
+def test_seeded_tries_are_refused_until_a_seed_is_checked_per_record(tmp_path):
+    with pytest.raises(ValueError, match="exactly one record"):
+        Explorer(tmp_path, planner(tmp_path), base_url="http://unused", seeds={NOTES.id: SEEDED})
 
 
 def test_an_infra_failure_reruns_the_try_then_books_it(tmp_path, monkeypatch):
@@ -256,15 +257,6 @@ def test_an_unseen_seed_drops_a_try_that_also_changed_nothing_as_seed_unseen(tmp
     trace = record_trace(tmp_path, [snapshot(OLD, app="settings")])
     a = assess(trace, Masks(), "notes", SEEDED, tmp_path / "frames", stock_screen())
     assert (a.drop, a.scope) == ("seed_unseen", "empty")
-
-
-def test_a_cell_takes_one_seed_so_no_seed_witnesses_another(tmp_path):
-    path = tmp_path / "seeds.json"
-    path.write_text(json.dumps({NOTES.id: {"patch": SEEDED.patch, "shown": list(SEEDED.shown)}}))
-    assert explore.load_seeds(path) == {NOTES.id: SEEDED}
-    path.write_text(json.dumps({NOTES.id: [{"patch": SEEDED.patch, "shown": ["王小明的笔记"]}] * 2}))
-    with pytest.raises(ValueError, match="one seed per cell"):
-        explore.load_seeds(path)
 
 
 def test_a_seed_shows_only_text_it_writes_and_the_stock_state_lacks():

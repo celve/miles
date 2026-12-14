@@ -15,6 +15,9 @@ against its cell with ``Planner.fail``:
 writes or already in the app's unseeded start |
 | ``seed_unseen`` | a seed's text is not on the start screen, untruncated and uncovered, or the app's unseeded start
 screen shows it too (``witnessed``); a seed shown only later is deferred |
+
+Seeded tries are refused (``Explorer(seeds=...)`` raises) until each seed is checked to change exactly one record: one
+patch can write several, and a visible one would then witness a hidden one. The two seed drops wait on that check.
 | ``empty`` | the masked change is navigation only (``diff.drop_reason``) |
 | ``second_app`` | an app other than the cell's may have written it (``diff.drop_reason``) |
 | ``too_deep`` | the trimmed trajectory takes more than 70% of the turn cap |
@@ -490,7 +493,9 @@ class Explorer:
     ):
         self.out, self.planner, self.base_url = Path(out), planner, base_url
         self.request_kwargs = dict(request_kwargs or {})
-        self.seeds = seeds or {}
+        if seeds:
+            raise ValueError("seeded tries are deferred until a seed is checked to change exactly one record")
+        self.seeds: dict[str, Seed] = {}
         self.spec = spec or SandboxSpec(ttl_s=SANDBOX_TTL_S, metadata={"recipe": "cua_synth_explore"})
         self.log = log or CallLog(self.out / "calls.jsonl")
         self.masks = masks or MaskStore(self.out, self.spec)
@@ -690,17 +695,6 @@ def open_planner(out: Path, *, run_seed: str, inventory: Path | None = None) -> 
     return Planner.open(out / "planner.json", [inv], splits, run_seed=run_seed)
 
 
-def load_seeds(path: Path | None) -> dict[str, Seed]:
-    """``{cell id: {"patch": {...}, "shown": [...]}}``: every try of the cell starts with that one seed. A try takes
-    one seed, so its start screen against the unseeded one witnesses that record alone, never another seed's."""
-    if path is None:
-        return {}
-    seeds = json.loads(Path(path).read_text())
-    if several := sorted(cid for cid, seed in seeds.items() if isinstance(seed, list)):
-        raise ValueError(f"one seed per cell, not a list: {several[:5]}")
-    return {cid: Seed.from_dict(seed) for cid, seed in seeds.items()}
-
-
 async def probe(explorer: Explorer, tries: int, concurrency: int) -> list[dict]:
     """Up to ``tries`` new tries, ``concurrency`` at once, each printed as it closes."""
     rows: list[dict] = []
@@ -733,7 +727,6 @@ def main(argv: list[str] | None = None) -> None:
     run.add_argument("--concurrency", type=int, default=4, help="sandboxes at once")
     run.add_argument("--run-seed", default="p2-probe")
     run.add_argument("--inventory", type=Path, default=None)
-    run.add_argument("--seeds", type=Path, default=None)
     show = sub.add_parser("report", help="print the report of a run")
     show.add_argument("out", type=Path)
     args = parser.parse_args(argv)
@@ -747,7 +740,6 @@ def main(argv: list[str] | None = None) -> None:
             open_planner(args.out, run_seed=args.run_seed, inventory=args.inventory),
             base_url=args.base_url,
             request_kwargs={k: v for k, v in kwargs.items() if v is not None},
-            seeds=load_seeds(args.seeds),
             spec=SandboxSpec(ttl_s=SANDBOX_TTL_S, max_live=args.concurrency, metadata={"recipe": "cua_synth_explore"}),
         )
         with contextlib.closing(explorer.log):
