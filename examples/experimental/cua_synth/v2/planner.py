@@ -88,7 +88,7 @@ class CellBrief(BaseModel):
     try_id: str
     cell_id: str
     wording: str
-    memory: tuple[str, ...]  # concrete changes already accepted in the cell, newest last
+    memory: tuple[str, ...]  # concrete changes already accepted in the cell, in the order they closed, newest last
     value_seeds: tuple[str, ...]
     depth_target: int
 
@@ -249,7 +249,8 @@ class Planner:
             return t, self._brief(cell, t)
 
     def _brief(self, cell: Cell, t: Try) -> CellBrief:
-        accepted = [x.summary for x in self._tries(cell.id) if x.status == "accepted" and x.summary]
+        closed = sorted((x for x in self._tries(cell.id) if x.status == "accepted"), key=lambda x: x.closed_seq)
+        accepted = [x.summary for x in closed if x.summary]
         distinct = self._counts(cell.id)["distinct"]
         pool = VALUE_SEEDS[cell.substrate]
         return CellBrief(
