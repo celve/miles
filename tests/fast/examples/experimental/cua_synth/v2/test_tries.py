@@ -381,7 +381,9 @@ class MisbehavingEndpoint:
 
 
 @pytest.mark.parametrize("mode", ["stall", "trickle", "bad_usage"])
-async def test_a_model_request_that_stalls_trickles_or_fails_oddly_is_logged_rerun_then_held(fake_sandbox, tmp_path, mode):
+async def test_a_model_request_that_stalls_trickles_or_fails_oddly_is_logged_rerun_then_held(
+    fake_sandbox, tmp_path, mode
+):
     started = time.monotonic()
     with MisbehavingEndpoint(mode) as endpoint:
         policy = Actor("policy", endpoint.base_url, "ck", timeout_s=0.2)
