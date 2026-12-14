@@ -474,13 +474,14 @@ def test_s5_allows_a_setting_a_completed_rollout_changed_and_keeps_its_probes_ta
     config = json.loads(json.dumps(dict(trace.last.sources["config"])))
     config["/home/user/.config/vlc/vlcrc"]["metadata-network-access"] = "0"
     rollout = dataclasses.replace(trace.last, sources={**trace.last.sources, "config": config})
-    found, added = incidental_step(
-        spec, trace.start, trace.last, {"r1": rollout}, held_out=(), masks=desktop_spec.masks()
+    found, added, noise = incidental_step(
+        spec, trace.start, trace.last, {"r1": (trace.start, rollout)}, held_out=(), masks=desktop_spec.masks()
     )
+    assert noise == {}
     assert added == ['config["/home/user/.config/vlc/vlcrc"]["metadata-network-access"]']
     record = task_record(found, compile_spec(found, trace.start, trace.last), dict(trace.record))
     assert scored(record, trace.start, rollout) == 1.0
-    kept = incidental_step(spec, trace.start, trace.last, {"r1": rollout}, held_out=(), masks=desktop_spec.masks(),
+    kept = incidental_step(spec, trace.start, trace.last, {"r1": (trace.start, rollout)}, held_out=(), masks=desktop_spec.masks(),
                            protected=added)[1]  # fmt: skip
     assert kept == []
     assert all(
