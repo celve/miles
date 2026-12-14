@@ -5,22 +5,24 @@ episode → training reward, on Pillar 1's own entry points, with a scripted mod
 
 The two records (MobileGym WeChat, ``mobilegym-assert`` with a native ``apps`` + ``patches`` reset; desktop
 ``python-reward`` on the ScaleCUA template, untrusted) are exported with their manifest and imported both by
-``records.load_cua_synth`` and by the launcher's ``--cua-synth`` prompt-data command. Each case runs one written prompt
-row through ``agent.run``: the scripted stand-in answers ``/v1/chat/completions`` with fixed replies (``None`` is the
-session's context-length refusal; ``filler`` answers every turn after them), and the case checks the episode's
-``reward``, ``pillar1.state_success`` and ``pillar1.eligible``, or the ``InfraAbort`` that discards the sample. A
-pending record (no manifest entry) runs in S4 yet fails training import. Prints one JSON line per check and exits 1
-on any mismatch. Needs the AgentENV variables (``E2B_API_URL``, ``E2B_SANDBOX_URL``, ``E2B_API_KEY_FILE``) and the
+``records.load_cua_synth`` and by the agent's prompt-data CLI, which test_smoke shows is the command the launcher's
+``prepare`` emits for ``--cua-synth-catalog``. Each case runs one written prompt row through ``agent.run``: the scripted
+stand-in answers ``/v1/chat/completions`` with fixed replies (``None`` is the session's context-length refusal;
+``filler`` answers every turn after them), and the case checks the episode's ``reward``, ``pillar1.state_success`` and
+``pillar1.eligible``, or the ``InfraAbort`` that discards the sample. A pending record, beside an admitted one in a file
+whose manifest does not bind it, runs in S4 yet fails training import. Prints one JSON line per check and exits 1 on
+any mismatch. Needs the AgentENV variables (``E2B_API_URL``, ``E2B_SANDBOX_URL``, ``E2B_API_KEY_FILE``) and the
 MobileGym template this checkout builds (``python -m examples.experimental.pillar1.x11_chrome.templates mobilegym``).
 """
 
 import argparse
 import asyncio
 import base64
-import hashlib
+import contextlib
 import json
 import sys
 import threading
+from contextvars import ContextVar
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -29,6 +31,7 @@ from types import SimpleNamespace
 from examples.experimental.cua_synth.runtime_catalog import RuntimeTaskRecord
 from examples.experimental.cua_synth.v2 import export_manifest
 from examples.experimental.pillar1 import agent, records
+from examples.experimental.pillar1.x11 import open_screen
 
 from miles.rollout.agentic.errors import InfraAbort
 
@@ -62,7 +65,7 @@ class ScriptedPolicy:
         self.base_url = f"http://127.0.0.1:{self.server.server_port}"
 
     def _answer(self, body: dict) -> tuple[int, dict | str]:
-        self.requests.append([_texts(m) for m in body["messages"]])
+        self.requests.append([(m.get("role"), _texts(m)) for m in body["messages"]])
         turn = len(self.requests)
         if turn <= len(self.replies):
             reply = self.replies[turn - 1]
@@ -84,16 +87,15 @@ class ScriptedPolicy:
 
     @property
     def instruction(self) -> str | None:
-        """The task text the model was shown in its first request."""
-        texts = [t for m in (self.requests or [[]])[0] for t in ([m] if isinstance(m, str) else m)]
-        task = [t for t in texts if t.startswith("Task: ")]
-        return task[0].removeprefix("Task: ") if task else None
+        """The task text of the first user message of the first request, as the model saw it."""
+        first = next((texts for role, texts in (self.requests or [[]])[0] if role == "user"), [])
+        return first[-1].removeprefix("Task: ") if first and first[-1].startswith("Task: ") else None
 
 
-def _texts(message: dict) -> str | list[str]:
+def _texts(message: dict) -> list[str]:
     content = message.get("content")
     if isinstance(content, str):
-        return content
+        return [content]
     return [part["text"] for part in content or [] if part.get("type") == "text"]
 
 
@@ -274,65 +276,81 @@ CASES = {f"{c.substrate}/{c.name}": c for c in WECHAT_CASES + DESKTOP_CASES}
 @dataclass(frozen=True)
 class Exported:
     v2: Path  # the admitted rows, with their S6 manifest beside
-    s4: Path  # rows S4 runs that no manifest admits: pending ones and broken verifiers
-    upstream: Path  # an empty upstream catalog, as the launcher's command takes at least one
+    pending: Path  # an admitted row and the pending one, under a manifest that binds only the first
+    s4: Path  # rows only S4 runs, with no manifest: broken verifiers
+    upstream: Path  # an empty upstream catalog, as the agent's prompt-data command takes at least one
 
 
 def export(out: Path) -> Exported:
     out.mkdir(parents=True, exist_ok=True)
     admitted = [wechat_record(), desktop_record()]
-    files = Exported(out / "v2.jsonl", out / "s4.jsonl", out / "upstream.jsonl")
-    files.v2.write_text("".join(r.model_dump_json() + "\n" for r in admitted))
+    files = Exported(out / "v2.jsonl", out / "pending.jsonl", out / "s4.jsonl", out / "upstream.jsonl")
+    _write(files.v2, admitted)
     export_manifest.write_manifest(files.v2, [(r, export_manifest.TRAINABLE) for r in admitted])
-    s4 = [pending(r) for r in admitted] + [verifier_error(r) for r in admitted]
-    files.s4.write_text("".join(r.model_dump_json() + "\n" for r in s4))
+    _write(files.pending, [admitted[0], pending(admitted[0])])
+    export_manifest.write_manifest(files.pending, [(admitted[0], export_manifest.TRAINABLE)])
+    _write(files.s4, [verifier_error(r) for r in admitted])
     files.upstream.write_text("")
     return files
 
 
+def _write(path: Path, rows: list[RuntimeTaskRecord]) -> None:
+    path.write_text("".join(r.model_dump_json() + "\n" for r in rows))
+
+
 def load(files: Exported, out: Path) -> tuple[dict[str, dict], list[dict]]:
-    """The prompt rows by record id, the admitted ones as the launcher's prompt-data command writes them, and the
-    load checks."""
+    """The prompt rows by record id, the admitted ones as the agent's prompt-data CLI writes them, and the load checks.
+
+    The launcher's own ``prepare`` emits that CLI for ``--cua-synth-catalog``; test_smoke runs the command it emits on
+    this export and compares it with ``load_cua_synth``, as no launcher runs here."""
     imported = records.load_cua_synth([files.v2], splits=["train"])
-    prompts = out / "prompts.jsonl"
-    # the command run_pillar1_qwen3_8_27b.prepare runs for --cua-synth-catalog
-    agent.main(
-        ["--write-prompts", str(prompts), "--split", "train", str(files.upstream), "--cua-synth", str(files.v2)]
-    )
-    rows = [json.loads(line) for line in prompts.read_text().splitlines()]
+    rows = write_prompts(files, out / "prompts.jsonl")
+    pending_id = pending(wechat_record()).id
     try:
-        records.load_cua_synth([files.s4])
+        records.load_cua_synth([files.pending])
         refused = None
     except records.RecordError as e:
         refused = str(e)
     checks = [
-        _check("loaded_count", len(imported) == len(rows) == 2, imported=len(imported), launcher=len(rows)),
+        _check("loaded_count", len(imported) == len(rows) == 2, load_cua_synth=len(imported), agent_cli=len(rows)),
         _check(
             "loaded_ids",
             [r.id for r in imported] == [row["metadata"]["id"] for row in rows],
             ids=[row["metadata"]["id"] for row in rows],
         ),
         _check(
-            "pending_fails_training_import", refused is not None and "no S6 export manifest" in refused, error=refused
+            "pending_fails_training_import",
+            refused == f"{pending_id}: not admitted; its manifest does not bind it",
+            error=refused,
         ),
     ]
     by_id = {row["metadata"]["id"]: row for row in rows}
-    by_id |= {r.id: records.prompt_row(r) for r in records.read_records([files.s4])}
+    by_id |= {r.id: records.prompt_row(r) for r in records.read_records([files.pending, files.s4])}
     return by_id, checks
+
+
+def write_prompts(files: Exported, prompts: Path) -> list[dict]:
+    """The agent's prompt-data CLI on this export, as the launcher's ``prepare`` runs it; its written rows."""
+    agent.main(
+        ["--write-prompts", str(prompts), "--split", "train", str(files.upstream), "--cua-synth", str(files.v2)]
+    )
+    return [json.loads(line) for line in prompts.read_text().splitlines()]
 
 
 def _check(name: str, ok: bool, **facts) -> dict:
     return {"check": name, "ok": bool(ok), **facts}
 
 
-def row_for(case: Case, rows: dict[str, dict]) -> dict:
+def record_for(case: Case) -> RuntimeTaskRecord:
     main = wechat_record() if case.substrate == "mobilegym" else desktop_record()
-    record = {"main": main, "pending": pending(main), "verifier_error": verifier_error(main)}[case.record]
-    return rows[record.id]
+    return {"main": main, "pending": pending(main), "verifier_error": verifier_error(main)}[case.record]
 
 
 async def run_case(case: Case, row: dict) -> dict:
-    """One episode through ``agent.run`` on its prompt row, and how it compares with ``case.expect``."""
+    """One episode through ``agent.run`` on its prompt row, and how it compares with ``case.expect``; a desktop
+    episode's start state is read off the guest after its reset (``observed_screen``)."""
+    start: dict = {}
+    _START.set(start)
     with ScriptedPolicy(case.replies, case.filler) as policy:
         try:
             result = await agent.run(policy.base_url, row["prompt"], metadata=row["metadata"])
@@ -341,8 +359,12 @@ async def run_case(case: Case, row: dict) -> dict:
             result, aborted = None, f"{e.exit_status}: {e}"
     outcome = {"check": f"{case.substrate}/{case.name}", "instruction_shown": policy.instruction}
     problems = []
-    if policy.instruction != row["prompt"]:
+    if policy.instruction != record_for(case).instruction:
         problems.append("the model was not shown the record's instruction")
+    if case.substrate == "desktop":
+        outcome["start"] = start
+        if start.get("list") != LIST_START.decode() or GEDIT_WINDOW not in start.get("windows", ""):
+            problems.append("the desktop did not start with the seeded list open in gedit")
     if isinstance(case.expect, str):
         outcome["aborted"] = aborted
         if aborted is None or not aborted.startswith(case.expect + ":"):
@@ -367,24 +389,36 @@ async def run_case(case: Case, row: dict) -> dict:
     return {**outcome, "ok": not problems, "problems": problems}
 
 
+_START: ContextVar[dict] = ContextVar("start")
+GEDIT_WINDOW = "list.txt (~/Desktop) - gedit"
+
+
+@contextlib.asynccontextmanager
+async def observed_screen(task, spec):
+    """``x11.open_screen``, which also reads a desktop's start state into the episode's ``_START`` before any turn."""
+    async with open_screen(task, spec) as screen:
+        if screen.family == "desktop":
+            listed = await screen.session.run(f"cat {LIST_PATH}", user="root", timeout_s=60)
+            windows = await screen.session.run("DISPLAY=:0 wmctrl -l", user="root", timeout_s=60)
+            _START.get().update(list=listed.stdout, windows=windows.stdout)
+        yield screen
+
+
 def start_state(outcomes: dict[str, dict]) -> list[dict]:
-    """The start state, read off the no-op episodes: what the judge saw is the reset's, as nothing acted."""
-    checks = []
-    if (wechat := outcomes.get("mobilegym/no_op")) and "details" in wechat:
-        actual = {c["field"]: c["actual"] for c in wechat["details"].get("goal_checks", [])}
-        ok = (
-            actual.get("apps.wechat.settings.privacy.friendConfirmation") is True
-            and actual.get("apps.wechat.moments") == []
-        )
-        checks.append(_check("mobilegym/start_state", ok, goal_checks_actual=actual))
-    if (desk := outcomes.get("desktop/no_op")) and "details" in desk:
-        want = hashlib.sha256(LIST_START).hexdigest()
-        log = desk["details"].get("reset", [])
-        checks.append(_check("desktop/start_state", want in json.dumps(log), sha256=want, reset_log=log))
-    return checks
+    """MobileGym's start state, read off the no-op episode: what its judge saw is the reset's, as nothing acted."""
+    if not ((wechat := outcomes.get("mobilegym/no_op")) and "details" in wechat):
+        return []
+    actual = {c["field"]: c["actual"] for c in wechat["details"].get("goal_checks", [])}
+    ok = (
+        actual.get("apps.wechat.settings.privacy.friendConfirmation") is True
+        and actual.get("apps.wechat.moments") == []
+    )
+    return [_check("mobilegym/start_state", ok, goal_checks_actual=actual)]
 
 
 async def smoke(out: Path, names: list[str], concurrency: int) -> list[dict]:
+    # the agent opens its screen through this name; the wrapper only reads the guest, before the first turn
+    agent.open_screen = observed_screen
     files = export(out)
     rows, checks = load(files, out)
     for check in checks:
@@ -393,7 +427,7 @@ async def smoke(out: Path, names: list[str], concurrency: int) -> list[dict]:
 
     async def one(name: str) -> dict:
         async with gate:
-            outcome = await run_case(CASES[name], row_for(CASES[name], rows))
+            outcome = await run_case(CASES[name], rows[record_for(CASES[name]).id])
         print(json.dumps({k: v for k, v in outcome.items() if k != "details"}, ensure_ascii=False), flush=True)
         return outcome
 
@@ -412,6 +446,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--case", action="append", choices=sorted(CASES), help="repeatable; default every case")
     parser.add_argument("--concurrency", type=int, default=4, help="sandboxes at once")
     args = parser.parse_args(argv)
+    if args.concurrency < 1:
+        parser.error("--concurrency must be at least 1")
     checks = asyncio.run(smoke(args.out, args.case or list(CASES), args.concurrency))
     failed = [c["check"] for c in checks if not c["ok"]]
     print(json.dumps({"checks": len(checks), "failed": failed}, ensure_ascii=False))
