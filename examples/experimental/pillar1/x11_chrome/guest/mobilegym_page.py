@@ -21,13 +21,14 @@ async def emulate_phone(page: cdp.Page) -> None:
 def load_adapter():
     """The recipe's ``mobilegym_adapter``, whose bench_env names a browser driver's types at import and never calls it.
 
-    ``mobilegym_synth`` catches the driver's ``Error`` from a page script, which on this page is a DevTools error."""
+    ``mobilegym_synth`` blames the record for the driver's ``Error``, a page script that threw, which here is a
+    ``ScriptError``; any other DevTools failure stays the sandbox's."""
     if "playwright.async_api" not in sys.modules:
         names = ("async_playwright", "Browser", "BrowserContext", "Page", "Playwright")
         api = types.ModuleType("playwright.async_api")
         api.__dict__.update(dict.fromkeys(names, object))
-        api.Error = cdp.CdpError
-        api.TimeoutError = type("TimeoutError", (cdp.CdpError,), {})
+        api.Error = cdp.ScriptError
+        api.TimeoutError = type("TimeoutError", (cdp.ScriptError,), {})
         sys.modules["playwright"] = types.ModuleType("playwright")
         sys.modules["playwright.async_api"] = api
     return importlib.import_module("mobilegym_adapter")
