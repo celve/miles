@@ -1,7 +1,7 @@
 import pytest
 from examples.experimental.browser_page.recipes.mobilegym import mobilegym_synth
 from examples.experimental.cua_synth.v2.bundle import Bundle, Trace
-from examples.experimental.cua_synth.v2.diff import Masks, NoopRun, diff, drop_reason, learn_masks, trim
+from examples.experimental.cua_synth.v2.diff import Masks, NoopRun, diff, drop_reason, learn_masks, run_signature, trim
 
 CHATS = [{"id": "c1", "unread": 0, "messages": []}, {"id": "c2", "unread": 3, "messages": []}]
 
@@ -102,3 +102,15 @@ def test_drops_an_empty_change_and_one_in_a_second_app_but_not_the_os_store_an_a
         {"gallery": {}, "wechat": {"chats": CHATS[:1]}}, {"providers": {"media": {"favorites": ["/a.jpg"]}}}
     )
     assert drop_reason(diff(start, wechat), ["gallery"]) == "second_app"
+
+
+def test_two_runs_of_the_same_actions_match_up_to_generated_ids_and_clock_stamps():
+    def run(note_id, now, title="Groceries"):
+        start = state({"notes": {"notes": NOTE}}, {"time": {"timestamp": now - 60_000}}, kind="start")
+        note = {"id": note_id, "title": title, "updatedAt": now - 5_000}
+        return start, state({"notes": {"notes": [*NOTE, note]}}, {"time": {"timestamp": now}})
+
+    masks = Masks(frozenset({("os", ("time",))}))
+    first = run_signature(*run("flqe7ax3", 1_797_265_522_000), masks)
+    assert first == run_signature(*run("wjumajtw", 1_797_299_000_000), masks)
+    assert first != run_signature(*run("wjumajtw", 1_797_299_000_000, title="Grocery"), masks)

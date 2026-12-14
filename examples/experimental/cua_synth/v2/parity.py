@@ -1,7 +1,7 @@
 """Live and archived scores of MobileGym evidence bundles on the X11 training template, and a replay diagnostic.
 
-Each trace is a synthesized record with an ``assert`` verifier, scripted xdotool actions (no model) and the answer the
-episode ends with (None: it never called done). ``record`` runs each from a fresh reset, scores it live through
+Each trace is a synthesized record with an ``assert`` verifier, scripted xdotool actions (no model), the answer the
+episode ends with and how it ends (``x11_chrome.session.STOP_REASONS``). ``record`` runs each from a fresh reset, scores it live through
 ``session.verify`` and offline from its saved bundles, and compares the two reports. ``noop`` learns each app's
 volatile masks from three runs that do nothing, one of them leaving and reopening the app. ``replay`` reruns the
 recorded actions from fresh resets and compares the masked end states. ``report`` summarizes the three.
@@ -26,7 +26,7 @@ from pathlib import Path
 
 from examples.experimental.browser_page.sandbox import SandboxSpec
 from examples.experimental.cua_synth.v2.bundle import Trace
-from examples.experimental.cua_synth.v2.diff import Masks, NoopRun, diff, drop_reason, learn_masks, trim
+from examples.experimental.cua_synth.v2.diff import Masks, NoopRun, diff, drop_reason, learn_masks, run_signature, trim
 from examples.experimental.cua_synth.v2.verify import verify_trace
 from examples.experimental.pillar1.records import MobileGymTask
 from examples.experimental.pillar1.x11_chrome import session as x11_chrome
@@ -61,10 +61,212 @@ def drag(x1: int, y1: int, x2: int, y2: int):
     return ("drag", {"x1": x1, "y1": y1, "x2": x2, "y2": y2})
 
 
-# id -> (record, actions, answer); filled from screens read on the template
-TRACES: dict[str, tuple[dict, list, str | None]] = {}
+def wait(seconds: float):
+    return ("wait", {"seconds": seconds})
+
+
+def notes(trace_id, instruction, assertions, changes):
+    return record(trace_id, "notes", instruction, assertions, changes)
+
+
+def gallery(trace_id, instruction, assertions, changes):
+    return record(trace_id, "gallery", instruction, assertions, changes)
+
+
+# screens read on the template: Notes opens on its grid, Gallery on its photos, Clock on alarms, Settings on its root
+# and Contacts on its call log
+NEW_NOTE = [click(473, 1050), click(100, 268), type_("Groceries"), click(80, 400), type_("milk"), click(520, 105)]
+GROCERIES = {"path": "notes.notes", "op": "new_contains", "expected": {"title": "Groceries", "content": "milk"}}
+LIST_VIEW = [click(507, 127), click(457, 315)]
+LIST = {"path": "notes.settings.notesViewMode", "op": "eq", "expected": "list"}
+NO_COUNT = {"path": "notes.settings.showWordCount", "op": "eq", "expected": False}
+TICK_TODO = [click(432, 1210), click(89, 398)]
+TODO_DONE = {"path": "notes.todos[id=xt_1].completed", "op": "eq", "expected": True}
+PHOTO_1 = "/sdcard/DCIM/Camera/IMG_20260320_yiheyuan_wanshoushan.jpg"
+FAVORITE_1 = [click(73, 355), wait(1.0), click(288, 1200)]
+FAVORITES = ["os.providers.media.favorites"]
+ALARMS = ["alarms", "os.services.alarm_manager"]
+BLUETOOTH = [click(288, 723), wait(1.0), click(486, 266)]
+STAR_ALICE = [click(283, 1195), wait(1.0), click(200, 787), wait(1.0), click(452, 110)]
+ALICE_STARRED = {
+    "source": "os",
+    "path": "providers.contacts.contacts[id=c_alice].starred",
+    "op": "eq",
+    "expected": True,
+}
+
+
+def favorite(path):
+    return {"source": "os", "path": "providers.media.favorites", "op": "contains", "expected": path}
+
+
+# id -> (record, actions, answer, end); scores span solved, partial, unclean, unfinished and failed
+TRACES: dict[str, tuple[dict, list, str | None, str | None]] = {
+    "notes.create": (
+        notes("create", "Add a note titled Groceries that says milk", [GROCERIES], ["notes"]),
+        NEW_NOTE,
+        "done",
+        None,
+    ),
+    "notes.create_unfinished": (
+        notes("create_unfinished", "Add a note titled Groceries that says milk", [GROCERIES], ["notes"]),
+        NEW_NOTE,
+        None,
+        "max_turns",
+    ),
+    "notes.create_wrong_title": (
+        notes("create_wrong_title", "Add a note titled Groceries that says milk", [GROCERIES], ["notes"]),
+        [*NEW_NOTE[:2], type_("Grocery"), *NEW_NOTE[3:]],
+        "done",
+        None,
+    ),
+    "notes.create_format_error": (
+        notes("create_format_error", "Add a note titled Groceries that says milk", [GROCERIES], ["notes"]),
+        NEW_NOTE,
+        None,
+        "format_error",
+    ),
+    "notes.list_view": (
+        notes("list_view", "Show notes as a single list", [LIST], ["settings"]),
+        LIST_VIEW,
+        "done",
+        None,
+    ),
+    "notes.list_view_partial": (
+        notes("list_view_partial", "Show notes as a list and hide word counts", [LIST, NO_COUNT], ["settings"]),
+        LIST_VIEW,
+        "done",
+        None,
+    ),
+    "notes.list_view_and_count": (
+        notes("list_view_and_count", "Show notes as a list and hide word counts", [LIST, NO_COUNT], ["settings"]),
+        [*LIST_VIEW, click(466, 427), click(48, 127)],
+        "done",
+        None,
+    ),
+    "notes.todo_done": (
+        notes("todo_done", "Tick off the first to-do", [TODO_DONE], ["todos"]),
+        TICK_TODO,
+        "done",
+        None,
+    ),
+    "notes.todo_done_side_effect": (
+        notes("todo_done_side_effect", "Tick off the first to-do", [TODO_DONE], ["todos"]),
+        [*LIST_VIEW, click(48, 127), *TICK_TODO],
+        "done",
+        None,
+    ),
+    "notes.untouched": (
+        notes("untouched", "Add a note titled Groceries that says milk", [GROCERIES], ["notes"]),
+        [],
+        "done",
+        None,
+    ),
+    "gallery.favorite": (
+        gallery("favorite", "Add the Summer Palace photo to favorites", [favorite(PHOTO_1)], FAVORITES),
+        FAVORITE_1,
+        "done",
+        None,
+    ),
+    "gallery.favorite_then_back": (
+        gallery("favorite_then_back", "Add the Summer Palace photo to favorites", [favorite(PHOTO_1)], FAVORITES),
+        [*FAVORITE_1, click(38, 103)],
+        "done",
+        None,
+    ),
+    "gallery.favorite_undone": (
+        gallery("favorite_undone", "Add the Summer Palace photo to favorites", [favorite(PHOTO_1)], FAVORITES),
+        [*FAVORITE_1, click(288, 1200)],
+        "done",
+        None,
+    ),
+    "clock.enable_alarm": (
+        record(
+            "enable_alarm",
+            "clock",
+            "Turn on the 5:00 alarm",
+            [{"path": "clock.alarms[id=a2].enabled", "op": "eq", "expected": True}],
+            ALARMS,
+        ),
+        [click(495, 673)],
+        "done",
+        None,
+    ),
+    "clock.disable_alarm": (
+        record(
+            "disable_alarm",
+            "clock",
+            "Turn off the 4:30 alarm",
+            [{"path": "clock.alarms[id=a1].enabled", "op": "eq", "expected": False}],
+            ALARMS,
+        ),
+        [click(495, 521)],
+        "done",
+        None,
+    ),
+    "clock.enable_alarm_unclean": (
+        record(
+            "enable_alarm_unclean",
+            "clock",
+            "Turn on the 5:00 alarm",
+            [{"path": "clock.alarms[id=a2].enabled", "op": "eq", "expected": True}],
+            ["alarms"],
+        ),
+        [click(495, 673)],
+        "done",
+        None,
+    ),
+    "clock.toggle_twice": (
+        record(
+            "toggle_twice",
+            "clock",
+            "Turn on the 5:00 alarm",
+            [{"path": "clock.alarms[id=a2].enabled", "op": "eq", "expected": True}],
+            ALARMS,
+        ),
+        [click(495, 673), click(495, 673)],
+        "done",
+        None,
+    ),
+    "settings.bluetooth_off": (
+        record(
+            "bluetooth_off",
+            "settings",
+            "Turn Bluetooth off",
+            [{"source": "os", "path": "settings.global.bluetoothEnabled", "op": "eq", "expected": False}],
+            ["os.settings.global.bluetoothEnabled", "os.preferences.bluetooth_enabled"],
+        ),
+        BLUETOOTH,
+        "done",
+        None,
+    ),
+    "settings.paired_device_answer": (
+        record(
+            "paired_device_answer",
+            "settings",
+            "Which Bluetooth device is connected now?",
+            [{"source": "answer", "op": "contains", "expected": "Xiaomi Buds 4 Pro"}],
+            [],
+        ),
+        [click(288, 723), wait(1.0)],
+        "Xiaomi Buds 4 Pro",
+        None,
+    ),
+    "contacts.star": (
+        record("star", "contacts", "Add Alice Chen to favorites", [ALICE_STARRED], ["os.providers.contacts"]),
+        STAR_ALICE,
+        "done",
+        None,
+    ),
+}
 # the icon each app's no-op run reopens it from, on the home screen
-APP_ICONS: dict[str, tuple[int, int]] = {}
+APP_ICONS = {
+    "notes": (355, 735),
+    "gallery": (220, 885),
+    "clock": (490, 885),
+    "settings": (84, 885),
+    "contacts": (87, 1165),
+}
 
 
 async def act(session, name: str, args: dict) -> bytes:
@@ -88,14 +290,14 @@ def _spec() -> SandboxSpec:
     return SandboxSpec(ttl_s=1200)
 
 
-async def _episode(rec: dict, actions: list, answer: str | None, evidence: Path) -> dict:
+async def _episode(rec: dict, actions: list, answer: str | None, end: str | None, evidence: Path) -> dict:
     """One scripted episode from a fresh reset, scored live; the trace lands in ``evidence``."""
     started = time.monotonic()
     async with x11_chrome.open_session(MobileGymTask(None, rec), _spec(), evidence=evidence) as session:
         await session.observe()
         for name, args in actions:
             await act(session, name, args)
-        verdict = await session.verify(answer)
+        verdict = await session.verify(answer, end)
         template = session.alias
     return {"live": verdict.details, "template": template, "wall_s": round(time.monotonic() - started, 1)}
 
@@ -103,10 +305,10 @@ async def _episode(rec: dict, actions: list, answer: str | None, evidence: Path)
 async def _record(out: Path, ids: list[str]) -> list[dict]:
     rows = []
     for trace_id in ids:
-        rec, actions, answer = TRACES[trace_id]
+        rec, actions, answer, end = TRACES[trace_id]
         row = {"id": trace_id, "steps": len(actions)}
         try:
-            row |= await _episode(rec, actions, answer, out / "traces" / trace_id)
+            row |= await _episode(rec, actions, answer, end, out / "traces" / trace_id)
             trace = Trace.load(out / "traces" / trace_id)
             row["offline"] = await verify_trace(trace)
             row["equal"] = row["offline"] == row["live"]
@@ -143,7 +345,7 @@ async def _noop(out: Path, apps: list[str]) -> list[dict]:
             ("reopen", [HOME, click(*icon), ("wait", {"seconds": 2.0})], True),
         ):
             evidence = out / "noop" / app / name
-            await _episode(rec, actions, None, evidence)
+            await _episode(rec, actions, None, None, evidence)
             trace = Trace.load(evidence)
             runs.append(NoopRun(trace.start, trace.last, opened_app=opened))
         masks = learn_masks(runs, family="mobilegym", app=app, template=Trace.load(evidence).template)
@@ -157,15 +359,22 @@ async def _noop(out: Path, apps: list[str]) -> list[dict]:
 async def _replay(out: Path, ids: list[str]) -> list[dict]:
     rows = []
     for trace_id in ids:
-        rec, actions, answer = TRACES[trace_id]
+        rec, actions, answer, end = TRACES[trace_id]
         row = {"id": trace_id}
         try:
             original = Trace.load(out / "traces" / trace_id)
-            row |= await _episode(rec, [(a["name"], a["args"]) for a in original.actions], answer, out / "replay" / trace_id)
+            ran = [(a["name"], a["args"]) for a in original.actions]
+            row |= await _episode(rec, ran, answer, end, out / "replay" / trace_id)
             replayed = Trace.load(out / "replay" / trace_id)
             masks = _masks(out, rec["synth"]["apps"][0]) or Masks()
-            left = masks.apply(diff(original.last, replayed.last))
-            row |= {"same": not left, "differences": [c.source + ":" + c.path for c in left][:20]}
+            start_left = masks.apply(diff(original.start, replayed.start))
+            first, second = (run_signature(t.start, t.last, masks) for t in (original, replayed))
+            row |= {
+                "same_start": not start_left,
+                "same": not start_left and first == second,
+                "differences": sorted(set(first) ^ set(second))[:10]
+                + [c.source + ":" + c.path for c in start_left][:10],
+            }
         except Exception as e:
             row["exception"] = f"{type(e).__name__}: {e}"
             traceback.print_exc()
@@ -207,14 +416,17 @@ def main() -> None:
         print(json.dumps(_report(args.out), indent=1))
         return
     if args.mode == "noop":
-        names = args.names or sorted({rec["synth"]["apps"][0] for rec, _, _ in TRACES.values()})
+        names = args.names or sorted({rec["synth"]["apps"][0] for rec, *_ in TRACES.values()})
         rows = asyncio.run(_noop(args.out, names))
     else:
         names = args.names or list(TRACES)
         rows = asyncio.run((_record if args.mode == "record" else _replay)(args.out, names))
     with open(args.out / f"{args.mode}.jsonl", "a") as f:
         for row in rows:
-            f.write(json.dumps({**row, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, ensure_ascii=False) + "\n")
+            f.write(
+                json.dumps({**row, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, ensure_ascii=False)
+                + "\n"
+            )
 
 
 if __name__ == "__main__":

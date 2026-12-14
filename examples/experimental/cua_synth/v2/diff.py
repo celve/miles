@@ -233,3 +233,48 @@ def drop_reason(changes: Sequence[Change], apps: Collection[str]) -> str | None:
     if any(c.source == "apps" and (not c.keys or c.keys[0] not in apps) for c in changes):
         return "second_app"
     return None
+
+
+# ---- comparing two runs ---------------------------------------------------------------------------------------
+
+NEW = "<new>"
+NOW = "<now>"
+# a value stamped from the clock: epoch milliseconds within a day of the capture's own time
+_CLOCK_WINDOW_MS = 24 * 3600 * 1000
+
+
+def run_signature(start: Bundle, end: Bundle, masks: Masks) -> list[str]:
+    """What a run changed, less what differs between two runs of the same actions by construction alone.
+
+    The identity of a row the run added (generated afresh each run) becomes ``<new>``, and an epoch-millisecond value
+    within a day of ``end``'s clock becomes ``<now>``; two runs reached the same masked end state when these are equal.
+    """
+    changes = masks.apply(diff(start, end))
+    added = {c.keys[-1] for c in changes if c.kind == "added" and c.keys and isinstance(c.keys[-1], tuple)}
+    now = ((end.sources.get("os") or {}).get("time") or {}).get("timestamp")
+
+    def value(v):
+        if isinstance(v, dict):
+            return {k: NEW if (k, str(x)) in added else value(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [value(x) for x in v]
+        if isinstance(now, int) and isinstance(v, int) and not isinstance(v, bool) and abs(v - now) < _CLOCK_WINDOW_MS:
+            return NOW
+        return v
+
+    def key(k):
+        return (k[0], NEW) if isinstance(k, tuple) and k in added else k
+
+    rows = [
+        [
+            c.source,
+            [key(k) for k in c.keys],
+            c.kind,
+            value(c.before),
+            value(c.after),
+            value(list(c.added)),
+            value(list(c.removed)),
+        ]
+        for c in changes
+    ]
+    return sorted(_canonical(row) for row in rows)
