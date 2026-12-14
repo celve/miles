@@ -96,8 +96,22 @@ def test_ledger_prices_paid_models_and_records_tokens_for_self_hosted():
         "completion_tokens": 50,
         "wall_s": 0.5,
         "usd": 0.0,
+        "gpu_hours": None,
     }
     assert ledger.total_usd == pytest.approx(3.0)
+
+
+def test_self_hosted_calls_are_booked_in_engine_busy_gpu_hours_shared_while_concurrent():
+    ledger = CostLedger({"paid": (2.0, 10.0)}, gpus={"local": 8})
+    ledger.add("local", Completion(text=""), wall_s=3600, key="local author", start=0.0)
+    ledger.add("local", Completion(text=""), wall_s=3600, key="local judge", start=1800.0)
+    ledger.add("paid", Completion(text=""), wall_s=1, start=0.0)
+    ledger.add("other", Completion(text=""), wall_s=1, start=0.0)
+    booked = ledger.to_dict()
+    assert booked["local author"]["gpu_hours"] == pytest.approx(6.0)
+    assert booked["local judge"]["gpu_hours"] == pytest.approx(6.0)
+    assert ledger.total_gpu_hours == pytest.approx(12.0)
+    assert booked["other"]["gpu_hours"] is None and ledger.unbooked == ["other"]
 
 
 def test_a_stage_key_books_calls_apart_at_the_models_price():

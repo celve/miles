@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from examples.experimental.cua_synth.calls import CallLog, read_calls
 from examples.experimental.cua_synth.fake import FakeSubstrate, checks, set_ops
 from examples.experimental.cua_synth.generator import Completion, CostLedger, Generator
 from examples.experimental.cua_synth.record import Candidate
@@ -112,6 +113,64 @@ def test_cli_writes_admitted_rejected_invalid_and_a_costed_summary(tmp_path, end
     with pytest.raises(FileExistsError):
         main(["--substrate", "fake", "--count", "1", "--out", str(out), "--split-file", str(tmp_path / "splits.json"),
               "--base-url", base_url, "--model", "m"])  # fmt: skip
+
+
+def test_cli_logs_every_calls_full_prompt_and_reply_and_books_gpu_hours(tmp_path, endpoint):
+    base_url, seen = endpoint
+    out = tmp_path / "run"
+    summary = main(
+        [
+            "--substrate", "fake", "--count", "6", "--out", str(out), "--split-file", str(tmp_path / "splits.json"),
+            "--held-out-fraction", "0", "--base-url", base_url, "--model", "m", "--gpus", "m=8", "--no-near-misses",
+        ]
+    )  # fmt: skip
+
+    calls = read_calls(out / "calls.jsonl")
+    assert sorted(c.reply for c in calls) == sorted(REPLIES)
+    assert sorted(json.dumps(c.messages) for c in calls) == sorted(json.dumps(body["messages"]) for _, _, body in seen)
+    assert all(
+        c.model == "m" and (c.prompt_tokens, c.completion_tokens) == (1000, 100) and c.wall_s > 0 for c in calls
+    )
+    invalid = next(c for c in calls if c.reply == "I cannot do that.")
+    assert invalid.error.startswith("InvalidCandidate") and invalid.context["world_id"]
+    by_id = {c.call_id: c for c in calls}
+    for r in _jsonl(out / "admitted.jsonl"):
+        assert by_id[r["provenance"]["call_id"]].reply in REPLIES
+    assert summary["total_gpu_hours"] > 0 and summary["unbooked_models"] == []
+    assert summary["cost"]["m"]["gpu_hours"] == pytest.approx(summary["total_gpu_hours"])
+
+
+def test_cli_lists_a_model_with_no_price_and_no_gpus_as_unbooked(tmp_path, endpoint):
+    base_url, _ = endpoint
+    summary = main(
+        [
+            "--substrate", "fake", "--count", "1", "--out", str(tmp_path / "run"), "--split-file",
+            str(tmp_path / "splits.json"), "--held-out-fraction", "0", "--base-url", base_url, "--model", "m",
+            "--no-near-misses",
+        ]
+    )  # fmt: skip
+    assert summary["unbooked_models"] == ["m"] and summary["cost"]["m"]["gpu_hours"] is None
+
+
+class _FailingClient:
+    model = "down"
+
+    def complete(self, messages):
+        raise httpx.ConnectError("connection refused")
+
+
+def test_a_failed_generator_call_is_written_with_its_cause_and_logged(tmp_path):
+    sub = FakeSubstrate({"w1": ("f1", {})})
+    log = CallLog(tmp_path / "calls.jsonl")
+    summary = run(substrate=sub, strategy=ZeroShot(), generator=Generator(_FailingClient(), CostLedger(), log),
+                  split_file=assign_splits(sub.list_worlds(), held_out_fraction=0, seed="s"), count=1,
+                  out_dir=tmp_path / "run")  # fmt: skip
+    assert summary["generator_error"] == 1 and summary["rejection_causes"] == {"generator_error": 1}
+    [row] = _jsonl(tmp_path / "run" / "generator_error.jsonl")
+    assert row["world_id"] == "w1" and row["error"] == "ConnectError: connection refused"
+    [call] = read_calls(tmp_path / "calls.jsonl")
+    assert call.reply is None and call.error == row["error"] and call.call_id == row["provenance"]["call_id"]
+    assert call.messages and call.messages[-1]["role"] == "user"
 
 
 class _ScriptedClient:

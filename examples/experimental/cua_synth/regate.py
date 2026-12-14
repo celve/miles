@@ -14,11 +14,12 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from examples.experimental.cua_synth.calls import CallLog
 from examples.experimental.cua_synth.fidelity import Fidelity
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.generator import ChatClient, CostLedger, Generator
 from examples.experimental.cua_synth.record import TaskRecord
-from examples.experimental.cua_synth.runner import SUBSTRATES, load
+from examples.experimental.cua_synth.runner import SUBSTRATES, _parse_gpus, load
 from examples.experimental.cua_synth.substrate import Substrate
 
 logger = logging.getLogger(__name__)
@@ -85,6 +86,8 @@ def main(argv: list[str] | None = None) -> list[dict]:
     p.add_argument("--timeout-s", type=float, default=600)
     p.add_argument("--attempts", type=int, default=3, help="tries per gate check and per fidelity call")
     p.add_argument("--concurrency", type=int, default=1, help="records re-gated at once, one session each")
+    p.add_argument("--gpus", action="append", default=[], metavar="MODEL=N",
+                   help="GPUs serving a self-hosted model, which books its calls in engine-busy GPU-hours")  # fmt: skip
     args = p.parse_args(argv)
     if not (args.near_misses or args.fidelity_judge):
         p.error("ask for --near-misses, --fidelity-judge or both")
@@ -95,8 +98,8 @@ def main(argv: list[str] | None = None) -> list[dict]:
         base_url=args.base_url, model=args.model, temperature=args.temperature, max_tokens=args.max_tokens,
         timeout_s=args.timeout_s,
     )  # fmt: skip
-    ledger = CostLedger()
-    gen = Generator(client, ledger)
+    ledger = CostLedger(gpus=_parse_gpus(args.gpus))
+    gen = Generator(client, ledger, CallLog(args.out / "calls.jsonl"))
     near = Fidelity(gen, near_misses=True, attempts=args.attempts) if args.near_misses else None
     judge = Fidelity(gen, judge=True, attempts=args.attempts) if args.fidelity_judge else None
     args.out.mkdir(parents=True, exist_ok=False)

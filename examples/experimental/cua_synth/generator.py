@@ -1,4 +1,5 @@
-"""Generator client for any OpenAI-compatible endpoint (self-hosted SGLang or a paid API), with a cost ledger."""
+"""Generator client for any OpenAI-compatible endpoint (self-hosted SGLang or a paid API), with a cost ledger and a
+call log."""
 
 import hashlib
 import json
@@ -9,6 +10,7 @@ import time
 from typing import TypeVar
 
 import httpx
+from examples.experimental.cua_synth.calls import CallLog, ModelCall, new_call_id
 from examples.experimental.cua_synth.record import Candidate
 from pydantic import BaseModel, ValidationError
 
@@ -73,24 +75,34 @@ class ChatClient:
 
 
 class ModelCost(BaseModel):
+    """`gpu_hours` is None for a model with neither a price nor a GPU count: its cost is unknown, not zero."""
+
     calls: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
     wall_s: float = 0.0
     usd: float = 0.0
+    gpu_hours: float | None = None
 
 
 class CostLedger:
-    """Prices are USD per million (prompt, completion) tokens; a model with no price is self-hosted and costs $0."""
+    """Prices are USD per million (prompt, completion) tokens, for a paid API. A self-hosted model is booked in
+    engine-busy GPU-hours from `gpus`, the GPUs serving it: the time any of its calls is in flight times that count,
+    each moment shared equally among the calls then in flight."""
 
-    def __init__(self, prices: dict[str, tuple[float, float]] | None = None):
-        self.prices = prices or {}
+    def __init__(self, prices: dict[str, tuple[float, float]] | None = None, gpus: dict[str, float] | None = None):
+        self.prices, self.gpus = prices or {}, gpus or {}
         self.models: dict[str, ModelCost] = {}
+        self._spans: list[tuple[str, str, float, float]] = []  # (model, key, start, end) on the monotonic clock
         self._lock = threading.Lock()
 
-    def add(self, model: str, completion: Completion, wall_s: float, *, key: str | None = None) -> None:
-        """Priced by `model`, booked under `key` (default `model`), so a gate stage's calls can be counted apart."""
+    def add(
+        self, model: str, completion: Completion, wall_s: float, *, key: str | None = None, start: float | None = None
+    ) -> None:
+        """Priced by `model`, booked under `key` (default `model`), so a gate stage's calls can be counted apart;
+        `start` is the call's `time.monotonic()` at sending, by default `wall_s` before now."""
         p_in, p_out = self.prices.get(model, (0.0, 0.0))
+        start = time.monotonic() - wall_s if start is None else start
         with self._lock:  # the runner's workers generate concurrently
             cost = self.models.setdefault(key or model, ModelCost())
             cost.calls += 1
@@ -98,13 +110,60 @@ class CostLedger:
             cost.completion_tokens += completion.completion_tokens
             cost.wall_s += wall_s
             cost.usd += (completion.prompt_tokens * p_in + completion.completion_tokens * p_out) / 1e6
+            self._spans.append((model, key or model, start, start + wall_s))
+
+    def _gpu_hours(self) -> dict[str, float]:
+        booked: dict[str, float] = {}
+        with self._lock:
+            spans = [s for s in self._spans if s[0] in self.gpus]
+        for model in {s[0] for s in spans}:
+            events = sorted(
+                (t, opens, i) for i, (m, _, a, b) in enumerate(spans) if m == model for t, opens in ((a, 1), (b, 0))
+            )
+            active: dict[int, str] = {}
+            last = None
+            for t, opens, i in events:
+                if active and t > last:
+                    share = (t - last) * self.gpus[model] / len(active) / 3600
+                    for key in active.values():
+                        booked[key] = booked.get(key, 0.0) + share
+                last = t
+                if opens:
+                    active[i] = spans[i][1]
+                else:
+                    active.pop(i)
+        return booked
+
+    def _booked(self) -> dict[str, ModelCost]:
+        hours = self._gpu_hours()
+        with self._lock:
+            keys = {key: model for model, key, _, _ in self._spans}
+            return {
+                key: cost.model_copy(
+                    update={
+                        "gpu_hours": hours.get(key, 0.0) if keys.get(key) in self.gpus else None,
+                    }
+                )
+                for key, cost in self.models.items()
+            }
 
     @property
     def total_usd(self) -> float:
         return sum(c.usd for c in self.models.values())
 
+    @property
+    def total_gpu_hours(self) -> float:
+        return sum(self._gpu_hours().values())
+
+    @property
+    def unbooked(self) -> list[str]:
+        """Models called with neither a price nor a GPU count, whose cost the ledger cannot state."""
+        with self._lock:
+            called = {model for model, _, _, _ in self._spans}
+        return sorted(m for m in called if m not in self.prices and m not in self.gpus)
+
     def to_dict(self) -> dict:
-        return {m: c.model_dump() for m, c in self.models.items()}
+        return {m: c.model_dump() for m, c in self._booked().items()}
 
 
 def prompt_hash(messages: list[dict]) -> str:
@@ -169,19 +228,56 @@ def _members_after(text: str, end: int) -> str:
 
 
 class Generator:
-    def __init__(self, client: ChatClient, ledger: CostLedger):
-        self.client, self.ledger = client, ledger
+    """Books every call in `ledger` and, with a `log`, writes its full prompt and raw reply there."""
+
+    def __init__(self, client: ChatClient, ledger: CostLedger, log: CallLog | None = None):
+        self.client, self.ledger, self.log = client, ledger, log
 
     @property
     def model(self) -> str:
         return self.client.model
 
-    def generate(self, messages: list[dict]) -> Candidate:
-        return self.ask(messages, Candidate)
+    def generate(self, messages: list[dict], *, call_id: str | None = None, context: dict | None = None) -> Candidate:
+        return self.ask(messages, Candidate, call_id=call_id, context=context)
 
-    def ask(self, messages: list[dict], schema: type[T], *, stage: str | None = None) -> T:
+    def ask(
+        self,
+        messages: list[dict],
+        schema: type[T],
+        *,
+        stage: str | None = None,
+        call_id: str | None = None,
+        context: dict | None = None,
+    ) -> T:
+        call = ModelCall(
+            call_id=call_id or new_call_id(), stage=stage, model=self.client.model, messages=messages,
+            context=context or {},
+        )  # fmt: skip
         start = time.monotonic()
-        completion = self.client.complete(messages)
+        try:
+            completion = self.client.complete(messages)
+        except Exception as e:
+            self._write(call.model_copy(update={"wall_s": time.monotonic() - start, "error": _cause(e)}))
+            raise
+        wall_s = time.monotonic() - start
         key = None if stage is None else f"{self.client.model} {stage}"
-        self.ledger.add(self.client.model, completion, time.monotonic() - start, key=key)
-        return parse_reply(completion.text, schema)
+        self.ledger.add(self.client.model, completion, wall_s, key=key, start=start)
+        call = call.model_copy(
+            update={"reply": completion.text, "prompt_tokens": completion.prompt_tokens,
+                    "completion_tokens": completion.completion_tokens, "wall_s": wall_s}
+        )  # fmt: skip
+        try:
+            reply = parse_reply(completion.text, schema)
+        except Exception as e:
+            self._write(call.model_copy(update={"error": _cause(e)}))
+            raise
+        self._write(call)
+        return reply
+
+    def _write(self, call: ModelCall) -> None:
+        if self.log is not None:
+            self.log.write(call)
+
+
+def _cause(e: BaseException) -> str:
+    return f"{type(e).__name__}: {e}"

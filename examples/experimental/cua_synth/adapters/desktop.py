@@ -25,7 +25,7 @@ from typing import Any
 
 from examples.experimental.cua_synth.adapters.desktop_osworld import GUARD, GUEST_GUARD, VOCABULARY, VOCABULARY_RULES
 from examples.experimental.cua_synth.record import Script, TaskRecord, Verdict
-from examples.experimental.cua_synth.substrate import InfraError, ScriptResult, World, WorldContext
+from examples.experimental.cua_synth.substrate import CandidateError, InfraError, ScriptResult, World, WorldContext
 
 logger = logging.getLogger(__name__)
 
@@ -170,8 +170,11 @@ def guest_files(record: TaskRecord, source: str) -> dict[str, bytes]:
     }
     for name, data in (reset.get("files") or {}).items():
         if "/" in name or name in ("", ".", ".."):
-            raise ValueError(f"reset file name {name!r} must be a bare file name")
-        files[f"bundle/{name}"] = base64.b64decode(data)
+            raise CandidateError(f"reset file name {name!r} must be a bare file name")
+        try:
+            files[f"bundle/{name}"] = base64.b64decode(data, validate=True)
+        except (TypeError, ValueError) as e:
+            raise CandidateError(f"reset file {name!r} is not base64: {e}") from e
     return files
 
 

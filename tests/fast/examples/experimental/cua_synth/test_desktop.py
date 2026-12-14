@@ -34,7 +34,7 @@ from examples.experimental.cua_synth.adapters.desktop_osworld import (
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.record import Probe, Provenance, Script, TaskRecord, Verdict
 from examples.experimental.cua_synth.runner import SUBSTRATES, load
-from examples.experimental.cua_synth.substrate import InfraError
+from examples.experimental.cua_synth.substrate import CandidateError, InfraError
 
 
 class _Result:
@@ -258,6 +258,7 @@ _GIMP_DUMP = """# GIMP gimprc
         ("vlcrc", "#qt-max-volume=125\n", "audio-volume-max=200\n", "audio-volume-max is not a setting"),
         ("vlcrc", "#qt-max-volume=125\n", "qt-max-volume=200\nqt-minimal-view=1\n", None),
         ("vlcrc", "[core]\nintf=dummy\n", "[core]\nintf=dummy\n", None),
+        ("vlcrc", "", ":qt-max-volume=200\nqt-minimal-view=1\n", ":qt-max-volume is a colon-prefixed pseudo-key"),
         ("gimprc", '(icon-theme "Symbolic")\n', '(icon-theme "hicolor")\n', 'icon-theme "hicolor" is not one of'),
         ("gimprc", '(icon-theme "Symbolic")\n', '# (x)\n(icon-theme "Legacy")\n', None),
         ("gimprc", "", "(default-width 1440)\n", "default-width is not a setting"),
@@ -274,6 +275,11 @@ def test_settings_are_grounded_in_the_app_itself(name, before, after, problem):
     assert found == [] if problem is None else len(found) == 1 and problem in found[0]
 
 
+def test_a_colon_prefixed_vlc_line_is_parsed_apart_from_the_real_key():
+    parsed = guest_settings.vlcrc_settings(":sub-language=fr\nsub-language=en\n")
+    assert parsed == {":sub-language": "fr", "sub-language": "en"}
+
+
 def test_verdicts_carry_the_reset_log():
     gate = run_gate(_substrate([]), _record())
     assert gate.checks[0].details["reset"] == [{"ok": True, "index": 0, "type": "download", "sha256": {"./a": "00"}}]
@@ -285,6 +291,14 @@ def test_sandbox_create_failure_is_infra():
 
     gate = run_gate(DesktopSubstrate(sandbox_factory=refuse), _record(), attempts=2)
     assert gate.status == "aborted" and "no capacity" in gate.reason
+
+
+@pytest.mark.parametrize("files, error", [({"../a": "AA=="}, "bare file name"), ({"a": "not base64!"}, "not base64")])
+def test_a_broken_reset_bundle_is_rejected_once_not_retried_as_infra(files, error):
+    log = []
+    gate = run_gate(_substrate(log), _record(reset={"config": [], "files": files}), attempts=3)
+    assert gate.status == "rejected" and gate.reason.startswith("candidate_error:untouched") and error in gate.reason
+    assert gate.checks[0].attempts == 1 and [e for e in log if e[0] == "create"] == [("create", log[0][1])]
 
 
 def test_osworld_evaluator_needs_a_scalecua_world_and_trusts_only_upstream():
@@ -672,7 +686,7 @@ def test_parse_reward_takes_the_last_line_and_errors_without_one():
 
 def test_reset_files_must_be_bare_names():
     record = _record(reset={"config": [], "files": {"../x": base64.b64encode(b"a").decode()}})
-    with pytest.raises(ValueError, match="bare file name"):
+    with pytest.raises(CandidateError, match="bare file name"):
         guest_files(record, "hybridcua")
 
 

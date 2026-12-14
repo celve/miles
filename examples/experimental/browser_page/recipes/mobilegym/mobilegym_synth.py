@@ -16,7 +16,8 @@ Runs in the sandbox beside ``mobilegym_adapter.py``, which calls it only for a r
 Assertions follow OpenMobile-2's RL task format (MobileGym++ ``bench_env/task/workflows/verifier_v1.py``,
 Apache-2.0): ``{"source": "apps"|"os"|"route"|"answer", "path": "wechat.chats[id=c1].messages", "op": ..., "expected": ...}``.
 On the answer, ``eq`` matches the whole answer (a number alone, with at most a count word and a ``UNITS`` unit) and
-``contains`` a whole number or token that ends a clause holding no negation (``answer_eq``, ``answer_contains``);
+``contains`` a whole number or token that ends a clause, or is the subject of an undenied ``是``/``is``, holding no negation
+(``answer_eq``, ``answer_contains``);
 ``new_*`` ops count a row as new only by an identity absent at the start.
 
 A record sets up and judges only its task's apps (``check_scope``): its patches, assertions and expected changes name
@@ -55,6 +56,8 @@ _WORD = re.compile(r"[A-Za-z0-9_]")
 _NUMBER = re.compile(r"(?<![A-Za-z0-9_.])-?\d+(?:,\d{3})*(?:\.\d+)?(?![A-Za-z0-9_]|\.\d)")
 _CLAUSE = re.compile(r"[,，。;；!！?？:：\n]|(?<!\d)\.|\.(?!\d)")
 _NEGATION = re.compile(r"不|没|未|非|无(?!论)|别|\bnot\b|\bno\b|n't|\bnever\b")
+_COPULA = re.compile(r"\s*(?:是|为|\bis\b|\bwas\b)")
+_DENIAL = re.compile(r"错|假|误|吗|\bwrong\b|\bfalse\b|\bincorrect\b|\buntrue\b|\bmistaken\b")
 _QUOTES = "\"'“”‘’「」『』《》()（）[]【】"
 _END_PUNCT = ".,，。;；:：!！?？"
 # what may follow a number in an answer: a count or measure unit, never a qualifier such as 以下 or 左右
@@ -400,12 +403,16 @@ def _whole(text: str, start: int, end: int) -> bool:
 
 
 def _asserted(text: str, start: int, end: int, number: bool) -> bool:
-    """``text[start:end]`` ends its clause, past a unit for a number (超出预算是错误判断 and 1以下 do not), and nothing
-    earlier in the clause negates it (没有超出预算)."""
+    """``text[start:end]`` ends its clause, past a unit for a number (1以下 does not), or is the subject of a copula
+    whose predicate neither negates nor denies it (wxid_test 是你的微信号, not 超出预算是错误判断); and nothing earlier
+    in the clause negates it (没有超出预算)."""
     rest = text[end:]
     tail = _UNIT_TAIL.match(rest).end() if number else len(rest) - len(rest.lstrip())
     if tail < len(rest) and not _CLAUSE.match(rest, tail):
-        return False
+        copula = _COPULA.match(rest, tail)
+        predicate = _CLAUSE.split(rest[copula.end() :])[0] if copula else ""
+        if not predicate.strip() or _NEGATION.search(predicate) or _DENIAL.search(predicate):
+            return False
     return not _NEGATION.search(_CLAUSE.split(text[:start])[-1])
 
 

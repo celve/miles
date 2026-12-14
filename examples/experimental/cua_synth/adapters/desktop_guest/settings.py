@@ -18,9 +18,10 @@ GIMP_DIRS = ("/usr/share/gimp/2.0", f"{HOME}/.config/GIMP/2.10")
 
 
 def vlcrc_settings(text: str) -> dict[str, str]:
+    """Each `key=value` line; a colon-prefixed `:key=value` line keeps its colon, so `problems` reports it."""
     found = {}
     for line in text.splitlines():
-        m = re.match(r"\s*([A-Za-z0-9][\w-]*)\s*=(.*)$", line)
+        m = re.match(r"\s*(:?[A-Za-z0-9][\w-]*)\s*=(.*)$", line)
         if m:
             found[m.group(1)] = m.group(2).strip()
     return found
@@ -98,7 +99,9 @@ def problems(name: str, before: dict, after: dict, keys: set[str], values: dict[
     for key, value in sorted(after.items()):
         if before.get(key) == value:
             continue
-        if key not in keys:
+        if key.startswith(":"):
+            bad.append(f"{name}: {key} is a colon-prefixed pseudo-key, which the app never reads")
+        elif key not in keys:
             bad.append(f"{name}: {key} is not a setting the app defines")
         elif key in values and value.strip('"') not in values[key]:
             bad.append(f"{name}: {key} {value} is not one of {sorted(values[key])}")

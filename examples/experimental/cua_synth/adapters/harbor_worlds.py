@@ -23,7 +23,7 @@ from typing import Any, Literal
 
 import tomllib
 from examples.experimental.cua_synth.record import Script, TaskRecord, Verdict
-from examples.experimental.cua_synth.substrate import InfraError, ScriptResult, World, WorldContext
+from examples.experimental.cua_synth.substrate import CandidateError, InfraError, ScriptResult, World, WorldContext
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
@@ -262,7 +262,7 @@ class HarborWorlds:
 
     def reset(self, session: _Session, record: TaskRecord) -> None:
         if record.reset:
-            raise ValueError("Harbor worlds start from their frozen boot state; record.reset must be {}")
+            raise CandidateError("Harbor worlds start from their frozen boot state; record.reset must be {}")
         session.record, session.outcome = record, None
 
     def run_script(self, session: _Session, script: Script) -> ScriptResult:
@@ -614,12 +614,17 @@ def wildawm_checks(verifier: Script) -> dict[str, str]:
     if verifier.lang == "wildawm-check":
         return {WILDAWM_CHECK: verifier.source}
     if verifier.lang == "wildawm-checks":
-        scripts = json.loads(verifier.source)
+        try:
+            scripts = json.loads(verifier.source)
+        except ValueError as e:
+            raise CandidateError(f"wildawm-checks is not JSON: {e}") from e
+        if not isinstance(scripts, dict) or not all(isinstance(v, str) for v in scripts.values()):
+            raise CandidateError("wildawm-checks is a JSON object of check script sources by file name")
         bad = [n for n in scripts if not re.fullmatch(r"[A-Za-z0-9_]+\.py", n) or n in WILDAWM_SDK_FILES]
         if not scripts or bad:
-            raise ValueError(f"wildawm-checks needs one or more check script names, not {bad or 'none'}")
+            raise CandidateError(f"wildawm-checks needs one or more check script names, not {bad or 'none'}")
         return scripts
-    raise ValueError(f"expected a wildawm-check verifier, got {verifier.lang!r}")
+    raise CandidateError(f"expected a wildawm-check verifier, got {verifier.lang!r}")
 
 
 def solution_files(kind: str, script: Script | None) -> dict[str, str]:
@@ -639,12 +644,12 @@ def solution_files(kind: str, script: Script | None) -> dict[str, str]:
             "solution/wh_oracle.py": WEBHARBOR_ORACLE_KIT.read_text(),
             "solution/solve.sh": "#!/bin/bash\nset -euo pipefail\ncd /solution\npython3 oracle.py\n",
         }
-    raise ValueError(f"a {kind} world runs no {script.lang!r} script")
+    raise CandidateError(f"a {kind} world runs no {script.lang!r} script")
 
 
 def _expect(script: Script, lang: str) -> Script:
     if script.lang != lang:
-        raise ValueError(f"expected a {lang!r} verifier, got {script.lang!r}")
+        raise CandidateError(f"expected a {lang!r} verifier, got {script.lang!r}")
     return script
 
 

@@ -266,6 +266,15 @@ def test_rows_without_an_identity_are_new_only_beyond_the_rows_already_there():
         ("contains", "超出预算", "结论：超出预算", True),
         ("eq", "Site Visit", "site visit.", True),
         ("eq", "Site Visit", "Site Visit tomorrow", False),
+        ("contains", "wxid_test", "wxid_test 是你的微信号", True),
+        ("contains", "wxid_test", "你的微信号是 wxid_test", True),
+        ("contains", "wxid_test", "wxid_test is your WeChat ID.", True),
+        ("contains", "wxid_test", "wxid_test 不是你的微信号", False),
+        ("contains", "wxid_test", "wxid_test 是错的", False),
+        ("contains", "wxid_test", "wxid_test 是你的微信号吗？", False),
+        ("contains", "wxid_test", "wxid_test is not your WeChat ID", False),
+        ("contains", "wxid_test", "不，wxid_test 是", False),
+        ("contains", 1, "1 是剩下的条数", True),
     ],
 )
 def test_answer_assertions_match_whole_tokens_and_respect_negation(op, expected, answer, passed):

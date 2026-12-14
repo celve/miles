@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
+from examples.experimental.cua_synth.calls import CallLog, new_call_id
 from examples.experimental.cua_synth.fidelity import Fidelity
 from examples.experimental.cua_synth.gate import run_gate
 from examples.experimental.cua_synth.generator import ChatClient, CostLedger, Generator, InvalidCandidate, prompt_hash
@@ -42,7 +43,7 @@ STRATEGIES = {
     "failure_driven": "examples.experimental.cua_synth.strategies.failure_driven:FailureDriven",
     "two_app_handoff": "examples.experimental.cua_synth.strategies.two_app_handoff:TwoAppHandoff",
 }
-_OUTPUTS = ("admitted", "rejected", "aborted", "invalid")
+_OUTPUTS = ("admitted", "rejected", "aborted", "invalid", "generator_error")
 
 
 def load(spec: str, registry: dict[str, str]):
@@ -85,6 +86,7 @@ class _Outcome:
     provenance: Provenance
     record: TaskRecord | None = None
     invalid: InvalidCandidate | None = None
+    error: str | None = None  # the generator call raised something other than an invalid candidate
 
 
 def _work(
@@ -103,12 +105,17 @@ def _work(
     """Generate, screen and gate one candidate; it skips the gate for an id already admitted."""
     outcome = _Outcome(request=req, provenance=provenance)
     try:
-        candidate = req.candidate if req.candidate is not None else generator.generate(req.messages)
+        candidate = (
+            req.candidate
+            if req.candidate is not None
+            else generator.generate(req.messages, call_id=provenance.call_id, context={"world_id": req.world_id})
+        )
     except InvalidCandidate as e:
         outcome.invalid = e
         return outcome
-    except Exception:
+    except Exception as e:
         logger.warning("generator call failed for %s", req.world_id, exc_info=True)
+        outcome.error = f"{type(e).__name__}: {e}"
         return outcome
     record = TaskRecord.from_candidate(
         candidate,
@@ -154,7 +161,15 @@ class _Books:
             return
         record = outcome.record
         if record is None:
+            self.counts["generator_error"] += 1
             self.causes["generator_error"] += 1
+            row = {
+                "world_id": outcome.request.world_id,
+                "provenance": outcome.provenance.model_dump(),
+                "error": outcome.error,
+            }
+            self.files["generator_error"].write(json.dumps(row) + "\n")
+            self.files["generator_error"].flush()
             return
         if record.gate is None or (record.gate.status == "admitted" and record.id in self.admitted_ids):
             self.causes["duplicate"] += 1
@@ -255,6 +270,7 @@ def run(
                 binding=req.binding,
                 generator_model=None if built else generator.model,
                 prompt_hash=None if built else prompt_hash(req.messages),
+                call_id=None if built else new_call_id(),
             )
             workers.submit(
                 _work, req=req, provenance=provenance, family=family, split=split, substrate=substrate,
@@ -290,6 +306,7 @@ def _summary(
 ) -> dict:
     admitted, gated = counts["admitted"], counts["admitted"] + counts["rejected"]
     tokens = sum(c.prompt_tokens + c.completion_tokens for c in ledger.models.values())
+    gpu_hours = ledger.total_gpu_hours
     return {
         "substrate": substrate,
         "strategy": strategy,
@@ -301,9 +318,20 @@ def _summary(
         "cost": ledger.to_dict(),
         "total_usd": ledger.total_usd,
         "usd_per_admitted": ledger.total_usd / admitted if admitted else None,
+        "total_gpu_hours": gpu_hours,
+        "gpu_hours_per_admitted": gpu_hours / admitted if admitted else None,
+        "unbooked_models": ledger.unbooked,
         "tokens_per_admitted": tokens / admitted if admitted else None,
         "wall_s": wall_s,
     }
+
+
+def _parse_gpus(items: list[str]) -> dict[str, float]:
+    gpus = {}
+    for item in items:
+        model, _, count = item.rpartition("=")
+        gpus[model] = float(count)
+    return gpus
 
 
 def _parse_prices(items: list[str]) -> dict[str, tuple[float, float]]:
@@ -335,8 +363,8 @@ def fidelity_from_args(args: argparse.Namespace, generator: Generator | None) ->
         temperature=args.fidelity_temperature, max_tokens=generator.client.max_tokens,
         timeout_s=generator.client.timeout_s,
     )  # fmt: skip
-    return Fidelity(Generator(client, generator.ledger), near_misses=near_misses, judge=args.fidelity_judge,
-                    attempts=args.attempts)  # fmt: skip
+    return Fidelity(Generator(client, generator.ledger, generator.log), near_misses=near_misses,
+                    judge=args.fidelity_judge, attempts=args.attempts)  # fmt: skip
 
 
 def main(argv: list[str] | None = None) -> dict:
@@ -358,7 +386,14 @@ def main(argv: list[str] | None = None) -> dict:
         action="append",
         default=[],
         metavar="MODEL=IN,OUT",
-        help="USD per 1M tokens; unpriced models are $0",
+        help="USD per 1M tokens, for a paid API",
+    )
+    p.add_argument(
+        "--gpus",
+        action="append",
+        default=[],
+        metavar="MODEL=N",
+        help="GPUs serving a self-hosted model, which books its calls in engine-busy GPU-hours",
     )
     p.add_argument("--temperature", type=float, default=0.8)
     p.add_argument("--max-tokens", type=int, default=4096)
@@ -384,7 +419,8 @@ def main(argv: list[str] | None = None) -> dict:
             max_tokens=args.max_tokens,
             timeout_s=args.timeout_s,
         )
-        generator = Generator(client, CostLedger(_parse_prices(args.price)))
+        ledger = CostLedger(_parse_prices(args.price), _parse_gpus(args.gpus))
+        generator = Generator(client, ledger, CallLog(args.out / "calls.jsonl"))
     summary = run(
         fidelity=fidelity_from_args(args, generator),
         substrate=substrate,
