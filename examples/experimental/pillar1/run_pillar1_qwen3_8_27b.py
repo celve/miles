@@ -18,6 +18,8 @@ Args:
     --catalog-dir: the per-source catalog files.
     --scalecua-dir, --scalecua-data, --webharbor-tasks, --webharbor-revision: the checkouts the verifiers read.
     --source-quotas: tasks per round from each source, adding up to --rollout-batch-size.
+    --cua-synth-catalog, --cua-synth-quota: a cua_synth v2 export (its S6 manifest beside it) and the tasks per round it
+        supplies as its own source, ``cua_synth``; lower --source-quotas to keep the total. Unset, no v2 row is drawn.
     --coordinates: ``pixel`` (the plan's) or ``grid1000``, the 0-999 grid Qwen3-VL models tend to emit.
     --max-sandboxes: sandboxes alive at once, every family (AgentENV's shared limit is 64 unless announced).
     --mode: ``debug_rollout_only`` runs the rollouts without training.
@@ -61,6 +63,8 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     num_steps_per_rollout: int = 2
     # the plan's per-round mix; reset it from the Phase 2 screen's pool sizes, each at least 4
     source_quotas: str = "scalecua=7 hybridcua=7 webharbor=12 mobilegym=6"
+    cua_synth_catalog: str = ""
+    cua_synth_quota: int = 0
     coordinates: Literal["pixel", "grid1000"] = "pixel"
     max_sandboxes: int = 64
     session_server_workers: int = 16
@@ -72,6 +76,17 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     @property
     def prompt_file(self) -> str:
         return f"{self.data_dir}/pillar1/train.jsonl"
+
+    def __post_init__(self):
+        if bool(self.cua_synth_catalog) != bool(self.cua_synth_quota):
+            raise ValueError("--cua-synth-catalog and --cua-synth-quota go together")
+        if "cua_synth=" in self.source_quotas:
+            raise ValueError("give v2 rows their quota with --cua-synth-quota, not in --source-quotas")
+
+    @property
+    def quotas(self) -> str:
+        """Every source's per-round quota, v2 rows as the separate source ``cua_synth``."""
+        return self.source_quotas + (f" cua_synth={self.cua_synth_quota}" if self.cua_synth_catalog else "")
 
     @property
     def agent_env(self) -> dict[str, str]:
@@ -102,9 +117,10 @@ def prepare(args: ScriptArgs):
     )
     env = " ".join(f"{k}={v}" for k, v in args.agent_env.items())
     catalog = " ".join(f"{args.catalog_dir}/{source}.jsonl.gz" for source in SOURCES)
+    v2 = f" --cua-synth {args.cua_synth_catalog}" if args.cua_synth_catalog else ""
     U.exec_command_cpu(
         f"cd {command_utils.repo_base_dir} && {env} python -m {AGENT_MODULE} --write-prompts {args.prompt_file} "
-        f"--split train {catalog}"
+        f"--split train {catalog}{v2}"
     )
 
 
@@ -144,7 +160,7 @@ def execute(args: ScriptArgs):
         "--data-source-path miles.rollout.feedback_sampling.data_source.FeedbackDataSource "
         "--feedback-task-id-key id "
         "--feedback-task-selector gaussian "
-        f"--feedback-source-quotas {args.source_quotas} "
+        f"--feedback-source-quotas {args.quotas} "
         "--feedback-resample-seed-sources mobilegym "
     )
 
