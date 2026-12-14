@@ -1,3 +1,5 @@
+import dataclasses
+
 import pytest
 from examples.experimental.browser_page.recipes.mobilegym import mobilegym_synth
 from examples.experimental.cua_synth.v2.bundle import Bundle, Trace
@@ -83,6 +85,17 @@ def trace(*steps):
 
 TIME = Masks(frozenset({("os", ("time",))}))
 NOTE = [{"id": "n1", "title": "x"}]
+
+
+def test_masks_cover_what_a_reset_seeds_from_its_own_clock():
+    def reset(at):
+        rows = [{**CHATS[0], "sentAt": at - 3600}, CHATS[1]]
+        return state({"wechat": {"chats": rows}}, {"time": at}, kind="start")
+
+    runs = [NoopRun(reset(at), dataclasses.replace(reset(at), kind="end"), opened_app=at == 3) for at in (1, 2, 3)]
+    masks = learn_masks(runs)
+    replayed = diff(reset(1), reset(50))
+    assert replayed and masks.apply(replayed) == []
 
 
 def test_trimming_keeps_the_shortest_prefix_that_reaches_the_change():

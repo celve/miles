@@ -195,12 +195,17 @@ def _under(keys: tuple[Key, ...], pattern: tuple[Key, ...]) -> bool:
 
 
 def learn_masks(runs: Sequence[NoopRun], **meta) -> Masks:
-    """Every path a no-op run changed, generalized over rows; needs ``MIN_NOOP_RUNS`` runs, one opening the app."""
+    """Every path a no-op run changed, or that differs between the runs' resets, generalized over rows.
+
+    Needs ``MIN_NOOP_RUNS`` runs, one opening the app. Each run is its own reset, so a value seeded from the clock at
+    reset, which no single run changes, shows up between runs."""
     if len(runs) < MIN_NOOP_RUNS:
         raise ValueError(f"volatile masks need at least {MIN_NOOP_RUNS} no-op runs, not {len(runs)}")
     if not any(run.opened_app for run in runs):
         raise ValueError("one no-op run must open and close the app")
-    patterns = frozenset((c.source, _general(c.keys)) for run in runs for c in diff(run.start, run.end))
+    pairs = [(run.start, run.end) for run in runs]
+    pairs += [(runs[0].start, bundle) for run in runs[1:] for bundle in (run.start, run.end)]
+    patterns = frozenset((c.source, _general(c.keys)) for start, end in pairs for c in diff(start, end))
     return Masks(patterns, {**meta, "runs": len(runs)})
 
 
