@@ -8,9 +8,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from examples.experimental.browser_page.sandbox import SandboxSpec
 from examples.experimental.cua_synth.calls import CallLog, read_calls
 from examples.experimental.cua_synth.generator import Completion, CostLedger, Generator
-from examples.experimental.cua_synth.v2 import pipeline
+from examples.experimental.cua_synth.v2 import explore, pipeline
 from examples.experimental.cua_synth.v2.bundle import Bundle, Trace
 from examples.experimental.cua_synth.v2.explore import _slug
 from examples.experimental.cua_synth.v2.inventory import Cell, Evidence, Inventory
@@ -18,7 +19,6 @@ from examples.experimental.cua_synth.v2.planner import Planner
 from examples.experimental.cua_synth.v2.spec import Spec, compile_spec, task_record
 from examples.experimental.cua_synth.v2.tries import Actor, Tries
 from examples.experimental.pillar1 import records
-
 from tests.fast.examples.experimental.cua_synth.v2 import author_cases as cases
 from tests.fast.examples.experimental.cua_synth.v2 import s5_cases as fx
 
@@ -366,6 +366,41 @@ def test_a_half_written_funnel_row_or_call_log_line_is_mended_on_restart(tmp_pat
     assert (row["stage"], row["reason"]) == ("dedup", "dedup:duplicate")
     assert (tmp_path / "calls.jsonl.torn").read_text() == '{"call_id": "half\n'
     assert pipeline.report(tmp_path)["cost"]["calls"]["author"] == 2
+
+
+def test_mending_a_call_log_on_restart_never_rewrites_its_whole_lines(tmp_path, monkeypatch):
+    plans = plan_of(notes__todo_done=ADMITTED)
+    go(make(tmp_path, ["notes.todo_done"], plans), 1)
+    whole = (tmp_path / "calls.jsonl").read_bytes()
+    with (tmp_path / "calls.jsonl").open("ab") as log:
+        log.write(b'{"call_id": "half')
+    write_bytes = Path.write_bytes
+
+    def killed_mid_rewrite(path, data):
+        if not path.name.endswith(".jsonl"):
+            return write_bytes(path, data)
+        path.open("wb").close()
+        raise Killed
+
+    monkeypatch.setattr(Path, "write_bytes", killed_mid_rewrite)
+    go(make(tmp_path, [], plans), 0)
+
+    assert (tmp_path / "calls.jsonl").read_bytes() == whole
+
+
+def test_a_half_written_mask_cache_is_set_aside_on_restart_so_s1_relearns_it(tmp_path):
+    plans = plan_of(notes__todo_done=ADMITTED)
+    go(make(tmp_path, ["notes.todo_done"], plans), 1)
+    again, masks = make(tmp_path, [], plans), explore.MaskStore(tmp_path, SandboxSpec())
+    masks.path("notes").write_text('{"family": "mob')
+    (masks.dir / "notes.stock.json").write_text(json.dumps({"app": {}, "os": {}, "frame": {}}))
+    (masks.dir / "setup_s.json").write_text('{"notes": 4')
+    assert pipeline.report(tmp_path)["stages"]  # a report on the killed run, before any restart
+
+    go(again, 0)
+
+    assert not masks.path("notes").exists() and masks.path("notes").with_name("notes.json.torn").exists()
+    assert masks.setup_s() == {} and pipeline.report(tmp_path)["stages"]
 
 
 def test_an_explorer_drop_cut_off_before_its_row_keeps_the_planners_try_in_its_log(tmp_path):

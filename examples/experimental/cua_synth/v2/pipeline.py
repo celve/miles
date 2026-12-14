@@ -289,11 +289,14 @@ class Pipeline(funnel.Funnel):
     # ---- resume -----------------------------------------------------------------------------------------------
 
     def reconcile(self) -> None:
-        """Finish the bookkeeping a kill cut short: a call log's half-written last line is cut off; on tries the
-        planner already closed, a written result is booked again, a loss whose funnel row is missing or half-written
+        """Finish the bookkeeping a kill cut short: a call log's half-written last line is cut off, a half-written mask
+        cache file is set aside (S1 relearns that app's masks); on tries the planner already closed, a written result is booked again, a loss whose funnel row is missing or half-written
         gets it back from the planner's reason, and every log and the emitted files are rewritten."""
         for path in [*_call_logs(self.out), *self.out.glob("tries/*/calls.jsonl")]:
             _mend_tail(path)
+        for path in (self.explorer.out / "masks").glob("*.json"):  # S1 writes these in place
+            if _read(path) is None:
+                path.rename(path.with_name(path.name + ".torn"))
         for t in list(self.planner.state.tries):
             if t.status == "pending":
                 continue
@@ -525,7 +528,7 @@ def report(out: Path) -> dict:
     sandbox = sum(r.get("sandbox_s") or 0.0 for r in rows) + sum(
         r.get("elapsed_s") or 0.0 for p in out.glob("candidates/*/*/*/rollout.json") for r in [_read(p) or {}]
     )
-    mask_s = sum(explore.MaskStore(out, SandboxSpec()).setup_s().values())
+    mask_s = sum((_read(out / "masks" / "setup_s.json") or {}).values())
     gpu_hours = round(ledger.total_gpu_hours, 6) if gpus else None
 
     def per(n: int) -> dict | None:
@@ -584,20 +587,21 @@ def _numbered(folder: Path) -> list[str]:
 
 
 def _mend_tail(path: Path) -> None:
-    """Cut a JSONL file's half-written last line (a kill mid-append) into ``<file>.torn``, so appends start clean."""
+    """Cut a JSONL file's half-written last line (a kill mid-append) into ``<file>.torn``, so appends start clean; the
+    file is only ever appended to or truncated in place, so a kill here loses no whole line."""
     data = path.read_bytes() if path.exists() else b""
     if not data or data.endswith(b"\n"):
         return
     head, _, last = data.rpartition(b"\n")
     try:
         json.loads(last)
-        path.write_bytes(data + b"\n")
-        return
     except ValueError:
-        pass
-    with path.with_name(path.name + ".torn").open("ab") as torn:
-        torn.write(last + b"\n")
-    path.write_bytes(head + b"\n" if head else b"")
+        with path.with_name(path.name + ".torn").open("ab") as torn:
+            torn.write(last + b"\n")
+        os.truncate(path, len(head) + 1 if head else 0)
+    else:
+        with path.open("ab") as log:
+            log.write(b"\n")
 
 
 def _set_aside_torn(folder: Path) -> None:
