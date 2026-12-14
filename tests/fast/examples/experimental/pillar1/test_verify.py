@@ -119,7 +119,7 @@ def _osworld_verifier(evaluate, seen=None):
 
 
 def test_every_lang_the_loader_admits_has_a_judge():
-    assert set(pv._JUDGES) == set().union(*pr.VERIFY_LANGS.values())
+    assert set(pv._JUDGES) == set().union(*pr.VERIFY_LANGS.values(), *pr.V2_VERIFY_LANGS.values())
 
 
 # python-reward
