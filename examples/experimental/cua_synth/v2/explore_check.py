@@ -40,6 +40,7 @@ NOTE_DEPTH = 5
 TO_CLOCK = act("drag(x1=288, y1=1272, x2=288, y2=700)", "click(x=490, y=885)", "wait(seconds=1)")
 ALARM_ON = act("click(x=495, y=673)")
 GROCERIES = {"path": "notes.notes", "op": "new_contains", "expected": {"title": "Groceries", "content": "milk"}}
+# the Notes app's stock notes and to-dos at the template: a list patch replaces the stock list, so a seed repeats them
 STOCK_NOTES = [
     {
         "id": "xn_1",
@@ -55,8 +56,35 @@ STOCK_NOTES = [
         "updatedAt": 1770228360000,
         "folderId": "call",
     },
+    {
+        "id": "xn_3",
+        "title": "杭州旅行计划",
+        "content": "西湖\n灵隐寺\n带充电器",
+        "updatedAt": 1755518400000,
+        "folderId": "unfiled",
+    },
+    {
+        "id": "xn_4",
+        "title": "租房待办",
+        "content": "联系中介\n比较租金",
+        "updatedAt": 1746964800000,
+        "folderId": "unfiled",
+    },
+    {
+        "id": "xn_5",
+        "title": "阅读摘抄",
+        "content": "活着\n喜欢的句子",
+        "updatedAt": 1742212800000,
+        "folderId": "unfiled",
+    },
 ]
-STOCK_TODOS = [{"id": "xt_1", "text": "明天去车站", "completed": False, "updatedAt": 1770558600000}]
+STOCK_TODOS = [
+    {"id": "xt_1", "text": "明天去车站", "completed": False, "updatedAt": 1770558600000},
+    {"id": "xt_2", "text": "给妈妈打电话", "completed": False, "updatedAt": 1770542100000},
+    {"id": "xt_3", "text": "提交周报", "completed": True, "updatedAt": 1770488400000},
+    {"id": "xt_4", "text": "预约牙医", "completed": False, "updatedAt": 1770462000000},
+    {"id": "xt_5", "text": "整理会议纪要", "completed": True, "updatedAt": 1770396000000},
+]
 # a seeded note shows on the grid the episode starts on; a seeded to-do only on the To-do tab, which no case opens
 SEEN = Seed(
     {
@@ -209,6 +237,8 @@ async def run_case(case: Case, out: Path, masks: MaskStore, spec: SandboxSpec) -
 
 
 async def check_kept(case: Case, row: dict, home: Path, status: str) -> list[str]:
+    if row["drop"] is not None:
+        return [f"{row['drop']}: {row.get('error')}"]
     problems = []
     if status != "pending":
         problems.append(f"a kept try stays pending for the author, not {status}")
