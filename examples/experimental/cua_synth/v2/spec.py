@@ -24,7 +24,7 @@ is stated, each ``any_of`` option included, and every row's key is named; a fiel
 as a whole word. A discovered value, and each literal naming a row, must be shown on screen (``gate.visibility``).
 
     spec = Spec.from_reply(reply, app="notes")
-    verifier = compile_spec(spec, trace.start, trace.last)  # {"kind": "assert", "assertions": [...], "expected_changes": [...]}
+    verifier = compile_spec(spec, trace.start, trace.last, trace.steps)  # {"kind": "assert", "assertions": [...], "expected_changes": [...]}
     record = task_record(spec, verifier, trace.record)
 """
 
@@ -49,8 +49,9 @@ from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import
 from examples.experimental.cua_synth.adapters import browser_page_fields
 from examples.experimental.cua_synth.v2 import clock_audit
 from examples.experimental.cua_synth.v2.bundle import Bundle
-from examples.experimental.cua_synth.v2.diff import AUTO_STAMPS, ID_FIELDS
+from examples.experimental.cua_synth.v2.diff import AUTO_STAMPS
 from examples.experimental.cua_synth.v2.frames import NUMBER, holds, numbers
+from examples.experimental.cua_synth.v2.snapshot_diff import ID_FIELDS
 from pydantic import BaseModel, ConfigDict, Field
 
 SCHEMA = "cua_synth.v2.spec/1"
@@ -97,6 +98,12 @@ class Entry(BaseModel):
     options: list[Any] = Field(default_factory=list)
 
 
+class DesktopEntry(Entry):
+    """An entry over a desktop bundle's state (``desktop_spec``)."""
+
+    source: Literal["files", "config", "gsettings"]
+
+
 class Binding(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str
@@ -113,12 +120,16 @@ class AuthorReply(BaseModel):
     literals: list[Binding] = Field(default_factory=list)
 
 
+class DesktopAuthorReply(AuthorReply):
+    entries: list[DesktopEntry]
+
+
 class Spec(BaseModel):
     model_config = ConfigDict(extra="forbid")
     spec_schema: Literal["cua_synth.v2.spec/1"] = Field(default=SCHEMA, alias="schema")
     app: str
     instruction: str
-    entries: list[Entry]
+    entries: list[DesktopEntry | Entry]
     literals: list[Binding] = Field(default_factory=list)
     actor: dict[str, Any] = Field(default_factory=dict, description="the acting user's owner fields, from the run")
 
@@ -133,7 +144,15 @@ class Spec(BaseModel):
         return [e for e in self.entries if e.cls == "required"]
 
 
+def _desktop():
+    from examples.experimental.cua_synth.v2 import desktop_spec  # it builds on this module's Spec and helpers
+
+    return desktop_spec
+
+
 def task_record(spec: Spec, verifier: dict, base: dict | None = None) -> dict:
+    if verifier.get("kind") == _desktop().VERIFIER_KIND:
+        return _desktop().record(spec, verifier, base or {})
     """The MobileGym record ``v2/verify.verify`` scores: ``base`` (the explorer's record: task id, patches) with the
     spec's instruction, app and compiled verifier."""
     record = {k: v for k, v in (base or {}).items() if k not in ("verifier", "instruction", "synth", "params")}
@@ -157,7 +176,10 @@ def task_record(spec: Spec, verifier: dict, base: dict | None = None) -> dict:
 def compile_spec(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle] = ()) -> dict:
     """The ``mobilegym-assert`` verifier for ``spec``: discovered values and row identities read from ``start``, a new
     row's unlisted fields from the explorer's ``end``, an owned row's user from ``spec.actor``; ``during``, the states
-    between, keeps their values from passing as labels."""
+    between, keeps their values from passing as labels; a desktop pair's ``python-reward`` checks come from
+    ``desktop_spec.compile``."""
+    if start.family == "desktop":
+        return _desktop().compile(spec, start, end)
     check_spec(spec, start, end, during)
     assertions, expected = [], []
     counted: dict[str, int] = {}
@@ -182,6 +204,8 @@ def compile_spec(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle
 
 def check_spec(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle] = ()) -> None:
     """Raise ``SpecError`` for a spec the compiler cannot turn into a check of exactly what it names."""
+    if start.family == "desktop":
+        return _desktop().check(spec, start, end)
     fields = _app_fields()
     for i, entry in enumerate(spec.entries):
         where = f"entry {i} ({entry.source}:{entry.path})"
@@ -213,6 +237,8 @@ def check_spec(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle] 
 
 
 def _check_entry(entry: Entry, spec: Spec, start: Bundle, end: Bundle, where: str) -> None:
+    if entry.source not in ("apps", "os"):
+        raise SpecError(f"{where}: a MobileGym entry reads apps or os, not the desktop's {entry.source}")
     steps = _steps(entry.path, where)
     if entry.source == "apps" and _name(steps[0]) != spec.app:
         raise SpecError(f"{where}: an apps path starts at the task's app {spec.app!r}")
@@ -274,11 +300,12 @@ def _check_overlaps(spec: Spec, start: Bundle) -> None:
 
 def _check_literals(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle]) -> None:
     literals = instruction_literals(spec.instruction)
+    said = {_norm(t) for t in literals}
     labels = set(label_texts(spec, start, end, during))
     for b in spec.literals:
         if b.text in labels:
             continue
-        if b.text not in literals and not holds(spec.instruction, b.text):
+        if _norm(b.text) not in said and not holds(spec.instruction, b.text):
             raise SpecError(f"literal {b.text!r} is not a quoted text or number of the instruction")
         if not 0 <= b.entry < len(spec.entries):
             raise SpecError(f"literal {b.text!r} binds entry {b.entry}, which the spec lacks")
@@ -289,8 +316,8 @@ def _check_literals(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bun
         if not _states(b, spec.entries[b.entry], start):
             shown = _shown(b, spec.entries[b.entry], start)
             raise SpecError(f"literal {b.text!r} does not state the {b.to} of entry {b.entry} (shown as {shown})")
-    bound = {b.text for b in spec.literals} | labels
-    unbound = [t for t in literals if t not in bound]
+    bound = {_norm(t) for t in [*(b.text for b in spec.literals), *labels]}
+    unbound = [t for t in literals if _norm(t) not in bound]
     if unbound:
         raise SpecError(f"the instruction's literals {unbound} are bound to no entry")
     words = {_norm(w) for w in _WORD.findall(spec.instruction)}
@@ -318,12 +345,12 @@ def label_texts(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle]
     held = {_norm(d) for e in spec.entries for v in _entry_values(e) for d in displays(v)}
     for state in (start, *during, end):
         held |= _state_texts(state)
-    bound = {b.text for b in spec.literals}
+    bound = {_norm(b.text) for b in spec.literals}
     found = []
     for b in spec.literals:
         if b.to == "label" or (0 <= b.entry < len(spec.entries) and not _states(b, spec.entries[b.entry], start)):
             found.append(b.text)
-    found += [t for t in instruction_literals(spec.instruction) if t not in bound]
+    found += [t for t in instruction_literals(spec.instruction) if _norm(t) not in bound]
     return [t for t in dict.fromkeys(found)
             if holds(spec.instruction, t) and _norm(t) not in held and not NUMBER.fullmatch(t.strip())]  # fmt: skip
 

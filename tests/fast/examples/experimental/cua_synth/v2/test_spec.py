@@ -509,6 +509,10 @@ THEME = [entry("todo.settings.theme", "dark")]
          "not a quoted text or number"),
         ('Set the theme to "dark", 设置为-30分钟', [{"text": "dark", "entry": 0}, {"text": "30", "entry": 0}],
          "not a quoted text or number"),
+        ('Set the theme to "dark", 设置为－30分钟', [{"text": "dark", "entry": 0}, {"text": "30", "entry": 0}],
+         "not a quoted text or number"),
+        ('Set the theme to "dark", 设置为．30分钟', [{"text": "dark", "entry": 0}, {"text": "30", "entry": 0}],
+         "not a quoted text or number"),
         ('Set the theme to "dark" at 5:00', [{"text": "dark", "entry": 0}, {"text": "5:00", "entry": 0}], "does not state"),
         ('Set the theme to "black"', [{"text": "black", "entry": 0}], "admits 'dark', which the instruction never states"),
         ('Set the theme to "Gym"', [{"text": "Gym", "entry": 0}], "does not state the value"),
@@ -574,6 +578,13 @@ def test_a_new_rows_list_or_object_field_is_declined():
         compiled([entry("todo.items", "Swim", entity="new_row", field="text")], end=end)
 
 
+@pytest.mark.parametrize(
+    "instruction, text", [("把字号设置为30", "30"), ("把字号设置为３０", "30"), ("把字号设置为３０", "３０")]
+)
+def test_a_number_binds_in_any_width_it_is_written_in(instruction, text):
+    assert compiled([entry("todo.settings.font", 30)], instruction=instruction, literals=[{"text": text, "entry": 0}])
+
+
 @pytest.mark.parametrize("instruction", ["Use the dark theme", 'Use the "DARK" theme'])
 def test_a_fields_word_value_may_appear_unquoted_and_a_quoted_one_binds_in_any_case(instruction):
     literals = [{"text": "DARK", "entry": 0}] if '"' in instruction else []
@@ -593,6 +604,7 @@ def test_literal_display_forms():
     assert instruction_literals("Rename 「旧」 to 'new' and call 13800138000") == ["旧", "new", "13800138000"]
     assert instruction_literals("Set it to .30, -30 or 20:30 in Room-30") == [".30", "-30", "20:30", "30"]
     assert instruction_literals("将睡眠定时器设置为-30分钟") == ["-30"]
+    assert instruction_literals("设置为－30分钟，．30 或 ３０") == ["-30", ".30", "30"]
     assert displays("/sdcard/DCIM/a.jpg") == ["/sdcard/DCIM/a.jpg", "a.jpg"]
     assert displays(True) == [] and displays(5.0) == ["5"]
     row = types.SimpleNamespace(key={"hour": 7, "minute": 5})

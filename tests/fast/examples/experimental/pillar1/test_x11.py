@@ -25,7 +25,7 @@ class FakeSession:
         self.answers, self.ran, self.observed = answers, [], []
         self.sandbox = SimpleNamespace(files=SimpleNamespace(read=self._read))
         self.screen, self.display, self.max_steps = (1920, 1080), WEBHARBOR_DISPLAY, 30
-        self.steps = 0
+        self.steps, self.actions = 0, []
 
     async def run(self, command, *, user=None, timeout_s, envs=None):
         self.ran.append((user, command))
@@ -81,6 +81,17 @@ async def test_refused_input_is_the_policys_and_a_failed_paste_is_infra(no_settl
         )
     with pytest.raises(InfraAbort):
         await x11.DesktopScreen(FakeSession(printf=(1, "", "no display"))).act(Type("读"))
+
+
+async def test_each_observed_desktop_action_is_counted_and_listed_as_a_trace_names_it(no_settle):
+    session = FakeSession()
+    screen = x11.DesktopScreen(session)
+    await screen.observe(None)
+    await screen.observe(Click(1, 2))
+    await screen.observe(Key("ctrl+s"))
+    assert session.steps == 2
+    assert [a["name"] for a in session.actions] == ["click", "key"]
+    assert session.actions[1] == {"name": "key", "args": {"key": "ctrl+s"}}
 
 
 async def test_wait_only_waits(no_settle):

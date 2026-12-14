@@ -72,8 +72,9 @@ NUMBER = re.compile(r"(?:(?<![0-9A-Za-z])[-+−])?(?:\d+(?:[.,:]\d+)*|[.,]\d+(?:
 
 
 def numbers(text: str) -> list[str]:
-    """The numbers ``text`` reads as, each whole: "-30", ".30" and "20:30" are not "30"."""
-    return [m.group() for m in NUMBER.finditer(text)]
+    """The numbers ``text`` reads as, each whole and spelled as NFKC gives it: "-30", "－30", ".30" and "20:30" are
+    not "30"."""
+    return [m.group() for m in NUMBER.finditer(unicodedata.normalize("NFKC", text))]
 
 
 def holds(text: str, needle: str) -> bool:

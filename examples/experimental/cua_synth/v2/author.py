@@ -7,7 +7,7 @@ refused reply is in the call log with its error.
 
     spec = author(generator, trace_dir, masks, brief)       # brief: the planner's CellBrief for the try
     trace = Trace.load(trace_dir)
-    verifier = compile_spec(spec, trace.start, trace.last)
+    verifier = compile_spec(spec, trace.start, trace.last, trace.steps)
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from examples.experimental.cua_synth.v2.diff import Change, Masks, diff, materia
 from examples.experimental.cua_synth.v2.planner import CellBrief
 from examples.experimental.cua_synth.v2.spec import (
     AuthorReply,
+    DesktopAuthorReply,
     Spec,
     SpecError,
     _generated,
@@ -67,6 +68,32 @@ Rules:
 - Never require a draft (text in a box that was not submitted, a field named *Draft).
 Reply with one JSON object only."""
 
+SYSTEM_DESKTOP = """You write a task for a desktop-use agent from a real try. An agent was given a cell (an app and an operation)
+on an Ubuntu desktop and changed it; you see its screenshots, its actions and the exact change it made to documents, app
+config files and gsettings. State the user request this change fulfils, and a spec of the change that fixed code turns
+into the task's checker.
+
+Rules:
+- The instruction asks for the change as a user would. When it changes a document it says to save it: every app is
+  closed without saving once the task ends. Put every text the task types or a document must hold in double quotes, and
+  bind each quoted text and each number in "literals" to the entry whose value it states ("to": "value"). A setting
+  turned on or off needs no stated value; a word value (grid, dark) appears as that word.
+- One entry per changed path below: "source" is the change's source ("files", "config" or "gsettings") and "path" its
+  path exactly as shown. "required": the instruction asks for it. "incidental": a consequence the instruction does not
+  ask for. "forbidden": the explorer did it but the task must not. Any change you do not list is forbidden. List each
+  path once, except a document's members.
+- A document (a "files" path) is its paragraphs or lines: entity "member", one entry per paragraph the task adds
+  ("change": "added") or removes ("removed"), its text as {"target": ...}; a new document's paragraphs are all added. A
+  config or gsettings value is entity "field" with {"target": <the new value exactly as shown, quotes included>}. A file
+  deleted is entity "field" with {"target": null}. A document with a required paragraph is checked whole, in the order
+  the explorer left it: require each paragraph it added or removed, and say where each added one goes. A presentation's
+  paragraph is led by its slide and placeholder ("slide 1 title: Roadmap"): the target keeps that lead, the instruction
+  names the place and quotes only the text after it. An office document's {"format"} and {"slide"} items are its
+  structure: they come with its paragraphs and are never entries.
+- match: "exact", or "any_of" with "options" when the instruction itself names each option.
+- Values are targets, never "discovered".
+Reply with one JSON object only."""
+
 
 def author(
     generator: Generator,
@@ -93,7 +120,7 @@ def author(
         last.clear()
         try:
             reply = generator.ask(
-                asked, AuthorReply, stage=STAGE, call_id=call_id if attempt == 0 else None,
+                asked, reply_model(trace.family), stage=STAGE, call_id=call_id if attempt == 0 else None,
                 context={**context, "attempt": attempt}, check=compiles,
             )  # fmt: skip
             return Spec.from_reply(reply, app, actor)
@@ -104,12 +131,16 @@ def author(
     raise AssertionError("unreachable")
 
 
-def _retry(reply: AuthorReply | None, error: Exception) -> list[dict]:
+def _retry(reply: AuthorReply | DesktopAuthorReply | None, error: Exception) -> list[dict]:
     """The refused reply as the author's turn and the refusal as the next ask, so the author fixes what failed."""
     raw = error.raw if isinstance(error, InvalidCandidate) else None
     said = reply.model_dump_json(by_alias=True) if reply is not None else str(raw or "(no reply object)")
     why = f"That reply was refused: {type(error).__name__}: {error}. Write the whole reply again, fixing that."
     return [{"role": "assistant", "content": said}, {"role": "user", "content": why}]
+
+
+def reply_model(family: str) -> type[AuthorReply]:
+    return DesktopAuthorReply if family == "desktop" else AuthorReply
 
 
 def app_of(cell_id: str) -> str:
@@ -125,8 +156,10 @@ def messages(trace: Trace, trace_dir: Path, masks: Masks, brief: CellBrief) -> l
     body = {
         "cell": {"id": brief.cell_id, "operation": brief.wording},
         "actions": [_action(i + 1, a) for i, a in enumerate(trace.actions)],
-        "changes": [{**describe(c), **_row_key(c, trace.start)} for c in changes],
-        "reply_schema": AuthorReply.model_json_schema(),
+        "changes": [
+            {**describe(c), **(_row_key(c, trace.start) if trace.family != "desktop" else {})} for c in changes
+        ],
+        "reply_schema": reply_model(trace.family).model_json_schema(),
     }
     content: list[dict[str, Any]] = [{"type": "text", "text": json.dumps(body, ensure_ascii=False, indent=1)}]
     for frame in key_frames(trace, masks):
@@ -135,7 +168,8 @@ def messages(trace: Trace, trace_dir: Path, masks: Masks, brief: CellBrief) -> l
             content.append({"type": "text", "text": f"screenshot {frame}"})
             url = "data:image/png;base64," + base64.b64encode(png.read_bytes()).decode()
             content.append({"type": "image_url", "image_url": {"url": url}})
-    return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": content}]
+    system = SYSTEM_DESKTOP if trace.family == "desktop" else SYSTEM
+    return [{"role": "system", "content": system}, {"role": "user", "content": content}]
 
 
 def key_frames(trace: Trace, masks: Masks) -> list[int]:

@@ -14,7 +14,7 @@ What counts as forbidden comes from the spec's own compilation, never from the v
 read the trace and its frame texts: every discovered value is shown whole on a screenshot, every seeded item is shown,
 and the trimmed trajectory takes at most 70% of the family's turn cap.
 
-    report = await offline_gate(spec, record, trace.start, trace.last)
+    report = await offline_gate(spec, record, trace.start, trace.last, during=trace.steps)
     checks = static_rules(spec, trace, load_frames(trace_dir), seeded=texts)
 """
 
@@ -30,9 +30,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import path_steps, resolve
+from examples.experimental.cua_synth.v2 import desktop_spec
 from examples.experimental.cua_synth.v2 import verify as offline
 from examples.experimental.cua_synth.v2.bundle import Bundle, Episode, Trace
-from examples.experimental.cua_synth.v2.diff import Masks, diff, render, trim
+from examples.experimental.cua_synth.v2.diff import Masks, diff, render, taken, trim
 from examples.experimental.cua_synth.v2.frames import Frame, shown_on
 from examples.experimental.cua_synth.v2.spec import (
     BOOKKEEPING,
@@ -106,8 +107,13 @@ class _Context:
 
 
 async def state_score(record: dict, start: Bundle, end: Bundle, *, mobilegym_root=None) -> float:
-    """1.0 when ``end`` satisfies ``record`` from ``start``, whatever stop reason the episode had."""
+    """1.0 when ``end`` satisfies ``record`` from ``start``, whatever stop reason the episode had; a desktop verifier
+    that errs raises, as a MobileGym one does."""
     report = await offline.verify(record, start, end, Episode("COMPLETE", end.step), mobilegym_root=mobilegym_root)
+    if end.family == "desktop":
+        if report["error"] is not None:
+            raise RuntimeError(f"the desktop verifier failed: {report['error']}")
+        return 1.0 if report["success"] else 0.0
     return 1.0 if report["is_correct"] else 0.0
 
 
@@ -115,7 +121,9 @@ async def offline_gate(
     spec: Spec, record: dict, start: Bundle, end: Bundle, *, mobilegym_root=None, during: Sequence[Bundle] = ()
 ) -> GateReport:
     built = probes(spec, start, end, mobilegym_root=mobilegym_root, during=during)
-    cases = [("start_start", start, 0.0, ""), ("start_end", end, 1.0, "")]
+    # a desktop end is scored only as the settle step took it, so nothing done is the start's state on the end's capture
+    unchanged = dataclasses.replace(end, sources=start.sources) if end.family == "desktop" else start
+    cases = [("start_start", unchanged, 0.0, ""), ("start_end", end, 1.0, "")]
     cases += [(f"probe:{p.name}", p.bundle, 0.0, p.missing) for p in built]
     cases += [(f"malformed:{p.name}", p.bundle, 0.0, "") for p in malformed(spec, start, end)]
     checks = []
@@ -138,6 +146,8 @@ def probes(
     spec: Spec, start: Bundle, end: Bundle, *, mobilegym_root=None, during: Sequence[Bundle] = ()
 ) -> list[Probe]:
     """Every probe of the spec, built on ``end`` or reported missing; ``during`` as ``compile_spec`` takes it."""
+    if end.family == "desktop":
+        return [_probe(name, end, mutate) for name, mutate in desktop_spec.probe_mutations(spec, start, end)]
     expected = compile_spec(spec, start, end, during)["expected_changes"]
     ctx = _Context(spec, start, end, _unexpected_filter(expected, mobilegym_root))
     out = []
@@ -160,6 +170,8 @@ def _probe(name: str, end: Bundle, mutate: Callable[[dict], str | None]) -> Prob
     if missing is not None:
         return Probe(name, None, missing=missing)
     bundle = dataclasses.replace(end, sources=sources, meta={**end.meta, "probe": name})
+    if end.family == "desktop":
+        return Probe(name, bundle, tuple(desktop_spec.scope_path(c.source, c.keys) for c in diff(end, bundle)))
     return Probe(name, bundle, tuple(bench_path(c.source, c.path) for c in diff(end, bundle) if c.resolvable))
 
 
@@ -307,6 +319,9 @@ def _mutate_first(leaves: Iterator[tuple[str, Any, Any]], forbidden: Callable[[s
 
 def malformed(spec: Spec, start: Bundle, end: Bundle) -> list[Probe]:
     """About ten broken copies of the end state, each of which a verifier scores 0 without raising."""
+    if end.family == "desktop":
+        cases = desktop_spec.malformed_mutations(spec)
+        return [p for name, mutate in cases if (p := _probe(name, end, mutate)).bundle is not None]
     entry = spec.required()[0]
     container = entry.path if entry.entity != "field" else _parent_path(entry.path)
 
@@ -413,8 +428,8 @@ def seed_texts(patches: list) -> list[str]:
 def static_rules(
     spec: Spec, trace: Trace, frames: list[Frame], *, masks: Masks | None = None, seeded: list[str] | None = None
 ) -> list[Check]:
-    steps = trim(trace, masks) if masks is not None else len(trace.steps)
-    steps = len(trace.steps) if steps is None else steps
+    steps = trim(trace, masks) if masks is not None else None
+    steps = taken(trace) if steps is None else steps
     texts = seed_texts(trace.record.get("patches") or []) if seeded is None else seeded
     return [
         visibility(spec, trace.start, trace.last, frames, foreground(trace), trace.steps),

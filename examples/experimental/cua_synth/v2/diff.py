@@ -23,9 +23,9 @@ from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from examples.experimental.cua_synth.v2 import snapshot_diff
 from examples.experimental.cua_synth.v2.bundle import Bundle, Trace
 
-ID_FIELDS = ("id", "wxid", "mid", "uid", "bookId", "chatId", "contactId", "messageId", "key")
 STATE_SOURCES = {"mobilegym": ("apps", "os"), "desktop": ("files", "config", "gsettings")}
 MASKS_SCHEMA = "cua_synth.v2.masks/1"
 MIN_NOOP_RUNS = 3
@@ -79,67 +79,22 @@ def render(keys: Sequence[Key]) -> str:
 
 
 def diff(start: Bundle, end: Bundle, sources: Sequence[str] | None = None) -> list[Change]:
-    """Every change from ``start`` to ``end`` in the family's state sources, in a stable order."""
+    """Every change from ``start`` to ``end`` in the family's state sources, in a stable order; a desktop document is
+    read as its paragraphs (``snapshot_diff.document``)."""
     if start.family != end.family:
         raise ValueError(f"cannot diff a {start.family} bundle against a {end.family} one")
+    view = snapshot_diff.state if start.family == "desktop" else dict
+    before, after = view(start.sources), view(end.sources)
     changes: list[Change] = []
     for source in sources or STATE_SOURCES[start.family]:
-        _diff(source, (), start.sources.get(source), end.sources.get(source), changes)
+        found: list = []
+        snapshot_diff.walk((), before.get(source), after.get(source), found)
+        changes += [Change(source, *c) for c in found]
     return changes
 
 
-def _diff(source: str, keys: tuple, before: Any, after: Any, out: list[Change]) -> None:
-    if isinstance(before, dict) and isinstance(after, dict):
-        for k in sorted(set(before) | set(after), key=str):
-            key = k if isinstance(k, tuple) else str(k)
-            if k not in after:
-                out.append(Change(source, (*keys, key), "removed", before=before[k]))
-            elif k not in before:
-                out.append(Change(source, (*keys, key), "added", after=after[k]))
-            else:
-                _diff(source, (*keys, key), before[k], after[k], out)
-        return
-    if isinstance(before, list) and isinstance(after, list):
-        identity = _identity_field(before, after)
-        if identity is not None:
-            # a row's key is its (field, value) selector, never a dict key
-            rows_before = {(identity, str(r[identity])): r for r in before}
-            rows_after = {(identity, str(r[identity])): r for r in after}
-            _diff(source, keys, rows_before, rows_after, out)
-            return
-        if _canonical(before) != _canonical(after):
-            added, removed = _multiset_difference(after, before), _multiset_difference(before, after)
-            out.append(Change(source, keys, "changed", before, after, tuple(added), tuple(removed)))
-        return
-    if _canonical(before) != _canonical(after):
-        out.append(Change(source, keys, "changed", before, after))
-
-
-def _identity_field(before: list, after: list) -> str | None:
-    rows = before + after
-    if not rows or not all(isinstance(r, dict) for r in rows):
-        return None
-    for name in ID_FIELDS:
-        if all(name in r and isinstance(r[name], (str, int)) and not isinstance(r[name], bool) for r in rows):
-            if all(len({str(r[name]) for r in side}) == len(side) for side in (before, after)):
-                return name
-    return None
-
-
-def _multiset_difference(a: list, b: list) -> list:
-    remaining = [_canonical(x) for x in b]
-    out = []
-    for item in a:
-        c = _canonical(item)
-        if c in remaining:
-            remaining.remove(c)
-        else:
-            out.append(item)
-    return out
-
-
 def _canonical(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+    return snapshot_diff.canonical(value)
 
 
 def _bare(key: Key) -> bool:
@@ -242,6 +197,13 @@ def trim(trace: Trace, masks: Masks) -> int | None:
         if _signatures(material(diff(trace.start, bundle), masks)) == target:
             return bundle.step
     return None
+
+
+def taken(trace: Trace) -> int:
+    """The actions an episode took: its captured steps, or its end's count where none was captured (a desktop trace
+    holds only a start and an end bundle)."""
+    episode = trace.last.episode
+    return len(trace.steps) if trace.steps or episode is None else episode.steps
 
 
 def _signatures(changes: Iterable[Change]) -> frozenset:

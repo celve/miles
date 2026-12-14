@@ -265,7 +265,7 @@ class S5:
         for r in [*confirm, *solver]:
             if r.rollout_id in seen:
                 raise ValueError(f"rollout {r.rollout_id} is already one of this candidate's episodes")
-            if r.trace.record.get("verifier") != self.record["verifier"]:
+            if _verifier(r.trace.record) != _verifier(self.record):
                 raise ValueError(f"rollout {r.rollout_id} ran another verifier than the frozen final one")
             seen.add(r.rollout_id)
         added = [self._rollout_state(r, "confirm") for r in confirm]
@@ -548,3 +548,8 @@ def _raw(state: State) -> str:
 
 def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _verifier(record) -> object:
+    """A record's verifier: a MobileGym row's ``verifier``, a desktop row's ``verify``."""
+    return record.get("verifier", record.get("verify"))
