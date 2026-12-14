@@ -690,9 +690,30 @@ def test_browsing_stops_where_it_cannot_get_back_rather_than_tap_an_unknown_scre
     assert phone.tapped == ["tab.home", "topic.open", "search.open"]
 
 
-def test_what_browsing_alone_changed_is_listed_as_a_navigation_candidate_and_never_masked(tmp_path, monkeypatch):
-    def bundle(kind, viewed):
-        body = {"state": {"apps": {"notes": {"notes": [], "viewedAt": viewed}}, "os": {}}, "route": {}}
+def test_browsing_finds_each_opening_again_after_coming_back_rather_than_tap_where_it_was(monkeypatch):
+    class Shifting(Phone):
+        """Back home, Search moves down and an action takes the point it was at."""
+
+        async def back(self, session):
+            await super().back(session)
+            if self.stack == ["/"]:
+                moved = [trigger("search.open", 200) if t["id"] == "search.open" else t for t in Phone.SCREENS["/"]]
+                self.SCREENS = {**Phone.SCREENS, "/": moved}
+
+        async def act(self, session, name, args):
+            if name == "click" and self.SCREENS is not Phone.SCREENS and [args["x"], args["y"]] == [100, 100]:
+                self.tapped.append("edit")
+            else:
+                await super().act(session, name, args)
+
+    phone = Shifting()
+    browse(phone, monkeypatch)
+    assert phone.tapped == ["tab.home", "topic.open", "search.open", "tab.chats", "chat.open"]
+
+
+def noop_runs(monkeypatch, field):
+    def bundle(kind, value):
+        body = {"state": {"apps": {"notes": {"notes": [], field: value}}, "os": {}}, "route": {}}
         return Bundle.from_snapshot("mobilegym", kind, body)
 
     async def noop(_self, _cell, _task, kind, screen):
@@ -700,8 +721,31 @@ def test_what_browsing_alone_changed_is_listed_as_a_navigation_candidate_and_nev
         return explore.NoopRun(bundle("start", 0), bundle("end", int(kind == "browse")), kind != "still")
 
     monkeypatch.setattr(explore.MaskStore, "_noop", noop)
+
+
+def test_what_browsing_alone_changed_is_listed_as_a_navigation_candidate_and_never_masked(tmp_path, monkeypatch):
+    noop_runs(monkeypatch, "viewedAt")
     (tmp_path / "masks").mkdir()
     masks = asyncio.run(explore.MaskStore(tmp_path, explore.SandboxSpec()).get(NOTES, SimpleNamespace(template="t")))
     assert masks.patterns == frozenset()
     assert masks.meta["navigation_candidates"] == ["apps:notes.viewedAt"]
     assert explore.report(tmp_path)["navigation_candidates"] == {"notes": ["apps:notes.viewedAt"]}
+
+
+def test_masks_a_browse_run_fed_are_relearned_on_resume(tmp_path, monkeypatch):
+    cached_masks(tmp_path)
+    fed = Masks(frozenset({("apps", ("notes", "progress"))}), {"kinds": ["still", "wait", "reopen", "browse"]})
+    (tmp_path / "masks" / "notes.json").write_text(json.dumps(fed.to_dict()))
+    noop_runs(monkeypatch, "progress")
+    masks = asyncio.run(explore.MaskStore(tmp_path, explore.SandboxSpec()).get(NOTES, SimpleNamespace(template="t")))
+    assert masks.patterns == frozenset()
+    assert masks.meta["navigation_candidates"] == ["apps:notes.progress"]
+
+
+def test_the_report_lists_every_candidate_any_run_found_for_an_app(tmp_path, monkeypatch):
+    for out, field in (("a", "viewedAt"), ("b", "openedAt")):
+        noop_runs(monkeypatch, field)
+        (tmp_path / out / "masks").mkdir(parents=True)
+        asyncio.run(explore.MaskStore(tmp_path / out, explore.SandboxSpec()).get(NOTES, SimpleNamespace(template="t")))
+    candidates = ["apps:notes.openedAt", "apps:notes.viewedAt"]
+    assert explore.report(tmp_path / "b", tmp_path / "a")["navigation_candidates"] == {"notes": candidates}

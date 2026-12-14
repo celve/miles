@@ -146,18 +146,12 @@ FRAME_JS = (
 )
 # MobileGym's declared navigation controls on screen (``data-trigger``, its DOM tagging contract; a control that
 # changes state carries ``data-action`` instead), each with its id, params, box and the screen point a tap hits it at:
-# the centre of its visible part, kept only where that point hits the trigger itself or what it holds with no
-# ``data-action`` in between
+# the centre of its visible part, kept only where that point hits the trigger itself or what it holds, with no
+# ``data-action`` on the hit or above it, whose handler the tap's event would reach
 TRIGGERS_JS = (
     "(() => {"
     + _PAGE_JS
-    + r"""  const acted = (hit, e) => {
-    for (let a = hit; a; a = a.parentElement) {
-      if (a.hasAttribute('data-action')) return true
-      if (a === e) return false
-    }
-    return true
-  }
+    + r"""  const acted = (hit, e) => !e.contains(hit) || hit.closest('[data-action]') !== null
   const triggers = []
   for (const e of document.querySelectorAll('[data-trigger]')) {
     const r = e.getBoundingClientRect()
@@ -536,7 +530,10 @@ class MaskStore:
         async with self._locks.setdefault(cell.app, asyncio.Lock()):
             saved = self.dir / f"{cell.app}.stock.json"
             if self.path(cell.app).exists() and saved.exists() and "frame" in json.loads(saved.read_text()):
-                return Masks.from_dict(json.loads(self.path(cell.app).read_text()))
+                masks = Masks.from_dict(json.loads(self.path(cell.app).read_text()))
+                # a draft of this store learned masks from the browse run too (meta ``kinds``): relearned
+                if "browse" not in masks.meta.get("kinds", ()):
+                    return masks
             screen: dict = {}
             runs = [await self._noop(cell, task, kind, screen) for kind in NOOP_KINDS]
             masks = learn_masks(runs, family="mobilegym", app=cell.app, template=task.template)
@@ -605,19 +602,21 @@ async def browse(session: x11_chrome.ChromeSession, cell: Cell) -> None:
                 return
             await _tap(session, here[0])
         home = await _where(session)
-        for pick in _openings(await read_triggers(session), tapped):
+        for item in (True, False):
+            pick = _opening(await read_triggers(session), tapped, item)
+            if pick is None:
+                continue
             tapped.add(pick["id"])
             await _tap(session, pick)
             if not await _return(session, cell, home):
                 return
 
 
-def _openings(triggers: list[dict], tapped: set[str]) -> list[dict]:
-    """A screen's first not yet tapped list item and first other trigger, the tab bar and back controls left out."""
+def _opening(triggers: list[dict], tapped: set[str], item: bool) -> dict | None:
+    """A screen's first not yet tapped list item (a trigger with params) or other trigger, the tab bar and back left
+    out."""
     fresh = [t for t in triggers if t["box"][1] < TAB_BAR_TOP and t["id"] != "system.back" and t["id"] not in tapped]
-    item = next((t for t in fresh if t["params"]), None)
-    other = next((t for t in fresh if not t["params"]), None)
-    return [t for t in (item, other) if t is not None]
+    return next((t for t in fresh if bool(t["params"]) == item), None)
 
 
 async def _tap(session: x11_chrome.ChromeSession, trigger: dict) -> None:
@@ -893,15 +892,15 @@ def report(*outs: Path) -> dict:
     for out in outs:
         for app, seconds in MaskStore(Path(out), SandboxSpec()).setup_s().items():
             setup_s[app] = setup_s.get(app, 0.0) + seconds
-    candidates: dict[str, list[str]] = {}
+    candidates: dict[str, set[str]] = {}
     for out in outs:
         for path in sorted((Path(out) / "masks").glob("*.json")):
             if found := json.loads(path.read_text()).get("meta", {}).get("navigation_candidates"):
-                candidates[path.stem] = found
+                candidates.setdefault(path.stem, set()).update(found)
     return {
         "overall": summary(rows),
         "mask_setup_s": dict(sorted(setup_s.items())),
-        "navigation_candidates": candidates,
+        "navigation_candidates": {app: sorted(found) for app, found in sorted(candidates.items())},
         "setup": dict(sorted(setup.items())),
         "cells": {c: summary(rs) for c, rs in sorted(cells.items())},
     }

@@ -248,6 +248,7 @@ BROWSED = {
     "alipay": {"conversations": [{"id": "p1", "lastReadAt": 1, "lastContent": "hi"}]},
     "spotify": {"_temp": {"likedToast": False}, "likedSongs": []},
     "tencent_meeting": {"currentScheduledMeeting": None, "activeMeeting": None},
+    "weather": {"bundlesByCityId": {"located": {"daily": [1]}}},
 }
 
 
@@ -266,6 +267,7 @@ def test_navigation_alone_is_no_change_in_any_app_the_probe_caught_it_in():
         alipay={"conversations": [{"id": "p1", "lastReadAt": 9, "lastContent": "hi"}]},
         spotify={"_temp": {"likedToast": True, "unlikedTracks": {"x||y": 1}}, "likedSongs": []},
         tencent_meeting={"currentScheduledMeeting": {"id": "m1"}, "activeMeeting": None},
+        weather={"bundlesByCityId": {"located": {"daily": [1], "historicalYesterday": {"high": 3}}}},
     )
     assert material(diff(browsed(), looked), NONE) == []
     assert drop_reason(episode(browsed(), looked), NONE, ["alipay"]) == "empty"

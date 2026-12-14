@@ -328,6 +328,9 @@ NAVIGATION = Masks(
             # apps/TencentMeeting/state.ts:452, on opening a scheduled meeting; its query tasks allow it (tasks.py:373).
             # activeMeeting is not here: starting or chatting in a meeting is what StartFastMeeting and ChatInMeeting check
             ("apps", ("tencent_meeting", "currentScheduledMeeting")),
+            # apps/Weather/pages/WeatherDailyForecastPage.tsx:213 caches yesterday's weather on opening the daily
+            # forecast (utils/weatherStore.ts:198); bench_env reads it nowhere. Found by the browse run
+            ("apps", ("weather", "bundlesByCityId", WILDCARD, "historicalYesterday")),
         ]
     )
 )
