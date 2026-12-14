@@ -19,9 +19,10 @@ On the answer, ``eq`` matches the whole answer (a number alone, with at most a c
 ``contains`` a whole number or token that ends a clause holding no negation (``answer_eq``, ``answer_contains``);
 ``new_*`` ops count a row as new only by an identity absent at the start.
 
-A record sets up and judges only its task's apps (``check_scope``): its patches, assertions and expected changes name
-no other app, and its assertions read a view of the state holding only those apps, the foreground route when it is
-one of them, and the device-level ``OS_FIELDS`` (``scoped_roots``). The side-effect diff still reads the whole state.
+A record sets up and judges only its task's apps (``check_scope``): its patches and expected changes name no other app
+and its patches no ``os`` field but the device-level ``OS_FIELDS``, and its assertions read a view of the state holding
+only those apps, the foreground route when it is one of them, and the whole ``os`` state, where the OS keeps what apps
+write through it, such as Gallery's media store (``scoped_roots``). The side-effect diff still reads the whole state.
 """
 
 import json
@@ -67,7 +68,7 @@ _NUMBER_TEXT = r"-?\d+(?:,\d{3})*(?:\.\d+)?"
 # a number given alone: an optional count word or currency sign, the number, an optional unit (1, 1条, 共3个, ¥12.5)
 _NUMERIC_ANSWER = re.compile(rf"(?:共有|一共|总共|共)?\s*[¥$€£]?\s*(?P<number>{_NUMBER_TEXT})\s*{_UNIT}?")
 _UNIT_TAIL = re.compile(rf"\s*{_UNIT}?\s*")
-# device-level OS fields, which carry no app's identity or data except activeAppId, shown only for the task's own apps
+# device-level OS fields, which carry no app's identity or data except activeAppId; a start patch may write only these
 OS_FIELDS = ("activeAppId", "locale", "time", "location", "hardware", "settings")
 PATCH_KEYS = ("apps", "os")
 # MobileGymEnv.set_state's write, without the try/except that hides a failing patch
@@ -140,8 +141,6 @@ def _check_assertion_scope(assertion: dict, allowed: set[str]) -> None:
     source, head = assertion.get("source", "apps"), _head(assertion.get("path", ""))
     if source == "apps" and head not in allowed:
         raise InvalidRecord(f"an apps assertion must start at one of the task's apps {sorted(allowed)}, not {head!r}")
-    if source == "os" and head not in OS_FIELDS:
-        raise InvalidRecord(f"an os assertion may read only {OS_FIELDS}, not {head!r}")
 
 
 def _change_app(path: str, apps: list[str]) -> str | None:
@@ -417,7 +416,7 @@ def scoped_roots(input, apps: list[str]) -> dict[str, tuple[Any, Any]]:
         return {app: value for app, value in (state or {}).items() if app in allowed}
 
     def device(os_state):
-        view = {k: os_state[k] for k in OS_FIELDS if k in (os_state or {})}
+        view = dict(os_state or {})
         if view.get("activeAppId") not in allowed:
             view["activeAppId"] = None
         return view

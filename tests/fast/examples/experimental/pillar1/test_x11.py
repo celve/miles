@@ -144,7 +144,7 @@ def sessions(monkeypatch):
 
     def opener(kind):
         @contextlib.asynccontextmanager
-        async def open_(task, spec):
+        async def open_(task, spec, **_):
             session = FakeSession(bash=(0, BLOCKED, ""))
             session.display = MOBILEGYM_DISPLAY if isinstance(task, MobileGymTask) else WEBHARBOR_DISPLAY
             session.max_steps = 12

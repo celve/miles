@@ -6,8 +6,12 @@ under ``$MOBILEGYM_ROOT``. ``reset_task`` runs bench_env's ``Controller.setup`` 
 ``mobilegym_evaluator``, under the cookbook's default ``RuntimeConfig``. A task is one record of
 ``tasks/*.jsonl``, or a synthesized record with the fields ``mobilegym_synth`` reads; the reward request adds the
 episode's ``{"stop_reason", "steps", "answer"}``.
+
+``reward`` is ``snapshot`` (the state the judge reads) then ``score``, which reads no page: ``offline_task`` and ``score``
+judge a saved pair of snapshots off the sandbox the same way.
 """
 
+import importlib
 import json
 import os
 import sys
@@ -146,9 +150,31 @@ def install_rllm_stub() -> None:
         sys.modules[name] = module
 
 
+def install_playwright_stub(error: type[Exception] | None = None) -> None:
+    """Stand in for the browser driver bench_env names at import and never calls here, when none is installed.
+
+    ``error`` is what the page raises when a script throws, which ``mobilegym_synth`` catches as the driver's ``Error``.
+    """
+    if "playwright.async_api" in sys.modules:
+        return
+    try:
+        importlib.import_module("playwright.async_api")
+        return
+    except ImportError:
+        pass
+    names = ("async_playwright", "Browser", "BrowserContext", "Page", "Playwright")
+    api = types.ModuleType("playwright.async_api")
+    api.__dict__.update(dict.fromkeys(names, object))
+    api.Error = error or type("Error", (Exception,), {})
+    api.TimeoutError = type("TimeoutError", (api.Error,), {})
+    sys.modules["playwright"] = types.ModuleType("playwright")
+    sys.modules["playwright.async_api"] = api
+
+
 def _mobilegym():
     """MobileGym's cookbook flow and evaluator, with bench_env on the path."""
     install_rllm_stub()
+    install_playwright_stub()
     os.environ.setdefault("MOBILEGYM_ROOT", MOBILEGYM_ROOT)
     for path in (MOBILEGYM_ROOT, os.path.join(MOBILEGYM_ROOT, "mobilegym-rl")):
         if path not in sys.path:
@@ -222,17 +248,64 @@ async def reset_task(page, task) -> dict:
     )
 
 
+def _current(page) -> _Episode:
+    episode = _episode
+    if episode is None or episode.page is not page:
+        raise RuntimeError("no reset on this page: POST /task/reset first")
+    return episode
+
+
+async def snapshot(page, *, start: bool = False) -> dict:
+    """The state and route the judge reads: its initial observation for ``start``, else the page's now."""
+    episode = _current(page)
+    if start:
+        return {"state": episode.init_obs.state, "route": episode.init_obs.route or {}}
+    apps = list(episode.task.apps)
+    state = await episode.env.get_state(required_apps=apps or None)
+    return {"state": state, "route": await episode.env.get_route() or {}}
+
+
 async def reward(page, task) -> dict:
     record = task_record(task)
     facts = episode_facts(record)
-    episode = _episode
-    if episode is None or episode.page is not page or episode.record["task_id"] != record["task_id"]:
+    episode = _current(page)
+    if episode.record["task_id"] != record["task_id"]:
         raise RuntimeError(f"no reset of {record['task_id']} on this page: POST /task/reset first")
+    from bench_env.env.base import Observation
+
+    # Controller.run re-fetches the final state of the task's apps for the judge
+    final = await snapshot(page)
+    try:
+        return await score(
+            record,
+            episode.task,
+            episode.init_obs,
+            Observation(route=final["route"], state=final["state"]),
+            facts,
+            episode.max_steps,
+        )
+    finally:
+        episode.task.teardown(episode.env)
+
+
+def offline_task(record: dict):
+    """``record``'s bench_env task and step limit without a page, for a verifier that reads only the saved states."""
+    flow, _ = _mobilegym()
+    record = task_record(record)
+    if (record.get("verifier") or {}).get("kind") != "assert":
+        raise ValueError(
+            "only an assert verifier scores off the sandbox: a template judge reads params sampled at reset"
+        )
+    task = mobilegym_synth.load_task(flow, record)
+    return task, flow._resolve_max_steps(task)
+
+
+async def score(record: dict, bench_task, init_obs, last_obs, facts: EpisodeFacts, max_steps: int) -> dict:
+    """The reward report for an episode that started at ``init_obs`` and ended at ``last_obs``; reads no page."""
     flow, evaluator = _mobilegym()
-    from bench_env.env.base import ActionType, Observation
+    from bench_env.env.base import ActionType
     from bench_env.runner.base import EpisodeResult, Evaluator, ExecutionResult
 
-    env, bench_task = episode.env, episode.task
     # MobileGymEnv.step reports these two as ActionType members, which on Python 3.11+ the cookbook's
     # str(stop_reason) == "ABORT" never matches, so its abort penalty never applies; keep that reward.
     stop_reason = ActionType(facts.stop_reason) if facts.stop_reason in ("COMPLETE", "ABORT") else facts.stop_reason
@@ -246,21 +319,15 @@ async def reward(page, task) -> dict:
         stop_reason=stop_reason,
         agent_answer=facts.answer,
     )
-    # Controller.run re-fetches the final state of the task's apps for the judge
-    state = await env.get_state(required_apps=list(bench_task.apps) if bench_task.apps else None)
-    last_obs = Observation(route=await env.get_route() or {}, state=state)
-
     cfg = flow.get_config()
     judge = None
     try:
-        judged = mobilegym_synth.judge_task(bench_task, episode.record)
+        judged = mobilegym_synth.judge_task(bench_task, record)
         judge = await Evaluator(judge_mode=cfg.judge_mode, eval_mode=cfg.eval_mode).evaluate(
-            judged, episode.init_obs, last_obs, exec_result
+            judged, init_obs, last_obs, exec_result
         )
     except Exception as e:  # BaseRunner.run_episode scores a judge crash as an errored episode
         exec_result = dc_replace(exec_result, error=f"judge_error: {type(e).__name__}: {e}")
-    finally:
-        bench_task.teardown(env)
     result = EpisodeResult(
         task_id=bench_task.id,
         task_name=bench_task.description,
@@ -268,7 +335,7 @@ async def reward(page, task) -> dict:
         execution=exec_result,
         judge=judge,
         apps=list(bench_task.apps),
-        max_steps=episode.max_steps,
+        max_steps=max_steps,
         **EpisodeResult._task_taxonomy(bench_task),
     )
     artifacts = flow._episode_from_runner_result(record, result, None).artifacts

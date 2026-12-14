@@ -389,12 +389,11 @@ def test_a_record_on_a_benchmark_test_template_is_refused(suffix):
         ({"apps": ["notes", "calendar"]}, {"assertions": GOOD["assertions"], "expected_changes": ["calendar.events"]}),
         (None, {"assertions": [{"path": "", "op": "contains", "expected": {"wechat": {}}}]}),
         (None, {"assertions": [{"path": "[id=u1]", "op": "nonempty"}]}),
-        (None, {"assertions": [{"source": "os", "path": "runningApps", "op": "contains", "expected": "wechat"}]}),
         ({"apps": ["notes"], "patches": [{"os": {"providers": {"sms": {}}}}]}, GOOD),
     ],
 )
 def test_a_record_sets_up_and_judges_only_its_worlds_apps(sub, reset, verifier):
-    with pytest.raises(ValueError, match="not in world 'notes'|outside the task's apps|must start at|may read only"):
+    with pytest.raises(ValueError, match="not in world 'notes'|outside the task's apps|must start at"):
         sub.to_native(record(verifier=verifier, reset=reset))
     relative = {"assertions": GOOD["assertions"], "expected_changes": ["sort", "os.wifi", "apps.notes.notes"]}
     assert sub.to_native(record(verifier=relative))["verifier"]["expected_changes"] == relative["expected_changes"]

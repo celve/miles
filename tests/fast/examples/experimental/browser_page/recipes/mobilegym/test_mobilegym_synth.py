@@ -177,7 +177,6 @@ def test_assertions_observe_only_the_tasks_apps(assertion):
         {"verifier": {"kind": "assert", "assertions": [{"path": "", "op": "nonempty"}]}},
         {"verifier": {"kind": "assert", "assertions": [{"path": "wechat.contacts", "op": "nonempty"}]}},
         {"verifier": {"kind": "assert", "assertions": [{"op": "any_of", "expected": [{"path": "wechat.x"}]}]}},
-        {"verifier": {"kind": "assert", "assertions": [{"source": "os", "path": "notifications", "op": "nonempty"}]}},
         {"verifier": {**FREE["verifier"], "expected_changes": ["apps.wechat.contacts"]}},
     ],
 )
@@ -188,6 +187,15 @@ def test_a_record_sets_up_and_judges_only_its_tasks_apps(change):
         mobilegym_synth.check_scope(record, ["notes"])
     mobilegym_synth.check_scope(FREE, ["notes"])
     mobilegym_synth.check_scope({**FREE, "patches": [{"os": {"hardware": {"wifi": False}}}]}, ["notes"])
+
+
+def test_an_assertion_reads_every_os_path_such_as_the_media_store_gallery_writes():
+    favorite = {"source": "os", "path": "providers.media.favorites", "op": "contains", "expected": "/sdcard/a.jpg"}
+    final = copy.deepcopy(STATE)
+    final["os"]["providers"] = {"media": {"favorites": ["/sdcard/a.jpg"]}}
+    assert mobilegym_synth.assertion_check(favorite, judge_input(STATE, final), ["gallery"])["passed"]
+    assert not mobilegym_synth.assertion_check(favorite, judge_input(STATE, STATE), ["gallery"])["passed"]
+    mobilegym_synth.check_scope({**FREE, "verifier": {"kind": "assert", "assertions": [favorite]}}, ["notes"])
 
 
 def test_new_contains_finds_only_rows_the_episode_added():
