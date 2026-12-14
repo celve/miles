@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -77,11 +78,15 @@ def write_rollout(
     exit_status: str = "done",
     valid: bool = True,
     record: dict | None = None,
+    reset: Callable[[Bundle], Bundle] | None = None,
 ) -> Rollout:
-    """``rollouts/<n>`` from a parity trace, its end bundle replaced by ``edit(start, end)`` and, after the freeze, its
-    ``record`` the one the episode ran."""
+    """``rollouts/<n>`` from a parity trace, its end bundle replaced by ``edit(start, end)``, every bundle passed through
+    ``reset`` when the episode ran from another reset, and, after the freeze, its ``record`` the one the episode ran.
+    """
     path = Path(folder) / str(n)
     cases.write_trace(trace_id, path / "trace")
+    for saved in (path / "trace").glob("*.json.gz") if reset else ():
+        reset(Bundle.load(saved)).save(saved)
     if record is not None:
         meta = json.loads((path / "trace" / "trace.json").read_text())
         (path / "trace" / "trace.json").write_text(json.dumps({**meta, "record": record}, ensure_ascii=False))
@@ -114,6 +119,17 @@ def edited(*, todos: dict | None = None, settings: dict | None = None, stamp: in
         return dataclasses.replace(end, sources=sources)
 
     return edit
+
+
+def other_reset(bundle: Bundle, shift: int = 54_321) -> Bundle:
+    """``bundle`` as a later MobileGym reset seeds it: its directories' ids and the root's stamps come from the clock."""
+    sources = copy.deepcopy(dict(bundle.sources))
+    stamped = re.sub(r"dir_(\d{13})_", lambda m: f"dir_{int(m[1]) + shift}_", json.dumps(sources["os"]["fileSystem"]))
+    sources["os"]["fileSystem"] = json.loads(stamped)
+    root = next(r for r in sources["os"]["fileSystem"]["nodes"] if r["id"] == "root")
+    root["createdAt"] += shift
+    root["modifiedAt"] += shift
+    return dataclasses.replace(bundle, sources=sources)
 
 
 def untouched(start: Bundle, end: Bundle) -> Bundle:
