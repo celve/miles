@@ -203,7 +203,8 @@ class ChatCall:
 
 
 def _told(chat: Chat, client: httpx.AsyncClient, on_call: Callable[[ChatCall], None]) -> Chat:
-    """``chat``, telling ``on_call`` of each request however it ends."""
+    """``chat``, telling ``on_call`` of each request however it ends; a reply whose content is not text fails as
+    ``ModelCallFailed`` first."""
     answered: dict = {}
 
     async def keep(response: httpx.Response) -> None:
@@ -217,6 +218,9 @@ def _told(chat: Chat, client: httpx.AsyncClient, on_call: Callable[[ChatCall], N
         asked, reply, error = time.monotonic(), None, None
         try:
             reply = await chat(messages, first)
+            if reply is not None and not isinstance(reply.get("content"), str | None):
+                kind, reply = type(reply.get("content")).__name__, None
+                raise InfraAbort("ModelCallFailed", f"chat request: the reply's content is a {kind}, not text")
             error = None if reply is not None else "context-length refusal"
             return reply
         except InfraAbort as e:

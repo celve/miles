@@ -340,11 +340,16 @@ def test_a_logged_call_counts_only_the_tokens_the_server_reported_as_counts(body
 
 
 BAD_USAGE = b'{"error": "upstream unavailable", "usage": [1]}'
+BODIES = {
+    "bad_usage": BAD_USAGE,
+    "list_content": b'{"choices": [{"message": {"role": "assistant", "content": [{"type": "text", "text": "hi"}]}}]}',
+    "number_content": b'{"choices": [{"message": {"role": "assistant", "content": 7}}]}',
+}
 
 
 class MisbehavingEndpoint:
-    """Reads each chat request whole, then never answers (``stall``), answers a byte every 50 ms for 2 s (``trickle``)
-    or answers 503 with a malformed ``usage`` (``bad_usage``)."""
+    """Reads each chat request whole, then never answers (``stall``), answers a byte every 50 ms for 2 s (``trickle``),
+    or answers ``BODIES[mode]``: a 503 with a malformed ``usage``, or a 200 whose message content is not text."""
 
     def __init__(self, mode):
         endpoint = self
@@ -356,7 +361,7 @@ class MisbehavingEndpoint:
                 if mode == "stall":
                     time.sleep(2)
                     return
-                body = BAD_USAGE if mode == "bad_usage" else b"x" * 40
+                body = BODIES.get(mode, b"x" * 40)
                 self.send_response(503 if mode == "bad_usage" else 200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -380,7 +385,7 @@ class MisbehavingEndpoint:
         self.server.server_close()
 
 
-@pytest.mark.parametrize("mode", ["stall", "trickle", "bad_usage"])
+@pytest.mark.parametrize("mode", ["stall", "trickle", "bad_usage", "list_content", "number_content"])
 async def test_a_model_request_that_stalls_trickles_or_fails_oddly_is_logged_rerun_then_held(
     fake_sandbox, tmp_path, mode
 ):
@@ -395,8 +400,9 @@ async def test_a_model_request_that_stalls_trickles_or_fails_oddly_is_logged_rer
     calls = read_calls(tmp_path / "candidates" / "c1" / tries.CALLS)
     assert sorted(c.context["rollout"] for c in calls) == [f"rollouts/{n}" for n in range(7)]
     assert all(c.error.startswith("ModelCallFailed") and c.prompt_tokens == 0 for c in calls)
-    if mode == "bad_usage":
-        assert {(c.status, c.response) for c in calls} == {(503, BAD_USAGE.decode())}
+    if mode in BODIES:
+        status = 503 if mode == "bad_usage" else 200
+        assert {(c.status, c.response, c.reply) for c in calls} == {(status, BODIES[mode].decode(), None)}
 
 
 @pytest.mark.parametrize("timeout_s", [float("inf"), float("nan"), -1.0])
