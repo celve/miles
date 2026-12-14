@@ -539,18 +539,32 @@ class GuestServer(http.server.BaseHTTPRequestHandler):
 
 
 def _guest_tools(tmp_path, monkeypatch, windows):
-    """`gio` and `wmctrl` stand-ins on PATH: gio logs its call, wmctrl lists `windows` and logs a raise."""
-    bin_dir, calls = tmp_path / "bin", tmp_path / "calls"
+    """`gio` and `wmctrl` stand-ins on PATH: gio logs its call to its own file, wmctrl logs every call and lists
+    `windows`."""
+    bin_dir, gio_log, calls = tmp_path / "bin", tmp_path / "gio.log", tmp_path / "calls"
     bin_dir.mkdir()
     listing = "".join(f"0x0{i}  0 user-virtual-machine {title}\n" for i, title in enumerate(windows))
-    (bin_dir / "gio").write_text(f'#!/bin/sh\necho "gio $*" >> {calls}\n')
+    (bin_dir / "gio").write_text(f'#!/bin/sh\necho "gio $*" >> {gio_log}\n')
     (bin_dir / "wmctrl").write_text(
-        f'#!/bin/sh\nif [ "$1" = -l ]; then printf %s {shlex.quote(listing)}; else echo "wmctrl $*" >> {calls}; fi\n'
+        f'#!/bin/sh\necho "wmctrl $*" >> {calls}\nif [ "$1" = -l ]; then printf %s {shlex.quote(listing)}; fi\n'
     )
     for tool in ("gio", "wmctrl"):
         (bin_dir / tool).chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-    return calls
+    return gio_log, calls
+
+
+class _Clock:
+    """The replayer's `time`: `sleep` advances `monotonic` instead of waiting."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
 
 
 @pytest.mark.parametrize(
@@ -577,8 +591,17 @@ def test_a_v2_reset_opens_a_file_with_gio_and_its_own_bounded_window_wait(tmp_pa
     cua_replay = sys.modules["cua_replay"]
     monkeypatch.setattr(cua_replay, "SERVER", f"http://127.0.0.1:{server.server_port}")
     monkeypatch.setattr(cua_replay, "LOG", str(tmp_path / "launched.log"))
-    monkeypatch.setattr(replay, "OPEN_S", 0.3)
-    calls = _guest_tools(tmp_path, monkeypatch, windows)
+    monkeypatch.setattr(replay, "OPEN_S", 2.0)
+    monkeypatch.setattr(replay, "time", _Clock())
+    started = []
+
+    def spawn(*args, **kwargs):
+        started.append(subprocess.Popen(*args, **kwargs))
+        return started[-1]
+
+    # gio runs detached, so its log line can land after wmctrl's raise unless the test waits for it.
+    monkeypatch.setattr(replay, "subprocess", SimpleNamespace(run=subprocess.run, Popen=spawn))
+    gio_log, calls = _guest_tools(tmp_path, monkeypatch, windows)
     notes = tmp_path / name
     notes.write_text("eggs\n")
     steps = [{"type": "open", "parameters": {"path": str(notes)}}]
@@ -590,8 +613,10 @@ def test_a_v2_reset_opens_a_file_with_gio_and_its_own_bounded_window_wait(tmp_pa
     server.shutdown()
     assert GuestServer.posted == []
     assert json.loads(out.getvalue().splitlines()[0])["ok"] is ok
-    logged = calls.read_text().splitlines()
-    assert logged[0] == f"gio open {notes}" and (logged[1:] == ["wmctrl -i -a 0x00"]) is ok
+    assert [p.wait() for p in started] == [0]
+    assert gio_log.read_text().splitlines() == [f"gio open {notes}"]
+    raised = ["wmctrl -i -a 0x00"] if ok else []
+    assert calls.read_text().splitlines() == ["wmctrl -l"] * (1 if ok else 3) + raised
 
 
 def test_an_upstream_reset_still_opens_through_the_guest_server(tmp_path, monkeypatch):
