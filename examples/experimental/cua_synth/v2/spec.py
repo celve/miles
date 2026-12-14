@@ -642,9 +642,11 @@ def _new_row_assertions(group: list[Entry], start: Bundle, end: Bundle) -> list[
         key = anchor(group, start)
         out += [{"source": first.source, "path": f"{first.path}[{key.field}={v}].{_step(f)}", "op": "absent"}
                 for v in admitted(key, start) for f in unset]  # fmt: skip
-        # a new row has no start value, so "changed" holds exactly when the edited stamp is set
-        out += [{"source": first.source, "path": f"{first.path}[{key.field}={v}].{_step(f)}", "op": "changed"}
-                for v in admitted(key, start) for f in present]  # fmt: skip
+        for f in present:
+            # a new row has no start value, so "changed" holds exactly when the edited stamp is set on the one new row
+            held = [{"source": first.source, "path": f"{first.path}[{key.field}={v}].{_step(f)}", "op": "changed"}
+                    for v in admitted(key, start)]  # fmt: skip
+            out.append(held[0] if len(held) == 1 else {"op": "any_of", "expected": held})
     return out
 
 

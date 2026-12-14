@@ -12,13 +12,33 @@ from pathlib import Path
 import pytest
 from examples.experimental.browser_page.recipes.mobilegym.mobilegym_template import MOBILEGYM_COMMIT
 from examples.experimental.cua_synth.v2 import clock_audit, spec
+from examples.experimental.cua_synth.v2.clock_audit import ClockStamp
 
 ROOT = Path(os.environ.get("MOBILEGYM_ROOT", "/nonexistent"))
 # a directory holding the typescript package, such as a MobileGym checkout's node_modules/typescript
 TYPESCRIPT = os.environ.get("MOBILEGYM_TYPESCRIPT", "")
 VERDICTS = {"stamp", "user_set", "derived", "other"}
 FORMATS = {"ms", "s", "iso", "date", "time", "elapsed", "id"}
-NO_DIFFERENCE = {"unjudged": [], "gone": [], "changed": [], "judged_in_quiet": [], "quiet_without_sinks": []}
+NO_DIFFERENCE = dict.fromkeys(
+    ["unjudged", "gone", "changed", "judged_in_quiet", "quiet_without_sinks", "keys_differ", "unstamped_keys",
+     "stray_stamps", "uncited_copies"],
+    [],
+)  # fmt: skip
+DISPOSITIONS = VERDICTS - {"stamp"} | {"stamp", "carries", "copy"}
+# stamps the source shows beyond doubt: reclassifying one away fails here, not silently
+KNOWN = {
+    ("apps.wechat.moments", "timestamp"): ClockStamp("ms"),
+    ("apps.wechat.auth.verificationCodes", "issuedAt"): ClockStamp("ms"),
+    ("apps.wechat.chats[].messages", "content"): ClockStamp("time", when=(("type", "time"),)),
+    ("apps.alipay.transferRecords", "timestamp"): ClockStamp("ms"),
+    ("apps.alipay.transferRecords", "orderId"): ClockStamp("id", r"EK(?P<tail>\d{8})01"),
+    ("apps.notes.notes", "trashedAt"): ClockStamp("ms", edit=True),
+    ("apps.railway12306.orders", "createTime"): ClockStamp("iso"),
+    ("apps.x.posts{}", "createdAt"): ClockStamp("iso"),
+    ("apps.reddit.comments{}", "created_utc"): ClockStamp("s"),
+    ("apps.tencent_meeting.history[].participations", "duration"): ClockStamp("elapsed"),
+    ("os.fileSystem.nodes", "createdAt"): ClockStamp("ms"),
+}
 
 
 def _commit(root: Path) -> str | None:
@@ -88,6 +108,40 @@ def test_a_stamp_sink_dropped_from_the_audit_is_unjudged(path, field):
     assert clock_audit.sink_mismatches(dropped, clock_audit.load_sinks())["unjudged"] == sorted(victims)
 
 
+def without(audit: dict, sink: str, drop) -> dict:
+    audit = copy.deepcopy(audit)
+    verdict = next(v for v in audit["sinks"] if v["sink"] == sink)
+    verdict["stamps"] = [s for s in verdict["stamps"] if not drop(s)]
+    return audit
+
+
+def test_one_field_dropped_from_a_line_that_stamps_two_is_reported():
+    audit = without(clock_audit.load_audit(), "apps/Wechat/state.ts:613", lambda s: s["field"] == "issuedAt")
+    found = clock_audit.sink_mismatches(audit, clock_audit.load_sinks())
+
+    assert found == {**NO_DIFFERENCE, "unstamped_keys": ["apps/Wechat/state.ts:613 issuedAt"]}
+    assert ("apps.wechat.auth.verificationCodes", "id") in clock_audit.stamps(audit)
+
+
+def test_a_stamp_line_relabelled_other_is_reported():
+    audit = clock_audit.load_audit()
+    sink = next(
+        v["sink"]
+        for v in audit["sinks"]
+        if any(s["field"] == "timestamp" and s["path"] == "apps.alipay.transferRecords" for s in v["stamps"])
+    )
+    audit = without(audit, sink, lambda s: True)
+    next(v for v in audit["sinks"] if v["sink"] == sink)["verdict"] = "other"
+
+    assert f"{sink} timestamp" in clock_audit.sink_mismatches(audit, clock_audit.load_sinks())["unstamped_keys"]
+
+
+def test_the_stamps_the_source_shows_beyond_doubt_are_declared():
+    stamps = clock_audit.stamps(clock_audit.load_audit())
+
+    assert {k: v for k, v in KNOWN.items() if v not in stamps.get(k, ())} == {}
+
+
 def test_a_sink_whose_file_is_called_quiet_while_judged_is_reported():
     audit = copy.deepcopy(clock_audit.load_audit())
     judged = next(v["sink"] for v in audit["sinks"] if v["verdict"] == "stamp")
@@ -104,6 +158,7 @@ def test_every_verdict_is_well_formed_and_clock_stamps_is_the_audits_stamps():
     for sink in audit["sinks"]:
         assert sink["verdict"] in VERDICTS and sink["note"], sink
         assert (sink["verdict"] == "stamp") == bool(sink["stamps"]), sink
+        assert set(sink["keys"].values()) <= DISPOSITIONS, sink
         for stamp in sink["stamps"]:
             assert stamp["format"] in FORMATS and stamp["path"].startswith(("apps.", "os.")), sink
             if stamp["format"] == "id":

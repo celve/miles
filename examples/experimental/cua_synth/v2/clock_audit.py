@@ -123,18 +123,38 @@ def load_sinks(path: Path = SINKS) -> list[dict]:
 
 
 def sink_mismatches(audit: dict, scanned: list[dict]) -> dict[str, list[str]]:
-    """Sinks the scan finds outside the audit's quiet files that it has not judged, judged sinks the scan no longer
-    finds or reads differently, and quiet files the scan finds nothing in."""
+    """Where the audit and the scan disagree: sinks outside the quiet files it has not judged, judged sinks the scan no
+    longer finds or reads differently, and, per scanned key of a judged sink, a disposition missing or unbacked."""
     quiet = audit["quiet_files"]
-    found = {s["sink"]: s["text"] for s in scanned}
-    judged = {v["sink"]: v["text"] for v in audit["sinks"]}
+    found = {s["sink"]: s for s in scanned}
+    judged = {v["sink"]: v for v in audit["sinks"]}
     files = {ref.rsplit(":", 1)[0] for ref in found}
+    copied = {stamp["via"] for v in audit["sinks"] for stamp in v["stamps"] if "via" in stamp}
+    keys_differ, unstamped, stray, uncited = [], [], [], []
+    for ref, verdict in judged.items():
+        if ref not in found:
+            continue
+        keys = verdict["keys"]
+        if set(keys) != set(found[ref]["keys"]):
+            keys_differ.append(ref)
+        stamped = {stamp["key"] for stamp in verdict["stamps"]}
+        # a field key needs its own stamp; a key carrying the row needs only some stamp on the line
+        unstamped += [f"{ref} {k}" for k, d in keys.items()
+                      if (d == "stamp" and k not in stamped) or (d == "carries" and not stamped)]  # fmt: skip
+        stray += [f"{ref} {k}" for k in stamped if keys.get(k) not in ("stamp", "carries")]
+        uncited += [f"{ref} {k}" for k, d in keys.items() if d == "copy" and ref not in copied]
+        if (verdict["verdict"] == "stamp") != any(d in ("stamp", "carries") for d in keys.values()):
+            stray.append(f"{ref} (verdict)")
     return {
         "unjudged": sorted(r for r in found if r not in judged and r.rsplit(":", 1)[0] not in quiet),
         "gone": sorted(r for r in judged if r not in found),
-        "changed": sorted(r for r in judged if r in found and found[r] != judged[r]),
+        "changed": sorted(r for r in judged if r in found and found[r]["text"] != judged[r]["text"]),
         "judged_in_quiet": sorted(r for r in judged if r.rsplit(":", 1)[0] in quiet),
         "quiet_without_sinks": sorted(f for f in quiet if f not in files),
+        "keys_differ": sorted(keys_differ),
+        "unstamped_keys": sorted(unstamped),
+        "stray_stamps": sorted(stray),
+        "uncited_copies": sorted(uncited),
     }
 
 
