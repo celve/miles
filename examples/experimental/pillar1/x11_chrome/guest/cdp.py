@@ -22,6 +22,10 @@ class CdpError(Exception):
     """Chrome refused a command, or the script it ran threw."""
 
 
+class ScriptError(CdpError):
+    """The script the page ran threw; any other refusal is the browser's, not the script's."""
+
+
 class CdpClosed(Exception):
     """The page or the browser is gone."""
 
@@ -72,7 +76,7 @@ class Connection:
             "Runtime.evaluate", timeout_s, expression=expression, returnByValue=True, awaitPromise=True
         )
         if details := result.get("exceptionDetails"):
-            raise CdpError((details.get("exception") or {}).get("description") or details.get("text"))
+            raise ScriptError((details.get("exception") or {}).get("description") or details.get("text"))
         return result["result"].get("value")
 
     async def close(self) -> None:
