@@ -3,9 +3,10 @@ training entry point (``pillar1.agent.run`` on ``records.materialize``, the reco
 call), and labelled by how often the policy solves it.
 
 The **policy** makes 4 rollouts; the **solver** makes 2 only if the policy solved none. Each is an OpenAI-compatible
-endpoint given by URL. An infra failure (``InfraAbort``: sandbox, transport, model endpoint, verifier error, or a trace
-missing its end bundle) is rerun until the phase has its valid attempts, at most 3 reruns per candidate over both
-phases; past that the candidate is held, not rejected. A rollout succeeds when it is valid, eligible and rewarded 1
+endpoint given by URL, each chat request under a deadline. An infra failure (``InfraAbort``: sandbox, transport, a model
+request refused or past its deadline, verifier error, or a trace missing its end bundle) is rerun until the phase has
+its valid attempts, at most 3 reruns per candidate over both phases; past that the candidate is held, not rejected. A
+rollout succeeds when it is valid, eligible and rewarded 1
 (A3); S5 adds judge confirmation and recomputes the label with ``label``.
 
 | label | policy successes of 4 | solver |
@@ -56,6 +57,9 @@ CANDIDATE_SCHEMA = "cua_synth.v2.candidate/1"
 ROLLOUT_SCHEMA = "cua_synth.v2.rollout/1"
 S4_SCHEMA = "cua_synth.v2.s4/1"
 POLICY_TRIES, SOLVER_TRIES, MAX_RERUNS = 4, 2, 3
+REQUEST_TIMEOUT_S = 600.0
+# the episode owns these keys of a chat request (training's build_chat_request_kwargs reserves them too)
+RESERVED_REQUEST_KEYS = frozenset({"messages"})
 LABELS = ("trainable", "reserve", "easy", "held")
 Role = Literal["policy", "solver"]
 ROLLOUT_FIELDS = (
@@ -101,6 +105,13 @@ class Actor:
     base_url: str
     checkpoint: str
     request_kwargs: dict[str, Any] = field(default_factory=dict)
+    timeout_s: float = REQUEST_TIMEOUT_S
+
+    def __post_init__(self):
+        if reserved := sorted(RESERVED_REQUEST_KEYS & set(self.request_kwargs)):
+            raise ValueError(f"the {self.role}'s request options may not set {reserved}")
+        if not self.timeout_s > 0:
+            raise ValueError(f"the {self.role}'s request timeout must be positive, not {self.timeout_s}")
 
     @property
     def model(self) -> str:
@@ -235,7 +246,12 @@ class Tries:
             }
             try:
                 result = await agent.run(
-                    actor.base_url, prompt["prompt"], actor.request_kwargs, prompt["metadata"], evidence=dest / "trace"
+                    actor.base_url,
+                    prompt["prompt"],
+                    actor.request_kwargs,
+                    prompt["metadata"],
+                    evidence=dest / "trace",
+                    request_timeout_s=actor.timeout_s,
                 )
             except InfraAbort as e:
                 row["infra_error"] = f"{e.exit_status}: {e}"[:2000]
@@ -344,13 +360,15 @@ def actor_args(parser: argparse.ArgumentParser, role: Role, required: bool = Tru
     parser.add_argument(f"--{role}-url", required=required, help=f"the {role}'s OpenAI-compatible endpoint")
     parser.add_argument(f"--{role}-checkpoint", required=required, help="recorded with each rollout and label")
     parser.add_argument(f"--{role}-request", default="{}", help="JSON merged into each chat request (model, sampling)")
+    parser.add_argument(f"--{role}-timeout", type=float, default=REQUEST_TIMEOUT_S, help="seconds per chat request")
 
 
 def actor_from(args: argparse.Namespace, role: Role) -> Actor | None:
     given = vars(args)
     if given[f"{role}_url"] is None:
         return None
-    return Actor(role, given[f"{role}_url"], given[f"{role}_checkpoint"], json.loads(given[f"{role}_request"]))
+    request = json.loads(given[f"{role}_request"])
+    return Actor(role, given[f"{role}_url"], given[f"{role}_checkpoint"], request, timeout_s=given[f"{role}_timeout"])
 
 
 async def _run(args: argparse.Namespace) -> list[dict]:

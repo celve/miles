@@ -1,7 +1,11 @@
 """S4 real tries offline: labels, valid-attempt reruns, the solver on 0/4, the on-disk layout, the utility sample, and
 the live check's scripted endpoint; ``agent.run`` is faked by one writing a trace as the X11 session does."""
 
+import contextlib
 import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 import pytest
@@ -12,6 +16,8 @@ from examples.experimental.cua_synth.v2.export_manifest import record_digest
 from examples.experimental.cua_synth.v2.spec import Spec
 from examples.experimental.cua_synth.v2.tries import Actor, Candidate, Tries
 from examples.experimental.pillar1 import agent, records
+
+from tests.fast.examples.experimental.pillar1.test_agent import FakeScreen
 
 from miles.rollout.agentic.errors import InfraAbort
 
@@ -53,10 +59,11 @@ class FakeRun:
         self.calls = []
         monkeypatch.setattr(agent, "run", self)
 
-    async def __call__(self, base_url, prompt, request_kwargs=None, metadata=None, *, evidence=None):
+    async def __call__(self, base_url, prompt, request_kwargs=None, metadata=None, *, evidence=None, **kwargs):
         name = metadata["id"].removeprefix("cua_synth:")
         outcome = self.plays[(base_url, name) if (base_url, name) in self.plays else base_url].pop(0)
         self.calls.append((base_url, prompt, metadata["id"], evidence))
+        self.kwargs = {"request_kwargs": request_kwargs, **kwargs}
         writer = TraceWriter(evidence, family="mobilegym", record={"task_id": "t"})
         state = {"state": {"apps": {}, "os": {}}, "route": {}}
         writer.add(Bundle.from_snapshot("mobilegym", "start", state))
@@ -221,8 +228,8 @@ async def test_the_utility_sample_reports_mixed_success_and_non_constant_reward_
     )
     for name in ("t", "r", "e"):
         await make(tmp_path).run(candidate(name))
-    chosen = utility.pick(tmp_path, 5, "s")
-    assert chosen == {"trainable": ["t"], "reserve": ["r"], "easy": ["e"]}
+    chosen, stale = utility.pick(tmp_path, 5, "s", "iter_39")
+    assert chosen == {"trainable": ["t"], "reserve": ["r"], "easy": ["e"]} and stale == []
     found = await utility.sample(make(tmp_path, solver=False), chosen)
     assert found["labels"] == {
         "trainable": {"sampled": 1, "complete": 1, "incomplete": 0, "mixed_success": 1.0, "non_constant_reward": 1.0},
@@ -236,13 +243,95 @@ async def test_the_utility_sample_reports_mixed_success_and_non_constant_reward_
 
 def test_the_utility_pick_is_seeded_and_capped_per_label(tmp_path):
     for i in range(6):
-        home = tmp_path / "candidates" / f"c{i}"
-        home.mkdir(parents=True)
+        c = candidate(f"c{i}")
+        c.save(tmp_path / "candidates" / c.id)
         label = "trainable" if i < 4 else "held"
-        (home / "s4.json").write_text(json.dumps({"candidate": f"c{i}", "label": label}))
-    first = utility.pick(tmp_path, 2, "a")
-    assert first == utility.pick(tmp_path, 2, "a") and len(first["trainable"]) == 2
-    assert first["reserve"] == first["easy"] == []
+        summary = {"candidate": c.id, "label": label, "checkpoint": "ck", "record_digest": record_digest(c.record)}
+        (tmp_path / "candidates" / c.id / "s4.json").write_text(json.dumps(summary))
+    first, stale = utility.pick(tmp_path, 2, "a", "ck")
+    assert (first, stale) == utility.pick(tmp_path, 2, "a", "ck") and len(first["trainable"]) == 2
+    assert first["reserve"] == first["easy"] == [] and stale == []
+
+
+async def test_the_utility_pick_leaves_out_labels_of_another_checkpoint_or_a_changed_record(monkeypatch, tmp_path):
+    FakeRun(monkeypatch, policy=["success", "fail", "fail", "fail"] * 3)
+    for name in ("same", "old", "edited"):
+        await make(tmp_path).run(candidate(name))
+    s4 = tmp_path / "candidates" / "old" / "s4.json"
+    s4.write_text(json.dumps(json.loads(s4.read_text()) | {"checkpoint": "iter_30"}))
+    edited = candidate("edited")
+    edited.record = edited.record.model_copy(update={"instruction": "Something else."})
+    edited.save(tmp_path / "candidates" / "edited")
+    chosen, stale = utility.pick(tmp_path, 5, "s", "iter_39")
+    assert chosen["trainable"] == ["same"]
+    assert stale == [
+        {"candidate": "edited", "why": "its record changed since it was labelled"},
+        {"candidate": "old", "why": "labelled at checkpoint iter_30"},
+    ]
+    found = await utility.sample(make(tmp_path, solver=False), {"trainable": []}, stale)
+    assert found["stale"] == stale
+
+
+# ---- request options and deadlines ----
+
+
+@pytest.mark.parametrize(
+    "kwargs,error", [({"request_kwargs": {"messages": []}}, "messages"), ({"timeout_s": 0}, "timeout")]
+)
+def test_an_actor_refuses_to_replace_the_episodes_messages_or_wait_without_a_deadline(kwargs, error):
+    with pytest.raises(ValueError, match=error):
+        Actor("policy", POLICY, "ck", **kwargs)
+
+
+async def test_the_actors_request_options_and_deadline_reach_the_agent(monkeypatch, tmp_path):
+    run = FakeRun(monkeypatch, policy=["success"])
+    t = Tries(tmp_path, Actor("policy", POLICY, "ck", {"temperature": 1.0}, timeout_s=42.0))
+    await t.rollouts(candidate(), "policy", 1)
+    assert run.kwargs == {"request_kwargs": {"temperature": 1.0}, "request_timeout_s": 42.0}
+
+
+class StalledEndpoint:
+    """Reads a whole chat request and never answers it before the client's deadline."""
+
+    def __init__(self):
+        endpoint = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                endpoint.requests += 1
+                time.sleep(2)
+
+            def log_message(self, *args):
+                pass
+
+        self.requests, self.server = 0, ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.base_url = f"http://127.0.0.1:{self.server.server_port}"
+
+    def __enter__(self):
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+async def test_a_stalled_model_request_through_agent_run_is_infra_rerun_then_held(monkeypatch, tmp_path):
+    @contextlib.asynccontextmanager
+    async def screen(task, spec, **kwargs):
+        yield FakeScreen()
+
+    monkeypatch.setattr(agent, "open_screen", screen)
+    monkeypatch.setattr(agent.Config, "verifier", lambda self, record: None)
+    with StalledEndpoint() as endpoint:
+        policy = Actor("policy", endpoint.base_url, "ck", timeout_s=0.2)
+        summary = await Tries(tmp_path, policy, Actor("solver", endpoint.base_url, "ck")).run(candidate())
+    rows = tries.load_rollouts(tmp_path / "candidates" / "c1")
+    assert (summary["label"], summary["reason"], summary["reruns"], len(rows)) == ("held", "infra", 3, 7)
+    assert endpoint.requests == 7 and all(
+        r["infra_error"].startswith("ModelCallFailed: chat request: ReadTimeout") for r in rows
+    )
 
 
 # ---- the live check's scripted endpoint ----

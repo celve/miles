@@ -146,12 +146,14 @@ async def run(
     metadata: dict | None = None,
     *,
     evidence: Path | None = None,
+    request_timeout_s: float | None = None,
     **kwargs,
 ) -> dict:
     """One episode; ``prompt`` is the record's instruction, which the episode shows as its family resets it.
 
-    ``evidence`` (cua_synth S4; training never passes it) is a directory for the session's bundle trace and each
-    screenshot the model was shown, as ``frames/<n>.png``."""
+    cua_synth S4 alone passes the rest (training never does): ``evidence``, a directory for the session's bundle trace
+    and each screenshot the model was shown, as ``frames/<n>.png``; ``request_timeout_s``, the deadline of each chat
+    request, past which it fails as ``ModelCallFailed``."""
     config = Config.from_env()
     record = record_of(metadata or {})
     try:
@@ -168,7 +170,7 @@ async def run(
         async with (
             # only an S4 call names evidence, so a screen opener that takes none still serves training
             open_screen(task, spec, **({} if evidence is None else {"evidence": evidence})) as screen,
-            httpx.AsyncClient(base_url=base_url, timeout=None) as policy,
+            httpx.AsyncClient(base_url=base_url, timeout=request_timeout_s) as policy,
         ):
             if evidence is not None:
                 screen = FramedScreen(screen, Path(evidence) / "frames")
