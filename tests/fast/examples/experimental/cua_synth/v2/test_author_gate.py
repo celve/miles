@@ -1049,7 +1049,13 @@ def test_hidden_fields_are_passed_over_without_a_whole_state_diff_each(tmp_path,
     assert len(calls) <= len(built) + 1
 
 
-def test_static_rules_lose_a_saved_spec_whose_discovered_value_the_start_lacks(tmp_path):
+@pytest.mark.parametrize(
+    "source, error",
+    [("apps:notes.notes[id=nope].folderId", "holds nothing in the start state"), ("apps:", "is not <apps|os>:<path>"),
+     ("apps:notes.notes[", "discovered source"), ("", "is not <apps|os>:<path>")],
+    ids=["a row the start lacks", "no path", "an unclosed selector", "empty"],
+)  # fmt: skip
+def test_static_rules_lose_a_saved_spec_whose_discovered_value_the_start_lacks(source, error, tmp_path):
     # a spec saved before check_spec refused it must lose at the static stage, not raise out of the run
     trace = cases.load("notes.create", tmp_path)
     reply = cases.reply('Add a note titled "Groceries" that says "milk"', new_note(),
@@ -1057,9 +1063,9 @@ def test_static_rules_lose_a_saved_spec_whose_discovered_value_the_start_lacks(t
     spec = Spec.from_reply(reply, "notes")
     spec.entries.append(spec.entries[0].model_copy(update={
         "cls": "incidental", "field": "folderId", "value": spec.entries[0].value.model_copy(
-            update={"target": None, "discovered": "apps:notes.notes[id=nope].folderId"})}))  # fmt: skip
+            update={"target": None, "discovered": source})}))  # fmt: skip
 
     (rule, *_) = gate.static_rules(spec, trace, [])
 
     assert rule.name == "rule:visibility" and not rule.ok
-    assert "holds nothing in the start state" in rule.detail
+    assert error in rule.detail

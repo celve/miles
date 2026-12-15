@@ -981,3 +981,18 @@ def test_a_discovered_value_from_a_row_only_the_end_holds_is_refused(cls):
         SpecError, match=r"holds nothing in the start state: .*is a \{'target': \.\.\.\} or is left out"
     ):
         compiled([swim, read], instruction='Add "Swim"', literals=[{"text": "Swim", "entry": 0}])
+
+
+def test_an_empty_discovered_source_is_refused_in_any_class():
+    # sol's #310 round 1: an empty string skipped the truthiness check and bypassed discovery
+    read = {
+        "class": "incidental",
+        "path": "todo.items",
+        "entity": "new_row",
+        "field": "list",
+        "value": {"discovered": ""},
+    }
+    swim = entry("todo.items", "Swim", entity="new_row", field="text")
+
+    with pytest.raises(SpecError, match=r"is not <apps\|os>:<path>"):
+        compiled([swim, read], instruction='Add "Swim"', literals=[{"text": "Swim", "entry": 0}])

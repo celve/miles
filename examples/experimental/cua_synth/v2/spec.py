@@ -300,7 +300,7 @@ def _check_entry(entry: Entry, spec: Spec, start: Bundle, end: Bundle, where: st
         return
     if entry.cls == "incidental" and entry.entity == "field" and _container_both(entry, start, end):
         raise SpecError(f"{where}: an incidental field is a leaf or a subtree added or removed whole, not a container")
-    if entry.value is not None and entry.value.discovered:
+    if entry.value is not None and entry.value.discovered is not None:
         value_of(entry, start)  # every class: visibility reads each discovered value from the start
     if entry.cls != "required":
         return
@@ -629,10 +629,11 @@ def discovered_texts(
     texts = [([b.text], None) for b in spec.literals if b.to == "key" and b.text not in labels]
     texts += [([t], None) for t in labels]
     for e in spec.entries:
-        if e.value is not None and e.value.discovered:
+        if e.value is not None and e.value.discovered is not None:
+            value = value_of(e, start)  # first, so a malformed or missing source raises SpecError
             source, _, path = e.value.discovered.partition(":")
             app = path_steps(path)[0] if source == "apps" else None
-            texts.append((displays(value_of(e, start)), app[0] if isinstance(app, tuple) else app))
+            texts.append((displays(value), app[0] if isinstance(app, tuple) else app))
     return [t for i, t in enumerate(texts) if t not in texts[:i]]
 
 
