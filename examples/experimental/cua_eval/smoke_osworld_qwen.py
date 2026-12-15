@@ -3,9 +3,9 @@
 No VM: each task's recorded screenshots (from an OSWorld result directory) are fed in step order to
 `mm_agents.qwen.QwenAgent.predict`, which builds its upstream prompt, calls the endpoint and parses the reply.
 The screenshots come from another agent's trajectory, so this checks prompt, transport and parsing, not task success.
-Each reply is `tool_call` when upstream's parser turned a tool call into actions that compile, `fallback` when it
-dispatched nothing (no call, an unknown action, or one missing its arguments) and substituted WAIT or FAIL, and
-`invalid` when it returned no action or one that does not compile.
+Each reply is `action` when upstream's parser returned at least one executable action and all compile,
+`terminal_only` when it returned only WAIT/DONE/FAIL (an explicit wait, screenshot or terminate, or upstream's
+substitute for a reply it could not dispatch; the stored response says which), and `invalid` otherwise.
 
     python smoke_osworld_qwen.py run --osworld-root OSWorld --result-dir results/pyautogui/screenshot/MiniMax-M3 \
         --task chrome/121ba48f-9e17-48ce-9bc6-a4fb17a7ebba --steps 8 --thinking off \
@@ -32,13 +32,7 @@ def recorded_screenshots(task_dir: Path) -> list[Path]:
     return sorted(task_dir.glob("step_*.png"), key=_step_number)
 
 
-# Upstream actions whose dispatch itself emits a terminal token, so that token is not the empty-dispatch fallback.
-TERMINAL_EMITTING = {"wait", "screenshot", "terminate", "call_user"}
-
-
-def classify_reply(response: str, actions: list[str]) -> str:
-    from mm_agents.qwen.parser import iter_tool_call_params
-
+def classify_reply(actions: list[str]) -> str:
     if not actions:
         return "invalid"
     for action in actions:
@@ -48,11 +42,7 @@ def classify_reply(response: str, actions: list[str]) -> str:
             compile(action, "<action>", "exec")
         except SyntaxError:
             return "invalid"
-    if all(action in TERMINAL_ACTIONS for action in actions):
-        called = {params.get("action") for params in iter_tool_call_params(response)}
-        if not called & TERMINAL_EMITTING:
-            return "fallback"
-    return "tool_call"
+    return "terminal_only" if all(action in TERMINAL_ACTIONS for action in actions) else "action"
 
 
 def _count_images(messages: list[dict]) -> int:
@@ -107,7 +97,7 @@ def make_agent(thinking: bool, args):
     )
 
 
-def run_task(task: str, args, calls: list) -> list[dict]:
+def run_task(task: str, args, calls: list, out) -> None:
     domain, example_id = task.split("/")
     config = json.loads(
         (args.osworld_root / "evaluation_examples/examples" / domain / f"{example_id}.json").read_text()
@@ -117,35 +107,29 @@ def run_task(task: str, args, calls: list) -> list[dict]:
         raise SystemExit(f"no step_*.png under {args.result_dir / domain / example_id}")
     agent = make_agent(args.thinking == "on", args)
     agent.reset()
-    rows = []
     for index, shot in enumerate(shots):
         calls.clear()
         start = time.monotonic()
         response, actions = agent.predict(config["instruction"], {"screenshot": shot.read_bytes()})
-        rows.append(
-            {
-                "task": task,
-                "thinking": args.thinking,
-                "step": index + 1,
-                "screenshot": shot.name,
-                "images_in_prompt": calls[-1]["images"] if calls else None,
-                "seconds": round(time.monotonic() - start, 3),
-                "usage": calls[-1]["usage"] if calls else None,
-                "calls": len(calls),
-                "has_think": "<think>" in response
-                and bool(response.split("</think>")[0].replace("<think>", "").strip()),
-                "parse": classify_reply(response, actions),
-                "actions": actions,
-                "response": response,
-            }
-        )
-        print(
-            json.dumps({k: rows[-1][k] for k in ("task", "thinking", "step", "seconds", "parse", "actions")}),
-            flush=True,
-        )
+        row = {
+            "task": task,
+            "thinking": args.thinking,
+            "step": index + 1,
+            "screenshot": shot.name,
+            "images_in_prompt": calls[-1]["images"] if calls else None,
+            "seconds": round(time.monotonic() - start, 3),
+            "usage": calls[-1]["usage"] if calls else None,
+            "calls": len(calls),
+            "has_think": "<think>" in response and bool(response.split("</think>")[0].replace("<think>", "").strip()),
+            "parse": classify_reply(actions),
+            "actions": actions,
+            "response": response,
+        }
+        out.write(json.dumps(row) + "\n")
+        out.flush()
+        print(json.dumps({k: row[k] for k in ("task", "thinking", "step", "seconds", "parse", "actions")}), flush=True)
         if any(action in ("DONE", "FAIL") for action in actions):
             break
-    return rows
 
 
 def rescore(path: Path) -> None:
@@ -157,7 +141,7 @@ def rescore(path: Path) -> None:
     for row in rows:
         folded[row["task"]] = update_folding_state(row["step"], folded.get(row["task"], 0), IMAGE_MAX, FOLD_SIZE)
         row["images_in_prompt"] = row["step"] - folded[row["task"]]
-        row["parse"] = classify_reply(row["response"], row["actions"])
+        row["parse"] = classify_reply(row["actions"])
     path.write_text("".join(json.dumps(row) + "\n" for row in rows))
 
 
@@ -188,8 +172,7 @@ def main():
     _install_request_hook(calls)
     with args.out.open("w") as out:
         for task in args.task:
-            for row in run_task(task, args, calls):
-                out.write(json.dumps(row) + "\n")
+            run_task(task, args, calls, out)
 
 
 if __name__ == "__main__":

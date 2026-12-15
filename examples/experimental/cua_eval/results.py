@@ -132,8 +132,8 @@ def convert_harbor(job_dir: Path, **labels) -> list[Attempt]:
     n_total = json.loads(job_result.read_text())["n_total_trials"]
     (agent,) = json.loads((job_dir / "config.json").read_text())["agents"]
     model = agent["model_name"].split("/", 1)[-1]
-    # Trial.create writes a trial's config.json first; other children, such as a regrade's .sources/, are not trials.
-    trial_dirs = sorted(p for p in job_dir.iterdir() if (p / "config.json").is_file())
+    # A trial dir holds its result.json once finished and its config.json from the start; a regrade's .sources/ has neither.
+    trial_dirs = sorted(p for p in job_dir.iterdir() if (p / "result.json").is_file() or (p / "config.json").is_file())
     if len(trial_dirs) > n_total:
         raise SystemExit(f"{job_dir} holds {len(trial_dirs)} trials but declares {n_total}")
     attempts = []

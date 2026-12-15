@@ -107,6 +107,17 @@ def test_harbor_regrade_source_cache_is_not_a_trial(tmp_path):
     assert len(attempts) == 5 and not any(a.failure for a in attempts)
 
 
+def test_harbor_archive_keeping_only_trial_results_converts_every_trial(tmp_path):
+    job = tmp_path / "job"
+    shutil.copytree(HARBOR_JOB, job)
+    for trial_config in job.glob("*/config.json"):
+        trial_config.unlink()
+
+    attempts = results.convert_harbor(job, **HARBOR_LABELS)
+
+    assert [a.success for a in attempts] == [True] * 5
+
+
 def test_harbor_job_with_more_trials_than_declared_is_refused(tmp_path):
     job = tmp_path / "job"
     shutil.copytree(HARBOR_JOB, job)
