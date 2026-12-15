@@ -966,3 +966,15 @@ def test_the_far_forbidden_edit_is_a_setting_never_an_identity_or_a_hidden_field
     assert settings.targets and not any(".settings." in t or t.endswith((".id", "].id")) for t in settings.targets)
     assert probe("forbidden", spec, trace, Masks(frozenset({("apps", ("notes",))}))).missing.startswith(gate.NA)
     assert run_gate(spec, record, trace.start, trace.last).passed
+
+
+def test_hidden_fields_are_passed_over_without_a_whole_state_diff_each(tmp_path, monkeypatch):
+    trace, spec, _ = candidate("notes.todo_done", tmp_path)
+    calls, real = [], gate.diff
+    monkeypatch.setattr(gate, "diff", lambda *a, **k: calls.append(1) or real(*a, **k))
+    everything = Masks(frozenset({("apps", ("notes",))}))
+
+    built = gate.probes(spec, trace.start, trace.last, mobilegym_root=ROOT, masks=everything)
+
+    assert next(p for p in built if p.name == "forbidden").missing.startswith(gate.NA)
+    assert len(calls) <= len(built) + 1

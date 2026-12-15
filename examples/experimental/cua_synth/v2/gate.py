@@ -37,7 +37,7 @@ from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import
 from examples.experimental.cua_synth.v2 import desktop_spec
 from examples.experimental.cua_synth.v2 import verify as offline
 from examples.experimental.cua_synth.v2.bundle import Bundle, Episode, Trace
-from examples.experimental.cua_synth.v2.diff import Masks, diff, material, render, taken, trim
+from examples.experimental.cua_synth.v2.diff import NAVIGATION, Change, Masks, diff, material, render, taken, trim
 from examples.experimental.cua_synth.v2.frames import Frame, shown_on
 from examples.experimental.cua_synth.v2.spec import (
     BENCH_ID_FIELDS,
@@ -176,11 +176,12 @@ def probes(
     for i, entry in enumerate(spec.required()):
         for kind, mutate in (("wrong_value", _wrong_value), ("wrong_record", _wrong_record), ("partial", _partial)):
             out.append(_probe(f"{kind}:{i}", end, lambda s, e=entry, m=mutate: m(e, ctx, s)))
-    out.append(_probe("collateral", end, lambda s: _collateral(ctx, s)))
+    collateral = _probe("collateral", end, lambda s: _collateral(ctx, s))
+    out.append(collateral)
     for i, group in enumerate(new_row_groups(spec)):
         out.append(_probe(f"collateral_new_row:{i}", end, lambda s, g=group: _new_row_field(g, ctx, s)))
         out.append(_probe(f"unset_new_row:{i}", end, lambda s, g=group: _unset_field(g, ctx, s)))
-    out.append(_probe("forbidden", end, lambda s: _forbidden(ctx, s)))
+    out.append(_probe("forbidden", end, lambda s: _forbidden(ctx, s, avoid=set(collateral.targets))))
     return out
 
 
@@ -340,10 +341,11 @@ def _unset_field(group: list[Entry], ctx: _Context, sources: dict) -> str | None
     return None
 
 
-def _forbidden(ctx: _Context, sources: dict) -> str | None:
+def _forbidden(ctx: _Context, sources: dict, avoid: set[str] = frozenset()) -> str | None:
     """A change the spec does not allow to a field of the task's own state that a user sets: never an identity or a
     field the masks or navigation hide; a flag among the app's settings outside the changed container first, then
-    one inside it, then any settings field, before the app's other state (view and playback flags, live data)."""
+    one inside it, then any settings field, before the app's other state (view and playback flags, live data). A
+    field in ``avoid``, the collateral probe's, comes last, so the two probes are distinct states where they can be."""
     entry = ctx.spec.required()[0]
     head = path_steps(entry.path)[0]
     head = head[0] if isinstance(head, tuple) else head
@@ -352,13 +354,20 @@ def _forbidden(ctx: _Context, sources: dict) -> str | None:
     changes = diff(ctx.start, ctx.end)
     added = {_canonical(c.after) for c in changes if c.kind == "added"}
     added |= {_canonical(row) for c in changes for row in c.added}
-    leaves = _leaves(sources[entry.source].get(head), f"{entry.source}.{head}", skip=added)
-    allowed = [(path, holder, key) for path, holder, key in leaves if ctx.forbidden(path, holder[key])]
+    leaves = _leaves(sources[entry.source].get(head), f"{entry.source}.{head}", skip=added, keys=(head,))
+    allowed = [leaf for leaf in leaves if ctx.forbidden(leaf[0], leaf[1][leaf[2]])]
     if not allowed:
         return "no field of the task's state is forbidden"
     near = bench_path(entry.source, entry.path if entry.entity != "field" else _parent_path(entry.path))
-    order = sorted((leaf for leaf in allowed if leaf[2] not in BENCH_ID_FIELDS), key=lambda leaf: _rank(leaf, near))
-    for _, holder, key in order:
+    # masked or navigation fields are passed over by path, so only a chosen field costs a whole-state diff
+    shown = [
+        leaf
+        for leaf in allowed
+        if leaf[2] not in BENCH_ID_FIELDS
+        and not any(m.covers(Change(entry.source, leaf[3], "changed")) for m in (ctx.masks, NAVIGATION))
+    ]
+    order = sorted(shown, key=lambda leaf: (leaf[0] in avoid, _rank(leaf, near)))
+    for _, holder, key, _ in order:
         before = holder[key]
         holder[key] = _outside([before], before)
         if material(diff(ctx.end, dataclasses.replace(ctx.end, sources=sources)), ctx.masks):
@@ -367,8 +376,8 @@ def _forbidden(ctx: _Context, sources: dict) -> str | None:
     return NA + "every forbidden field of the task's state is an identity or one the masks or navigation hide"
 
 
-def _rank(leaf: tuple[str, Any, Any], near: str) -> int:
-    path, holder, key = leaf
+def _rank(leaf: tuple[str, Any, Any, tuple], near: str) -> int:
+    path, holder, key, _ = leaf
     flag, setting = isinstance(holder[key], bool), bool(SETTINGS.search(path))
     if setting:
         return (0 if not _under_path(path, near) else 1) if flag else 2
@@ -379,8 +388,8 @@ def _under_path(path: str, prefix: str) -> bool:
     return path == prefix or path.startswith((f"{prefix}.", f"{prefix}["))
 
 
-def _mutate_first(leaves: Iterator[tuple[str, Any, Any]], forbidden: Callable[[str, Any], bool]) -> bool:
-    for path, holder, key in leaves:
+def _mutate_first(leaves: Iterator[tuple[str, Any, Any, tuple]], forbidden: Callable[[str, Any], bool]) -> bool:
+    for path, holder, key, _ in leaves:
         if forbidden(path, holder[key]):
             holder[key] = _outside([holder[key]], holder[key])
             return True
@@ -583,22 +592,27 @@ def _replace(root: Any, path: str, make: Callable[[Any], Any]) -> bool:
     return True
 
 
-def _leaves(value: Any, path: str, skip: set[str] = frozenset()) -> Iterator[tuple[str, Any, Any]]:
-    """Each scalar under ``value``: its bench_env change path, rows named by their identity, and its holder and key;
-    a row whose canonical form is in ``skip`` is passed over."""
+def _leaves(
+    value: Any, path: str, skip: set[str] = frozenset(), keys: tuple = ()
+) -> Iterator[tuple[str, Any, Any, tuple]]:
+    """Each scalar under ``value``: its bench_env change path, rows named by their identity, its holder and key, and
+    its ``diff`` keys below ``keys`` (a row without an identity as its whole list); a row whose canonical form is in
+    ``skip`` is passed over."""
     if isinstance(value, dict):
         for key in sorted(value, key=str):
             child = value[key]
             if str(key).startswith("_"):
                 continue
             if _is_scalar(child):
-                yield f"{path}.{key}", value, key
+                yield f"{path}.{key}", value, key, (*keys, str(key))
             else:
-                yield from _leaves(child, f"{path}.{key}", skip)
+                yield from _leaves(child, f"{path}.{key}", skip, (*keys, str(key)))
     elif isinstance(value, list):
         for i, row in enumerate(value):
             if isinstance(row, dict) and _canonical(row) not in skip:
-                yield from _leaves(row, f"{path}[{identity(row) or i}]", skip)
+                ident = identity(row)
+                row_keys = (*keys, tuple(ident.split("=", 1))) if ident else keys
+                yield from _leaves(row, f"{path}[{ident or i}]", skip, row_keys)
 
 
 def _unexpected_filter(expected_changes: list[str], mobilegym_root) -> Callable[[str, Any], bool]:

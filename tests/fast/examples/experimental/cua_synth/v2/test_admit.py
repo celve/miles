@@ -11,7 +11,9 @@ from examples.experimental.cua_synth.calls import read_calls
 from examples.experimental.cua_synth.v2 import admit as admit_mod
 from examples.experimental.cua_synth.v2 import tries
 from examples.experimental.cua_synth.v2.admit import S5, load_rollouts
+from examples.experimental.cua_synth.v2.author import describe
 from examples.experimental.cua_synth.v2.bundle import Trace
+from examples.experimental.cua_synth.v2.diff import diff, material
 from examples.experimental.cua_synth.v2.judge import Judge
 from examples.experimental.cua_synth.v2.repair import Repairer
 from examples.experimental.cua_synth.v2.spec import Spec, SpecError
@@ -716,3 +718,21 @@ def test_a_probe_and_the_negative_it_serves_as_are_one_cant_tell(tmp_path):
     assert [s["id"] for s in unsure] == ["probe:wrong_record:0", "negative:wrong_record:0"]
     assert len({s["judge"]["digest"] for s in unsure}) == 1
     assert "can't-tell on probe:wrong_record:0, negative:wrong_record:0" in outcome.reason
+
+
+def test_a_one_setting_task_keeps_a_failure_besides_the_negatives_alias(tmp_path):
+    trace_id = "settings.bluetooth_off"
+    app, reply, _ = cases.CASES[trace_id]
+    explorer = cases.load(trace_id, tmp_path / "trace")
+    changed = {describe(c)["path"]: describe(c)["after"]
+               for c in material(diff(explorer.start, explorer.last), cases.masks(app))}  # fmt: skip
+    rollouts = [(None, 1.0), (None, 1.0), (fx.untouched, 0.0)]
+    s5, *_ = make(tmp_path, rollouts, fx.explorer_judge(changed), spec=Spec.from_reply(reply, app), trace_id=trace_id,
+                  masks=cases.masks(app))  # fmt: skip
+
+    outcome = run(s5)
+
+    states = {s["id"]: s for s in log(tmp_path)["states"]}
+    assert states["probe:collateral"]["mutations"] != states["probe:forbidden"]["mutations"]
+    assert log(tmp_path)["held_out"]["negative"] == "negative:collateral"
+    assert outcome.status == "admitted", outcome.reason
