@@ -10,10 +10,10 @@ then dedup → S4 → S5 → label → emit, for MobileGym or the desktop (``--i
 | ``s5`` | S5 holds or drops it | ``s5:held``, ``s5:dropped`` |
 | ``emit`` | the check at emit finds an accepted duplicate | ``emit:duplicate``, ``emit:instance_cap`` |
 
-What S5 admits is accepted in the planner with its canonical signature (``dedup``): a ``trainable`` task is emitted to
-``<out>/emit/train.jsonl``, a ``reserve`` one to ``<out>/emit/reserve.jsonl`` (which training import refuses), each with
-its S6 manifest; an ``easy`` one is logged, not emitted. Everything else is failed in the planner with its reason.
-A spec whose change shows another operation than its cell's (``dedup.operation_of``) adds that cell to the inventory.
+What S5 admits is accepted in the planner with its canonical signature (``dedup``) and its label: a ``trainable``
+task is emitted to ``<out>/emit/train.jsonl``, a ``reserve`` one to ``<out>/emit/reserve.jsonl`` (which training import
+refuses), each with its S6 manifest; an ``easy`` one is logged, not emitted. Everything else is failed in the
+planner with its reason. A spec whose change shows another operation than its cell's (``dedup.operation_of``) adds that cell to the inventory.
 
 Per try: ``tries/<slug>/`` (the explorer's and author's artifacts, ``funnel.json``), ``candidates/<id>/`` from dedup
 on (S4's and S5's, ``calls.s5.jsonl`` for the judge and repair, ``result.json``), and the synthesis log
@@ -272,7 +272,9 @@ class Pipeline(funnel.Funnel):
         self.index.accept(candidate_id(slug))
         rebuild(self.out)
         if t.status == "pending":
-            self.planner.accept(t.id, state["key"]["signature"], result["record"]["instruction"])
+            self.planner.accept(t.id, state["key"]["signature"], result["record"]["instruction"], result["label"])
+        elif t.status == "accepted":  # a run from before the planner kept labels gets them on resume
+            self.planner.relabel(t.id, result["label"])
         return self._write(home, {**out, "stage": EMITTED, "reason": None, "detail": None, "candidate": candidate_id(slug),
                                   "label": result["label"], "id": result["record"]["id"]})  # fmt: skip
 
@@ -774,6 +776,7 @@ def main(argv: list[str] | None = None) -> None:
     go.add_argument("--judge-family", required=True, help="the judge's model family; never the author's")
     go.add_argument("--author-family", required=True)
     go.add_argument("--rounds", type=int, default=admit.REPAIR_ROUNDS, help="repair rounds, 0 to 2")
+    explore.add_compound_share(go)
     go.add_argument("--candidates", type=int, default=50, help="new tries, after every unfinished one")
     go.add_argument("--concurrency", type=int, default=4, help="candidates at once")
     go.add_argument("--episodes", type=int, default=4, help="S4 episodes at once")
@@ -813,16 +816,21 @@ def main(argv: list[str] | None = None) -> None:
                        "frozen_base_url": frozen.get("base_url"), "base_url": args.judge_url}  # fmt: skip
         if problem := resumed_judge(args.out, judge_setup):
             parser.error(problem)
-        args.out.mkdir(parents=True, exist_ok=True)
         config = {"schema": SCHEMA, "gpus": _gpus(args.gpus), "judge_family": args.judge_family,
                   "author_family": args.author_family, "run_seed": args.run_seed, "judge": judge_setup}  # fmt: skip
+        args.out.mkdir(parents=True, exist_ok=True)
+        planner = explore.open_planner(
+            args.out,
+            run_seed=args.run_seed,
+            inventory=args.inventory,
+            allow_provisional=args.allow_provisional,
+            compound_share=args.compound_share,
+        )
         _write_json(args.out / "pipeline.json", config)
         kwargs = {"model": args.model, "temperature": args.temperature, "max_tokens": args.max_tokens}
         explorer = explore.Explorer(
             args.out,
-            explore.open_planner(
-                args.out, run_seed=args.run_seed, inventory=args.inventory, allow_provisional=args.allow_provisional
-            ),
+            planner,
             base_url=args.base_url,
             request_kwargs={k: v for k, v in kwargs.items() if v is not None},
             spec=SandboxSpec(

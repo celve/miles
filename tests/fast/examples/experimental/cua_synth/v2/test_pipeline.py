@@ -224,6 +224,7 @@ def test_a_run_emits_a_trainable_record_pillar1_imports_and_logs_every_loss(tmp_
                         ("failed", "s5:dropped")]  # fmt: skip
     assert p.planner.state.tries[0].signature == json.loads(
         (tmp_path / "candidates" / cid(rows[0]["try_id"]) / "result.json").read_text())["signature"]  # fmt: skip
+    assert [t.label for t in p.planner.state.tries] == ["trainable", None, None, None]
     for row in rows:
         events = [json.loads(line)["event"] for line in (tmp_path / "log" / f"{cid(row['try_id'])}.jsonl").open()]
         assert events[:3] == ["try", "explore", "author"] and events[-2:] == ["result", "cost"]
@@ -241,6 +242,21 @@ def test_a_run_emits_a_trainable_record_pillar1_imports_and_logs_every_loss(tmp_
     negative = next(x for x in s5["held_out"]["states"] if x["kind"] == "negative")
     home = tmp_path / "candidates" / cid(rows[0]["try_id"])
     assert Bundle.load(home / negative["end"]).meta["probe"] == negative["id"].removeprefix("negative:")
+
+
+def test_a_run_from_before_the_planner_kept_labels_gets_them_on_resume(tmp_path):
+    plans = plan_of(notes__todo_done=ADMITTED)
+    go(make(tmp_path, ["notes.todo_done"], plans), 1)
+    state = json.loads((tmp_path / "planner.json").read_text())
+    del state["tries"][0]["label"]
+    (tmp_path / "planner.json").write_text(json.dumps(state))
+
+    again = make(tmp_path, [], plans)
+    go(again, 0)
+
+    assert again.planner.state.tries[0].label == "trainable"
+    assert pipeline.report(tmp_path)["planner"]["labels_by_cell"] == {
+        NOTES.id: {"trainable": 1, "reserve": 0, "easy": 0}}  # fmt: skip
 
 
 def test_a_settings_change_in_an_edit_cell_adds_the_settings_operation_though_s5_holds_it(tmp_path):
@@ -687,3 +703,21 @@ def test_a_run_is_never_resumed_under_another_judge(tmp_path):
     assert json.loads((out / "pipeline.json").read_text()) == {"judge": setup}
     assert pipeline.resumed_judge(out, {**setup, "base_url": "http://elsewhere"}) is None
     assert pipeline.resumed_judge(tmp_path / "new", setup) is None
+
+
+def test_a_run_resumed_under_another_compound_share_is_refused_before_its_metadata_is_rewritten(tmp_path):
+    from examples.experimental.cua_synth.v2.planner import PlannerError
+
+    out = tmp_path / "out"
+    out.mkdir()
+    explore.open_planner(out, run_seed="pipeline", compound_share=0.5)
+
+    with pytest.raises(PlannerError, match="compound_share"):
+        pipeline.main(run_args(out, "--run-seed", "pipeline", "--compound-share", "0.25"))
+    assert not (out / "pipeline.json").exists()
+
+
+def test_a_bad_gpus_argument_is_refused_before_any_planner_state_is_written(tmp_path):
+    with pytest.raises(ValueError, match="--gpus"):
+        pipeline.main(run_args(tmp_path / "out", "--gpus", "bad"))
+    assert not (tmp_path / "out" / "planner.json").exists()

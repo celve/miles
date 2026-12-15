@@ -7,7 +7,7 @@ import pytest
 from examples.experimental.cua_synth.splits import assign_splits
 from examples.experimental.cua_synth.substrate import World
 from examples.experimental.cua_synth.v2.inventory import INVENTORY_DIR, Cell, Evidence, Inventory
-from examples.experimental.cua_synth.v2.planner import Planner, PlannerError, try_seed
+from examples.experimental.cua_synth.v2.planner import COMPOUND_GOALS, DEPTHS, Planner, PlannerError, try_seed
 from examples.experimental.cua_synth.v2.stub_desktop import stub
 
 
@@ -163,8 +163,9 @@ def test_provisional_cells_are_handed_out_to_a_probe_and_counted_apart(tmp_path)
     assert (r["supported"], r["attempted"], r["provisional"]["attempted"]) == (0, 0, 1)
 
 
-def _only(tmp_path) -> Planner:
-    return _open(tmp_path, _inv(_cell("notes")))
+def _only(tmp_path, **kw) -> Planner:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    return _open(tmp_path, _inv(_cell("notes")), **kw)
 
 
 NOTES = "mobilegym/notes/notes/create"
@@ -236,6 +237,76 @@ def test_distinct_signatures_do_not_saturate(tmp_path):
     for i in range(10):
         p.accept(p.next_try()[0].id, f"sig-{i}", "x")
     assert p.next_try() is not None
+
+
+def _synthetic_run(p: Planner, n: int, labels: dict[str, str]) -> list[str]:
+    """`n` tries, each admitted with a new signature and its app's label."""
+    picked = []
+    for _ in range(n):
+        t, _ = p.next_try()
+        app = t.cell_id.split("/")[2]
+        picked.append(app)
+        p.accept(t.id, f"{app}-{len(picked)}", "x", labels[app])
+    return picked
+
+
+EASY_NOTES = {"notes": "easy", "clock": "trainable", "sms": "reserve"}
+
+
+def test_a_cell_with_two_admitted_tasks_all_easy_goes_behind_cells_with_signal(tmp_path):
+    p = _open(tmp_path, _inv(_cell("notes"), _cell("clock")))
+    picked = _synthetic_run(p, 10, EASY_NOTES)
+    assert picked.count("notes") == 2 and picked[-1] == "clock"
+    r = p.report()
+    assert r["easy_only"] == ["mobilegym/notes/notes/create"]
+    assert r["labels_by_cell"]["mobilegym/notes/notes/create"] == {"trainable": 0, "reserve": 0, "easy": 2}
+    assert r["labels_by_cell"]["mobilegym/clock/clock/create"] == {"trainable": 8, "reserve": 0, "easy": 0}
+
+
+def test_a_reserve_or_trainable_result_keeps_an_easy_cell_in_front(tmp_path):
+    p = _open(tmp_path, _inv(_cell("notes"), _cell("sms")))
+    assert _synthetic_run(p, 10, {**EASY_NOTES, "sms": "easy", "notes": "reserve"}).count("sms") == 2
+    (tmp_path / "q").mkdir()
+    q = _open(tmp_path / "q", _inv(_cell("notes"), _cell("sms")))
+    for t in [q.next_try()[0] for _ in range(6)]:
+        q.accept(t.id, t.id, "x", "reserve" if t.attempt == 0 and "notes" in t.cell_id else "easy")
+    assert q.report()["easy_only"] == ["mobilegym/sms/sms/create"]
+
+
+def test_an_easy_only_cell_is_still_handed_out_when_nothing_else_is_open(tmp_path):
+    p = _only(tmp_path)
+    _synthetic_run(p, 3, {"notes": "easy"})
+    assert p.report()["easy_only"] == [NOTES]
+    assert p.next_try()[0].cell_id == NOTES
+
+
+def test_resume_keeps_the_label_feedback(tmp_path):
+    (tmp_path / "whole").mkdir()
+    whole = _open(tmp_path / "whole", _inv(_cell("notes"), _cell("clock")))
+    expected = _synthetic_run(whole, 10, EASY_NOTES)
+    first = _open(tmp_path, _inv(_cell("notes"), _cell("clock")))
+    head = _synthetic_run(first, 5, EASY_NOTES)
+    resumed = _open(tmp_path, _inv(_cell("notes"), _cell("clock")))
+    assert resumed.report()["easy_only"] == ["mobilegym/notes/notes/create"]
+    assert head + _synthetic_run(resumed, 5, EASY_NOTES) == expected
+
+
+def test_a_label_is_one_of_an_admitted_tasks_and_relabel_takes_only_accepted_tries(tmp_path):
+    p = _only(tmp_path)
+    t = p.next_try()[0]
+    with pytest.raises(PlannerError, match="not 'held'"):
+        p.accept(t.id, "s", "x", "held")
+    p.accept(t.id, "s", "x")
+    p.relabel(t.id, "easy")
+    assert (
+        Planner.open(tmp_path / "state.json", [_inv(_cell("notes"))], SPLITS, run_seed="r").state.tries[0].label
+        == "easy"
+    )
+    with pytest.raises(PlannerError, match="not None"):
+        p.relabel(t.id, None)
+    pending = p.next_try()[0]
+    with pytest.raises(PlannerError, match="pending, not accepted"):
+        p.relabel(pending.id, "easy")
 
 
 def test_the_seed_is_saved_before_the_try_is_returned(tmp_path):
@@ -339,7 +410,7 @@ def test_the_brief_carries_the_cell_memory_values_and_a_capped_depth(tmp_path):
     assert brief.memory == tuple(f"added todo {i}" for i in range(2, 12))
     assert len(set(brief.value_seeds)) == 3
     assert brief.depth_target == 12
-    fresh = Planner.open(tmp_path / "fresh.json", [_inv(_cell("notes"))], SPLITS, run_seed="r")
+    fresh = Planner.open(tmp_path / "fresh.json", [_inv(_cell("notes"))], SPLITS, run_seed="r", compound_share=0.0)
     assert fresh.next_try()[1].depth_target == 3
 
 
@@ -349,3 +420,34 @@ def test_the_memory_keeps_the_latest_accepts_in_the_order_they_closed(tmp_path):
     p.accept(second.id, "s1", "accepted first")
     p.accept(first.id, "s2", "accepted second")
     assert p.next_try()[1].memory == ("accepted first", "accepted second")
+
+
+def test_a_cell_asks_for_compound_changes_at_exactly_the_runs_share(tmp_path):
+    p = _only(tmp_path / "half", compound_share=0.5)
+    goals = [p.next_try()[1].goals for _ in range(10)]
+    assert all(sum(g > 1 for g in goals[i : i + 2]) == 1 for i in range(0, 10, 2))
+    assert {g for g in goals if g > 1} <= set(COMPOUND_GOALS)
+    third = _only(tmp_path / "third", compound_share=1 / 3)
+    assert sum(third.next_try()[1].goals > 1 for _ in range(9)) == 3
+    assert {_only(tmp_path / "none", compound_share=0.0).next_try()[1].goals for _ in range(6)} == {1}
+
+
+def test_a_compound_brief_is_one_depth_step_deeper_per_extra_change_and_keeps_its_goals(tmp_path):
+    p = _only(tmp_path, compound_share=1.0)
+    t, brief = p.next_try()
+    assert brief.goals in COMPOUND_GOALS and brief.depth_target == DEPTHS[brief.goals - 1]
+    assert p.brief(t.id).goals == brief.goals
+    assert _only(tmp_path, compound_share=1.0).brief(t.id) == brief == _only(tmp_path).brief(t.id)
+    with pytest.raises(PlannerError, match="compound_share"):
+        _only(tmp_path, compound_share=0.5)
+
+
+def test_a_state_saved_before_compound_tries_resumes_single_goal_unless_given_another_share(tmp_path):
+    p = _only(tmp_path, compound_share=0.0)
+    body = json.loads(p.path.read_text())
+    del body["compound_share"]
+    p.path.write_text(json.dumps(body))
+    assert _only(tmp_path).next_try()[1].goals == 1
+    assert _only(tmp_path, compound_share=0.0).state.compound_share == 0.0
+    with pytest.raises(PlannerError, match="compound_share"):
+        _only(tmp_path, compound_share=0.5)
