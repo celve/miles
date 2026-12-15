@@ -61,7 +61,7 @@ SCHEMA = "cua_synth.v2.s5/1"
 REPAIR_ROUNDS = 2
 SCORED_EXITS = ("done", "max_turns")  # exits the training reward takes from the verifier (pillar1/agent.py)
 NEGATIVE_KINDS = ("wrong_record", "collateral", "forbidden")
-UNJUDGED = ("collateral_new_row",)
+UNJUDGED = ("collateral_new_row", "unset_new_row")
 Label = Callable[[int, int | None], str]
 
 
@@ -527,9 +527,18 @@ class S5:
             while state.id in taken:
                 state.id, n = f"{base}@{n}", n + 1
             taken.add(state.id)
-            (self.unjudged if probe.name.split(":")[0] in UNJUDGED else new).append(state)
+            (self.unjudged if self._unasked(probe.name) else new).append(state)
         self.states += new
         await self._judge(new)
+
+    def _unasked(self, name: str) -> bool:
+        """A control the judge is not asked about: an unlisted field of a new row, which it reads as the app's
+        default, or a new row emptied of the key the instruction names it by, which cannot fulfil the request."""
+        kind, _, i = name.partition(":")
+        if kind == "partial" and i.isdigit():
+            entry = self.spec.required()[int(i)]
+            return entry.entity == "new_row" and entry.field in entry.key
+        return kind in UNJUDGED
 
     async def _judge(self, states: Iterable[State]) -> None:
         """Label each state not yet labelled; a flag on the instruction drops the candidate at once."""

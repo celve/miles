@@ -5,6 +5,7 @@ the offline gate, every gate check and static rule fires both ways, and the inci
 import asyncio
 import copy
 import dataclasses
+import json
 import os
 from pathlib import Path
 
@@ -1176,3 +1177,24 @@ def test_static_rules_lose_a_saved_spec_whose_discovered_value_the_start_lacks(s
 
     assert rule.name == "rule:visibility" and not rule.ok
     assert error in rule.detail
+
+
+@pytest.mark.parametrize("held, wrong", [(True, "r/self"), (False, "r/other")], ids=["held by the start", "named"])
+def test_a_wrong_member_id_keeps_the_ids_form(held, wrong, tmp_path):
+    # round 5: a bare "other" for r/AskReddit left the judge unable to tell it from the right community
+    start = cases.load("notes.create", tmp_path).start
+    sources = copy.deepcopy(dict(start.sources))
+    if not held:
+        sources = json.loads(json.dumps(sources, ensure_ascii=False).replace('"r/self"', '"self"'))
+    start = dataclasses.replace(start, sources=sources)
+    joined = copy.deepcopy(sources)
+    joined["apps"]["reddit"]["user"]["joinedCommunityIds"] = ["r/AskReddit"]
+    end = dataclasses.replace(start, sources=joined)
+    entry = {"class": "required", "path": "reddit.user.joinedCommunityIds", "entity": "member",
+             "value": {"target": "r/AskReddit"}}  # fmt: skip
+    spec = Spec.from_reply(cases.reply('In Reddit, join the "r/AskReddit" community', [entry], [{"text": "r/AskReddit", "entry": 0}]), "reddit")
+
+    probe = next(p for p in gate.probes(spec, start, end, mobilegym_root=ROOT) if p.name == "wrong_value:0")
+
+    assert resolve(probe.bundle.sources["apps"], "reddit.user.joinedCommunityIds") == [wrong]
+

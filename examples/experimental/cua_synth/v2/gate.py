@@ -224,7 +224,9 @@ def _wrong_value(entry: Entry, ctx: _Context, sources: dict) -> str | None:
         members = resolve(sources[entry.source], entry.path)
         if not isinstance(members, list) or values[0] not in members:
             return "the end lacks the added member"
-        members[members.index(values[0])] = _outside(values, values[0])
+        head = path_steps(entry.path)[0]
+        state = ctx.start.sources[entry.source].get(head[0] if isinstance(head, tuple) else head)
+        members[members.index(values[0])] = _same_form(values, members, values[0], state)
         return None
     holder, key = _slot(entry, ctx, sources)
     if holder is None:
@@ -738,6 +740,27 @@ def _outside(admitted_values: list, current: Any) -> Any:
     else:
         candidates = (f"x{n}" for n in itertools.count())
     return next(c for c in candidates if c not in admitted_values)
+
+
+def _same_form(admitted_values: list, members: list, current: Any, state: Any) -> Any:
+    """Another id of ``current``'s form (``r/AskReddit``: ``r/...``), one the app's start ``state`` holds first, else
+    ``r/other``: a bare ``other`` reads as an opaque id that may be the right one."""
+    cut = max(current.rfind("/"), current.rfind(":")) + 1 if isinstance(current, str) else 0
+    if not 0 < cut < len(current):
+        return _outside(admitted_values, current)
+    held = sorted({s for s in _strings(state) if s.startswith(current[:cut]) and len(s) > cut})
+    named = (f"{current[:cut]}other{n or ''}" for n in itertools.count())
+    return next(c for c in itertools.chain(held, named) if c not in admitted_values and c not in members)
+
+
+def _strings(value: Any) -> Iterator[str]:
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        for v in value:
+            yield from _strings(v)
+    elif isinstance(value, str):
+        yield value
 
 
 def _canonical(value: Any) -> str:

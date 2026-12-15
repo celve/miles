@@ -116,7 +116,8 @@ def test_a_candidate_whose_verifier_agrees_with_the_judge_everywhere_is_admitted
     assert {c.stage for c in read_calls(tmp_path / "calls.jsonl")} == {"judge"}
 
 
-def test_a_new_rows_unlisted_field_stays_a_control_the_judge_is_never_asked_about(tmp_path):
+def new_note_judge(tmp_path):
+    """Completed only for the explorer's Groceries note, whole, with nothing else changed but the view mode."""
     explorer = cases.load("notes.create", tmp_path / "x", ()).last.sources["apps"]["notes"]["notes"]
     fields = set(next(r for r in explorer if r["title"] == "Groceries"))
 
@@ -126,6 +127,11 @@ def test_a_new_rows_unlisted_field_stays_a_control_the_judge_is_never_asked_abou
         done = isinstance(row, dict) and set(row) == fields and (row["title"], row["content"]) == ("Groceries", "milk")
         return {"verdict": "completed" if done else "failed", "reason": "the app fills the new note's other fields"}
 
+    return judge
+
+
+def test_a_new_rows_unlisted_or_unset_field_stays_a_control_the_judge_is_never_asked_about(tmp_path):
+    judge = new_note_judge(tmp_path)
     spec = Spec.from_reply(cases.CASES["notes.create"][1], "notes")
     # a completed rollout that also switches the view makes S5 accept it as incidental and build the probes again
     card, listed = (fx.edited(settings={"notesViewMode": v}) for v in ("card", "list"))
@@ -137,9 +143,33 @@ def test_a_new_rows_unlisted_field_stays_a_control_the_judge_is_never_asked_abou
     assert outcome.status != "dropped", outcome.reason
     record = log(tmp_path)
     assert record["incidental"]["added"]
-    assert [s["id"] for s in record["unjudged"]] == ["probe:collateral_new_row:0"]
-    assert not any("collateral_new_row" in s["id"] for s in record["states"])
-    assert "probe:collateral_new_row:0" in [c.id for c in s5.controls]
+    unjudged = ["probe:collateral_new_row:0", "probe:unset_new_row:0"]
+    assert [s["id"] for s in record["unjudged"]] == unjudged
+    assert not any(s["id"] in unjudged for s in record["states"])
+    controls = {c.id: c for c in s5.controls}
+    for name in unjudged:
+        score = asyncio.run(admit_mod.gate.state_score(s5.record, controls[name].start, controls[name].end,
+                                                       mobilegym_root=ROOT))  # fmt: skip
+        assert score == 0.0, name
+
+
+def test_a_new_row_emptied_of_the_key_it_is_named_by_is_an_unjudged_control_and_its_other_probes_are_judged(tmp_path):
+    title = {"class": "required", "path": "notes.notes", "entity": "new_row", "field": "title",
+             "key": {"title": "Groceries"}, "value": {"target": "Groceries"}}  # fmt: skip
+    content = {"class": "required", "path": "notes.notes", "entity": "new_row", "field": "content",
+               "value": {"target": "milk"}}  # fmt: skip
+    literals = [{"text": "Groceries", "entry": 0}, {"text": "milk", "entry": 1}]
+    spec = Spec.from_reply(cases.reply('Add a note titled "Groceries" that says "milk"', [title, content], literals), "notes")
+    s5, _, _ = make(tmp_path, [(None, 1.0)] * 4, new_note_judge(tmp_path), spec=spec, trace_id="notes.create", rounds=0)
+
+    outcome = run(s5)
+
+    assert outcome.status != "dropped", outcome.reason
+    record = log(tmp_path)
+    judged = {s["id"] for s in record["states"]}
+    assert "probe:partial:0" in [s["id"] for s in record["unjudged"]] and "probe:partial:0" not in judged
+    assert {"probe:partial:1", "probe:wrong_value:0"} <= judged
+    assert "probe:partial:0" in [c.id for c in s5.controls]
 
 
 def test_the_explorers_end_alone_is_never_the_positive(tmp_path):
