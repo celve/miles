@@ -382,7 +382,8 @@ def test_partial_leaves_a_new_rows_field_empty_never_missing(tmp_path):
     probed = {p.name: p for p in gate.probes(spec, trace.start, trace.last, mobilegym_root=ROOT)}
     assert probed["partial:0"].values[0][1:] == ("Groceries", "")
     assert gate._emptied(True, [], "f") is False and gate._emptied(3, [], "f") == 0
-    assert all(gate._emptied(v, [], "f") is gate._NONE for v in ("", 0, False, None))
+    assert all(gate._emptied(v, [], "f") is gate._NONE for v in ("", 0, 0.0, False, None))
+    assert type(gate._emptied(2.5, [], "f")) is float
     assert gate._emptied(["a"], [{"f": ["b"]}], "f") is gate._NONE and gate._emptied(["a"], [{"f": []}], "f") == []
 
 
@@ -793,6 +794,21 @@ def test_a_new_row_on_a_list_that_starts_empty_passes_the_gate_and_rejects_a_wra
 
     assert run_gate(spec, record, trace.start, trace.last).passed
     assert score(record, trace, dataclasses.replace(trace.last, sources=sources)) == 0.0
+
+
+def test_partial_is_na_when_the_required_entry_admits_the_empty_value(tmp_path):
+    trace = cases.load("calendar.create", tmp_path, fixture=cases.CALENDAR)
+    reminder = {**calendar_event("reminderMinutesBefore", 15, "required"), "match": "any_of", "options": [15, 0]}
+    reply = cases.reply("在日历里新建一个日程，标题写“读书笔记”，提前15分钟或0分钟提醒。",
+                        [calendar_event("title", "读书笔记", "required"), reminder],
+                        [{"text": "读书笔记", "entry": 0}, {"text": "15", "entry": 1}, {"text": "0", "entry": 1}])  # fmt: skip
+    spec = Spec.from_reply(reply, "calendar")
+    record = task_record(spec, compile_spec(spec, trace.start, trace.last), trace.record)
+
+    report = run_gate(spec, record, trace.start, trace.last)
+
+    assert report.passed, report.failed()
+    assert {c.name: c.detail for c in report.checks}["probe:partial:1"].startswith("n/a")
 
 
 def edited_event(trace, **fields):

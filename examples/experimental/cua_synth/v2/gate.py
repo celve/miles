@@ -289,8 +289,8 @@ def _partial(entry: Entry, ctx: _Context, sources: dict) -> str | None:
     if entry.entity == "new_row":
         rows = table(resolve(ctx.start.sources[entry.source], entry.path)) or []
         empty = _emptied(holder.get(key), rows, key)
-        if empty is _NONE:
-            return NA + "the new row's field is already empty or has no empty value the app holds"
+        if empty is _NONE or empty in admitted(entry, ctx.start):
+            return NA + "the new row's field is already empty, admits empty, or has no empty value the app holds"
         holder[key] = empty
     elif entry.entity == "row":
         _restore(holder, key, row_of(entry, ctx.start, ctx.spec.actor)[0])
@@ -317,19 +317,13 @@ _NONE = object()
 def _emptied(value: Any, rows: list, key: str) -> Any:
     """``value``'s kind left empty, as a row the app holds without the stated content: ``_NONE`` when it is already
     empty, has no kind, or is a list or object no row of the start holds empty."""
-    if isinstance(value, bool):
-        empty = False
-    elif isinstance(value, (int, float)):
-        empty = 0
-    elif isinstance(value, str):
-        empty = ""
-    elif isinstance(value, (list, dict)):
-        empty = type(value)()
-        if not any(isinstance(r, dict) and type(r.get(key)) is type(empty) and r.get(key) == empty for r in rows):
-            return _NONE
-    else:
+    if not isinstance(value, (bool, int, float, str, list, dict)):
         return _NONE
-    return _NONE if type(value) is type(empty) and value == empty else empty
+    empty = type(value)()
+    held = any(isinstance(r, dict) and type(r.get(key)) is type(empty) and r.get(key) == empty for r in rows)
+    if value == empty or (isinstance(value, (list, dict)) and not held):
+        return _NONE
+    return empty
 
 
 def _collateral(ctx: _Context, sources: dict) -> str | None:
