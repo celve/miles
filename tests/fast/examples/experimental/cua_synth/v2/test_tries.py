@@ -474,7 +474,7 @@ async def test_a_model_request_that_stalls_trickles_or_fails_oddly_is_logged_rer
 
 class DroppingEndpoint:
     """A chat endpoint that drops the connection, unanswered, on the request numbers in ``drop`` (every request when
-    None): by a TCP reset (``ReadError``) or a plain close (``RemoteProtocolError``); otherwise it plays ``replies``."""
+    None): by a TCP reset or a plain close; otherwise it plays ``replies``."""
 
     def __init__(self, how, drop, replies=()):
         endpoint = self
@@ -513,7 +513,8 @@ class DroppingEndpoint:
         self.server.server_close()
 
 
-DROPPED = {"reset": "ReadError", "close": "RemoteProtocolError"}
+# a reset reads as ReadError, or as RemoteProtocolError when the client sees the close first (seen under load)
+DROPPED = {"reset": ("ReadError", "RemoteProtocolError"), "close": ("RemoteProtocolError",)}
 
 
 @pytest.mark.parametrize("how", ["reset", "close"])
@@ -545,7 +546,11 @@ async def test_a_connection_that_keeps_dropping_is_retried_a_bounded_number_of_t
         )
     assert rows == [] and endpoint.requests == 2 * (transport.STATELESS_RESENDS + 1)
     rows = tries.load_rollouts(tmp_path / "candidates" / "c1")
-    assert [r["infra_error"].split("(")[0] for r in rows] == ["ModelCallFailed: chat request: ReadError"] * 2
+    assert all(
+        r["infra_error"].startswith(tuple(f"ModelCallFailed: chat request: {e}" for e in DROPPED["reset"]))
+        for r in rows
+    )
+    assert len(rows) == 2
     calls = read_calls(tmp_path / "candidates" / "c1" / tries.CALLS)
     assert [len(c.context["retries"]) for c in calls] == [transport.STATELESS_RESENDS] * 2
 
@@ -562,7 +567,7 @@ async def test_a_resend_is_logged_only_once_sent_so_a_deadline_inside_the_backof
 async def test_training_never_resends_a_lost_request_its_session_server_may_still_commit(fake_sandbox):
     row = records.prompt_row(candidate().record)
     with DroppingEndpoint("reset", drop=None) as endpoint:
-        with pytest.raises(InfraAbort, match="ReadError"):
+        with pytest.raises(InfraAbort, match="ReadError|RemoteProtocolError"):
             await agent.run(endpoint.base_url, row["prompt"], {}, row["metadata"])
     assert endpoint.requests == 1
 
