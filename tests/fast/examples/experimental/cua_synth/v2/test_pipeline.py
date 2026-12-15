@@ -4,6 +4,7 @@ logged loss; a duplicate is caught before S4; a run killed at any stage finishes
 import asyncio
 import json
 import os
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,13 +12,13 @@ import pytest
 from examples.experimental.browser_page.sandbox import SandboxSpec
 from examples.experimental.cua_synth.calls import CallLog, read_calls
 from examples.experimental.cua_synth.generator import Completion, CostLedger, Generator
-from examples.experimental.cua_synth.v2 import desktop_spec, explore, pipeline
+from examples.experimental.cua_synth.v2 import admit, desktop_spec, explore, pipeline
 from examples.experimental.cua_synth.v2.bundle import Bundle, Trace
 from examples.experimental.cua_synth.v2.explore import _slug
 from examples.experimental.cua_synth.v2.inventory import Cell, Evidence, Inventory
 from examples.experimental.cua_synth.v2.planner import Planner
 from examples.experimental.cua_synth.v2.spec import Spec, compile_spec, task_record
-from examples.experimental.cua_synth.v2.tries import Actor, Candidate, Tries
+from examples.experimental.cua_synth.v2.tries import ROLLOUT_SCHEMA, Actor, Candidate, Tries
 from examples.experimental.pillar1 import records
 from tests.fast.examples.experimental.cua_synth.v2 import author_cases as cases
 from tests.fast.examples.experimental.cua_synth.v2 import s5_cases as fx
@@ -501,3 +502,59 @@ def test_s5_reads_a_desktop_candidates_masks_from_the_template(tmp_path):
     cand = Candidate.from_authored("desk", spec, compile_spec(spec, trace.start, trace.last), trace_dir)
 
     assert make(tmp_path, [], {}).masks_of(cand) == desktop_spec.masks()
+
+
+def desktop_rollout(folder: Path, n: int, actor: str, record: dict) -> None:
+    """``rollouts/<n>``: the recorded gedit episode, run on ``record``."""
+    shutil.copytree(FIXTURES / "gedit-append-save", folder / str(n) / "trace")
+    meta = json.loads((folder / str(n) / "trace" / "trace.json").read_text())
+    (folder / str(n) / "trace" / "trace.json").write_text(json.dumps({**meta, "record": record}))
+    (folder / str(n) / "rollout.json").write_text(json.dumps({
+        "schema": ROLLOUT_SCHEMA, "rollout_id": str(n), "actor": actor, "valid": True, "exit_status": "done",
+        "reward": 1.0, "eligible": True}))  # fmt: skip
+
+
+class PendingS5:
+    """S5 at its seam: pending on its first pass, needing a confirming and two solver episodes."""
+
+    resumed: dict = {}
+
+    def __init__(self, spec, explorer, rollouts, *args, **kw):
+        self.spec, self.held, self.log = spec, [], {}
+        self.record = json.loads((Path(explorer) / "trace.json").read_text())["record"]
+
+    async def run(self):
+        return admit.Outcome("pending", needs=("confirm", "solver"), spec=self.spec)
+
+    async def resume(self, *, confirm, solver):
+        PendingS5.resumed = {"confirm": [r.actor for r in confirm], "solver": [r.actor for r in solver]}
+        return admit.Outcome("held", "fixture")
+
+
+def test_a_pending_desktop_candidate_gets_its_extra_episodes_on_the_desktop_verifier(tmp_path, monkeypatch):
+    spec = Spec.model_validate({"app": "text_editor", "instruction": 'Add "milk" and save it.', "entries": [
+        {"class": "required", "source": "files", "path": '["/home/user/Documents/list.txt"]', "entity": "member",
+         "value": {"target": "milk"}}], "literals": [{"text": "milk", "entry": 0}]})  # fmt: skip
+    explorer = tmp_path / "explorer"
+    shutil.copytree(FIXTURES / "gedit-append-save", explorer)
+    trace = Trace.load(explorer)
+    cand = Candidate.from_authored("desk", spec, compile_spec(spec, trace.start, trace.last), explorer)
+    meta = json.loads((explorer / "trace.json").read_text())
+    (explorer / "trace.json").write_text(json.dumps({**meta, "record": cand.record.model_dump(mode="json")}))
+    (tmp_path / "run").mkdir()
+    p = make(tmp_path / "run", [], {})
+    chome = p.candidate_home("desk")
+    for n in range(4):
+        desktop_rollout(chome / "rollouts", n, "policy", cand.record.model_dump(mode="json"))
+    (chome / "s4.json").write_text(json.dumps({"policy": {"rollouts": [0, 1, 2, 3]}}))
+    (chome / pipeline.S4_ATTEMPTS).write_text(json.dumps({"before": [], "rollouts": ["0", "1", "2", "3"]}))
+
+    async def rollouts(final, role, count):
+        for n in range(len(list((chome / "rollouts").iterdir())), len(list((chome / "rollouts").iterdir())) + count):
+            desktop_rollout(chome / "rollouts", n, role, final.record.model_dump(mode="json"))
+
+    monkeypatch.setattr(admit, "S5", PendingS5)
+    monkeypatch.setattr(p.tries, "rollouts", rollouts)
+    asyncio.run(p.s5("desk", cand))
+
+    assert PendingS5.resumed == {"confirm": ["policy"], "solver": ["solver", "solver"]}
