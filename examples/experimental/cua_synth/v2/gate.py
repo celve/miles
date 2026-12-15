@@ -44,6 +44,7 @@ from examples.experimental.cua_synth.v2.spec import (
     BOOKKEEPING,
     Entry,
     Spec,
+    SpecError,
     admitted,
     bench_path,
     compile_spec,
@@ -513,8 +514,12 @@ def static_rules(
     steps = trim(trace, masks) if masks is not None else None
     steps = taken(trace) if steps is None else steps
     texts = seed_texts(trace.record.get("patches") or []) if seeded is None else seeded
+    try:
+        seen = visibility(spec, trace.start, trace.last, frames, foreground(trace), trace.steps)
+    except SpecError as e:  # a spec saved before check_spec refused it (a discovered value the start lacks)
+        seen = Check("rule:visibility", False, f"{type(e).__name__}: {e}")
     return [
-        visibility(spec, trace.start, trace.last, frames, foreground(trace), trace.steps),
+        seen,
         seeded_shown(texts, frames),
         trajectory(steps, trace.family),
     ]
