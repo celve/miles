@@ -1020,6 +1020,7 @@ def test_the_autorecovery_interval_is_stated_in_minutes_and_required_when_stated
         ('Replace the text in list.txt with "apples" and save it.', None),
         ('Replace the text "eggs" with "apples" in list.txt and save it.', "admits 'milk'|bound to no entry"),
         ('Replace all text in list.txt with "Final word" and save it.', None),
+        ('Replace the text in the first line of list.txt with "apples" and save it.', "admits 'eggs'|admits 'milk'"),
     ],
 )
 def test_only_a_whole_text_replacement_stands_for_every_removed_line(instruction, why):
@@ -1150,3 +1151,10 @@ def test_each_settings_option_is_read_in_the_command_that_names_it(instruction, 
     else:
         with pytest.raises(SpecError, match=why):
             compile_spec(spec, start, end)
+
+
+def test_a_whole_text_command_inside_a_quoted_text_is_no_command():
+    trace, spec, start, end = lines_edited("eggs\nmilk\n", "Replace the text with apples\n", 'Append a new line containing "Replace the text with apples" to list.txt and save it.',
+                                           ["eggs", "milk"], ["Replace the text with apples"], [("Replace the text with apples", 2)])  # fmt: skip
+    with pytest.raises(SpecError, match="admits 'eggs'|admits 'milk'"):
+        compile_spec(spec, start, end)

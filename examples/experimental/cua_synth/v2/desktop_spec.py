@@ -105,6 +105,12 @@ _WHOLE_OBJECT = re.compile(
     r"(?:(?:existing|current|whole|entire|first|only|single)\s+)*(text|contents?|lines|line)\b(?!\s*[\"“])",
     re.IGNORECASE,
 )
+# a region narrower than the document: "the first line", "the last paragraph", "line 2"
+_REGION = re.compile(
+    r"\b(?:(?:first|second|third|last|top|bottom|opening|final|middle|next|previous|\d+(?:st|nd|rd|th))\s+"
+    r"(?:line|paragraph|sentence|row|word)s?|(?:line|paragraph|row)\s+\d+)\b",
+    re.IGNORECASE,
+)
 _PRONOUNS = frozenset({"it", "this", "that", "them"})
 _ASSIGN = frozenset({"set", "switch", "change", "turn", "select", "choose", "make", "use", "put"})
 _CLAUSES = re.compile(r"[,;:.!?]|\b(?:and|then|but)\b", re.IGNORECASE)
@@ -618,16 +624,19 @@ def _directed(instruction: str, old: str, new: str) -> bool:
 def _replaced_whole(spec: Spec, before: dict) -> set[int]:
     """The removed lines of a document whose every line, each distinct, the spec removes, under an instruction that
     replaces or deletes its whole text as its object: "replace the text with ...", or "the line" of a one-line
-    document, names them as surely as quoting them; "replace the word ..." or "the text "eggs"" does not."""
-    objects = {m.group(1).lower() for m in _WHOLE_OBJECT.finditer(spec.instruction)}
+    document, names them as surely as quoting them; "replace the word ...", "the text "eggs"", a region of a longer
+    document ("the text in the first line"), or such words inside a quoted text do not."""
+    unquoted = _DOUBLE_QUOTED.sub('""', spec.instruction)
+    objects = {m.group(1).lower() for m in _WHOLE_OBJECT.finditer(unquoted)}
     if not objects:
         return set()
+    narrowed = "line" in objects or bool(_REGION.search(unquoted))
     out: set[int] = set()
     for source, keys, members in _document_members(spec):
         start = snapshot_diff.resolve(before.get(source), keys)
         lines = [_bare(v) for v in start or [] if isinstance(v, str) and v.strip()]
         removed = {i: _bare(e.value.target) for i, e in members if e.change == "removed"}
-        whole = objects - {"line"} or len(lines) == 1
+        whole = not narrowed or len(lines) == 1
         if whole and lines and len(set(lines)) == len(lines) == len(removed) and set(lines) == set(removed.values()):
             out |= set(removed)
     return out
