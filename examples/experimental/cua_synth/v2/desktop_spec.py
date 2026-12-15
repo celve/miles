@@ -104,8 +104,8 @@ _STATE = frozenset({"currently", "already", "still", "now", "is", "was", "are", 
 _WHOLE_OBJECT = re.compile(
     r"\b(?:replac|delet|clear|eras|remov|chang|overwrit|rewrit)\w*\s+(?:all\s+(?:of\s+)?)?(?:(?:the|its)\s+)?"
     r"(?:(?:existing|current|whole|entire|first|only|single)\s+)*(text|contents?|lines|line)"
-    r"(?:\s+(?:in|of|from|inside)\s+(?:the\s+)?(document|file|[\w./-]+\.\w+))?"
-    r"(?=\s*(?:with|to|so|and|then|,|\.|;|$))",
+    r"(?:\s+(?:in|of|from|inside)\s+(?:the\s+)?([\w./-]*\w\.[A-Za-z]\w*|document|file)\b)?"
+    r"(?=\s*(?:(?:with|to|so)\b|,?\s*(?:and|then)\b|[.;]?\s*$|[.;]\s))",
     re.IGNORECASE,
 )
 _FILE_NAME = re.compile(r"[\w./-]*\w\.[A-Za-z]\w*")
@@ -619,28 +619,36 @@ def _directed(instruction: str, old: str, new: str) -> bool:
     return False
 
 
-def _is_file(path: str, name: str) -> bool:
-    return path == name or path.endswith("/" + name)
+def _the_file(name: str, paths: set[str]) -> str | None:
+    """The one path ``name`` names among ``paths``, by the whole path or its trailing components."""
+    named = [p for p in paths if p == name or p.endswith("/" + name.lstrip("/"))]
+    return named[0] if len(named) == 1 else None
 
 
 def _replaced_whole(spec: Spec, before: dict) -> set[int]:
     """The removed lines of a document whose every line, each distinct, the spec removes, under an instruction that
     replaces or deletes its whole text as its object: "replace the text with ...", or "the line" of a one-line
     document, names them as surely as quoting them; "replace the word ...", "the text "eggs"", any narrower object
-    ("the text after the first word", "the text in the first line"), or such words inside a quoted text do not.
-    The command covers the file it names, or with none named the spec's one document when the instruction names no
-    other file."""
+    ("the text after the first word", "the text in list.txt, starting after ..."), or such words inside a quoted
+    text do not. The command covers the one file it names, or with none named the spec's one document when every file
+    the instruction names is that one."""
     unquoted = _DOUBLE_QUOTED.sub('""', spec.instruction)
     commands = [(m.group(1).lower(), m.group(2)) for m in _WHOLE_OBJECT.finditer(unquoted)]
     if not commands:
         return set()
     documents = _document_members(spec)
-    named = _FILE_NAME.findall(unquoted)
+    paths = {str(keys[0]) for _, keys, _ in documents if keys}
+    for source in {source for source, _, _ in documents}:
+        if isinstance(before.get(source), dict):
+            paths |= set(before[source])
+    named = [_the_file(n, paths) for n in _FILE_NAME.findall(unquoted)]
     out: set[int] = set()
     for source, keys, members in documents:
         path = str(keys[0]) if keys else ""
-        sole = len(documents) == 1 and all(_is_file(path, n) for n in named)
-        objects = {o for o, at in commands if (_is_file(path, at) if at and _FILE_NAME.fullmatch(at) else sole)}
+        sole = len(documents) == 1 and all(n == path for n in named)
+        objects = {
+            o for o, at in commands if (_the_file(at, paths) == path if at and _FILE_NAME.fullmatch(at) else sole)
+        }
         if not objects:
             continue
         start = snapshot_diff.resolve(before.get(source), keys)

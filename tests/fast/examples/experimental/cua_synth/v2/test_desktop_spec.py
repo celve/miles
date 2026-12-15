@@ -1165,6 +1165,7 @@ def test_a_whole_text_command_inside_a_quoted_text_is_no_command():
     [
         ("Draft report.\n", "Final\n", 'Replace the text after the first word in list.txt with "Final" and save it.', "admits 'Draft report.'"),
         ("eggs\nmilk\nbread\n", "apples\n", 'Replace the text in the first two lines of list.txt with "apples" and save it.', "admits"),
+        ("Draft report.\n", "Final\n", 'Replace the text in list.txt, starting after the first word, with "Final" and save it.', "admits 'Draft report.'"),
         ("Draft report.\n", "Final\n", 'Replace the first line of list.txt with "Final" and save it.', None),
         ("Draft report.\n", "Final\n", 'Replace the first line with "Final" and save list.txt.', None),
         ("eggs\nmilk\n", "Final\n", 'Replace the text in list.txt with "Final" and save it.', None),
@@ -1183,17 +1184,21 @@ def test_a_whole_text_replacement_has_the_whole_text_as_its_object(start_text, e
 
 
 @pytest.mark.parametrize(
-    "notes_end,instruction,why",
+    "texts,instruction,why",
     [
-        ("Review\n", 'Replace the text in list.txt with "apples" and append "Review" to notes.txt. Save both files.', "admits 'Plan'"),
-        ("Review\n", 'Replace the text with "apples" and append "Review" to notes.txt. Save both files.', "admits"),
-        ("Plan\nBudget\n", 'Replace the text in notes.txt with "apples" and save both files.', "admits 'eggs'"),
-        ("Plan\nBudget\nReview\n", 'Replace the text in list.txt with "apples" and append "Review" to notes.txt. Save both files.', None),
+        ({"notes.txt": ("Plan\nBudget\n", "Review\n")}, 'Replace the text in list.txt with "apples" and append "Review" to notes.txt. Save both files.', "admits 'Plan'"),
+        ({"notes.txt": ("Plan\nBudget\n", "Review\n")}, 'Replace the text with "apples" and append "Review" to notes.txt. Save both files.', "admits"),
+        ({"notes.txt": ("Plan\nBudget\n", "Plan\nBudget\n")}, 'Replace the text in notes.txt with "apples" and save both files.', "admits 'eggs'"),
+        ({"archive/list.txt": ("Plan\nBudget\n", "Review\n")}, f'Replace the text in list.txt with "apples" and append "Review" to {D}/archive/list.txt. Save both files.', "admits"),
+        ({"notes.txt": ("Plan\nBudget\n", "Plan\nBudget\nReview\n")}, 'Replace the text in list.txt with "apples" and append "Review" to notes.txt. Save both files.', None),
+        ({"notes.txt": ("Plan\nBudget\n", "Plan\nBudget\nReview\n")}, 'Replace the text in document.txt with "apples" and append "Review" to notes.txt. Save both files.', None),
+        ({"notes.txt": ("Plan\nBudget\n", "Plan\nBudget\nReview\n")}, 'Replace the text in file.txt with "apples" and append "Review" to notes.txt. Save both files.', None),
     ],
 )  # fmt: skip
-def test_a_whole_text_replacement_covers_only_the_document_it_names(notes_end, instruction, why):
+def test_a_whole_text_replacement_covers_only_the_document_it_names(texts, instruction, why):
     trace, _ = loaded("gedit-append-save")
-    texts = {"list.txt": ("eggs\nmilk\n", "apples\n"), "notes.txt": ("Plan\nBudget\n", notes_end)}
+    main = next((n for n in ("document.txt", "file.txt") if n in instruction), "list.txt")
+    texts = {"list.txt": ("eggs\n", "eggs\n"), main: ("eggs\nmilk\n", "apples\n"), **texts}
     start, end = trace.start, trace.last
     for name, (was, now) in texts.items():
         start, end = with_file(start, f"{D}/{name}", was), with_file(end, f"{D}/{name}", now)
