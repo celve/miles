@@ -1202,3 +1202,62 @@ def test_a_key_bound_on_one_entry_names_every_entry_of_that_row():
                         literals=[{"text": "Read", "entry": 0, "to": "key"}, {"text": "red", "entry": 1}])  # fmt: skip
 
     assert [a["path"] for a in verifier["assertions"]] == ["todo.items[id=t3].done", "todo.items[id=t3].color"]
+
+
+def test_a_second_field_a_new_row_copies_from_its_item_is_refused_as_a_required_entry():
+    # LIN-3993 round 4 row 6: a required artist beside the title let the judge read the partial probe as completed
+    start = with_items(ROWS, other={"catalog": [{"id": "c9", "text": "Swim", "list": "pool", "color": "blue"}]})
+    end = with_items(ROWS + [{"id": "c9", "text": "Swim", "list": "pool", "color": "blue", "done": False}], start)
+    swim = entry("todo.items", "Swim", entity="new_row", field="text")
+
+    with pytest.raises(
+        SpecError, match=r"\['list'\] are copied from the item .* by 'text': make \['list'\] incidental"
+    ):
+        compiled([swim, entry("todo.items", "pool", entity="new_row", field="list")], start=start, end=end)
+    verifier = compiled([swim, entry("todo.items", "pool", "incidental", entity="new_row", field="list")],
+                        start=start, end=end, instruction='Add "Swim" from "pool"',
+                        literals=[{"text": "Swim", "entry": 0}, {"text": "pool", "entry": 1}])  # fmt: skip
+    assert passes(verifier, start, end)
+    assert not passes(
+        verifier, start, with_items(ROWS + [{"id": "c9", "text": "Swim", "list": "gym", "color": "blue"}], start)
+    )
+    # sol's #320 round 2: an incidental copy stating another value than the item's would pass unchecked
+    with pytest.raises(SpecError, match=r"\['list'\] are copied from the item .* which holds \['pool'\]"):
+        compiled([swim, entry("todo.items", "gym", "incidental", entity="new_row", field="list")],
+                 start=start, end=end, instruction='Add "Swim" from "gym"',
+                 literals=[{"text": "Swim", "entry": 0}, {"text": "gym", "entry": 1}])  # fmt: skip
+    # sol's #320 round 3: a spare option holding the item's value leaves the stated one unchecked
+    with pytest.raises(SpecError, match="states exactly that value, or none"):
+        compiled([swim, entry("todo.items", "gym", "incidental", entity="new_row", field="list", match="any_of",
+                              options=["gym", "pool"])],
+                 start=start, end=end, instruction='Add "Swim" from "gym"',
+                 literals=[{"text": "Swim", "entry": 0}, {"text": "gym", "entry": 1}])  # fmt: skip
+    compiled([swim, entry("todo.items", cls="incidental", entity="new_row", field="list")], start=start, end=end)
+    compiled([entry("todo.items", "Swim", entity="new_row", field="text"),
+              entry("todo.items", "home", entity="new_row", field="list")])  # fmt: skip
+    # Codex's #320 case: an uncopied required field first leaves the one copied field allowed
+    noted = with_items(ROWS + [{"id": "c9", "text": "Swim", "list": "pool", "color": "blue", "note": "n7"}], start)
+    compiled([entry("todo.items", "n7", entity="new_row", field="note"), swim], start=start, end=noted)
+
+
+@pytest.mark.parametrize(
+    "shown", ["刚刚", "3分钟前", "两小时前", "just now", "5 minutes ago", "an hour ago", "5m", "3h"]
+)
+def test_a_time_shown_relative_to_now_is_never_required(shown):
+    # LIN-3993 round 4 row 7: X shows a new post's time as "刚刚", derived from createdAt
+    end = with_items(ROWS + [{**NEW_ROWS[0], "time": shown}])
+
+    with pytest.raises(SpecError, match="is a time shown relative to now"):
+        compiled([entry("todo.items", "Swim", entity="new_row", field="text"),
+                  entry("todo.items", shown, entity="new_row", field="time")], end=end)  # fmt: skip
+    compiled([entry("todo.items", "Swim", entity="new_row", field="text")], end=end)
+
+
+@pytest.mark.parametrize("value", ["15 minutes", "now", "3分钟", "刚刚", "just now", "5m"])
+def test_a_duration_or_a_text_outside_a_time_field_is_no_relative_time(value):
+    # sol's #320 round 1: a note whose content is "just now" is the user's text, not a derived time
+    compiled([entry("todo.settings.theme", value)])
+    compiled(
+        [entry("todo.items", value, entity="new_row", field="text")],
+        end=with_items(ROWS + [{**NEW_ROWS[0], "text": value}]),
+    )
