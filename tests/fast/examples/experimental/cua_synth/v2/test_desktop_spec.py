@@ -916,6 +916,7 @@ def test_a_line_the_explorer_left_half_edited_is_a_slip_no_task_requires(start_t
         ("Draft report.\n", "Quarterly report.\n", 'Change the line to begin with "Quarterly" instead of "Draft" and save list.txt.', [], None),
         ("Draft report.\n", "Final report.\n", 'Keep the word "Draft"; add a new line with "Final" and save list.txt.', [], "are bound to no entry"),
         ("Draft report.\n", "Final report.\n", 'Do not change the word "Draft" to "Final", and save list.txt.', [], "are bound to no entry"),
+        ("Draft report.\n", "Final report.\n", 'Edit list.txt to contain "Draft" along with "Final" and save it.', [], "are bound to no entry"),
     ],
 )  # fmt: skip
 def test_a_removed_line_is_stated_by_a_word_changed_in_it_or_by_replacing_all_the_text(start_text, end_text, instruction, literals, why):  # fmt: skip
@@ -988,7 +989,9 @@ def test_replacing_all_the_text_never_stands_for_repeated_lines():
 
 @pytest.mark.parametrize("instruction", ['Set the City to "Company" and set Company to "Lisbon".',
                                          'Set the City to "Company" and set "Company" to "Lisbon".',
-                                         'Set the City to the text "Company" and set "Company" to "Lisbon".'])  # fmt: skip
+                                         'Set the City to the text "Company" and set "Company" to "Lisbon".',
+                                         'Enter "Company" in the City field and set Company to "Lisbon".',
+                                         'Set the City to the literal text "Company" and set Company to "Lisbon".'])  # fmt: skip
 @pytest.mark.parametrize(
     "literals,why",
     [

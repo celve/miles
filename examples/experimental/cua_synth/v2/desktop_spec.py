@@ -72,12 +72,26 @@ _ON = re.compile(r"\b(?:enable|activate|(?:turn|switch)(?: \w+)? on)\b", re.IGNO
 _OFF = re.compile(r"\b(?:disable|deactivate|uncheck|untick|(?:turn|switch)(?: \w+)? off)\b", re.IGNORECASE)
 _REPLACE = re.compile(r"\b(?:replac|chang|overwrit|rewrit|delet|clear|eras|remov)\w*", re.IGNORECASE)
 _GLUE = re.compile(r"(?<=[a-z])[A-Z]\w*")
-_TO = re.compile(r"\b(?:to|with|into|by)\s*$", re.IGNORECASE)
-_INSTEAD = re.compile(r"\binstead\s+of\s*$", re.IGNORECASE)
-_AS_VALUE = re.compile(r"\b(?:to|with|into|as)\b(?:\s+\w+){0,2}\s*$", re.IGNORECASE)
+# a substitution: change/replace [the word] "old" [in the first line] to/with "new"
+_SUBSTITUTE = re.compile(
+    r"\b(?:change|replace|turn|rename|swap)\s+(?:(?:the|its|first|last|word|text|phrase)\s+){0,3}$", re.I
+)
+_SUBSTITUTE_TO = re.compile(r"(?:\s+(?:in|on|of|at|within)\b[^\"“”;:!?]{0,60}?)?\s+(?:to|with|into)\s+", re.I)
+# a substitution: change ... "new" instead of "old"
+_INSTEAD = re.compile(r"\s+instead\s+of\s+", re.IGNORECASE)
 _CLAUSE = re.compile(r"[;:!?]|\.(?:\s|$)|\b(?:and|but|then|while|also)\b", re.IGNORECASE)
-_EDIT = re.compile(r"\b(?:change|replace|turn|rename|swap|edit|correct|rewrite|overwrite)\b", re.IGNORECASE)
+_CHANGE = re.compile(r"\b(?:change|replace)\b", re.IGNORECASE)
 _NEGATED = re.compile(r"\b(?:not|don't|never|keep|leave|without|except)\b|n't\b", re.IGNORECASE)
+# where a quoted label names a setting: right after a verb that switches one, or listed after such a quote; or in
+# set "<label>" to ...
+_AT_SWITCH = re.compile(
+    r"(?:\b(?:enable|disable|activate|deactivate|check|uncheck|tick|untick|toggle|"
+    r"turn\s+(?:on|off)|switch\s+(?:on|off))\s+(?:(?:the|both|option|setting|checkbox)\s+)?"
+    r"|[\"”]\s*(?:,|and|or)\s+)$",
+    re.IGNORECASE,
+)
+_AT_SET = re.compile(r"\bset\s+(?:the\s+)?$", re.IGNORECASE)
+_SET_TO = re.compile(r"\s+to\b", re.IGNORECASE)
 # a GVariant number as gsettings prints it, its type first: "uint32 8"
 _TYPED = re.compile(r"(?:u?int(?:16|32|64)|byte|double) (\S+)")
 
@@ -433,17 +447,20 @@ def _quoted_spans(instruction: str, text: str) -> list[re.Match]:
 
 
 def _directed(instruction: str, old: str, new: str) -> bool:
-    """Whether one affirmative clause of the instruction changes the quoted ``old`` into ``new``: change/replace ...
-    ``old`` ... to/with/into/by ``new``, or change/replace ... ``new`` instead of ``old``."""
+    """Whether the instruction substitutes the quoted ``new`` for ``old`` in one affirmative phrase: change/replace
+    [the word] ``old`` [in ...] to/with/into ``new``, or change ... ``new`` instead of ``old``."""
     for a in _quoted_spans(instruction, old):
         for b in _quoted_spans(instruction, new):
-            first, second, link = (a, b, _TO) if a.end() <= b.start() else (b, a, _INSTEAD)
-            gap = instruction[first.end() : second.start()]
-            if second.start() < first.end() or not link.search(gap) or _CLAUSE.search(gap) or _NEGATED.search(gap):
+            if a.end() <= b.start():
+                lead = instruction[: a.start()]
+                said = _SUBSTITUTE.search(lead) and _SUBSTITUTE_TO.fullmatch(instruction[a.end() : b.start()])
+            elif b.end() <= a.start() and _INSTEAD.fullmatch(instruction[b.end() : a.start()]):
+                lead = instruction[: b.start()]
+                said = _CHANGE.search(lead[max((m.end() for m in _CLAUSE.finditer(lead)), default=0) :])
+            else:
                 continue
-            lead = instruction[: first.start()]
             clause = lead[max((m.end() for m in _CLAUSE.finditer(lead)), default=0) :]
-            if _EDIT.search(clause) and not _NEGATED.search(clause):
+            if said and not _NEGATED.search(clause):
                 return True
     return False
 
@@ -465,9 +482,9 @@ def _replaced_whole(spec: Spec, before: dict) -> set[int]:
 
 def _setting_names(spec: Spec, literals: list[str]) -> dict[str, set[int]]:
     """The required settings each quoted text names: by the setting's label or a name the app shows for it, whole or
-    short of one word ("Start in minimal view" of "Start in minimal view mode"), quoted only where a setting is named,
-    never as a value ("to the text ..."); or by the option label of a value it admits. Names, not values, so they need
-    no binding."""
+    short of one word ("Start in minimal view" of "Start in minimal view mode"), each time it is quoted right after a
+    verb that acts on a setting (enable, turn on, set ...); or by the option label of a value it admits. Names, not
+    values, so they need no binding."""
     out: dict[str, set[int]] = {}
     for index, entry in enumerate(spec.entries):
         if entry.cls != "required" or entry.source == "files":
@@ -480,12 +497,15 @@ def _setting_names(spec: Spec, literals: list[str]) -> dict[str, set[int]]:
         for text in literals:
             tokens = _tokens(text)
             is_name = any(len(tokens) >= len(name) - 1 and _run(tokens, name) for name in names if tokens)
-            at_name = all(
-                not _AS_VALUE.search(spec.instruction[: m.start()]) for m in _quoted_spans(spec.instruction, text)
-            )
+            at_name = all(_at_setting(spec.instruction, m) for m in _quoted_spans(spec.instruction, text))
             if _norm(text) in options or (is_name and at_name):
                 out.setdefault(_norm(text), set()).add(index)
     return out
+
+
+def _at_setting(instruction: str, quoted: re.Match) -> bool:
+    lead, rest = instruction[: quoted.start()], instruction[quoted.end() :]
+    return bool(_AT_SWITCH.search(lead) or (_AT_SET.search(lead) and _SET_TO.match(rest)))
 
 
 def _run(words: list[str], name: list[str]) -> bool:
