@@ -4,6 +4,8 @@ the live check's scripted endpoint; ``agent.run`` is faked by one writing a trac
 import argparse
 import contextlib
 import json
+import socket
+import struct
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -325,10 +327,10 @@ def fake_sandbox(monkeypatch):
     monkeypatch.setattr(agent.Config, "verifier", lambda self, record: FakeVerifier(Verdict(score=0.0, success=False)))
 
 
-async def test_a_pixel_solver_and_a_grid_policy_on_one_candidate_each_point_and_record_in_their_own_space(
-    monkeypatch, tmp_path
-):
-    monkeypatch.setenv("PILLAR1_COORDINATES", "grid1000")
+@pytest.fixture
+def traced_sandbox(monkeypatch):
+    """``fake_sandbox`` whose sessions also leave a trace with its end bundle, so a finished episode is valid; the
+    screens opened, in order."""
     screens = []
 
     @contextlib.asynccontextmanager
@@ -342,6 +344,14 @@ async def test_a_pixel_solver_and_a_grid_policy_on_one_candidate_each_point_and_
 
     monkeypatch.setattr(agent, "open_screen", screen)
     monkeypatch.setattr(agent.Config, "verifier", lambda self, record: FakeVerifier(Verdict(score=0.0, success=False)))
+    return screens
+
+
+async def test_a_pixel_solver_and_a_grid_policy_on_one_candidate_each_point_and_record_in_their_own_space(
+    monkeypatch, traced_sandbox, tmp_path
+):
+    monkeypatch.setenv("PILLAR1_COORDINATES", "grid1000")
+    screens = traced_sandbox
     episode = ["Action: click(x=500, y=900)", 'Action: done(answer="ok")']
     with smoke.ScriptedPolicy(episode * 4) as policy, smoke.ScriptedPolicy(episode * 2) as solver:
         policy_actor = Actor("policy", policy.base_url, "iter_39")
@@ -454,6 +464,100 @@ async def test_a_model_request_that_stalls_trickles_or_fails_oddly_is_logged_rer
     if mode in BODIES:
         status = 503 if mode == "bad_usage" else 200
         assert {(c.status, c.response, c.reply) for c in calls} == {(status, BODIES[mode].decode(), None)}
+
+
+class DroppingEndpoint:
+    """A chat endpoint that drops the connection, unanswered, on the request numbers in ``drop`` (every request when
+    None): by a TCP reset (``ReadError``) or a plain close (``RemoteProtocolError``); otherwise it plays ``replies``."""
+
+    def __init__(self, how, drop, replies=()):
+        endpoint = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                endpoint.requests += 1
+                if drop is None or endpoint.requests in drop:
+                    if how == "reset":
+                        self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    self.close_connection = True
+                    return
+                reply = endpoint.replies.pop(0)
+                body = json.dumps({"choices": [{"message": {"role": "assistant", "content": reply}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.requests, self.replies = 0, list(replies)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.base_url = f"http://127.0.0.1:{self.server.server_port}"
+
+    def __enter__(self):
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+DROPPED = {"reset": "ReadError", "close": "RemoteProtocolError"}
+
+
+@pytest.mark.parametrize("how", ["reset", "close"])
+async def test_a_dropped_connection_is_retried_inside_the_episode_and_logged(
+    monkeypatch, traced_sandbox, tmp_path, how
+):
+    monkeypatch.setattr(agent, "CHAT_BACKOFF_S", 0.001)
+    replies = ["Action: click(x=1, y=2)", "Action: click(x=3, y=4)", 'Action: done(answer="ok")']
+    with DroppingEndpoint(how, drop={2, 3}, replies=replies) as endpoint:
+        rows = await Tries(tmp_path, Actor("policy", endpoint.base_url, "ck")).rollouts(candidate(), "policy", 1)
+    assert [(r["valid"], r["exit_status"], r["infra_error"]) for r in rows] == [(True, "done", None)]
+    assert endpoint.requests == 5 and traced_sandbox[0].acted == [Click(1, 2), Click(3, 4)]
+    calls = read_calls(tmp_path / "candidates" / "c1" / tries.CALLS)
+    assert [(c.context["turn"], c.error, len(c.context["retries"])) for c in calls] == [
+        (1, None, 0),
+        (2, None, 2),
+        (3, None, 0),
+    ]
+    assert all(r.startswith(DROPPED[how]) for r in calls[1].context["retries"])
+
+
+async def test_a_connection_that_keeps_dropping_is_retried_a_bounded_number_of_times_then_rerun_as_infra(
+    monkeypatch, traced_sandbox, tmp_path
+):
+    monkeypatch.setattr(agent, "CHAT_BACKOFF_S", 0.001)
+    with DroppingEndpoint("reset", drop=None) as endpoint:
+        rows = await Tries(tmp_path, Actor("policy", endpoint.base_url, "ck")).rollouts(
+            candidate(), "policy", 1, tries.Budget(1)
+        )
+    assert rows == [] and endpoint.requests == 2 * (agent.CHAT_RETRIES + 1)
+    rows = tries.load_rollouts(tmp_path / "candidates" / "c1")
+    assert [r["infra_error"].split("(")[0] for r in rows] == ["ModelCallFailed: chat request: ReadError"] * 2
+    calls = read_calls(tmp_path / "candidates" / "c1" / tries.CALLS)
+    assert [len(c.context["retries"]) for c in calls] == [agent.CHAT_RETRIES] * 2
+
+
+async def test_the_episodes_client_lets_an_idle_connection_go_before_the_servers_5_s_keep_alive_closes_it(
+    monkeypatch, traced_sandbox, tmp_path
+):
+    limits = []
+
+    class Client(httpx.AsyncClient):
+        def __init__(self, **kwargs):
+            limits.append(kwargs.get("limits", httpx.Limits()))
+            super().__init__(**kwargs)
+
+    monkeypatch.setattr(agent.httpx, "AsyncClient", Client)
+    with smoke.ScriptedPolicy(['Action: done(answer="ok")']) as policy:
+        await Tries(tmp_path, Actor("policy", policy.base_url, "ck")).rollouts(candidate(), "policy", 1)
+    assert len(limits) == 1 and limits[0].keepalive_expiry < 5.0 - 1.0
 
 
 @pytest.mark.parametrize("timeout_s", [float("inf"), float("nan"), -1.0])

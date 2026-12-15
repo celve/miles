@@ -4,7 +4,8 @@ call), and labelled by how often the policy solves it.
 
 The **policy** makes 4 rollouts; the **solver** makes 2 only if the policy solved none. Each is an OpenAI-compatible
 endpoint given by URL, each chat request under a deadline, each pointing in its own coordinates (a pixel solver
-beside a ``grid1000`` policy, as it trains). An infra failure (``InfraAbort``: sandbox, transport, a model request
+beside a ``grid1000`` policy, as it trains); a request that loses its connection is sent again inside the episode
+(``agent.CHAT_RETRIES``). An infra failure (``InfraAbort``: sandbox, transport, a model request
 refused or past its deadline, verifier error, or a trace missing its end bundle) is rerun until the phase has its valid
 attempts, at most 3 reruns per candidate over both phases; past that the candidate is held, not rejected. A
 rollout succeeds when it is valid, eligible and rewarded 1
@@ -23,7 +24,8 @@ On-disk layout, read by S5 (LIN-3993) and the emit step:
       candidate.json            cua_synth.v2.candidate/1: {id, record, spec, explorer}, S4's input
       s4.json                   cua_synth.v2.s4/1: {candidate, label, reason, checkpoint, policy, solver, reruns}
       calls.jsonl               every chat request of every rollout (``calls.ModelCall``; stage ``s4-policy``,
-                                ``s4-solver`` or ``s4-utility-policy``; context names the rollout and turn)
+                                ``s4-solver`` or ``s4-utility-policy``; context names the rollout, turn and the
+                                connection errors it was retried after)
       rollouts/<n>/             n = 0, 1, … in start order, infra attempts included
         rollout.json            cua_synth.v2.rollout/1 (``ROLLOUT_FIELDS``)
         trace/                  the episode's bundle trace (``bundle.Trace``), with frames/<n>.png
@@ -357,6 +359,7 @@ def _call_log(log: CallLog, actor: Actor, candidate_id: str, dest: Path) -> Call
                     "rollout": f"{dest.parent.name}/{dest.name}",
                     "checkpoint": actor.checkpoint,
                     "turn": turns,
+                    "retries": list(call.retries),
                 },
             )
         )
