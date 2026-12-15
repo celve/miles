@@ -1,5 +1,6 @@
 """The end-to-end synthesis driver (design §2, §6, §7): planner → explore → author → S3.4 → static rules (``funnel``),
-then dedup → S4 → S5 → label → emit, for MobileGym, resumable from disk.
+then dedup → S4 → S5 → label → emit, for MobileGym or the desktop (``--inventory inventory/desktop.json
+--allow-provisional``, as ``explore`` runs it), resumable from disk.
 
 | stage | lost when | reason |
 | --- | --- | --- |
@@ -280,8 +281,7 @@ class Pipeline(funnel.Funnel):
         )  # fmt: skip
 
     def masks_of(self, cand: Candidate) -> Masks:
-        app = Spec.model_validate(cand.spec).app
-        return Masks.from_dict(json.loads(self.explorer.masks.path(app).read_text()))
+        return self.masks(Spec.model_validate(cand.spec).app, Trace.load(Path(cand.explorer)).family)
 
     def _try(self, try_id: str):
         return next(t for t in self.planner.state.tries if t.id == try_id)
@@ -731,7 +731,8 @@ def main(argv: list[str] | None = None) -> None:
     go.add_argument("--concurrency", type=int, default=4, help="candidates at once")
     go.add_argument("--episodes", type=int, default=4, help="S4 episodes at once")
     go.add_argument("--run-seed", default="cua-synth-v2")
-    go.add_argument("--inventory", type=Path, default=None)
+    go.add_argument("--inventory", type=Path, default=None, help="default: the MobileGym one; inventory/desktop.json")
+    go.add_argument("--allow-provisional", action="store_true", help="hand out provisional cells (the desktop stub's)")
     go.add_argument("--mobilegym-root", default=None)
     go.add_argument(
         "--gpus",
@@ -752,7 +753,9 @@ def main(argv: list[str] | None = None) -> None:
         kwargs = {"model": args.model, "temperature": args.temperature, "max_tokens": args.max_tokens}
         explorer = explore.Explorer(
             args.out,
-            explore.open_planner(args.out, run_seed=args.run_seed, inventory=args.inventory),
+            explore.open_planner(
+                args.out, run_seed=args.run_seed, inventory=args.inventory, allow_provisional=args.allow_provisional
+            ),
             base_url=args.base_url,
             request_kwargs={k: v for k, v in kwargs.items() if v is not None},
             spec=SandboxSpec(

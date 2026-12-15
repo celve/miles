@@ -22,6 +22,17 @@ and runs tries 2–4. Then the emitted file must import through ``records.load_c
 reserve file hold nothing, every try have its synthesis log, and the emitted record, loaded, run through
 ``agent.run`` score 1.0 on a scripted success and 0.0 on a no-op. Prints one JSON line per check and exits 1 on any
 mismatch. Needs the AgentENV variables and ``MOBILEGYM_ROOT``, as ``explore`` and ``tries``.
+
+``--substrate desktop`` runs the desktop case instead: three tries of the gedit edit cell on the desktop template
+(``--inventory`` of that one cell, ``--allow-provisional``), each explorer episode appending a word to the shopping list
+and saving it, the author's spec the line it added, and a judge calling a state completed when its only change is the
+request's quoted word added to that list:
+
+| try | line | expected |
+| --- | --- | --- |
+| 1 | milk | policy 2/4: emitted ``trainable``, imported on its desktop template, and through ``agent.run`` |
+| 2 | milk | ``dedup:duplicate`` of try 1 |
+| 3 | bread | policy 0/4 and solver 0/2: ``s5:held`` |
 """
 
 from __future__ import annotations
@@ -143,10 +154,10 @@ def judge_answer(body: dict) -> str | None:
     return json.dumps({"verdict": "completed" if done else "failed", "reason": "fixture", "instruction": "clear"})
 
 
-def one_cell_inventory(out: Path) -> Path:
-    inv = Inventory.load(INVENTORY_DIR / "mobilegym.json")
+def one_cell_inventory(out: Path, name: str = "mobilegym.json", cell: str = CELL) -> Path:
+    inv = Inventory.load(INVENTORY_DIR / name)
     path = out / "inventory.json"
-    path.write_text(inv.model_copy(update={"cells": (inv.cell(CELL),)}).model_dump_json(indent=1))
+    path.write_text(inv.model_copy(update={"cells": (inv.cell(cell),)}).model_dump_json(indent=1))
     return path
 
 
@@ -154,7 +165,7 @@ def _check(name: str, ok: bool, **facts) -> dict:
     return {"check": name, "ok": bool(ok), **facts}
 
 
-def command(out: Path, urls: dict[str, str], inventory: Path, candidates: int) -> list[str]:
+def command(out: Path, urls: dict[str, str], inventory: Path, candidates: int, *extra: str) -> list[str]:
     return [
         sys.executable, "-m", "examples.experimental.cua_synth.v2.pipeline", "run", str(out),
         "--base-url", urls["explorer"], "--author-base-url", urls["author"],
@@ -165,7 +176,7 @@ def command(out: Path, urls: dict[str, str], inventory: Path, candidates: int) -
         "--judge-url", urls["judge"], "--judge-model", "fixture-judge", "--judge-family", "glm",
         "--author-family", "qwen", "--candidates", str(candidates), "--concurrency", "1", "--episodes", "1",
         "--run-seed", "pipeline-check", "--inventory", str(inventory),
-        "--gpus", "default=2", "fixture-judge=1",
+        "--gpus", "default=2", "fixture-judge=1", *extra,
     ]  # fmt: skip
 
 
@@ -186,8 +197,8 @@ def run_until(cmd: list[str], log: Path, stop: Path | None, timeout_s: float = 3
         return proc.returncode
 
 
-def try_id(n: int) -> str:
-    return f"{CELL}@{n - 1}"
+def try_id(n: int, cell: str = CELL) -> str:
+    return f"{cell}@{n - 1}"
 
 
 async def smoke_path(record, policy: Episodes) -> list[dict]:
@@ -283,14 +294,105 @@ def result_checks(out: Path) -> list[dict]:
     return checks
 
 
+DESKTOP_CELL = "desktop/text_editor/text_editor/edit"
+DESKTOP_LIST = '["/home/user/Documents/list.txt"]'
+LINES = {1: "milk", 2: "milk", 3: "bread"}
+
+
+def line(word: str) -> list[str]:
+    """The explorer's and a successful policy's desktop episode: ``word`` on a new last line of the list, saved."""
+    return [*smoke.EDIT, *{"milk": smoke.MILK, "bread": smoke.BREAD}[word], *smoke.SAVE, smoke.DONE]
+
+
+def line_instruction(word: str) -> str:
+    return f'Add "{word}" on a new line at the end of the shopping list and save it.'
+
+
+def line_reply(word: str) -> str:
+    entry = {
+        "class": "required",
+        "source": "files",
+        "path": DESKTOP_LIST,
+        "entity": "member",
+        "value": {"target": word},
+    }
+    return json.dumps(
+        {"instruction": line_instruction(word), "entries": [entry], "literals": [{"text": word, "entry": 0}]}
+    )
+
+
+def line_judge_answer(body: dict) -> str | None:
+    """Completed when the only change is the request's quoted word added to the shopping list, nothing removed."""
+    user = body["messages"][-1]["content"]
+    shown = json.loads(user[0]["text"] if isinstance(user, list) else user)
+    if "request" not in shown:
+        return None
+    (word,) = re.findall(r'"([^"]+)"', shown["request"])
+    changes = shown["changes"]
+    done = (
+        len(changes) == 1
+        and changes[0]["path"] == DESKTOP_LIST
+        and (changes[0].get("added"), changes[0].get("removed")) == ([word], [])
+    )
+    return json.dumps({"verdict": "completed" if done else "failed", "reason": "fixture", "instruction": "clear"})
+
+
+def run_desktop(out: Path) -> list[dict]:
+    inventory = one_cell_inventory(out, "desktop.json", DESKTOP_CELL)
+    explorer = Episodes([line(LINES[n]) for n in sorted(LINES)], by_task=False)
+    queue = [LINES[n] for n in sorted(LINES)]
+    author = Replies(lambda body: line_reply(queue.pop(0)))
+    policy = Episodes({line_instruction("milk"): [line("milk"), line("milk"), NO_OP, NO_OP],
+                       line_instruction("bread"): [NO_OP] * 4}, by_task=True)  # fmt: skip
+    solver = Episodes({line_instruction("bread"): [NO_OP] * 2}, by_task=True)
+    judge = Replies(line_judge_answer)
+    checks = []
+    with explorer, author, policy, solver, judge:
+        urls = {"explorer": explorer.base_url, "author": author.base_url, "policy": policy.base_url,
+                "solver": solver.base_url, "judge": judge.base_url}  # fmt: skip
+        code = run_until(command(out, urls, inventory, 3, "--allow-provisional"), out / "run.log", None)
+        checks.append(_check("desktop/exit", code == 0, exit=code))
+        want = {1: ("emitted", None, "trainable"), 2: ("dedup", "dedup:duplicate", None), 3: ("s5", "s5:held", None)}
+        for n, expected in want.items():
+            row = json.loads((out / "tries" / _slug(try_id(n, DESKTOP_CELL)) / "funnel.json").read_text())
+            got = (row["stage"], row["reason"], row.get("label"))
+            checks.append(_check(f"desktop/try{n}/outcome", got == expected, got=got, detail=row.get("detail")))
+            log = out / "log" / f"{pipeline.candidate_id(_slug(try_id(n, DESKTOP_CELL)))}.jsonl"
+            events = [json.loads(e)["event"] for e in log.open()] if log.exists() else []
+            checks.append(_check(f"desktop/try{n}/log", events[:3] == ["try", "explore", "author"]
+                                 and events[-1] == "cost", events=events))  # fmt: skip
+        planner = json.loads((out / "planner.json").read_text())
+        statuses = [(t["status"], t.get("reason")) for t in planner["tries"]]
+        checks.append(_check("desktop/planner/booked", statuses == [("accepted", None), ("failed", "dedup:duplicate"),
+                                                                    ("failed", "s5:held")], statuses=statuses))  # fmt: skip
+        dedup_key = json.loads(next((out / "candidates").glob("*/pipeline.json")).read_text())["key"]
+        checks.append(_check("desktop/dedup/operation", dedup_key["signature"]["operation"] == "edit",
+                             signature=dedup_key["signature"]))  # fmt: skip
+        try:
+            (loaded,) = records.load_cua_synth([out / "emit" / "train.jsonl"])
+            ok = loaded.template in records.V2_DESKTOP_TEMPLATES and re.fullmatch(
+                r"cua_synth:text_editor-[0-9a-f]{12}-[0-9a-f]{12}", loaded.id
+            )
+            checks.append(_check("desktop/emit/imports", ok, id=loaded.id, template=loaded.template))
+            policy.queues[loaded.instruction] = [line("milk"), NO_OP]
+            checks += [{**c, "check": "desktop/" + c["check"]} for c in asyncio.run(smoke_path(loaded, policy))]
+        except (records.RecordError, ValueError) as e:
+            checks.append(_check("desktop/emit/imports", False, error=str(e)))
+    for c in checks:
+        print(json.dumps(c, ensure_ascii=False, default=str), flush=True)
+    (out / "check.jsonl").write_text("".join(json.dumps(c, ensure_ascii=False, default=str) + "\n" for c in checks))
+    return checks
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("out", type=Path, help="a new directory for the run and check.jsonl")
+    parser.add_argument("--substrate", choices=("mobilegym", "desktop"), default="mobilegym")
     args = parser.parse_args(argv)
     if args.out.exists() and any(args.out.iterdir()):
         parser.error(f"{args.out} is not empty; each check runs into a new directory")
     args.out.mkdir(parents=True, exist_ok=True)
-    checks = run(args.out.resolve())
+    checks = (run_desktop if args.substrate == "desktop" else run)(args.out.resolve())
     failed = [c["check"] for c in checks if not c["ok"]]
     print(json.dumps({"checks": len(checks), "failed": failed}, ensure_ascii=False))
     sys.exit(1 if failed else 0)

@@ -137,11 +137,7 @@ class Funnel:
         trace_dir = home / "trace"
         trace = Trace.load(trace_dir)
         app = app_of(row["cell_id"])
-        masks = (
-            desktop_spec.masks()  # the explorer saves no masks for a desktop app (explore.MaskStore.get)
-            if trace.family == "desktop"
-            else Masks.from_dict(json.loads(self.explorer.masks.path(app).read_text()))
-        )
+        masks = self.masks(app, trace.family)
         brief = self.explorer.planner.brief(row["try_id"])
         out |= {"depth": row["depth"], "changes": row["changes"], "actor": actor(app, trace.start)}
         try:
@@ -170,6 +166,13 @@ class Funnel:
         """A candidate through all four stages: P2 accepts it in the planner; the end-to-end driver goes on to S4."""
         self.explorer.planner.accept(row["try_id"], signature(trace, masks), spec.instruction)
         return self._write(home, {**out, "stage": ADMITTED, "reason": None, "detail": None})
+
+    def masks(self, app: str, family: str) -> Masks:
+        """The app's no-op masks the explorer learned; a desktop app's are the template's, which the explorer never
+        saves (``explore.MaskStore.get``)."""
+        if family == "desktop":
+            return desktop_spec.masks()
+        return Masks.from_dict(json.loads(self.explorer.masks.path(app).read_text()))
 
     def _lose(self, home: Path, out: dict, stage: str, reason: str, detail: Any) -> dict:
         self.explorer.planner.fail(out["try_id"], reason)
@@ -279,9 +282,7 @@ def main(argv: list[str] | None = None) -> None:
     go.add_argument("--concurrency", type=int, default=4, help="candidates (sandboxes) at once")
     go.add_argument("--run-seed", default="p2-funnel")
     go.add_argument("--inventory", type=Path, default=None, help="default: the MobileGym one; inventory/desktop.json")
-    go.add_argument(
-        "--allow-provisional", action="store_true", help="hand out provisional cells (the desktop stub's)"
-    )
+    go.add_argument("--allow-provisional", action="store_true", help="hand out provisional cells (the desktop stub's)")
     go.add_argument("--mobilegym-root", default=None, help="the offline judge's MobileGym checkout (default: env)")
     show = sub.add_parser("report", help="print the report of a run")
     show.add_argument("out", type=Path)
