@@ -439,8 +439,16 @@ def _member_lists(spec: Spec) -> dict[str, list[Entry]]:
 
 
 def _check_deltas(spec: Spec, before: dict, after: dict) -> None:
-    """A document's structure change is one its named paragraphs need; a list with a required member: every member is
-    required, and they name exactly the explorer's change there."""
+    """A required field is one the explorer changed; a document's structure change is one its named paragraphs need; a
+    list with a required member: every member is required, and they name exactly the explorer's change there."""
+    for index, entry in enumerate(spec.entries):
+        if entry.cls == "required" and entry.entity == "field":
+            old, new = (snapshot_diff.resolve(state.get(entry.source), keys_of(entry)) for state in (before, after))
+            if snapshot_diff.canonical(old) == snapshot_diff.canonical(new):
+                raise SpecError(
+                    f"required entry {index} ({entry.source}:{entry.path}) holds {new!r} at the start and at the "
+                    "explorer's end: the explorer never changed it, so no task can require it; require a change listed"
+                )
     for keys, group in _member_lists(spec).items():
         source, path = json.loads(keys)
         if unneeded := _unneeded_structure(group, before, after, source, path):

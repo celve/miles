@@ -841,3 +841,34 @@ def test_a_setting_is_named_outside_the_value_the_instruction_states():
                                              "value": {"target": "City of Lisbon"}}]})  # fmt: skip
     with pytest.raises(SpecError, match="shows as 'City'"):
         compile_spec(spec, recorded.start, end)
+
+
+AUTOSAVE = "/org.openoffice.Office.Common/Save/Document"
+
+
+def autorecovery(instruction, entries, literals=()):
+    return Spec.model_validate({"app": "impress", "instruction": instruction, "literals": list(literals), "entries": [
+        {"class": "required", "source": "config", "path": f'["{XCU}"]["{key}"]', "value": {"target": value}}
+        for key, value in entries]})  # fmt: skip
+
+
+def test_the_autorecovery_interval_is_required_on_the_key_this_templates_gui_writes():
+    trace = Trace.load(FIXTURES / "impress-autorecovery-interval")
+    spec = autorecovery("In LibreOffice Impress, save AutoRecovery information every 2 minutes.",
+                        [(f"{AUTOSAVE}/AutoSaveTimeIntervall", "2"), (f"{AUTOSAVE}/AutoSave", "true")],
+                        [{"text": "2", "entry": 0}])  # fmt: skip
+    record = task_record(spec, compile_spec(spec, trace.start, trace.last), dict(trace.record))
+    report = asyncio.run(gate.offline_gate(spec, record, trace.start, trace.last))
+    assert report.passed, report.failed()
+    other = autorecovery("In LibreOffice Impress, save AutoRecovery information every 2 minutes.",
+                         [("/org.openoffice.Office.Recovery/AutoSave/TimeIntervall", "2")], [{"text": "2", "entry": 0}])  # fmt: skip
+    with pytest.raises(SpecError, match="never changed it"):
+        compile_spec(other, trace.start, trace.last)
+
+
+def test_a_required_field_the_explorer_never_changed_is_refused_at_the_check():
+    trace = Trace.load(FIXTURES / "impress-autorecovery-interval")
+    spec = autorecovery("In LibreOffice Impress, turn off the tips shown at startup.",
+                        [("/org.openoffice.Office.Common/Misc/ShowTipOfTheDay", "false")])  # fmt: skip
+    with pytest.raises(SpecError, match="never changed it, so no task can require it"):
+        compile_spec(spec, trace.start, trace.last)
