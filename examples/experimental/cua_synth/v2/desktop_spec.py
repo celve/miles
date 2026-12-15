@@ -69,9 +69,10 @@ SWITCHES = frozenset({"true", "false", "0", "1"})
 PROBE_FILE = "/home/user/Documents/probe.txt"
 _SAVE = re.compile(r"\bsav(?:e|es|ed|ing)\b", re.IGNORECASE)
 _WORD = re.compile(r"\w+")
-_ON = re.compile(r"\b(?:enable|activate|(?:turn|switch)(?: \w+)? on)\b", re.IGNORECASE)
-_OFF = re.compile(r"\b(?:disable|deactivate|uncheck|untick|(?:turn|switch)(?: \w+)? off)\b", re.IGNORECASE)
-_TURN = re.compile(r"\b(?:check|tick|deselect|hide)\b", re.IGNORECASE)
+_ON = re.compile(r"\b(?:enable|activate|check|tick|(?:turn|switch)(?: \w+)? on)\b", re.IGNORECASE)
+_OFF = re.compile(
+    r"\b(?:disable|deactivate|uncheck|untick|deselect|hide|(?:turn|switch)(?: \w+)? off)\b", re.IGNORECASE
+)
 # a verb a switch's label or name opens with, which commands the switch on
 _LABEL_VERBS = frozenset({"show", "display", "allow", "save", "highlight", "start"})
 _GLUE = re.compile(r"(?<=[a-z])[A-Z]\w*")
@@ -447,7 +448,7 @@ def _unturned(entry: Entry, label: dict, instruction: str) -> str | None:
     if label.get("options") or label.get("unit") or not values or not values <= SWITCHES:
         return None
     way = "on" if values <= {"true", "1"} else "off" if values <= {"false", "0"} else None
-    if way is None or _ON.search(instruction) or _OFF.search(instruction) or _TURN.search(instruction):
+    if way is None or _ON.search(instruction) or _OFF.search(instruction):
         return None
     if way == "off":
         return way

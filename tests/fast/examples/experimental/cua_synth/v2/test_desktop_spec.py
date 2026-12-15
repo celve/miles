@@ -1304,6 +1304,11 @@ def test_a_setting_the_explorer_changed_is_incidental_only_when_the_app_writes_i
         ("In Chrome's Delete browsing data dialog, uncheck Browsing history.", False, None),
         ("In Chrome's Delete browsing data dialog, turn off Browsing history.", False, None),
         ("In Chrome's Delete browsing data dialog, tick Browsing history.", True, None),
+        ("In Chrome's Delete browsing data dialog, deselect Browsing history.", False, None),
+        ("In Chrome's Delete browsing data dialog, check Browsing history.", False, "turns 'Browsing history' off, but the instruction asks to turn it on"),
+        ("In Chrome's Delete browsing data dialog, tick Browsing history.", False, "asks to turn it on"),
+        ("In Chrome's Delete browsing data dialog, uncheck Browsing history.", True, "asks to turn it off"),
+        ("In Chrome's Delete browsing data dialog, deselect Browsing history.", True, "asks to turn it off"),
     ],
 )  # fmt: skip
 def test_a_switch_is_turned_in_words_never_by_an_action_on_what_it_names(instruction, value, why):
@@ -1348,3 +1353,9 @@ def test_a_switch_is_turned_on_by_choosing_its_state_or_by_the_verb_its_name_ope
     else:
         with pytest.raises(SpecError, match=re.escape(why)):
             compile_spec(spec, start, end)
+
+
+def test_hiding_a_shown_setting_turns_it_off():
+    trace, spec = loaded("chrome-home-button", {**SPECS["chrome-home-button"], "instruction": "Hide the home button in Chrome's toolbar."})  # fmt: skip
+    with pytest.raises(SpecError, match="turns 'Show home button' on, but the instruction asks to turn it off"):
+        compile_spec(spec, trace.start, trace.last)
