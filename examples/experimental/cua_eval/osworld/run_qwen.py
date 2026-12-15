@@ -33,8 +33,10 @@ def _pin_thinking() -> None:
     def build_payload(self, messages):
         payload = original(self, messages)
         extra_body = dict(payload.get("extra_body") or {})
-        extra_body["chat_template_kwargs"] = {**extra_body.get("chat_template_kwargs", {}),
-                                              "enable_thinking": bool(self.enable_thinking)}
+        extra_body["chat_template_kwargs"] = {
+            **extra_body.get("chat_template_kwargs", {}),
+            "enable_thinking": bool(self.enable_thinking),
+        }
         payload["extra_body"] = extra_body
         return payload
 
@@ -103,9 +105,9 @@ def main() -> None:
     # Upstream's recording updater installs through systemd-run, which the sandbox lacks; it never changes a score.
     os.environ.setdefault("OSWORLD_RECORDING_UPDATE", "off")
 
-    from .provider import install
-
     import lib_run_single
+
+    from .provider import install
 
     install()
     _pin_thinking()

@@ -25,8 +25,8 @@ import base64
 import hashlib
 import io
 import os
-import tarfile
 import sys
+import tarfile
 import time
 from pathlib import Path
 
@@ -134,7 +134,9 @@ def mcp_layer(mcp_dir: Path) -> list[str]:
     ]
 
 
-def template_alias(cpu_count: int = DEFAULT_CPU_COUNT, memory_mb: int = DEFAULT_MEMORY_MB, mcp_dir: Path | None = None) -> str:
+def template_alias(
+    cpu_count: int = DEFAULT_CPU_COUNT, memory_mb: int = DEFAULT_MEMORY_MB, mcp_dir: Path | None = None
+) -> str:
     extra = mcp_layer(mcp_dir) if mcp_dir else []
     h = hashlib.sha256("\n".join([IMAGE, *layer(), *extra, f"cpu={cpu_count} memory_mb={memory_mb}"]).encode())
     return f"osworld-{'mcp' if mcp_dir else 'verified'}-{h.hexdigest()[:10]}"

@@ -58,7 +58,10 @@ def _patch_env(thinking: bool) -> None:
 
     def create_with_thinking(self, *args, **kwargs):
         extra_body = dict(kwargs.get("extra_body") or {})
-        extra_body["chat_template_kwargs"] = {**extra_body.get("chat_template_kwargs", {}), "enable_thinking": thinking}
+        extra_body["chat_template_kwargs"] = {
+            **extra_body.get("chat_template_kwargs", {}),
+            "enable_thinking": thinking,
+        }
         kwargs["extra_body"] = extra_body
         return create(self, *args, **kwargs)
 

@@ -1,0 +1,24 @@
+# OSWorld-Verified and OSWorld-MCP on AgentENV
+
+Runs upstream [OSWorld](https://github.com/xlang-ai/OSWorld)'s own harness and agents, and [OSWorld-MCP](https://github.com/X-PLUG/OSWorld-MCP)'s, against desktops served as AgentENV (E2B-compatible) sandboxes instead of local KVM VMs. No OSWorld file is changed: an `agentenv` `DesktopEnv` provider is registered at runtime.
+
+| File | What it does |
+|---|---|
+| [`template.py`](template.py) | Builds the desktop template from trycua's `bench-osworld:verified` rootfs (the official `Ubuntu.qcow2` userland); `--mcp-dir` adds OSWorld-MCP's in-guest tool stack. |
+| [`bridge.py`](bridge.py) | Raw TCP tunnel to the guest's server, Chrome DevTools and VLC ports through websockify in the sandbox. |
+| [`provider.py`](provider.py) | The `agentenv` provider: one fresh sandbox per task, as upstream's docker provider gives one fresh VM. |
+| [`census.py`](census.py) | Runs every task's setup and evaluator with no agent, untouched and after a scripted solve, on any provider. |
+| [`run_qwen.py`](run_qwen.py) | Starts upstream's `run_multienv_qwen.py` with the provider, thinking passed to SGLang, and per-call token usage. |
+| [`run_mcp.py`](run_mcp.py) | Merges OSWorld-MCP into an upstream tree and starts its `run_multienv_e2e.py` the same way. |
+
+Each module's docstring has its invocation and environment variables. In order:
+
+1. Point the `e2b` SDK at the AgentENV server (`E2B_API_URL`, `E2B_SANDBOX_URL`, `E2B_API_KEY` or `E2B_API_KEY_FILE`) and build the template once: `python -m examples.experimental.cua_eval.osworld.template`.
+2. From an upstream OSWorld checkout, with it and the miles root on `PYTHONPATH`, check the tasks with `census.py`, then run the model with `run_qwen.py --provider_name agentenv`.
+3. For OSWorld-MCP, build the template with `--mcp-dir`, run `run_mcp.py prepare`, then `run_mcp.py run` from the merged tree.
+
+What differs from upstream's docker provider and runner:
+
+- The guest has no systemd. trycua's supervisord starts the desktop, and upstream's recording updater, which installs through `systemd-run`, is turned off (`OSWORLD_RECORDING_UPDATE=off`). The one task that needs systemd (`b6781586`, `timedatectl`) cannot run here.
+- `revert_to_snapshot` replaces the sandbox rather than reverting a VM, so every task starts from the template's boot snapshot.
+- Thinking reaches SGLang as `chat_template_kwargs.enable_thinking`. Upstream sends it only to DashScope, and Qwen3.x templates default to thinking on.

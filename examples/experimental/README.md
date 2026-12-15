@@ -4,3 +4,5 @@ The examples under this directory are not fully verified, only for experimental 
   NeMo Gym tools and two-node asynchronous GRPO.
 - [tau2-bench](tau2-bench/README.md): airline / retail / telecom tau2 simulations with the
   policy as agent, full-parameter GRPO on Qwen3.6-35B-A3B.
+- [OSWorld on AgentENV](cua_eval/osworld/README.md): upstream OSWorld-Verified and OSWorld-MCP
+  harnesses with their own agents, on AgentENV desktop sandboxes.

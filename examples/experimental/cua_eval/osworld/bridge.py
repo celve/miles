@@ -91,7 +91,7 @@ class SandboxBridge:
                 url, headers=self._headers, protocols=("binary",), max_msg_size=0
             ) as ws:
                 await asyncio.gather(_pump_tcp_to_ws(reader, ws), _pump_ws_to_tcp(ws, writer))
-        except (aiohttp.ClientError, OSError, asyncio.TimeoutError):
+        except (TimeoutError, aiohttp.ClientError, OSError):
             pass  # the caller sees a reset connection, as it would from the guest port itself
         finally:
             writer.close()

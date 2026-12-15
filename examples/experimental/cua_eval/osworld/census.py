@@ -135,12 +135,21 @@ def main() -> int:
             try:
                 row = fut.result()
             except Exception as e:  # a worker died
-                row = {"task_id": t, "domain": d, "mode": m, "stage": "worker", "error_type": type(e).__name__,
-                       "error": str(e)[:2000]}
+                row = {
+                    "task_id": t,
+                    "domain": d,
+                    "mode": m,
+                    "stage": "worker",
+                    "error_type": type(e).__name__,
+                    "error": str(e)[:2000],
+                }
             f.write(json.dumps(row) + "\n")
             f.flush()
-            print(f"[{n}/{len(jobs)}] {d}/{t} {m}: {row.get('stage')} score={row.get('score')} "
-                  f"{row.get('error_type', '')} {row.get('wall_s', '')}s", flush=True)
+            print(
+                f"[{n}/{len(jobs)}] {d}/{t} {m}: {row.get('stage')} score={row.get('score')} "
+                f"{row.get('error_type', '')} {row.get('wall_s', '')}s",
+                flush=True,
+            )
     return 0
 
 
