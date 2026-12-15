@@ -69,10 +69,12 @@ SWITCHES = frozenset({"true", "false", "0", "1"})
 PROBE_FILE = "/home/user/Documents/probe.txt"
 _SAVE = re.compile(r"\bsav(?:e|es|ed|ing)\b", re.IGNORECASE)
 _WORD = re.compile(r"\w+")
-# "turn on", or "turn <the setting's name> on" with up to four words between
-_ON = re.compile(r"\b(?:enable|activate|check|tick|(?:turn|switch)(?:\s+\w+){0,4}?\s+on)\b", re.IGNORECASE)
-_OFF = re.compile(
-    r"\b(?:disable|deactivate|uncheck|untick|deselect|hide|(?:turn|switch)(?:\s+\w+){0,4}?\s+off)\b", re.IGNORECASE
+# a command that turns a switch: one word, or turn/switch then the first on/off up to four words later ("turn the home
+# button on", but "turn off the button on the toolbar" is off)
+_DIRECTION = re.compile(
+    r"\b(?:(enable|activate|check|tick)|(disable|deactivate|uncheck|untick|deselect|hide)"
+    r"|(?:turn|switch)(?:\s+\w+){0,4}?\s+(on|off))\b",
+    re.IGNORECASE,
 )
 # a verb a switch's label or name opens with, which commands the switch on
 _LABEL_VERBS = frozenset({"show", "display", "allow", "save", "highlight", "start"})
@@ -431,7 +433,8 @@ def _turned(entry: Entry, label: dict, instruction: str) -> tuple[str, str] | No
     """``(made, asked)`` when a switch's value is the opposite of the only way the instruction turns things."""
     if label.get("options") or label.get("unit"):
         return None
-    on, off = bool(_ON.search(instruction)), bool(_OFF.search(instruction))
+    ways = _directions(instruction)
+    on, off = "on" in ways, "off" in ways
     if on == off:
         return None
     for value in admitted(entry):
@@ -441,15 +444,26 @@ def _turned(entry: Entry, label: dict, instruction: str) -> tuple[str, str] | No
     return None
 
 
+def _directions(instruction: str) -> set[str]:
+    """The ways the instruction's switch commands turn, each command read once."""
+    return {"on" if m[1] or (m[3] or "").lower() == "on" else "off" for m in _DIRECTION.finditer(instruction)}
+
+
+def _commands(tokens: list[str], j: int) -> bool:
+    """Whether ``tokens[j]`` is in a command's place: opening its clause, or after "set ... to" ("set it to start")."""
+    return j == 0 or (tokens[j - 1] == "to" and bool(_ASSIGN & set(tokens[: j - 1])))
+
+
 def _unturned(entry: Entry, label: dict, instruction: str) -> str | None:
     """The way a switch turns when the instruction has no word that turns a switch, and for an on value neither names
     the setting as the state to choose ("switch the interface to the minimal view") nor commands it by the verb its
-    label opens with ("show the home button"): "delete the browsing history" names a switch, never its value."""
+    label opens with, in a command's place ("show the home button", not "find the Highlight current line setting"):
+    "delete the browsing history" names a switch, never its value."""
     values = {str(v).strip("'").lower() for v in admitted(entry)}
     if label.get("options") or label.get("unit") or not values or not values <= SWITCHES:
         return None
     way = "on" if values <= {"true", "1"} else "off" if values <= {"false", "0"} else None
-    if way is None or _ON.search(instruction) or _OFF.search(instruction):
+    if way is None or _directions(instruction):
         return None
     if way == "off":
         return way
@@ -457,10 +471,11 @@ def _unturned(entry: Entry, label: dict, instruction: str) -> str | None:
         return None
     verbs = {_tokens(t)[0] for t in [label["label"], *label.get("names", [])]} & _LABEL_VERBS
     commanded = any(
-        tokens[i : i + len(w)] == w and verbs & set(tokens[: i + 1])
+        tokens[j] in verbs and _commands(tokens, j) and tokens[i : i + len(w)] == w
         for tokens in map(_tokens, _clauses(instruction))
         for w in label["words"]
-        for i in range(len(tokens))
+        for j in range(len(tokens))
+        for i in range(j, len(tokens))
     )
     return None if commanded else way
 

@@ -1381,3 +1381,22 @@ def test_a_label_that_opens_with_its_verb_commands_its_switch_on():
     spec = Spec.model_validate({"app": "text_editor", "instruction": "Highlight current line in gedit.", "entries": [
         {"class": "required", "source": "gsettings", "path": f'["{schema}"].highlight-current-line', "value": {"target": "true"}}]})  # fmt: skip
     assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
+
+
+def test_a_turn_command_reads_its_first_direction_not_a_later_locative_on():
+    trace, spec = loaded("chrome-home-button", {**SPECS["chrome-home-button"], "instruction": "Turn off the home button on the Chrome toolbar."})  # fmt: skip
+    with pytest.raises(SpecError, match="turns 'Show home button' on, but the instruction asks to turn it off"):
+        compile_spec(spec, trace.start, trace.last)
+
+
+def test_a_label_verb_inside_a_control_named_as_a_place_commands_nothing():
+    trace = Trace.load(FIXTURES / "gedit-grid-pref")
+    schema = "org.gnome.gedit.preferences.editor"
+    start = with_setting(trace.start, "gsettings", (schema, "highlight-current-line"), "false")
+    end = with_setting(trace.last, "gsettings", (schema, "highlight-current-line"), "true")
+    spec = Spec.model_validate({**SPECS["gedit-grid-pref"], "instruction": "In gedit Preferences, find the Highlight current line setting and set the background pattern to grid.",
+                                "entries": [*SPECS["gedit-grid-pref"]["entries"], {"class": "required", "source": "gsettings", "path": f'["{schema}"].highlight-current-line', "value": {"target": "true"}}]})  # fmt: skip
+    with pytest.raises(
+        SpecError, match="turns 'Highlight current line' on, but the instruction never says to turn it on"
+    ):
+        compile_spec(spec, start, end)
