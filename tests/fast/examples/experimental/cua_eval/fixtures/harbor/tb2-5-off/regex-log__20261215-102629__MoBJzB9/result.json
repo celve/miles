@@ -1,0 +1,122 @@
+{
+ "schema_version": 1,
+ "id": "8376085b-1f17-4043-a3bf-1c3742908f6a",
+ "task_name": "regex-log",
+ "trial_name": "regex-log__20261215-102629__MoBJzB9",
+ "trial_uri": "file:///scratch/lin4015/harbor-jobs/tb2-5-off/regex-log__20261215-102629__MoBJzB9",
+ "task_id": {
+  "git_url": "https://github.com/laude-institute/terminal-bench-2.git",
+  "git_commit_id": "69671fbaac6d67a7ef0dfec016cc38a64ef7a77c",
+  "path": "regex-log"
+ },
+ "source": "terminal-bench",
+ "task_checksum": "21c195b5984842dcef348132035504459514fc9ba31d1d813a82e59aa784dcc9",
+ "config": {
+  "note": "trial config dropped from the fixture"
+ },
+ "agent_info": {
+  "name": "terminus-2",
+  "version": "2.0.0",
+  "model_info": {
+   "name": "qwen3.8-27b",
+   "provider": "openai"
+  }
+ },
+ "agent_result": {
+  "n_input_tokens": 859063,
+  "n_cache_tokens": 0,
+  "n_output_tokens": 25446,
+  "cost_usd": null,
+  "model_usage": {
+   "qwen3.8-27b": {
+    "n_input_tokens": 859063,
+    "n_cache_tokens": 0,
+    "n_output_tokens": 25446,
+    "cost_usd": null
+   }
+  },
+  "rollout_details": [],
+  "n_steps": null,
+  "metadata": {
+   "n_episodes": 24,
+   "api_request_times_msec": [
+    2318.7506198883057,
+    7149.937868118286,
+    27733.009576797485,
+    6642.406463623047,
+    16566.173315048218,
+    40369.01044845581,
+    31104.795932769775,
+    40512.786626815796,
+    17185.483932495117,
+    16812.512636184692,
+    28914.03579711914,
+    24206.830263137817,
+    17670.617818832397,
+    13326.465129852295,
+    14485.222816467285,
+    3780.985116958618,
+    11755.518436431885,
+    13678.725957870483,
+    3027.235507965088,
+    35653.5120010376,
+    3554.3372631073,
+    2645.871877670288,
+    1323.8599300384521,
+    2931.5638542175293
+   ],
+   "command_exec_times_msec": [
+    560.356855392456,
+    864.4375801086426,
+    3630.6912899017334,
+    3622.2729682922363,
+    3123.2991218566895,
+    3174.3247509002686,
+    3171.022653579712,
+    3247.2822666168213,
+    3273.9758491516113,
+    3326.031446456909,
+    5313.014984130859,
+    5825.637340545654,
+    5662.710666656494,
+    364.26758766174316,
+    5224.229335784912,
+    3319.2009925842285,
+    366.2147521972656,
+    5270.187854766846,
+    414.48044776916504,
+    1445.4023838043213,
+    407.32765197753906,
+    414.13259506225586
+   ],
+   "summarization_count": 0
+  }
+ },
+ "verifier_result": {
+  "rewards": {
+   "reward": 1.0
+  }
+ },
+ "verifier_environment_mode": "shared",
+ "exception_info": null,
+ "started_at": "2026-12-15T10:26:29.159192Z",
+ "finished_at": "2026-12-15T10:34:28.982296Z",
+ "environment_setup": {
+  "started_at": "2026-12-15T10:26:29.183851Z",
+  "finished_at": "2026-12-15T10:26:40.115111Z"
+ },
+ "agent_setup": {
+  "started_at": "2026-12-15T10:26:40.115133Z",
+  "finished_at": "2026-12-15T10:26:52.297150Z"
+ },
+ "agent_execution": {
+  "started_at": "2026-12-15T10:26:52.297378Z",
+  "finished_at": "2026-12-15T10:34:19.321809Z"
+ },
+ "verifier": {
+  "started_at": "2026-12-15T10:34:20.064059Z",
+  "finished_at": "2026-12-15T10:34:28.765559Z"
+ },
+ "step_results": null,
+ "reward_valid": true
+}
