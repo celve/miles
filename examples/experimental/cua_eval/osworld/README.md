@@ -9,6 +9,7 @@ Runs upstream [OSWorld](https://github.com/xlang-ai/OSWorld)'s own harness and a
 | [`provider.py`](provider.py) | The `agentenv` provider: one fresh sandbox per task, as upstream's docker provider gives one fresh VM. |
 | [`census.py`](census.py) | Runs every task's setup and evaluator with no agent, untouched and after a scripted solve, on any provider. |
 | [`run_qwen.py`](run_qwen.py) | Starts upstream's `run_multienv_qwen.py` with the provider, thinking passed to SGLang, and per-call token usage. |
+| [`guest/pyxcursor.py`](guest/pyxcursor.py) | Upstream's fixed guest `pyxcursor.py`, installed over the image's leaking one. |
 | [`run_mcp.py`](run_mcp.py) | Merges OSWorld-MCP into an upstream tree and starts its `run_multienv_e2e.py` the same way. |
 
 Each module's docstring has its invocation and environment variables. In order:
@@ -20,6 +21,7 @@ Each module's docstring has its invocation and environment variables. In order:
 What differs from upstream's docker provider and runners:
 
 - The guest has no systemd. trycua's supervisord starts the desktop, and upstream's recording updater, which installs through `systemd-run`, is turned off (`OSWORLD_RECORDING_UPDATE=off`). The one task that needs systemd (`b6781586`, `timedatectl`) cannot run here.
+- The image's guest server predates upstream's X connection leak fix ([xlang-ai/OSWorld#500](https://github.com/xlang-ai/OSWorld/pull/500), `8253399d`): each `/screenshot` leaks one X client until Xorg refuses new ones at about 230 screenshots, the server dies with a 500 and supervisord restarts it, and the runner gets no screenshot. The template installs upstream's fixed `pyxcursor.py` ([`guest/pyxcursor.py`](guest/pyxcursor.py), byte-identical to OSWorld `824274da`) over the image's; `main.py` is unchanged.
 - `revert_to_snapshot` replaces the sandbox rather than reverting a VM, so every task starts from the template's boot snapshot.
 - The desktop is 4 vCPU and 8 GiB, against the docker provider's 4 vCPU and 4 GiB. VNC (8006) is not bridged.
 - Egress is the sandbox's own. Upstream's proxy for the tasks marked `proxy: true` is a paid service; runs here pass `--no-enable_proxy`.

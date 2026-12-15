@@ -37,6 +37,7 @@ WEBSOCKIFY_WHEEL = (
     "ac497a8dafc7f51d28ca989f01cdf5f8add663a497d425a56b159dcb8d6a314c",
 )
 GUEST_PORTS = (5000, 9222, 8080)
+PYXCURSOR = (Path(__file__).parent / "guest" / "pyxcursor.py").read_text()
 BRIDGE_PORT_OFFSET = 10000
 HOSTNAME = "user-virtual-machine"
 ROOT = "/opt/osworld-agentenv"
@@ -91,6 +92,10 @@ def layer() -> list[str]:
         # gnome-shell's main.js notifies once per home unless this file exists (it deletes it when GDM can lock).
         "install -d -o user -g user /home/user/.local/share/gnome-shell"
         " && install -o user -g user -m 0644 /dev/null /home/user/.local/share/gnome-shell/lock-warning-shown",
+        # The image's guest server predates upstream's X connection leak fix (#500, 8253399d): every /screenshot
+        # leaks one X client until Xorg's 256 limit kills the server; install upstream's fixed pyxcursor.py.
+        _put("/home/user/server/pyxcursor.py", PYXCURSOR, "0644")
+        + " && chown user:user /home/user/server/pyxcursor.py && rm -f /home/user/server/__pycache__/pyxcursor.*",
     ]
 
 
