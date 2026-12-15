@@ -62,6 +62,12 @@ BENCH_ID_FIELDS = ("id", "wxid", "mid", "uid", "bookId", "chatId", "contactId", 
 BOOKKEEPING = frozenset({*BENCH_ID_FIELDS, "createdAt", *AUTO_STAMPS})
 # a list whose rows hold one of these with several values keeps several users' data
 OWNER_FIELDS = ("owner", "ownerId", "userId", "authorId", "senderId", "sender", "accountId")
+# lists whose owner-named field holds the other party, so it keys their rows and is no owner (MobileGym 5fbd3f34be)
+COUNTERPARTY_FIELDS: dict[tuple[str, tuple[str, ...]], frozenset[str]] = {
+    ("os", ("providers", "sms", "conversations")): frozenset({"sender"}),  # os/providers/SmsProvider.ts:69
+    ("apps", ("redbook", "chats")): frozenset({"userId"}),  # apps/Redbook/types.ts:17 ChatConversation, the partner
+    ("apps", ("redbook", "notifications")): frozenset({"userId"}),  # types.ts:27 Notification, who acted
+}
 MAX_ANY_OF = 16
 # how far outside the episode's own clock readings a new row's stamp may fall: a write lands between two snapshots
 CLOCK_SLACK_MS = 60_000
@@ -281,8 +287,22 @@ def _check_entry(entry: Entry, spec: Spec, start: Bundle, end: Bundle, where: st
         raise SpecError(f"{where}: more than {MAX_ANY_OF} admitted values")
 
 
+def counterparty_fields(source: str, steps: Sequence) -> frozenset[str]:
+    """The owner-named fields that hold the other party on the list at ``source``/``steps``."""
+    return COUNTERPARTY_FIELDS.get((source, tuple(steps)), frozenset())
+
+
+def owner_fields(entry: Entry) -> tuple[str, ...]:
+    """``OWNER_FIELDS`` less the counterparty fields ``entry``'s list keys its rows by."""
+    try:
+        other = counterparty_fields(entry.source, path_steps(entry.path))
+    except ValueError:
+        return OWNER_FIELDS
+    return tuple(f for f in OWNER_FIELDS if f not in other)
+
+
 def _check_key(entry: Entry, start: Bundle, actor: dict, where: str) -> None:
-    generated = [k for k in entry.key if _generated(k) or k in OWNER_FIELDS]
+    generated = [k for k in entry.key if _generated(k) or k in owner_fields(entry)]
     if generated:
         raise SpecError(f"{where}: a row's key is its natural key, not the generated or owner fields {generated}")
     row_of(entry, start, actor)
@@ -292,7 +312,7 @@ def row_match(entry: Entry, start: Bundle, actor: dict) -> dict:
     """What selects a row: its natural key and the acting user's value of each owner field the list's rows hold."""
     rows = resolve(start.sources.get(entry.source), entry.path)
     rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
-    held = [f for f in OWNER_FIELDS if any(f in r for r in rows)]
+    held = [f for f in owner_fields(entry) if any(f in r for r in rows)]
     missing = [f for f in held if f not in actor]
     if missing:
         raise SpecError(
@@ -369,7 +389,7 @@ def _unstated_key(entry: Entry, bindings: list[Binding]) -> list[str]:
 
 def _named_rows(entry: Entry, bindings: list[Binding], start: Bundle, actor: dict) -> int:
     """How many of the acting user's rows show every key text, read as each row's own key fields show (``H:MM`` too)."""
-    owned = {k: v for k, v in row_match(entry, start, actor).items() if k in OWNER_FIELDS}
+    owned = {k: v for k, v in row_match(entry, start, actor).items() if k in owner_fields(entry)}
     rows = resolve(start.sources.get(entry.source), entry.path)
     said = {_norm(b.text) for b in bindings}
     named = 0
@@ -909,13 +929,15 @@ NAME_FIELDS = ("title", "name", "displayName", "text", "label", "nickname", "use
 _LOOK = re.compile(r"(avatar|cover|icon|color|colour|image|thumb)", re.IGNORECASE)
 
 
-def natural_key(row: dict, rows: list) -> dict | None:
+def natural_key(row: dict, rows: list, counterparty: frozenset[str] = frozenset()) -> dict | None:
     """The fewest readable fields that tell ``row`` from the other rows of its list, never a generated id or an owner
-    field, name-like fields first; None when no one or two fields do."""
-    fields = [k for k, v in row.items() if not _generated(k) and k not in OWNER_FIELDS and k not in BOOKKEEPING
+    field, the list's ``counterparty`` fields first, then name-like ones; None when no one or two fields do."""
+    owners = [f for f in OWNER_FIELDS if f not in counterparty]
+    fields = [k for k, v in row.items() if not _generated(k) and k not in owners and k not in BOOKKEEPING
               and not _LOOK.search(k)
               and isinstance(v, (str, int)) and not isinstance(v, bool) and displays(v)]  # fmt: skip
-    fields.sort(key=lambda k: (NAME_FIELDS.index(k) if k in NAME_FIELDS else len(NAME_FIELDS), k))
+    rank = [*sorted(counterparty), *NAME_FIELDS]
+    fields.sort(key=lambda k: (rank.index(k) if k in rank else len(rank), k))
     others = [r for r in rows if isinstance(r, dict) and r is not row]
     for size in (1, 2):
         for keys in itertools.combinations(fields, size):
