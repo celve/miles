@@ -867,8 +867,9 @@ def test_an_explorer_turn_whose_connection_drops_is_resent_and_logged_and_its_cl
     with DroppingEndpoint(how, drop={2}, replies=replies) as endpoint:
         explorer = Explorer(tmp_path, planner(tmp_path), base_url=endpoint.base_url)
         episode = asyncio.run(explorer._episode(t, smoke.wechat_record(), None, verifier, tmp_path / "try", row, 0))
-    assert episode["exit_status"] == "done" and endpoint.requests == 3 and row["calls"] == 2
+    assert episode["exit_status"] == "done" and endpoint.requests == 3 and row["calls"] == 3
     calls = read_calls(tmp_path / "calls.jsonl")
-    assert [(c.context["turn"], c.error, len(c.context["retries"])) for c in calls] == [(1, None, 0), (2, None, 1)]
-    assert calls[1].context["retries"][0].startswith(DROPPED[how])
+    got = [(c.context["turn"], c.context.get("resent", False), c.error is None) for c in calls]
+    assert got == [(1, False, True), (2, True, False), (2, False, True)]
+    assert calls[2].context["retries"][0].startswith(DROPPED[how]) and calls[1].context["reached"] is None
     assert len(limits) == 1 and limits[0].keepalive_expiry == transport.KEEPALIVE_S < 5.0

@@ -343,11 +343,30 @@ def _call_log(log: CallLog, actor: Actor, candidate_id: str, dest: Path) -> Call
         nonlocal turns
         turns += 1
         prompt_tokens, completion_tokens = _tokens(call.response)
+        context = {
+            "candidate": candidate_id,
+            "rollout": f"{dest.parent.name}/{dest.name}",
+            "checkpoint": actor.checkpoint,
+        }
+        messages = image_refs(call.messages)
+        # each resent attempt is a row of its own, stamped at its end as the turn's row is
+        for lost in call.lost:
+            log.write(
+                ModelCall(
+                    stage=stage,
+                    model=actor.model,
+                    messages=messages,
+                    wall_s=lost.wall_s,
+                    error=f"ModelCallFailed: chat request: {lost.error}",
+                    started_at=lost.ended_at,
+                    context={**context, "turn": turns, **lost.context()},
+                )
+            )
         log.write(
             ModelCall(
                 stage=stage,
                 model=actor.model,
-                messages=image_refs(call.messages),
+                messages=messages,
                 reply=(call.reply or {}).get("content"),
                 response=call.response,
                 status=call.status,
@@ -355,13 +374,7 @@ def _call_log(log: CallLog, actor: Actor, candidate_id: str, dest: Path) -> Call
                 completion_tokens=completion_tokens,
                 wall_s=call.wall_s,
                 error=call.error,
-                context={
-                    "candidate": candidate_id,
-                    "rollout": f"{dest.parent.name}/{dest.name}",
-                    "checkpoint": actor.checkpoint,
-                    "turn": turns,
-                    "retries": list(call.retries),
-                },
+                context={**context, "turn": turns, "retries": list(call.retries)},
             )
         )
 

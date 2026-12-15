@@ -9,6 +9,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import TypeVar
 
 import httpx
@@ -318,15 +319,15 @@ def _members_after(text: str, end: int) -> str:
 
 class Generator:
     """Books every call in `ledger` and, with a `log`, writes its full prompt and raw reply there. A call that loses its
-    connection is sent again up to `resends` times (every endpoint here keeps no state); each lost attempt is booked as
-    failed, and the logged call names the errors it was resent after in `context["retries"]`."""
+    connection is sent again up to `resends` times, 0 unless the caller knows its endpoint keeps no state (v2 does;
+    a paid API may bill the lost attempt); each lost attempt is booked as failed and logged as its own row."""
 
     def __init__(
         self,
         client: ChatClient,
         ledger: CostLedger,
         log: CallLog | None = None,
-        resends: int = transport.STATELESS_RESENDS,
+        resends: int = 0,
     ):
         self.client, self.ledger, self.log, self.resends = client, ledger, log, resends
 
@@ -355,7 +356,7 @@ class Generator:
             context=context or {},
         )  # fmt: skip
         key = None if stage is None else f"{self.client.model} {stage}"
-        resent: list[str] = []
+        resent: list[transport.Lost] = []
         while True:
             start = time.monotonic()
             try:
@@ -366,9 +367,14 @@ class Generator:
                 if isinstance(e, transport.TRANSIENT) and len(resent) < self.resends:
                     self.ledger.add_failed(self.client.model, wall_s, reached=_reached(e), key=key, start=start)
                     time.sleep(transport.backoff(len(resent) + 1))
-                    resent.append(repr(e))
-                    logger.warning(f"{call.stage} call {call.call_id} resent ({len(resent)}) after {e!r}")
-                    call = call.model_copy(update={"context": {**call.context, "retries": list(resent)}})
+                    resent.append(lost := transport.Lost.of(e, call.started_at, wall_s))
+                    logger.warning(f"{call.stage} call {call.call_id} resent ({len(resent)}) after {lost.error}")
+                    # the lost attempt's own row, stamped at its start as this generator's rows are
+                    lost_context = {**call.context, **lost.context(), "resent_as": call.call_id}
+                    self._write(call.model_copy(update={"call_id": new_call_id(), "wall_s": lost.wall_s,
+                                                        "error": _cause(e), "context": lost_context}))  # fmt: skip
+                    retries = {**call.context, "retries": [a.error for a in resent]}
+                    call = call.model_copy(update={"started_at": datetime.now(UTC).isoformat(), "context": retries})
                     continue
                 received = {}
                 if isinstance(e, ReplyError):

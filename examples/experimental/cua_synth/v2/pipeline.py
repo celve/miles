@@ -72,6 +72,7 @@ from examples.experimental.cua_synth.v2.tries import (
     label,
     load_rollouts,
 )
+from examples.experimental.pillar1 import transport
 
 SCHEMA = "cua_synth.v2.pipeline/1"
 RESULT_SCHEMA = "cua_synth.v2.result/1"
@@ -175,7 +176,7 @@ class Pipeline(funnel.Funnel):
         _set_aside_torn(chome / "rollouts")
         ran, s4_dirs = s4_rollouts(chome), set(json.loads((chome / S4_ATTEMPTS).read_text())["rollouts"])
         spec, masks = Spec.model_validate(cand.spec), self.masks_of(cand)
-        generator = Generator(self.judge, self.ledger, CallLog(chome / S5_CALLS))
+        generator = Generator(self.judge, self.ledger, CallLog(chome / S5_CALLS), resends=transport.STATELESS_RESENDS)
         try:
             s5 = admit.S5(
                 spec, explorer_dir, [r for r in admit.load_rollouts(chome / "rollouts") if r.rollout_id in ran],
@@ -500,7 +501,9 @@ def replay(calls: list[ModelCall], gpus: dict[str, float], key) -> CostLedger:
             done = Completion(text=c.reply or "", prompt_tokens=c.prompt_tokens, completion_tokens=c.completion_tokens)
             ledger.add(c.model, done, c.wall_s, key=f"{c.model} {key(c)}", start=start)
         else:
-            ledger.add_failed(c.model, c.wall_s, reached=c.status is not None, key=f"{c.model} {key(c)}", start=start,
+            # a resent attempt's own row says whether it reached the engine; an older row knows only its status
+            reached = c.context["reached"] if c.context.get("resent") else c.status is not None
+            ledger.add_failed(c.model, c.wall_s, reached=reached, key=f"{c.model} {key(c)}", start=start,
                               prompt_tokens=c.prompt_tokens, completion_tokens=c.completion_tokens)  # fmt: skip
     return ledger
 
@@ -852,7 +855,7 @@ def main(argv: list[str] | None = None) -> None:
         )
         tries = Tries(args.out, actor_from(args, "policy"), actor_from(args, "solver"), concurrency=args.episodes)
         pipeline = Pipeline(
-            explorer, Generator(author, ledger, explorer.log), tries, judge, judge_family=args.judge_family,
+            explorer, Generator(author, ledger, explorer.log, resends=transport.STATELESS_RESENDS), tries, judge, judge_family=args.judge_family,
             author_family=args.author_family, judge_prompt=judge_setup["prompt"], frame_set=judge_setup["frame_set"],
             rounds=args.rounds, ledger=ledger, mobilegym_root=args.mobilegym_root,
         )  # fmt: skip

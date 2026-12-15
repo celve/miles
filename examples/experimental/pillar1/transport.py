@@ -9,7 +9,10 @@ would then follow a reply the agent never used.
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import TypeVar
 
 import httpx
@@ -27,6 +30,53 @@ KEEPALIVE_S = 2.0
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class Lost:
+    """An attempt that lost its connection and was resent: its error, when it began (UTC, ISO), its seconds, and
+    whether it reached the engine (False when it never connected, else unknown)."""
+
+    error: str
+    started_at: str
+    wall_s: float
+    reached: bool | None
+
+    @classmethod
+    def of(cls, e: BaseException, started_at: str, wall_s: float) -> "Lost":
+        cause = e.__cause__ if isinstance(e, InfraAbort) else e
+        return cls(repr(cause), started_at, round(wall_s, 3), False if isinstance(cause, httpx.ConnectError) else None)
+
+    @property
+    def ended_at(self) -> str:
+        return (datetime.fromisoformat(self.started_at) + timedelta(seconds=self.wall_s)).isoformat()
+
+    def context(self) -> dict:
+        """What a call log row of this attempt adds to its context: ``replay`` counts it as a failed attempt."""
+        return {"resent": True, "reached": self.reached}
+
+
+@dataclass
+class Attempts:
+    """One request's attempts: each lost one that was resent, and when the current one began (``time.monotonic``)."""
+
+    lost: list[Lost] = field(default_factory=list)
+    began: float = field(default_factory=time.monotonic)
+
+    @property
+    def resent(self) -> list[str]:
+        return [a.error for a in self.lost]
+
+    @property
+    def began_at(self) -> str:
+        """When the current attempt began, UTC, ISO."""
+        return datetime.fromtimestamp(time.time() - (time.monotonic() - self.began), UTC).isoformat()
+
+    def begin(self) -> None:
+        self.began = time.monotonic()
+
+    def lose(self, e: BaseException, ended: float) -> None:
+        self.lost.append(Lost.of(e, self.began_at, ended - self.began))
+
+
 def limits() -> httpx.Limits:
     """A model client's connection pool: idle connections let go at ``KEEPALIVE_S``."""
     return httpx.Limits(keepalive_expiry=KEEPALIVE_S)
@@ -42,18 +92,20 @@ def transient(e: BaseException) -> bool:
     return isinstance(e, TRANSIENT) or (isinstance(e, InfraAbort) and isinstance(e.__cause__, TRANSIENT))
 
 
-async def resending(call: Callable[[], Awaitable[T]], resends: int, resent: list[str]) -> T:
-    """``call``, sent again up to ``resends`` times with doubling backoff while it fails on a lost connection; each
-    resend, once it goes out, is logged and the error it follows appended to ``resent``."""
-    lost = ""
+async def resending(call: Callable[[], Awaitable[T]], resends: int, attempts: Attempts) -> T:
+    """``call``, sent again up to ``resends`` times with doubling backoff while it fails on a lost connection. A lost
+    attempt joins ``attempts.lost`` only once its resend goes out, so a deadline inside the backoff leaves it the
+    request's own failure; ``attempts.began`` is always the current attempt's start."""
+    failed: tuple[BaseException, float] | None = None
     for attempt in range(resends + 1):
         if attempt:
             await asyncio.sleep(backoff(attempt))
-            resent.append(lost)
-            logger.warning(f"chat request resent ({attempt}/{resends}) after {lost}")
+            attempts.lose(*failed)
+            logger.warning(f"chat request resent ({attempt}/{resends}) after {attempts.lost[-1].error}")
+            attempts.begin()
         try:
             return await call()
         except Exception as e:
             if attempt == resends or not transient(e):
                 raise
-            lost = repr(e.__cause__ if isinstance(e, InfraAbort) else e)
+            failed = (e, time.monotonic())

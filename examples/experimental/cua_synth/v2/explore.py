@@ -860,14 +860,13 @@ class Explorer:
                 async def chat(messages: list[dict], first: bool) -> dict | None:
                     nonlocal turn
                     turn += 1
-                    row["calls"] += 1
-                    asked, reply, error, resent = time.monotonic(), None, None, []
+                    reply, error, attempts = None, None, transport.Attempts()
                     answered.clear()
                     try:
                         reply = await transport.resending(
                             lambda: _chat(policy, messages, self.request_kwargs, first=first),
                             transport.STATELESS_RESENDS,
-                            resent,
+                            attempts,
                         )
                         error = None if reply is not None else "context-length refusal"
                         return reply
@@ -875,26 +874,35 @@ class Explorer:
                         error = f"{e.exit_status}: {e}"
                         raise
                     finally:
-                        usage = _usage(answered.get("body"))
+                        row["calls"] += 1 + len(attempts.lost)
+                        usage, model = _usage(answered.get("body")), str(self.request_kwargs.get("model", "default"))
+                        context = {"try_id": t.id, "cell_id": t.cell_id, "attempt": attempt, "turn": turn}
+                        # each resent attempt is a row of its own, stamped at its end as the turn's row is
+                        for lost in attempts.lost:
+                            self.log.write(
+                                ModelCall(
+                                    stage=STAGE,
+                                    model=model,
+                                    messages=_image_refs(messages),
+                                    wall_s=lost.wall_s,
+                                    error=f"ModelCallFailed: chat request: {lost.error}",
+                                    started_at=lost.ended_at,
+                                    context={**context, **lost.context()},
+                                )
+                            )
                         self.log.write(
                             ModelCall(
                                 stage=STAGE,
-                                model=str(self.request_kwargs.get("model", "default")),
+                                model=model,
                                 messages=_image_refs(messages),
                                 reply=(reply or {}).get("content"),
                                 response=answered.get("body"),
                                 status=answered.get("status"),
                                 prompt_tokens=usage.get("prompt_tokens") or 0,
                                 completion_tokens=usage.get("completion_tokens") or 0,
-                                wall_s=round(time.monotonic() - asked, 3),
+                                wall_s=round(time.monotonic() - attempts.began, 3),
                                 error=error,
-                                context={
-                                    "try_id": t.id,
-                                    "cell_id": t.cell_id,
-                                    "attempt": attempt,
-                                    "turn": turn,
-                                    "retries": resent,
-                                },
+                                context={**context, "retries": attempts.resent},
                             )
                         )
 

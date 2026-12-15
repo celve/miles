@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+
 from examples.experimental.browser_page.sandbox import SandboxSpec
 from examples.experimental.cua_synth.calls import read_calls
 from examples.experimental.cua_synth.generator import ChatClient, CostLedger, Generator, InvalidCandidate, ReplyError
@@ -49,6 +50,7 @@ from examples.experimental.cua_synth.v2.frames import load_frames
 from examples.experimental.cua_synth.v2.gate import offline_gate, static_rules
 from examples.experimental.cua_synth.v2.planner import ChangeSignature
 from examples.experimental.cua_synth.v2.spec import SpecError, compile_spec, task_record
+from examples.experimental.pillar1 import transport
 
 SCHEMA = "cua_synth.v2.funnel/1"
 STAGES = ("explore", "author", "gate", "static")
@@ -319,7 +321,7 @@ def main(argv: list[str] | None = None) -> None:
             temperature=args.author_temperature,
             max_tokens=args.author_max_tokens,
         )
-        generator = Generator(client, CostLedger(), explorer.log)
+        generator = Generator(client, CostLedger(), explorer.log, resends=transport.STATELESS_RESENDS)
         with contextlib.closing(explorer.log):
             asyncio.run(
                 run(Funnel(explorer, generator, mobilegym_root=args.mobilegym_root), args.candidates, args.concurrency)

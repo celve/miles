@@ -15,7 +15,7 @@ import pytest
 from examples.experimental.browser_page.episode import _chat
 from examples.experimental.cua_synth.calls import read_calls
 from examples.experimental.cua_synth.record import Verdict
-from examples.experimental.cua_synth.v2 import smoke, tries, tries_check, utility
+from examples.experimental.cua_synth.v2 import pipeline, smoke, tries, tries_check, utility
 from examples.experimental.cua_synth.v2.bundle import Bundle, Episode, Trace, TraceWriter
 from examples.experimental.cua_synth.v2.export_manifest import record_digest
 from examples.experimental.cua_synth.v2.spec import Spec
@@ -528,12 +528,26 @@ async def test_a_dropped_connection_is_retried_inside_the_episode_and_logged(
     assert [(r["valid"], r["exit_status"], r["infra_error"]) for r in rows] == [(True, "done", None)]
     assert endpoint.requests == 5 and traced_sandbox[0].acted == [Click(1, 2), Click(3, 4)]
     calls = read_calls(tmp_path / "candidates" / "c1" / tries.CALLS)
-    assert [(c.context["turn"], c.error, len(c.context["retries"])) for c in calls] == [
-        (1, None, 0),
-        (2, None, 2),
-        (3, None, 0),
+    got = [
+        (c.context["turn"], c.context.get("resent", False), c.error is None, c.context.get("retries")) for c in calls
     ]
-    assert all(r.startswith(DROPPED[how]) for r in calls[1].context["retries"])
+    assert [g[:3] for g in got] == [
+        (1, False, True),
+        (2, True, False),
+        (2, True, False),
+        (2, False, True),
+        (3, False, True),
+    ]
+    assert (
+        all(r.startswith(DROPPED[how]) for r in calls[3].context["retries"]) and len(calls[3].context["retries"]) == 2
+    )
+    assert all(
+        c.error.startswith("ModelCallFailed: chat request: ") and c.context["reached"] is None for c in calls[1:3]
+    )
+    assert calls[1].started_at < calls[2].started_at < calls[3].started_at
+    # a report rebuilt from the log counts each attempt, the lost ones as failed with unknown usage
+    cost = pipeline.replay(calls, {"default": 1}, key=lambda c: c.stage).to_dict()["default s4-policy"]
+    assert (cost["calls"], cost["failed"], cost["unknown_usage"]) == (5, 2, 2)
 
 
 async def test_a_connection_that_keeps_dropping_is_retried_a_bounded_number_of_times_then_rerun_as_infra(
@@ -551,8 +565,9 @@ async def test_a_connection_that_keeps_dropping_is_retried_a_bounded_number_of_t
         for r in rows
     )
     assert len(rows) == 2
-    calls = read_calls(tmp_path / "candidates" / "c1" / tries.CALLS)
+    calls = [c for c in read_calls(tmp_path / "candidates" / "c1" / tries.CALLS) if not c.context.get("resent")]
     assert [len(c.context["retries"]) for c in calls] == [transport.STATELESS_RESENDS] * 2
+    assert len(read_calls(tmp_path / "candidates" / "c1" / tries.CALLS)) == endpoint.requests
 
 
 async def test_a_resend_is_logged_only_once_sent_so_a_deadline_inside_the_backoff_logs_none(traced_sandbox, tmp_path):

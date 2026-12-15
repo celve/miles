@@ -161,10 +161,9 @@ class _FailingClient:
 
 
 def test_a_failed_generator_call_is_written_with_its_cause_and_logged(tmp_path):
-    # a connection error past its resends, as a refused call ends
     sub = FakeSubstrate({"w1": ("f1", {})})
     log = CallLog(tmp_path / "calls.jsonl")
-    summary = run(substrate=sub, strategy=ZeroShot(), generator=Generator(_FailingClient(), CostLedger(), log, resends=0),
+    summary = run(substrate=sub, strategy=ZeroShot(), generator=Generator(_FailingClient(), CostLedger(), log),
                   split_file=assign_splits(sub.list_worlds(), held_out_fraction=0, seed="s"), count=1,
                   out_dir=tmp_path / "run")  # fmt: skip
     assert summary["generator_error"] == 1 and summary["rejection_causes"] == {"generator_error": 1}
@@ -535,7 +534,7 @@ def test_cli_timeout_reaches_the_generator_call(tmp_path, monkeypatch):
 
     def post(url, json, headers, timeout):
         timeouts.append(timeout)
-        raise httpx.ReadTimeout("slow")
+        raise httpx.ConnectError("refused")
 
     monkeypatch.setattr(generator.httpx, "post", post)
     main(["--substrate", "fake", "--count", "1", "--out", str(tmp_path / "run"), "--split-file", str(tmp_path / "s.json"),

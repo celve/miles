@@ -20,6 +20,7 @@ from examples.experimental.cua_synth.generator import (
 )
 from examples.experimental.cua_synth.record import Candidate
 from examples.experimental.cua_synth.runner import _parse_gpus
+from examples.experimental.cua_synth.v2 import pipeline
 from examples.experimental.pillar1 import transport
 from pydantic import BaseModel
 
@@ -183,7 +184,7 @@ def test_a_failed_call_is_logged_with_what_came_back_and_booked_by_whether_it_re
     monkeypatch.setattr(generator_module.time, "monotonic", lambda: next(clock))
     ledger, log = CostLedger(gpus={"m": 8}), CallLog(tmp_path / "calls.jsonl")
     with pytest.raises((ReplyError, httpx.TransportError)):
-        Generator(ChatClient(base_url="http://x/v1", model="m"), ledger, log, resends=0).ask(
+        Generator(ChatClient(base_url="http://x/v1", model="m"), ledger, log).ask(
             [{"role": "user", "content": "q"}], _Answer
         )
     [call] = read_calls(tmp_path / "calls.jsonl")
@@ -248,15 +249,34 @@ def test_a_call_whose_connection_drops_is_resent_each_lost_attempt_booked_failed
 ):
     sent = _post_playing(monkeypatch, [httpx.ReadError(""), httpx.RemoteProtocolError("Server disconnected"), _OK])
     ledger, log = CostLedger(gpus={"m": 8}), CallLog(tmp_path / "calls.jsonl")
-    reply = Generator(ChatClient(base_url="http://x/v1", model="m"), ledger, log).ask(
+    reply = Generator(ChatClient(base_url="http://x/v1", model="m"), ledger, log, resends=3).ask(
         [{"role": "user", "content": "q"}], _Answer
     )
     assert reply == _Answer(failed=False) and len(sent) == 3
-    [call] = read_calls(tmp_path / "calls.jsonl")
+    calls = read_calls(tmp_path / "calls.jsonl")
+    *lost, call = calls
     assert call.error is None and call.prompt_tokens == 3
     assert [r.split("(")[0] for r in call.context["retries"]] == ["ReadError", "RemoteProtocolError"]
-    cost = ledger.to_dict()["m"]
-    assert (cost["calls"], cost["failed"], cost["unknown_usage"]) == (3, 2, 2)
+    assert [(c.context["resent_as"], c.context["reached"], c.error.split(":")[0]) for c in lost] == [
+        (call.call_id, None, "ReadError"),
+        (call.call_id, None, "RemoteProtocolError"),
+    ]
+    assert lost[0].started_at < lost[1].started_at < call.started_at
+    counts = ("calls", "failed", "unknown_usage", "prompt_tokens")
+    live = ledger.to_dict()["m"]
+    assert tuple(live[k] for k in counts) == (3, 2, 2, 3)
+    # a report rebuilt from the log alone counts the same
+    rebuilt = pipeline.replay(calls, {"m": 8}, key=lambda c: c.stage).to_dict()["m generate"]
+    assert tuple(rebuilt[k] for k in counts) == tuple(live[k] for k in counts)
+
+
+def test_a_generator_resends_nothing_unless_its_caller_says_its_endpoint_keeps_no_state(tmp_path, monkeypatch):
+    sent = _post_playing(monkeypatch, [httpx.ReadError("")])
+    with pytest.raises(httpx.ReadError):
+        Generator(ChatClient(base_url="http://x/v1", model="m", api_key="k"), CostLedger()).ask(
+            [{"role": "user", "content": "q"}], _Answer
+        )
+    assert len(sent) == 1
 
 
 def test_a_call_that_keeps_dropping_is_resent_a_bounded_number_of_times_and_an_error_reply_never(
@@ -265,10 +285,11 @@ def test_a_call_that_keeps_dropping_is_resent_a_bounded_number_of_times_and_an_e
     sent = _post_playing(monkeypatch, [httpx.ConnectError("refused")] * (transport.STATELESS_RESENDS + 1))
     ledger, log = CostLedger(), CallLog(tmp_path / "calls.jsonl")
     with pytest.raises(httpx.ConnectError):
-        Generator(ChatClient(base_url="http://x/v1", model="m"), ledger, log).ask(
+        Generator(ChatClient(base_url="http://x/v1", model="m"), ledger, log, resends=3).ask(
             [{"role": "user", "content": "q"}], _Answer
         )
-    [call] = read_calls(tmp_path / "calls.jsonl")
+    *lost, call = read_calls(tmp_path / "calls.jsonl")
+    assert len(lost) == 3 and all(c.context["reached"] is False for c in lost)
     assert len(sent) == transport.STATELESS_RESENDS + 1 and len(call.context["retries"]) == transport.STATELESS_RESENDS
     assert ledger.to_dict()["m"]["failed"] == transport.STATELESS_RESENDS + 1
     sent = _post_playing(monkeypatch, [(500, {"text": "engine overloaded"})])

@@ -72,7 +72,7 @@ from examples.experimental.pillar1.records import (
     source_of,
 )
 from examples.experimental.pillar1.terminal_block import typed_code
-from examples.experimental.pillar1.transport import limits, resending
+from examples.experimental.pillar1.transport import Attempts, Lost, limits, resending
 from examples.experimental.pillar1.verify import Verifier
 from examples.experimental.pillar1.x11 import Screen, open_screen
 from examples.experimental.pillar1.x11_chrome.session import STOP_REASONS, InputError
@@ -183,21 +183,21 @@ async def run(
             if evidence is not None:
                 screen = FramedScreen(screen, Path(evidence) / "frames")
 
-            retried: list[str] = []
+            current = {"attempts": Attempts()}
 
             async def chat(messages: list[dict], first: bool) -> dict | None:
-                retried.clear()
+                current["attempts"] = attempts = Attempts()
                 try:
                     # the whole request, a response that keeps trickling and every retry included
                     async with asyncio.timeout(request_timeout_s):
                         return await resending(
-                            lambda: _chat(policy, messages, request_kwargs or {}, first=first), chat_retries, retried
+                            lambda: _chat(policy, messages, request_kwargs or {}, first=first), chat_retries, attempts
                         )
                 except TimeoutError as e:
                     raise InfraAbort("ModelCallFailed", f"chat request: no reply within {request_timeout_s} s") from e
 
             if on_call is not None:
-                chat = _told(chat, policy, on_call, retried)
+                chat = _told(chat, policy, on_call, current)
             return await run_episode(
                 screen,
                 record,
@@ -211,8 +211,8 @@ async def run(
 @dataclass(frozen=True)
 class ChatCall:
     """One chat request as it ended: the messages sent, the reply message (None when refused or failed), the HTTP
-    status and body the server sent (None when nothing came back), ``error``, why there is no reply, and ``retries``,
-    the transient connection errors it was sent again after."""
+    status and body the server sent (None when nothing came back), ``error``, why there is no reply, ``wall_s``, the
+    seconds of the attempt that ended it, and ``lost``, each earlier attempt that lost its connection and was resent."""
 
     messages: list[dict]
     reply: dict | None
@@ -220,10 +220,14 @@ class ChatCall:
     response: str | None
     error: str | None
     wall_s: float
-    retries: tuple[str, ...] = ()
+    lost: tuple[Lost, ...] = ()
+
+    @property
+    def retries(self) -> tuple[str, ...]:
+        return tuple(a.error for a in self.lost)
 
 
-def _told(chat: Chat, client: httpx.AsyncClient, on_call: Callable[[ChatCall], None], retried: list[str]) -> Chat:
+def _told(chat: Chat, client: httpx.AsyncClient, on_call: Callable[[ChatCall], None], current: dict) -> Chat:
     """``chat``, telling ``on_call`` of each request however it ends; a reply whose content is not text fails as
     ``ModelCallFailed`` first."""
     answered: dict = {}
@@ -236,7 +240,7 @@ def _told(chat: Chat, client: httpx.AsyncClient, on_call: Callable[[ChatCall], N
 
     async def told(messages: list[dict], first: bool) -> dict | None:
         answered.clear()
-        asked, reply, error = time.monotonic(), None, None
+        reply, error = None, None
         try:
             reply = await chat(messages, first)
             if reply is not None and not isinstance(reply.get("content"), str | None):
@@ -248,10 +252,10 @@ def _told(chat: Chat, client: httpx.AsyncClient, on_call: Callable[[ChatCall], N
             error = f"{e.exit_status}: {e}"
             raise
         finally:
-            wall_s = round(time.monotonic() - asked, 3)
-            on_call(
-                ChatCall(messages, reply, answered.get("status"), answered.get("body"), error, wall_s, tuple(retried))
-            )
+            attempts = current["attempts"]
+            wall_s = round(time.monotonic() - attempts.began, 3)
+            status, body = answered.get("status"), answered.get("body")
+            on_call(ChatCall(messages, reply, status, body, error, wall_s, tuple(attempts.lost)))
 
     return told
 
