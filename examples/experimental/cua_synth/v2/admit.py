@@ -320,7 +320,8 @@ class S5:
         policy = sum(s.rollout.actor == "policy" for s in wins)
         ran_solver = any(s.rollout.actor == "solver" for s in tries)
         solver = sum(s.rollout.actor == "solver" for s in wins) if ran_solver else None
-        successes = {"policy": policy, "solver": solver, "ids": [s.id for s in wins]}
+        # design §5: a task with exactly one success after the last repair is logged so, for P4 to audit apart
+        successes = {"policy": policy, "solver": solver, "ids": [s.id for s in wins], "single_success": len(wins) == 1}
 
         def outcome(status: str, reason: str = "", label: str | None = None, needs: Sequence[str] = ()) -> Outcome:
             return Outcome(status, reason, label, tuple(needs), successes)

@@ -511,7 +511,7 @@ def _rollouts(folder: Path) -> list[dict]:
 
 
 def report(out: Path) -> dict:
-    """Funnel counts by stage and reason, ``not_run`` apart; labels; calls per role, sandbox-seconds and GPU-hours,
+    """Funnel counts by stage and reason, ``not_run`` apart; labels, and the ``single_success`` tasks per file; calls per role, sandbox-seconds and GPU-hours,
     in all and per admitted and per trainable task; the planner's coverage."""
     out = Path(out)
     rows = [r for p in sorted((out / "tries").glob("*/funnel.json")) if (r := _read(p)) is not None]
@@ -552,6 +552,8 @@ def report(out: Path) -> dict:
         "admitted": admitted,
         "labels": {"trainable": trainable, "reserve": labels.get("reserve", 0), "easy": labels.get("easy", 0)},
         "emitted": {kind: sum(r["label"] == kind for r in emitted) for kind in FILES},
+        "single_success": {kind: sum(r["label"] == kind and r["successes"].get("single_success", False) for r in emitted)
+                           for kind in FILES},
         "cost": {"calls": by_role, "sandbox_s": round(sandbox, 1), "mask_setup_s": round(mask_s, 1),
                  "gpu_hours": gpu_hours, "gpus": gpus, "ledger": ledger.to_dict()},  # fmt: skip
         "per_admitted": per(admitted),
