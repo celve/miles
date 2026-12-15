@@ -595,10 +595,13 @@ def test_a_fields_word_value_may_appear_unquoted_and_a_quoted_one_binds_in_any_c
 REMOVED = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": ROWS[:2]}}}
 
 
-def test_a_removed_row_is_read_absent_by_its_identity_and_only_its_removal_is_allowed():
-    assert compiled([entry("todo.items", entity="removed_row", key={"text": "Read"})], end=REMOVED) == {
+@pytest.mark.parametrize("path", ["todo.items", 'todo["items"]'])
+def test_a_removed_row_is_read_gone_by_its_identity_and_only_its_removal_is_allowed(path):
+    held = {"source": "apps", "path": "todo.items[id=t3]"}
+
+    assert compiled([entry(path, entity="removed_row", key={"text": "Read"})], end=REMOVED) == {
         "kind": "assert",
-        "assertions": [{"source": "apps", "path": "todo.items[id=t3]", "op": "absent"}],
+        "assertions": [{**held, "op": "absent"}, {**held, "op": "changed"}],
         "expected_changes": ["apps.todo.items[id=t3]"],
     }
 
@@ -615,6 +618,7 @@ NO_IDS = {
         (entry("todo.items", entity="removed_row", key={"text": "Read"}, field="done"), {}, "no field and no value"),
         (entry("todo.items", True, entity="removed_row", key={"text": "Read"}), {}, "no field and no value"),
         (entry("todo.items", cls="forbidden", entity="removed_row", key={"text": "Read"}), {}, "no field and no value"),
+        (entry("todo.items", cls="incidental", entity="removed_row", key={"text": "Read"}), {}, "no field and no value"),
         (entry("todo.items", entity="removed_row", key={"id": "t3"}), {}, "natural key"),
         (entry("todo.items", entity="removed_row", key={"text": "Read"}), {"end": END}, "still holds"),
         (entry("todo.items", entity="removed_row", key={"text": "Read"}),
@@ -623,7 +627,7 @@ NO_IDS = {
         (entry("todo.items", entity="removed_row", key={"text": "Read"}), {"instruction": "Delete it", "literals": []},
          "never names by its key"),
     ],
-    ids=["a field", "a value", "forbidden", "a generated key", "still at the end", "no identity", "key unnamed"],
+    ids=["a field", "a value", "forbidden", "incidental", "a generated key", "still at the end", "no identity", "key unnamed"],
 )  # fmt: skip
 def test_a_removed_row_is_refused_unless_its_list_names_it_and_the_end_lacks_it(removed, kw, error):
     with pytest.raises(SpecError, match=error):

@@ -858,7 +858,8 @@ def test_a_removed_row_compiles_to_its_absence_and_passes_the_gate_with_both_rem
 
     report = run_gate(spec, record, start, end)
 
-    assert record["verifier"]["assertions"] == [{"source": source, "path": f"{path}[id={row['id']}]", "op": "absent"}]
+    held = {"source": source, "path": f"{path}[id={row['id']}]"}
+    assert record["verifier"]["assertions"] == [{**held, "op": "absent"}, {**held, "op": "changed"}]
     assert record["verifier"]["expected_changes"] == [f"{source}.{path}[id={row['id']}]"]
     assert report.passed, report.failed()
     built = {c.name: c for c in report.checks}
@@ -880,3 +881,44 @@ def test_a_removed_rows_key_must_be_shown(shown, ok, tmp_path):
     trace, start, end, spec, _ = removal("wechat", tmp_path, [cases.frame(1, *shown)])
 
     assert gate.visibility(spec, start, end, load_frames(tmp_path / "notes.create")).ok is ok
+
+
+def test_a_reset_naming_the_row_by_another_identity_never_reads_as_its_removal(tmp_path):
+    _, start, end, spec, record = removal("wechat", tmp_path)
+    other = copy.deepcopy(dict(start.sources))
+    next(r for r in resolve(other["apps"], "wechat.authorizedApps") if r["name"] == "微信读书")["id"] = "reader_2"
+    reset = dataclasses.replace(start, sources=other)
+
+    assert asyncio.run(gate.state_score(record, reset, reset, mobilegym_root=ROOT)) == 0.0
+
+
+def test_a_row_whose_identity_carries_the_resets_clock_is_never_removed(tmp_path):
+    trace = cases.load("gallery.delete", tmp_path, fixture=cases.GALLERY_DELETE)
+    sources = copy.deepcopy(dict(trace.start.sources))
+    rows = resolve(sources["os"], "fileSystem.nodes")
+    rows.remove(next(r for r in rows if r.get("path") == "/sdcard/Alarms"))
+    spec = Spec.from_reply(cases.reply('Delete the "Alarms" folder', [{"class": "required", "source": "os", "path":
+                           "fileSystem.nodes", "entity": "removed_row", "key": {"path": "/sdcard/Alarms"}}],
+                           [{"text": "Alarms", "entry": 0, "to": "key"}]), "file_manager")  # fmt: skip
+
+    with pytest.raises(SpecError, match="carries the reset's clock"):
+        compile_spec(spec, trace.start, dataclasses.replace(trace.last, sources=sources))
+
+
+@pytest.mark.parametrize("instruction, text, ok", [("Delete the 6:00 alarm", "6:00", True),
+                                                   ("Delete the alarm that has hour 6", "6", False)])  # fmt: skip
+def test_a_removed_row_states_every_field_of_its_key(instruction, text, ok, tmp_path):
+    trace = cases.load("notes.create", tmp_path)
+    sources = copy.deepcopy(dict(trace.start.sources))
+    rows = resolve(sources["apps"], "clock.alarms")
+    rows.remove(next(r for r in rows if (r["hour"], r["minute"]) == (6, 0)))
+    spec = Spec.from_reply(cases.reply(instruction, [{"class": "required", "path": "clock.alarms", "entity":
+                           "removed_row", "key": {"hour": 6, "minute": 0}}], [{"text": text, "entry": 0, "to": "key"}]),
+                           "clock")  # fmt: skip
+    end = dataclasses.replace(trace.last, sources=sources)
+
+    if ok:
+        assert compile_spec(spec, trace.start, end)
+    else:
+        with pytest.raises(SpecError, match=r"key fields \['minute'\]"):
+            compile_spec(spec, trace.start, end)

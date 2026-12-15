@@ -7,7 +7,7 @@ required one, the value the end state must hold and how to match it:
   row its natural ``key`` selects, never by a generated id or an owner field; in a list of several users' rows the
   compiler adds the acting user, ``Spec.actor``, which the run supplies), ``new_row`` (a field of a row the episode
   adds, rows told apart by ``row``), ``removed_row`` (the one existing row of a list its natural ``key`` selects, which
-  the episode removes whole; no field or value) or ``member`` (a value ``added`` to or ``removed`` from a flat list).
+  the episode removes whole; required, with no field or value, every key field stated) or ``member`` (a value ``added`` to or ``removed`` from a flat list).
 - ``class``: ``required`` (the instruction asks for it), ``incidental`` (allowed, not asked) or ``forbidden``. Every change
   the spec does not allow is forbidden: bench_env's side-effect diff fails it, a new row's other fields are pinned to
   the explorer's values (an app clock stamp ``CLOCK_STAMPS`` declares and no entry names excepted), and each field its
@@ -65,6 +65,8 @@ OWNER_FIELDS = ("owner", "ownerId", "userId", "authorId", "senderId", "sender", 
 MAX_ANY_OF = 16
 # how far outside the episode's own clock readings a new row's stamp may fall: a write lands between two snapshots
 CLOCK_SLACK_MS = 60_000
+# how long before the start's capture a reset may have stamped ids into its seeded state
+RESET_SLACK_MS = 3_600_000
 # new-row fields an app fills from its own clock, never from the user: (list path, field) -> how the app writes them
 CLOCK_STAMPS = clock_audit.stamps(clock_audit.load_audit())
 _SELECTOR_VALUE = re.compile(r"[^\]]+")
@@ -191,7 +193,9 @@ def compile_spec(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle
     for entry in spec.entries:
         if entry.entity == "new_row" or entry.cls == "forbidden":
             continue
-        if entry.cls == "required":
+        if entry.cls == "required" and entry.entity == "removed_row":
+            assertions += _removed_assertions(entry, start, spec.actor)
+        elif entry.cls == "required":
             assertions.append(_assertion(entry, start, spec.actor))
         expected += allowed_changes(entry, start, spec.actor)
         if entry.entity == "member" and entry.change == "added":
@@ -251,8 +255,9 @@ def _check_entry(entry: Entry, spec: Spec, start: Bundle, end: Bundle, where: st
     if entry.entity in ("row", "removed_row"):
         _check_key(entry, start, spec.actor, where)
     if entry.entity == "removed_row":
-        if entry.field or entry.value is not None or entry.cls == "forbidden":
-            raise SpecError(f"{where}: a removed row is required or incidental, with no field and no value")
+        # an incidental removal could only be allowed whole, which would also allow any edit to the row it keeps
+        if entry.field or entry.value is not None or entry.cls != "required":
+            raise SpecError(f"{where}: a removed row is required, with no field and no value")
         _check_removed(entry, start, end, spec.actor)
         return
     if entry.cls == "incidental" and entry.entity == "field" and _container_both(entry, start, end):
@@ -333,6 +338,11 @@ def _check_literals(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bun
         bound = [b for b in spec.literals if b.entry == index and b.text not in labels]
         if entry.entity in ("row", "removed_row") and not any(b.to == "key" for b in bound):
             raise SpecError(f"required entry {index} names a row the instruction never names by its key")
+        unstated = _unstated_key(entry, [b for b in bound if b.to == "key"]) if entry.entity == "removed_row" else []
+        if unstated:
+            raise SpecError(
+                f"required entry {index} removes a row whose key fields {unstated} the instruction never states"
+            )
         if entry.value is None or (entry.match != "any_of" and not _stated(entry, start)):
             continue
         said = {_norm(b.text) for b in bound if b.to == "value"}
@@ -340,6 +350,16 @@ def _check_literals(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bun
             word = entry.entity == "field" and _norm(str(value)) in words
             if not word and not said & {_norm(d) for d in displays(value)}:
                 raise SpecError(f"required entry {index} admits {value!r}, which the instruction never states")
+
+
+def _unstated_key(entry: Entry, bindings: list[Binding]) -> list[str]:
+    """The key fields no key binding states: each field by its own value's display, or hour and minute by ``H:MM``."""
+    said = {_norm(b.text) for b in bindings}
+    stated = {k for k, v in entry.key.items() if said & {_norm(d) for d in displays(v)}}
+    clock = {_norm(d) for d in key_displays(entry)} - {_norm(d) for v in entry.key.values() for d in displays(v)}
+    if said & clock:
+        stated |= {"hour", "minute"}
+    return sorted(k for k in entry.key if k not in stated)
 
 
 def label_texts(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle] = ()) -> list[str]:
@@ -487,6 +507,21 @@ def _check_removed(entry: Entry, start: Bundle, end: Bundle, actor: dict) -> Non
     after = resolve(end.sources.get(entry.source), entry.path)
     if not isinstance(after, list) or identity(row) in identities(after):
         raise SpecError(f"{entry.source}:{entry.path}: the explorer's end still holds the row {entry.key} names")
+    if _reset_stamped(str(row[field]), start):
+        raise SpecError(
+            f"{entry.source}:{entry.path}: the row's {field} {row[field]!r} carries the reset's clock, so another reset "
+            "names it differently and its absence there would read as the removal"
+        )
+
+
+def _reset_stamped(value: str, start: Bundle) -> bool:
+    """Whether ``value`` holds a millisecond or second clock reading from the hour before the start was captured."""
+    now = _clock(start).get("timestamp")
+    if not isinstance(now, (int, float)) or isinstance(now, bool):
+        return False
+    readings = [int(d) for d in re.findall(r"(?<!\d)\d{13}(?!\d)", value)]
+    readings += [int(d) * 1000 for d in re.findall(r"(?<!\d)\d{10}(?!\d)", value)]
+    return any(now - RESET_SLACK_MS <= t <= now + CLOCK_SLACK_MS for t in readings)
 
 
 def new_row_groups(spec: Spec) -> list[list[Entry]]:
@@ -724,14 +759,7 @@ def _assertion(entry: Entry, start: Bundle, actor: dict) -> dict:
     if entry.entity == "member":
         op = "contains" if entry.change == "added" else "not_contains"
         return {"source": entry.source, "path": entry.path, "op": op, "expected": values[0]}
-    if entry.entity == "removed_row":
-        # the other rows' staying as they were is bench_env's side-effect diff: only this row's removal is expected
-        row, rows = row_of(entry, start, actor)
-        return {
-            "source": entry.source,
-            "path": f"{entry.path}[{_id_field(rows)}={row[_id_field(rows)]}]",
-            "op": "absent",
-        }
+
     # a row is found at the start by its natural key and the acting user, then followed by its identity, which a
     # change to a key field (a rename) leaves alone
     row, rows = row_of(entry, start, actor)
@@ -744,6 +772,20 @@ def _assertion(entry: Entry, start: Bundle, actor: dict) -> dict:
     options = [{"source": entry.source, "path": entry.path, "op": "contains",
                 "expected": {**match, entry.field: v}} for v in values]  # fmt: skip
     return options[0] if len(options) == 1 else {"op": "any_of", "expected": options}
+
+
+def _removed_assertions(entry: Entry, start: Bundle, actor: dict) -> list[dict]:
+    """The row gone, through the identity it had at the start, and there at the start too, so a reset lacking that
+    identity scores nothing; the other rows' staying as they were is bench_env's side-effect diff."""
+    row, rows = row_of(entry, start, actor)
+    path = ".".join(
+        _step(s) if isinstance(s, str) else f"{_step(s[0])}[{s[1]}={s[2]}]" for s in path_steps(entry.path)
+    )
+    path += f"[{_id_field(rows)}={row[_id_field(rows)]}]"
+    return [
+        {"source": entry.source, "path": path, "op": "absent"},
+        {"source": entry.source, "path": path, "op": "changed"},
+    ]
 
 
 def _new_row_assertions(group: list[Entry], start: Bundle, end: Bundle) -> list[dict]:
