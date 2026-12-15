@@ -166,14 +166,22 @@ class JudgeChat(fx.FakeChat):
 
 
 def make(
-    out: Path, traces: list[str], plans: dict, *, author_kill=False, judge_kill=False, kill_at=None, replies=None
+    out: Path,
+    traces: list[str],
+    plans: dict,
+    *,
+    author_kill=False,
+    judge_kill=False,
+    kill_at=None,
+    replies=None,
+    **setup,
 ):
     explorer = FakeExplorer(out, traces)
     author = Generator(AuthorClient(explorer, author_kill, replies), CostLedger(), explorer.log)
     tries = FakeTries(out, plans, kill_at)
     return pipeline.Pipeline(
         explorer, author, tries, JudgeChat(kill_after=3 if judge_kill else None), judge_family="glm", author_family="qwen",
-        mobilegym_root=ROOT,
+        mobilegym_root=ROOT, **setup,
     )  # fmt: skip
 
 
@@ -489,3 +497,14 @@ def test_an_emitted_reserve_task_goes_to_a_file_training_import_refuses(tmp_path
     assert records.load_cua_synth([tmp_path / "emit" / "train.jsonl"]) == []
     with pytest.raises(records.RecordError, match="only trainable"):
         records.load_cua_synth([tmp_path / "emit" / "reserve.jsonl"])
+
+
+def test_s5_judges_with_the_frozen_prompt_and_frame_set(tmp_path):
+    from examples.experimental.cua_synth.v2 import judge as judge_mod
+
+    p = make(tmp_path, ["notes.todo_done"], plan_of(notes__todo_done=ADMITTED), judge_prompt="v2", frame_set="context")
+
+    go(p, 1)
+
+    systems = {r["messages"][0]["content"] for r in p.judge.requests if "verdict" in json.dumps(r["messages"])}
+    assert systems == {judge_mod.SYSTEM + judge_mod.RULES}

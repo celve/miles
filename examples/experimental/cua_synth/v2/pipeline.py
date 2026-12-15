@@ -28,7 +28,7 @@ crash inside S5 costs its judge and repair calls once more. Closed tries get the
 
     python -m examples.experimental.cua_synth.v2.pipeline run <out> --base-url URL --policy-url URL \\
         --policy-checkpoint ID --solver-url URL --solver-checkpoint ID --judge-url URL --judge-family F \\
-        --author-family F [--candidates 50] [--concurrency 4] [--gpus MODEL=N ...]
+        --author-family F [--judge-frozen frozen.json] [--candidates 50] [--concurrency 4] [--gpus MODEL=N ...]
     python -m examples.experimental.cua_synth.v2.pipeline report <out>
 
 Every ``--*-url`` is a server root serving ``/v1/chat/completions``. Needs what ``funnel`` and ``tries`` need.
@@ -52,7 +52,7 @@ from examples.experimental.browser_page.sandbox import SandboxSpec
 from examples.experimental.cua_synth.calls import CallLog, ModelCall, read_calls
 from examples.experimental.cua_synth.generator import ChatClient, Completion, CostLedger, Generator
 from examples.experimental.cua_synth.runtime_catalog import RuntimeTaskRecord
-from examples.experimental.cua_synth.v2 import admit, dedup, explore, funnel
+from examples.experimental.cua_synth.v2 import admit, calibrate, dedup, explore, funnel
 from examples.experimental.cua_synth.v2.bundle import Trace
 from examples.experimental.cua_synth.v2.diff import Masks
 from examples.experimental.cua_synth.v2.export_manifest import manifest_path, record_digest, write_manifest
@@ -93,6 +93,8 @@ class Pipeline(funnel.Funnel):
         *,
         judge_family: str,
         author_family: str,
+        judge_prompt: str = "v1",
+        frame_set: str = "key",
         rounds: int = admit.REPAIR_ROUNDS,
         ledger: CostLedger | None = None,
         mobilegym_root: str | None = None,
@@ -100,6 +102,7 @@ class Pipeline(funnel.Funnel):
         super().__init__(explorer, generator, mobilegym_root=mobilegym_root)
         self.tries, self.judge = tries, judge
         self.judge_family, self.author_family, self.rounds = judge_family, author_family, rounds
+        self.judge_prompt, self.frame_set = judge_prompt, frame_set
         self.ledger = ledger or CostLedger()
         self.out = explorer.out
         self.index = dedup.Index(_held(self.out))
@@ -119,9 +122,7 @@ class Pipeline(funnel.Funnel):
         finally:
             write_log(self.out, explore._slug(row["try_id"]))
 
-    async def passed(
-        self, home: Path, out: dict, row: dict, *, spec, record: dict, trace: Trace, masks: Masks
-    ) -> dict:
+    async def passed(self, home: Path, out: dict, row: dict, *, spec, record: dict, trace: Trace, masks: Masks) -> dict:
         slug, cid = home.name, candidate_id(home.name)
         cell = self.explorer.cell(row["cell_id"])
         split = self.planner.state.splits[cell.family]
@@ -173,7 +174,8 @@ class Pipeline(funnel.Funnel):
         try:
             s5 = admit.S5(
                 spec, explorer_dir, [r for r in admit.load_rollouts(chome / "rollouts") if r.rollout_id in ran],
-                Judge(generator, family=self.judge_family, author_family=self.author_family),
+                Judge(generator, family=self.judge_family, author_family=self.author_family, prompt=self.judge_prompt,
+                      frame_set=self.frame_set),
                 Repairer(generator, family=self.judge_family), masks,
                 label=label, rounds=self.rounds, mobilegym_root=self.mobilegym_root, candidate=cand.id, out=chome,
             )  # fmt: skip
@@ -723,9 +725,12 @@ def main(argv: list[str] | None = None) -> None:
     actor_args(go, "policy")
     actor_args(go, "solver")
     go.add_argument("--judge-url", required=True, help="the judge's and repair's server")
-    go.add_argument("--judge-model", default="default")
+    go.add_argument("--judge-model", default=None, help="default: the frozen judge's, else default")
     go.add_argument("--judge-temperature", type=float, default=0.0)
-    go.add_argument("--judge-max-tokens", type=int, default=2048)
+    go.add_argument("--judge-max-tokens", type=int, default=None, help="default: the frozen judge's, else 2048")
+    go.add_argument(
+        "--judge-frozen", type=Path, default=None, help="calibrate's frozen judge: its prompt, frames, budget"
+    )
     go.add_argument("--judge-family", required=True, help="the judge's model family; never the author's")
     go.add_argument("--author-family", required=True)
     go.add_argument("--rounds", type=int, default=admit.REPAIR_ROUNDS, help="repair rounds, 0 to 2")
@@ -747,9 +752,18 @@ def main(argv: list[str] | None = None) -> None:
     if args.mode == "run":
         if args.concurrency < 1 or args.candidates < 0 or args.episodes < 1:
             parser.error("--concurrency and --episodes must be at least 1, --candidates at least 0")
+        frozen = calibrate.frozen_judge(args.judge_frozen) if args.judge_frozen else {}
+        for flag, key in (("judge_model", "model"), ("judge_max_tokens", "max_tokens")):
+            if frozen and getattr(args, flag) not in (None, frozen[key]):
+                parser.error(
+                    f"--{flag.replace('_', '-')} {getattr(args, flag)} differs from the frozen judge's {frozen[key]}"
+                )
         args.out.mkdir(parents=True, exist_ok=True)
+        judge_setup = {"prompt": frozen.get("judge_prompt", "v1"), "frame_set": frozen.get("frame_set", "key"),
+                       "frozen": str(args.judge_frozen) if frozen else None, "frozen_base_url": frozen.get("base_url"),
+                       "base_url": args.judge_url}  # fmt: skip
         config = {"schema": SCHEMA, "gpus": _gpus(args.gpus), "judge_family": args.judge_family,
-                  "author_family": args.author_family, "run_seed": args.run_seed}  # fmt: skip
+                  "author_family": args.author_family, "run_seed": args.run_seed, "judge": judge_setup}  # fmt: skip
         _write_json(args.out / "pipeline.json", config)
         kwargs = {"model": args.model, "temperature": args.temperature, "max_tokens": args.max_tokens}
         explorer = explore.Explorer(
@@ -770,14 +784,15 @@ def main(argv: list[str] | None = None) -> None:
         )
         judge = ChatClient(
             base_url=args.judge_url.rstrip("/") + "/v1",
-            model=args.judge_model,
+            model=args.judge_model or frozen.get("model", "default"),
             temperature=args.judge_temperature,
-            max_tokens=args.judge_max_tokens,
+            max_tokens=args.judge_max_tokens or frozen.get("max_tokens", 2048),
         )
         tries = Tries(args.out, actor_from(args, "policy"), actor_from(args, "solver"), concurrency=args.episodes)
         pipeline = Pipeline(
             explorer, Generator(author, ledger, explorer.log), tries, judge, judge_family=args.judge_family,
-            author_family=args.author_family, rounds=args.rounds, ledger=ledger, mobilegym_root=args.mobilegym_root,
+            author_family=args.author_family, judge_prompt=judge_setup["prompt"], frame_set=judge_setup["frame_set"],
+            rounds=args.rounds, ledger=ledger, mobilegym_root=args.mobilegym_root,
         )  # fmt: skip
         with contextlib.closing(explorer.log):
             asyncio.run(run(pipeline, args.candidates, args.concurrency))
