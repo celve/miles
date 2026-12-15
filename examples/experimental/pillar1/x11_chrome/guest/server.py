@@ -117,11 +117,17 @@ class WebHarbor:
 
 
 class MobileGym:
-    """Emulates the phone on the page and runs MobileGym's own reset and judge on it."""
+    """Emulates the phone on the page and runs MobileGym's own reset and judge on it.
+
+    Since the last reset it counts ``frame``, the index of the last screenshot ``observe`` took, and ``step``, the
+    actions observed; ``episode`` is the stop reason, steps and answer the last reward request was judged with."""
 
     def __init__(self, http: aiohttp.ClientSession, start_url: str):
         self.http, self.start_url = http, start_url
         self.page: cdp.Page | None = None
+        self.frame: int | None = None
+        self.step = 0
+        self.episode: dict | None = None
 
     async def open(self) -> None:
         import mobilegym_page
@@ -148,17 +154,35 @@ class MobileGym:
     async def observe(self, name: str | None, args: dict) -> bytes:
         if name is not None:
             await asyncio.sleep(SETTLE_S)
-        return await x11_screenshot()
+        png = await x11_screenshot()
+        self.frame = 0 if self.frame is None else self.frame + 1
+        self.step += name is not None
+        return png
 
     async def task(self, hook: str, task) -> dict:
         run = {"reset": self.adapter.reset_task, "reward": self.adapter.reward}[hook]
+        if hook == "reset":
+            self.frame, self.step, self.episode = None, 0, None
+        result = await self._adapter_call(hook, run, task)
+        if hook == "reward":
+            self.episode = task["episode"]
+        return result
+
+    async def snapshot(self, start: bool) -> dict:
+        """The state and route the judge reads (at reset for ``start``, else what it judged, else now), with the counters."""
+        snap = await self._adapter_call("snapshot", lambda page: self.adapter.snapshot(page, start=start))
+        if start:
+            return {**snap, "frame": None, "step": 0, "episode": None}
+        return {**snap, "frame": self.frame, "step": self.step, "episode": self.episode}
+
+    async def _adapter_call(self, name: str, run, *args):
         page = self._page()
         try:
-            return await run(page, task)
+            return await run(page, *args)
         except Exception as e:
-            logger.exception("task %s failed", hook)
+            logger.exception("%s failed", name)
             kind = "browser_error" if page.is_closed() else "adapter_error"
-            raise ApiError(kind, f"{hook} raised {type(e).__name__}: {e}") from e
+            raise ApiError(kind, f"{name} raised {type(e).__name__}: {e}") from e
 
 
 FAMILIES = {"webharbor": WebHarbor, "mobilegym": MobileGym}
@@ -167,7 +191,7 @@ FAMILIES = {"webharbor": WebHarbor, "mobilegym": MobileGym}
 def build_app(family) -> web.Application:
     lock = asyncio.Lock()
 
-    def endpoint(handler):
+    def endpoint(handler, *, compress: bool = False):
         async def wrapped(request: web.Request) -> web.Response:
             try:
                 body = await request.json() if request.can_read_body else {}
@@ -175,7 +199,10 @@ def build_app(family) -> web.Application:
                     result = await handler(body)
                 if isinstance(result, bytes):
                     return web.Response(body=result, content_type="image/png")
-                return web.Response(text=json.dumps(result, allow_nan=False), content_type="application/json")
+                response = web.Response(text=json.dumps(result, allow_nan=False), content_type="application/json")
+                if compress:
+                    response.enable_compression()
+                return response
             except ApiError as e:
                 return web.json_response(e.body(), status=e.status)
             except Exception as e:
@@ -194,7 +221,15 @@ def build_app(family) -> web.Application:
     else:
         app.router.add_post("/task/reset", endpoint(lambda body: family.task("reset", parse_task(body))))
         app.router.add_post("/task/reward", endpoint(lambda body: family.task("reward", parse_task(body))))
+        app.router.add_post("/snapshot", endpoint(lambda body: family.snapshot(_start(body)), compress=True))
     return app
+
+
+def _start(body: dict) -> bool:
+    start = body.get("start", False)
+    if not isinstance(start, bool):
+        raise ApiError("bad_request", f"start must be a boolean, not {start!r}")
+    return start
 
 
 async def serve(args: argparse.Namespace) -> None:

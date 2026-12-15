@@ -8,8 +8,13 @@ back, filters it, and rebuilds per family what the record leaves implicit:
 | `desktop` | `scalecua-desktop-home-d6345b87a8`, `cuagym-desktop` | `DesktopTask`: the guest reset files, the X11 display link and 1920x1080, and LIN-3778's Harbor task dir | `osworld-evaluator`, `python-reward` |
 | `webharbor` | `wildawm/webharbor:<site>-v1` | `WebHarborTask`: the prepared Harbor task dir (instruction, `tests/`, site image) | `webharbor-upstream` |
 | `mobilegym` | `mobilegym-<digest>` | `MobileGymTask`: the recipe's task row at the record's seed, for `/task/reset` | `mobilegym-judge` |
+| `cua_synth` (v2) | a content-named desktop template, or the pinned `mobilegym-x11-<digest>` | as its family's, from a native `apps` + `patches` reset on MobileGym; desktop verifiers untrusted | `python-reward`, `mobilegym-assert` |
 
 No task dir it writes or returns holds a reference solution.
+
+A `cua_synth` row is a v2 one only with `verify.reward = "success"`; v1 pilot rows are refused. `materialize` builds any
+row (S4 runs pending ones), but `load_records` leaves `cua_synth` out: training imports v2 rows only through
+`load_cua_synth`, which needs the S6 export manifest beside each file (`cua_synth/v2/export_manifest.py`).
 
     python -m examples.experimental.pillar1.records --webharbor-tasks <WebHarbor-Tasks checkout>/tasks \\
         --webharbor-revision <its commit> --out <dir> catalog/scalecua.jsonl.gz catalog/hybridcua.jsonl.gz ...
@@ -30,12 +35,14 @@ from pathlib import Path
 from typing import Any, Literal
 
 import tomllib
-from examples.experimental.browser_page.recipes.mobilegym import mobilegym_adapter, mobilegym_template
+from examples.experimental.browser_page.recipes.mobilegym import mobilegym_adapter, mobilegym_synth, mobilegym_template
 from examples.experimental.cua_synth.adapters.desktop import GUEST_DIR, SOURCES, guest_files
 from examples.experimental.cua_synth.adapters.desktop_harbor import SCREEN, harbor_task
 from examples.experimental.cua_synth.record import Provenance, Script, TaskRecord
 from examples.experimental.cua_synth.runtime_catalog import SCHEMA_VERSION, WEBHARBOR_DATASET, RuntimeTaskRecord
+from examples.experimental.cua_synth.v2 import export_manifest
 from examples.experimental.harbor.prepare_web_tasks import prepare_task
+from examples.experimental.pillar1.x11_chrome import templates
 
 Kind = Literal["desktop", "webharbor", "mobilegym"]
 SPLITS = ("train", "held_out")
@@ -54,6 +61,16 @@ VERIFY_LANGS: dict[Kind, frozenset[str]] = {
     "webharbor": frozenset({"webharbor-upstream"}),
     "mobilegym": frozenset({"mobilegym-judge"}),
 }
+CUA_SYNTH = "cua_synth"
+# What marks a v2 row and switches its reward to binary success (design D3); only v2 rows may carry it.
+V2_REWARD = "success"
+V2_VERIFY_LANGS: dict[Kind, frozenset[str]] = {
+    "desktop": frozenset({"python-reward"}),
+    "mobilegym": frozenset({"mobilegym-assert"}),
+}
+V2_MOBILEGYM_RESET = frozenset({"apps", "patches", "difficulty"})
+# Desktop templates whose name carries their content digest; `cuagym-desktop` is an alias rebuilt in place (LIN-2125).
+V2_DESKTOP_TEMPLATES = frozenset({SOURCES["scalecua"].template})
 DISPLAY = ":0"
 SCREEN_SIZE = (SCREEN["desktop_width"], SCREEN["desktop_height"])
 
@@ -69,6 +86,10 @@ def source_of(record: RuntimeTaskRecord) -> str:
 def kind_of(record: RuntimeTaskRecord) -> Kind:
     """The family of sandbox a record runs in, from its template; its source and `verify.lang` must fit that family."""
     source = source_of(record)
+    if source == CUA_SYNTH:
+        return _v2_kind(record)
+    if "reward" in record.verify:
+        raise RecordError(f"{record.id}: only cua_synth v2 rows set verify.reward; upstream rewards stay as they are")
     if source not in SOURCE_KINDS:
         raise RecordError(f"{record.id}: source {source!r} is not one Pillar 1 runs ({sorted(SOURCE_KINDS)})")
     if record.template in DESKTOP_SOURCES:
@@ -84,6 +105,42 @@ def kind_of(record: RuntimeTaskRecord) -> Kind:
     lang = record.verify.get("lang")
     if lang not in VERIFY_LANGS[kind]:
         raise RecordError(f"{record.id}: a {kind} task is judged by {sorted(VERIFY_LANGS[kind])}, not {lang!r}")
+    return kind
+
+
+@cache
+def mobilegym_pin() -> str:
+    """The X11 MobileGym template this checkout builds, digest included: the one template a v2 row may name."""
+    return templates.mobilegym_x11_template().alias
+
+
+def _v2_kind(record: RuntimeTaskRecord) -> Kind:
+    if record.verify.get("reward") != V2_REWARD:
+        raise RecordError(
+            f"{record.id}: a cua_synth row without verify.reward = {V2_REWARD!r} is a v1 pilot row, which Pillar 1 "
+            "does not run"
+        )
+    if record.template in DESKTOP_SOURCES:
+        if record.template not in V2_DESKTOP_TEMPLATES:
+            raise RecordError(
+                f"{record.id}: {record.template} names no fixed image; a v2 desktop row is pinned to one of "
+                f"{sorted(V2_DESKTOP_TEMPLATES)}"
+            )
+        kind: Kind = "desktop"
+    elif record.template.startswith("mobilegym-x11-"):
+        if record.template != mobilegym_pin():
+            raise RecordError(
+                f"{record.id}: pinned to {record.template}, but this checkout's MobileGym template is "
+                f"{mobilegym_pin()}; its admission does not hold for this image"
+            )
+        kind = "mobilegym"
+    else:
+        raise RecordError(
+            f"{record.id}: a v2 row runs on a desktop template or {mobilegym_pin()}, not {record.template!r}"
+        )
+    lang = record.verify.get("lang")
+    if lang not in V2_VERIFY_LANGS[kind]:
+        raise RecordError(f"{record.id}: a v2 {kind} task is judged by {sorted(V2_VERIFY_LANGS[kind])}, not {lang!r}")
     return kind
 
 
@@ -116,7 +173,7 @@ def load_records(
     families: Iterable[str] | None = None,
 ) -> list[RuntimeTaskRecord]:
     """The records of `paths` in the given splits, sources (default: every one of `SOURCE_KINDS`) and families; rows
-    of other sources are left out.
+    of other sources, `cua_synth` among them (see `load_cua_synth`), are left out.
 
     Each kept record's kind is checked, so a template or verify kind no sandbox runs fails here, not mid-run."""
     splits = frozenset(splits)
@@ -141,6 +198,43 @@ def load_records(
     return kept
 
 
+def load_cua_synth(paths: Iterable[Path], *, splits: Iterable[str] = SPLITS) -> list[RuntimeTaskRecord]:
+    """Training import of v2 rows: every row of each file must be a `cua_synth` row its S6 export manifest binds with
+    the same digest and split and the label `trainable`, and must load as `kind_of` checks it, its pin included."""
+    splits = frozenset(splits)
+    if unknown := splits - set(SPLITS):
+        raise ValueError(f"unknown splits {sorted(unknown)}")
+    kept: list[RuntimeTaskRecord] = []
+    seen: set[str] = set()
+    for path in map(Path, paths):
+        try:
+            entries = export_manifest.read_manifest(path).by_id()
+        except ValueError as e:
+            raise RecordError(str(e)) from e
+        records = list(read_records([path]))
+        if unbound := sorted(set(entries) - {r.id for r in records}):
+            raise RecordError(f"{path}: its manifest binds records the file does not hold: {unbound[:5]}")
+        for record in records:
+            if record.id in seen:
+                raise RecordError(f"{record.id} appears twice")
+            seen.add(record.id)
+            if source_of(record) != CUA_SYNTH:
+                raise RecordError(f"{record.id}: a cua_synth export holds only cua_synth rows")
+            entry = entries.get(record.id)
+            if entry is None:
+                raise RecordError(f"{record.id}: not admitted; its manifest does not bind it")
+            if entry.digest != export_manifest.record_digest(record):
+                raise RecordError(f"{record.id}: the record changed since S6 admitted it (digest mismatch)")
+            if entry.split != record.split:
+                raise RecordError(f"{record.id}: admitted to {entry.split}, but the record says {record.split}")
+            if entry.label != export_manifest.TRAINABLE:
+                raise RecordError(f"{record.id}: labelled {entry.label}; only trainable rows are imported")
+            kind_of(record)
+            if record.split in splits:
+                kept.append(record)
+    return kept
+
+
 def prompt_row(record: RuntimeTaskRecord) -> dict[str, Any]:
     """A Miles prompt-data row: the instruction, and the whole record as `metadata` (`metadata["id"]`, `["reset"]`)."""
     return {"prompt": record.instruction, "metadata": record.model_dump(mode="json")}
@@ -161,7 +255,7 @@ class DesktopTask:
     guest_dir: str = GUEST_DIR
     display: str = DISPLAY
     screen: tuple[int, int] = SCREEN_SIZE
-    # Every catalog desktop verifier ships with its upstream task, so it runs as the desktop adapter runs upstream ones.
+    # An upstream verifier runs as the desktop adapter runs upstream ones; a generated (v2) one under its guard.
     trusted: bool = True
 
     @property
@@ -199,10 +293,13 @@ class MobileGymTask:
     """A MobileGym train task: `task` is the recipe's task row at the record's seed, the body of `/task/reset`.
 
     The record's instruction is MobileGym's prompt at the catalog seed; `/task/reset` answers with the prompt at
-    `task["task_seed"]`, which is the one to show when the seed was redrawn."""
+    `task["task_seed"]`, which is the one to show when the seed was redrawn. A v2 task is the recipe's synth row,
+    `template` is the pin its session must open, and `reward` is `success` (binary) rather than MobileGym's own."""
 
     record: RuntimeTaskRecord
     task: dict[str, Any]
+    template: str | None = None
+    reward: Literal["upstream", "success"] = "upstream"
 
 
 Task = DesktopTask | WebHarborTask | MobileGymTask
@@ -228,11 +325,14 @@ def materialize(record: RuntimeTaskRecord, *, webharbor: WebHarborTasks | None =
         if webharbor is None:
             raise RecordError(f"{record.id}: a WebHarbor record needs its task checkout (WebHarborTasks)")
         return _webharbor_task(record, webharbor)
+    if source_of(record) == CUA_SYNTH:
+        return _v2_mobilegym_task(record)
     return _mobilegym_task(record)
 
 
 def _desktop_task(record: RuntimeTaskRecord) -> DesktopTask:
     source = DESKTOP_SOURCES[record.template]
+    upstream = source_of(record) != CUA_SYNTH
     if set(record.reset or {}) - {"config", "files"}:
         raise RecordError(f"{record.id}: a desktop reset holds only config and files, not {sorted(record.reset)}")
     # harbor_task emits from a synthesis record; this one carries no oracle, and solution/ is dropped below.
@@ -246,11 +346,12 @@ def _desktop_task(record: RuntimeTaskRecord) -> DesktopTask:
         reset=record.reset or {},
         verifier=Script(lang=record.verify["lang"], source=record.verify["source"]),
         oracle=Script(lang="bash", source=""),
-        provenance=Provenance(strategy="upstream"),
+        provenance=Provenance(strategy="upstream" if upstream else CUA_SYNTH),
     )
     native = harbor_task(synth, source)
     native["files"] = {rel: data for rel, data in native["files"].items() if not rel.startswith("solution/")}
-    return DesktopTask(record=record, source=source, guest_files=guest_files(synth, source), harbor=native)
+    files = guest_files(synth, source)
+    return DesktopTask(record=record, source=source, guest_files=files, harbor=native, trusted=upstream)
 
 
 def _webharbor_task(record: RuntimeTaskRecord, tasks: WebHarborTasks) -> WebHarborTask:
@@ -312,6 +413,41 @@ def _mobilegym_task(record: RuntimeTaskRecord) -> MobileGymTask:
         raise RecordError(f"{record.id}: {reset['task_id']!r} is not a task of the MobileGym recipe")
     task = mobilegym_adapter.task_record({**row, "task_seed": reset["task_seed"]})
     return MobileGymTask(record=record, task=task)
+
+
+def _v2_mobilegym_task(record: RuntimeTaskRecord) -> MobileGymTask:
+    """The recipe's synth row for a native reset, as the v1 adapter's `native_task` built it for the same recipe."""
+    reset = record.reset or {}
+    if extra := set(reset) - V2_MOBILEGYM_RESET:
+        raise RecordError(f"{record.id}: a v2 MobileGym reset holds {sorted(V2_MOBILEGYM_RESET)}, not {sorted(extra)}")
+    apps = reset.get("apps")
+    if not isinstance(apps, list) or not apps:
+        raise RecordError(f"{record.id}: a v2 MobileGym reset names the task's apps")
+    try:
+        spec = json.loads(record.verify["source"])
+    except (KeyError, TypeError, ValueError) as e:
+        raise RecordError(f"{record.id}: its mobilegym-assert source is not JSON: {e}") from e
+    if not isinstance(spec, dict) or "kind" in spec:
+        raise RecordError(f"{record.id}: a mobilegym-assert source is an object of assertions and expected_changes")
+    task: dict[str, Any] = {
+        "task_id": f"synth.{record.id.partition(':')[2]}",
+        "task_seed": None,
+        "suite": record.family,
+        "task_name": record.id,
+        "data_source": CUA_SYNTH,
+        "instruction": record.instruction,
+        "verifier": {**spec, "kind": "assert"},
+        "synth": {"apps": apps, "difficulty": reset.get("difficulty", "L2")},
+        "apps": apps,
+    }
+    if "patches" in reset:
+        task["patches"] = reset["patches"]
+    try:
+        mobilegym_adapter.task_record(task)
+        mobilegym_synth.check_scope(task, apps)
+    except ValueError as e:
+        raise RecordError(f"{record.id}: {e}") from e
+    return MobileGymTask(record=record, task=task, template=record.template, reward=V2_REWARD)
 
 
 def materialize_all(

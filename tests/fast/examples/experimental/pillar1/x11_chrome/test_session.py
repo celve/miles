@@ -8,7 +8,11 @@ import types
 from types import SimpleNamespace
 
 import pytest
+from examples.experimental.cua_synth.runtime_catalog import RuntimeTaskRecord
+from examples.experimental.cua_synth.v2.bundle import Episode, Trace
+from examples.experimental.pillar1 import agent
 from examples.experimental.pillar1.records import MobileGymTask, WebHarborTask
+from examples.experimental.pillar1.x11 import ChromeScreen
 from examples.experimental.pillar1.x11_chrome import session as x11
 from examples.experimental.pillar1.x11_chrome import templates
 
@@ -192,3 +196,108 @@ async def test_refused_input_is_the_agents_error_and_a_lost_sandbox_is_infra(san
         sandbox.fail = TimeoutError()
         with pytest.raises(InfraAbort):
             await session.xdotool("key", "a")
+
+
+class SnapshotClient(FakeClient):
+    """A guest that counts observed actions into the notes app's state and remembers the judged episode."""
+
+    lost = False
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.step, self.episode = 0, None
+
+    async def observe(self, name, args):
+        self.step += name is not None
+        return await super().observe(name, args)
+
+    async def task_reward(self, task):
+        self.episode = task["episode"]
+        return await super().task_reward(task)
+
+    async def snapshot(self, start=False):
+        if SnapshotClient.lost:
+            raise InfraAbort("BrowserPageUnreachable", "the sandbox is gone")
+        step = 0 if start else self.step
+        state = {"apps": {"notes": {"n": step}}, "os": {}}
+        return {"state": state, "route": {}, "frame": None if start else step, "step": step, "episode": self.episode}
+
+
+@pytest.fixture
+def evidence(sandbox, monkeypatch, tmp_path):
+    monkeypatch.setattr(x11, "_Client", SnapshotClient)
+    monkeypatch.setattr(SnapshotClient, "lost", False)
+    return tmp_path / "trace"
+
+
+async def test_a_mobilegym_episode_saves_its_start_each_step_and_the_judged_end(evidence):
+    async with x11.open_session(MOBILE, evidence=evidence) as session:
+        await session.observe()
+        await session.observe("click", x=1, y=2)
+        await session.observe("type", text="hi")
+        await session.verify(None)
+    trace = Trace.load(evidence)
+    assert [b.sources["apps"]["notes"]["n"] for b in (trace.start, *trace.steps, trace.end)] == [0, 1, 2, 2]
+    assert trace.actions == [{"name": "click", "args": {"x": 1, "y": 2}}, {"name": "type", "args": {"text": "hi"}}]
+    assert trace.end.episode == Episode("MAX_STEPS", 2) and trace.end.meta["exit"] == "returned"
+    assert trace.record == MOBILE.task and trace.template.startswith("mobilegym-x11-")
+
+
+async def test_an_episode_that_skips_verify_saves_the_end_it_declared(evidence):
+    async with x11.open_session(MOBILE, evidence=evidence) as session:
+        await session.observe("click", x=1, y=2)
+        session.end_episode("FORMAT_ERROR", None)
+    assert Trace.load(evidence).end.episode == Episode("FORMAT_ERROR", 1)
+
+
+async def test_an_episode_that_raises_still_saves_its_end_state(evidence):
+    with pytest.raises(RuntimeError, match="model died"):
+        async with x11.open_session(MOBILE, evidence=evidence) as session:
+            await session.observe("click", x=1, y=2)
+            raise RuntimeError("model died")
+    end = Trace.load(evidence).end
+    assert end.episode is None and end.meta["exit"] == "raised RuntimeError: model died"
+
+
+async def test_a_lost_sandbox_keeps_the_steps_before_it_and_the_episodes_own_error(evidence):
+    with pytest.raises(RuntimeError, match="model died"):
+        async with x11.open_session(MOBILE, evidence=evidence) as session:
+            await session.observe("click", x=1, y=2)
+            SnapshotClient.lost = True
+            raise RuntimeError("model died")
+    trace = Trace.load(evidence)
+    assert trace.end is None and trace.last.step == 1 and "the sandbox is gone" in trace.errors[0]
+
+
+async def test_evidence_is_captured_only_for_mobilegym(sandbox, tmp_path):
+    task = WebHarborTask(record=None, task_dir=tmp_path, env_kwargs={})
+    with pytest.raises(ValueError, match="MobileGym"):
+        async with x11.open_session(task, evidence=tmp_path / "trace"):
+            pass
+
+
+UPSTREAM_ROW = RuntimeTaskRecord(
+    id="mobilegym:notes.CreateNewNote",
+    template="mobilegym-f2e917c531",
+    instruction="Create a note.",
+    reset={"task_id": "notes.CreateNewNote", "task_seed": 7},
+    verify={"lang": "mobilegym-judge", "source": '{"task_id": "notes.CreateNewNote"}'},
+    split="train",
+    family="notes",
+)
+
+
+@pytest.mark.parametrize("last,stop", [("I am finished.", "FORMAT_ERROR"), (None, "MAX_STEPS")])
+async def test_an_early_exit_of_the_agents_episode_leaves_a_complete_trace(evidence, last, stop):
+    replies = iter(["Action: click(x=1, y=2)", last])
+
+    async def chat(messages, first):
+        reply = next(replies)
+        return None if reply is None else {"role": "assistant", "content": reply}
+
+    async with x11.open_session(MOBILE, evidence=evidence) as session:
+        screen = ChromeScreen(session, family="mobilegym", max_turns=20)
+        result = await agent.run_episode(screen, UPSTREAM_ROW, None, chat, coordinates="pixel")
+    trace = Trace.load(evidence)
+    assert result["exit_status"] in ("format_error", "model_refused") and len(trace.steps) == 1
+    assert trace.end.episode == Episode(stop, 1) and trace.end.meta["exit"] == "returned"

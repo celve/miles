@@ -25,6 +25,83 @@ SCREEN = {"SCREEN_WIDTH": 1920, "SCREEN_HEIGHT": 1080}
 LOG = "/tmp/cua_synth-launched.log"
 
 
+def _text(value):
+    return isinstance(value, str) and value.strip() != ""
+
+
+def _argv(params, shipped):
+    """A command whose executable is a non-blank string; the arguments after it may be any strings, empty ones too."""
+    command = params.get("command")
+    if isinstance(command, str) and params.get("shell", False):
+        return _text(command)
+    if isinstance(command, str):
+        try:
+            command = shlex.split(command)
+        except ValueError:
+            return False
+    return (
+        isinstance(command, list) and command != [] and _text(command[0]) and all(isinstance(a, str) for a in command)
+    )
+
+
+def _seconds(params, shipped):
+    try:
+        seconds = float(params.get("seconds"))
+    except (TypeError, ValueError):
+        return False
+    return seconds == seconds and 0 <= seconds < float("inf")
+
+
+def _files(params, shipped):
+    files = params.get("files")
+    return isinstance(files, list) and all(
+        isinstance(f, dict) and _text(f.get("path")) and _text(f.get("url")) and (not _local(f["url"]) or
+        shipped is None or os.path.basename(f["url"]) in shipped)
+        for f in files
+    )  # fmt: skip
+
+
+def _local(url):
+    return url.startswith("./") or "/" not in url
+
+
+def _until(params, shipped):
+    until = params.get("until", {})
+    return isinstance(until, dict) and all(isinstance(until[k], str) for k in ("stdout", "stderr") if k in until)
+
+
+# What each step type needs of its parameters for either mode to run it, whatever the guest holds.
+STEP_CHECKS = {
+    "download": {"files with a path and a url each, local ones shipped in the reset": _files},
+    "chrome_open_tabs": {
+        "urls_to_open, a list of strings": lambda p, _: isinstance(p.get("urls_to_open"), list)
+        and all(isinstance(u, str) for u in p["urls_to_open"])
+    },
+    "sleep": {"seconds, a finite non-negative number": _seconds},
+    "execute": {"a command with an executable": _argv, "until, an object whose stdout and stderr are strings": _until},
+    "command": {"a command with an executable": _argv, "until, an object whose stdout and stderr are strings": _until},
+    "launch": {"a command with an executable": _argv},
+    "open": {"a non-empty path": lambda p, _: _text(p.get("path"))},
+    "activate_window": {"a non-empty window_name": lambda p, _: _text(p.get("window_name"))},
+    "close_window": {"a non-empty window_name": lambda p, _: _text(p.get("window_name"))},
+}
+
+
+def step_problem(step, shipped=None):
+    """Why replay cannot run *step* whatever the guest does, or None; *shipped* names the reset's bundle files. The
+    host checks every step with it too."""
+    kind = step.get("type") if isinstance(step, dict) else None
+    if not isinstance(kind, str) or kind not in STEP_CHECKS:
+        return f"type {kind!r} is not one of {sorted(STEP_CHECKS)}"
+    params = step.get("parameters", {})
+    if not isinstance(params, dict):
+        return "parameters are not an object"
+    for need, ok in STEP_CHECKS[kind].items():
+        if not ok(params, shipped):
+            return f"{kind} needs {need}"
+    return None
+
+
 def placeholders(command):
     """SetupController's substitutions; {CLIENT_PASSWORD} is the VM user's sudo password."""
     subs = {
@@ -195,6 +272,10 @@ def main() -> int:
     os.chdir(os.path.expanduser("~"))
     with open(LOG, "ab") as log:
         for i, s in enumerate(steps):
+            problem = step_problem(s, set(os.listdir(bundle)) if os.path.isdir(bundle) else set())
+            if problem is not None:
+                print(json.dumps({"ok": False, "index": i, "error": problem}), flush=True)
+                return 1
             started = time.time()
             params = s.get("parameters", {})
             try:

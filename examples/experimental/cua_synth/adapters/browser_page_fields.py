@@ -73,15 +73,10 @@ def path_fields(path: str) -> list[list[str]]:
     reads ``notes.notes.[].isPrivate`` and its selector's ``notes.notes.[].id``. A step it cannot read is a ValueError.
     """
     out, steps = [], []
-    for part in path.split(".") if path else []:
-        select = mobilegym_synth.SELECTOR.match(part)
-        if select:
-            steps = steps + [select.group("field"), "[]"]
-            out.append(steps + [select.group("key")])
-        elif "[" in part or "]" in part:
-            raise ValueError(
-                f"assertion path step {part!r} is not a key, a list index or a row selector field[key=value]"
-            )
+    for part in mobilegym_synth.path_steps(path):
+        if isinstance(part, tuple):
+            steps = steps + [part[0], "[]"]
+            out.append(steps + [part[1]])
         else:
             steps = steps + [part]
     return [steps] + out
@@ -230,7 +225,11 @@ def _assertion_unknown(assertion: dict, fields: dict) -> list[list[str]]:
         and expected
         and assertion.get("op") != "length_at_least"
     ):
-        base = path + ["[]"] if isinstance(node, list) and isinstance(expected, dict) else path
+        # a new_* op reads rows, of a list or of a map keyed by their ids (a "*" node)
+        rows = isinstance(node, list) or (
+            assertion.get("op", "").startswith("new_") and isinstance(node, dict) and "*" in node
+        )
+        base = path + ["[]"] if rows and isinstance(expected, dict) else path
         matched = list(leaf_paths(expected, base))
     read = [path] + matched
     draft = next((p for p in read if reads_draft(fields, p)), None)

@@ -4,7 +4,10 @@
         png = await session.observe()                       # the X11 screen at the start page
         await session.xdotool("mousemove", "628", "360", "click", "1")
         png = await session.observe("click", x=628, y=360)  # after each action: wait for the page, record, screenshot
-        verdict = await session.verify(answer="...")        # None when the agent never called done
+        verdict = await session.verify(answer="...", end="done")  # answer None when the agent never called done
+
+With ``evidence=<dir>`` a MobileGym session saves a ``cua_synth.v2.bundle`` trace there: the judge's start state after
+reset, the state after every action, and the end state on every exit, before the sandbox is killed.
 
 The agent sees the X11 root window and acts through xdotool as the sandbox's agent user. Only the grader reads Chrome, over
 its DevTools port, from inside the sandbox. A sandbox, transport or verifier-setup failure raises ``InfraAbort``.
@@ -17,6 +20,7 @@ import json
 import shlex
 import tarfile
 import tempfile
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -25,13 +29,21 @@ from examples.experimental.browser_page.page_client import PageClient
 from examples.experimental.browser_page.sandbox import SandboxSpec, open_e2b
 from examples.experimental.cua_synth.adapters.harbor_worlds import classify, webharbor_test_sh
 from examples.experimental.cua_synth.record import Verdict
-from examples.experimental.pillar1.records import MobileGymTask, WebHarborTask
+from examples.experimental.cua_synth.v2.bundle import Bundle, Episode, TraceWriter
+from examples.experimental.pillar1.records import MobileGymTask, RecordError, WebHarborTask
 from examples.experimental.pillar1.x11_chrome import templates
 
 from miles.rollout.agentic.errors import InfraAbort
 
 AGENT_USER = "ubuntu"
 DISPLAY = ":0"
+# How a Pillar 1 episode ended, as MobileGym's grader names its stop reasons; a refused turn ran out of room.
+STOP_REASONS = {
+    "done": "COMPLETE",
+    "max_turns": "MAX_STEPS",
+    "format_error": "FORMAT_ERROR",
+    "model_refused": "MAX_STEPS",
+}
 
 
 class InputError(ValueError):
@@ -44,6 +56,9 @@ class _Client(PageClient):
 
     async def finish(self, answer: str | None) -> dict:
         return await self._json("POST", "/finish", {"answer": answer})
+
+    async def snapshot(self, start: bool = False) -> dict:
+        return await self._json("POST", "/snapshot", {"start": start})
 
 
 class ChromeSession:
@@ -102,8 +117,12 @@ class ChromeSession:
         except Exception as e:
             raise InfraAbort("X11ChromeCommandFailed", f"{command[:200]}: {e!r}") from e
 
-    async def verify(self, answer: str | None) -> Verdict:
+    async def verify(self, answer: str | None, end: str | None = None) -> Verdict:
+        """Judge the state; ``end`` is how the episode ended (``STOP_REASONS``), by default ``done`` iff an answer."""
         raise NotImplementedError
+
+    def end_episode(self, stop_reason: str, answer: str | None) -> None:
+        """How an episode that skips ``verify`` ended, for its saved evidence; only MobileGym saves any."""
 
 
 class WebHarborSession(ChromeSession):
@@ -113,7 +132,7 @@ class WebHarborSession(ChromeSession):
         super().__init__(sandbox, client, template)
         self.task_dir, self.instruction = task.task_dir, task.record.instruction
 
-    async def verify(self, answer: str | None) -> Verdict:
+    async def verify(self, answer: str | None, end: str | None = None) -> Verdict:
         await self.client.finish(answer)
         config = tomllib.loads((self.task_dir / "task.toml").read_text())
         env = {**config["environment"]["env"], **config["verifier"].get("env", {})}
@@ -150,30 +169,77 @@ class WebHarborSession(ChromeSession):
 
 
 class MobileGymSession(ChromeSession):
-    """Judged by MobileGym's own judge on the page's final state, through the recipe's adapter."""
+    """Judged by MobileGym's own judge on the page's final state, through the recipe's adapter.
 
-    def __init__(self, sandbox, client: _Client, template: templates.X11Template, task: MobileGymTask, reset: dict):
+    A v2 task (``reward == "success"``) scores 1 exactly when MobileGym calls the episode correct, and its verdict's
+    ``success`` is the state alone (``signals.passed``: goal reached, nothing else changed), whatever the termination.
+    """
+
+    def __init__(
+        self,
+        sandbox,
+        client: _Client,
+        template: templates.X11Template,
+        task: MobileGymTask,
+        reset: dict,
+        evidence: TraceWriter | None = None,
+    ):
         super().__init__(sandbox, client, template)
         # the prompt MobileGym renders at the task's seed, and its own step limit
         self.task, self.instruction, self.max_steps = task.task, reset["instruction"], reset["max_steps"]
+        self.reward = task.reward
+        self.evidence, self.alias = evidence, template.alias
+        self._exit: Episode | None = None
 
-    async def verify(self, answer: str | None) -> Verdict:
-        stop_reason = "MAX_STEPS" if answer is None else "COMPLETE"
+    async def observe(self, name: str | None = None, **args) -> bytes:
+        png = await super().observe(name, **args)
+        if name is not None and self.evidence is not None:
+            await self.capture("step", action={"name": name, "args": args})
+        return png
+
+    def end_episode(self, stop_reason: str, answer: str | None) -> None:
+        self._exit = Episode(stop_reason, self.steps, answer)
+
+    async def capture(self, kind: str, **meta) -> Bundle:
+        """Save the guest's snapshot as the trace's next bundle; the end bundle takes the judged or declared episode."""
+        snapshot = await self.client.snapshot(start=kind == "start")
+        meta = {"task_id": self.task.get("task_id"), "template": self.alias, "at": time.time(), **meta}
+        bundle = Bundle.from_snapshot("mobilegym", kind, snapshot, meta)
+        if kind == "end" and bundle.episode is None:
+            bundle = bundle.with_episode(self._exit)
+        self.evidence.add(bundle)
+        return bundle
+
+    async def verify(self, answer: str | None, end: str | None = None) -> Verdict:
+        stop_reason = STOP_REASONS[end or ("max_turns" if answer is None else "done")]
         episode = {"stop_reason": stop_reason, "steps": self.steps, "answer": answer}
         report = await self.client.task_reward({**self.task, "episode": episode})
-        return Verdict(
-            score=report["reward"], success=report["is_correct"], details=report, error=report.get("error") or None
-        )
+        error = report.get("error") or None
+        if self.reward == "success":
+            passed = (report.get("signals") or {}).get("passed")
+            if passed is None:
+                error = error or "the MobileGym report has no signals.passed, the state verdict"
+            score = 1.0 if report["is_correct"] else 0.0
+            return Verdict(score=score, success=bool(passed), details=report, error=error)
+        return Verdict(score=report["reward"], success=report["is_correct"], details=report, error=error)
 
 
 @contextlib.asynccontextmanager
 async def open_session(
-    task: WebHarborTask | MobileGymTask, spec: SandboxSpec | None = None
+    task: WebHarborTask | MobileGymTask, spec: SandboxSpec | None = None, *, evidence: Path | None = None
 ) -> AsyncIterator[ChromeSession]:
-    """Boot ``task``'s template and reset it; the sandbox is killed on exit. ``spec``'s own template is ignored."""
+    """Boot ``task``'s template and reset it; the sandbox is killed on exit. ``spec``'s own template is ignored, and a
+    task pinned to a template (v2) opens exactly that one or is refused.
+
+    ``evidence`` is a directory for a MobileGym session's bundle trace."""
     webharbor = isinstance(task, WebHarborTask)
+    if webharbor and evidence is not None:
+        raise ValueError("only a MobileGym session saves evidence bundles")
     template = templates.webharbor_template(task.task_dir) if webharbor else templates.mobilegym_x11_template()
-    spec = dataclasses.replace(spec or SandboxSpec(), template=template.alias)
+    pin = None if webharbor else task.template
+    if pin is not None and pin != template.alias:
+        raise RecordError(f"{task.record.id}: pinned to template {pin}, but this checkout builds {template.alias}")
+    spec = dataclasses.replace(spec or SandboxSpec(), template=pin or template.alias)
     async with open_e2b(spec) as sandbox:
         url = f"{spec.scheme}://{sandbox.get_host(templates.PORT)}"
         client = _Client(url, traffic_token=sandbox.traffic_access_token, timeout_s=spec.request_timeout_s)
@@ -182,9 +248,34 @@ async def open_session(
             if webharbor:
                 yield WebHarborSession(sandbox, client, template, task)
             else:
-                yield MobileGymSession(sandbox, client, template, task, await client.task_reset(task.task))
+                reset = await client.task_reset(task.task)
+                writer = None
+                if evidence is not None:
+                    writer = TraceWriter(evidence, family="mobilegym", record=task.task, template=template.alias)
+                session = MobileGymSession(sandbox, client, template, task, reset, writer)
+                if writer is not None:
+                    await session.capture("start")
+                async with _end_capture(session):
+                    yield session
         finally:
             await client.aclose()
+
+
+@contextlib.asynccontextmanager
+async def _end_capture(session: MobileGymSession) -> AsyncIterator[None]:
+    """Capture the end bundle however the episode exits; a failed capture is noted in the trace, never raised over it."""
+    how = "returned"
+    try:
+        yield
+    except BaseException as e:
+        how = f"raised {type(e).__name__}: {e}"[:500]
+        raise
+    finally:
+        if session.evidence is not None:
+            try:
+                await session.capture("end", exit=how)
+            except Exception as e:
+                session.evidence.error(f"end capture after the episode {how}: {type(e).__name__}: {e}"[:1000])
 
 
 def _tests_archive(tests: Path) -> bytes:

@@ -1,0 +1,44 @@
+{
+ "bundles": [
+  "start.json.gz",
+  "end.json.gz"
+ ],
+ "errors": [],
+ "family": "desktop",
+ "record": {
+  "family": "impress",
+  "id": "cua_synth:rehearsal-libreoffice",
+  "instruction": "In LibreOffice Impress, open Tools > Options, go to Load/Save > General, set 'Save AutoRecovery information every' to 2 minutes, click OK, then call done.",
+  "reset": {
+   "config": [
+    {
+     "parameters": {
+      "command": [
+       "soffice",
+       "--impress"
+      ]
+     },
+     "type": "launch"
+    },
+    {
+     "parameters": {
+      "seconds": 12
+     },
+     "type": "sleep"
+    }
+   ],
+   "files": {}
+  },
+  "schema_version": 1,
+  "split": "train",
+  "template": "scalecua-desktop-home-d6345b87a8",
+  "tools": [],
+  "verify": {
+   "lang": "python-reward",
+   "reward": "success",
+   "source": "print(\"REWARD: 0.0\")\n"
+  }
+ },
+ "schema": "cua_synth.v2.trace/1",
+ "template": "scalecua-desktop-home-d6345b87a8"
+}

@@ -12,8 +12,12 @@ Each request carries the last two screenshots. The verifier then judges the sand
 | how the episode ended | reward |
 | --- | --- |
 | ``done`` or the turn cap | ``verdict.score``; 0 when a desktop episode typed shell or code (LIN-2761's gate) |
-| a reply without exactly one valid action | -1, not judged |
-| the session refused a turn as too long for the context | 0, not judged |
+| a reply without exactly one valid action | -1, not judged (a cua_synth v2 row is judged, for its state) |
+| the session refused a turn as too long for the context | 0, not judged (a cua_synth v2 row is judged, for its state) |
+
+Each result keeps three values apart (design §4): ``reward``, the training reward above; ``pillar1.state_success``, the
+verifier's verdict on the end state alone (None when not judged); and ``pillar1.eligible``, whether the episode itself
+counts: ``done`` called within the cap, a valid format, no refusal and, on a desktop, no typed code.
 
 A verdict with ``error`` set, and every sandbox, transport or verifier infra failure, raise ``InfraAbort``: the sample
 is discarded. No ``bash`` and no Pillar 2 tool exist here, and nothing on this path runs Playwright.
@@ -42,9 +46,11 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+
 from examples.experimental.browser_page.episode import _chat, trim_images
 from examples.experimental.browser_page.sandbox import SandboxSpec
 from examples.experimental.cua_synth.runtime_catalog import RuntimeTaskRecord
+from examples.experimental.pillar1 import transport
 from examples.experimental.pillar1.actions import (
     COORDINATES,
     Coordinates,
@@ -57,19 +63,21 @@ from examples.experimental.pillar1.actions import (
 )
 from examples.experimental.pillar1.prompt import observation_turn, system_prompt, task_turn
 from examples.experimental.pillar1.records import (
+    CUA_SYNTH,
     SPLITS,
     RecordError,
     WebHarborTasks,
     kind_of,
+    load_cua_synth,
     materialize,
     prompt_row,
     source_of,
 )
 from examples.experimental.pillar1.terminal_block import typed_code
+from examples.experimental.pillar1.transport import Attempts, Lost, limits, resending
 from examples.experimental.pillar1.verify import Verifier
 from examples.experimental.pillar1.x11 import Screen, open_screen
-from examples.experimental.pillar1.x11_chrome.session import InputError
-
+from examples.experimental.pillar1.x11_chrome.session import STOP_REASONS, InputError
 from miles.rollout.agentic.agent_function import only_worker_mode
 from miles.rollout.agentic.errors import InfraAbort
 
@@ -138,10 +146,24 @@ async def run(
     prompt: Any,
     request_kwargs: dict | None = None,
     metadata: dict | None = None,
+    *,
+    evidence: Path | None = None,
+    request_timeout_s: float | None = None,
+    on_call: Callable[["ChatCall"], None] | None = None,
+    coordinates: Coordinates | None = None,
+    chat_retries: int = 0,
     **kwargs,
 ) -> dict:
-    """One episode; ``prompt`` is the record's instruction, which the episode shows as its family resets it."""
+    """One episode; ``prompt`` is the record's instruction, which the episode shows as its family resets it.
+
+    cua_synth S4 alone passes the rest (training never does): ``evidence``, a directory for the session's bundle trace
+    and each screenshot the model was shown, as ``frames/<n>.png``; ``request_timeout_s``, the wall-clock deadline of each
+    chat request, past which it fails as ``ModelCallFailed``; ``on_call``, told of each chat request as it ends;
+    ``coordinates``, the space of the model's points, in place of ``PILLAR1_COORDINATES``; ``chat_retries``, how often a
+    request that loses its connection is sent again within its deadline (``transport.resending``; training keeps 0)."""
     config = Config.from_env()
+    if coordinates is not None and coordinates not in COORDINATES:
+        raise ValueError(f"coordinates={coordinates!r}; one of {COORDINATES}")
     record = record_of(metadata or {})
     try:
         verifier = config.verifier(record)
@@ -155,38 +177,129 @@ async def run(
         except (RecordError, OSError, KeyError, ValueError) as e:
             raise InfraAbort("Pillar1RecordError", f"{record.id}: {type(e).__name__}: {e}") from e
         async with (
-            open_screen(task, spec) as screen,
-            httpx.AsyncClient(base_url=base_url, timeout=None) as policy,
+            # only an S4 call names evidence, so a screen opener that takes none still serves training
+            open_screen(task, spec, **({} if evidence is None else {"evidence": evidence})) as screen,
+            httpx.AsyncClient(base_url=base_url, timeout=None, limits=limits()) as policy,
         ):
+            if evidence is not None:
+                screen = FramedScreen(screen, Path(evidence) / "frames")
+
+            current = {"attempts": Attempts()}
 
             async def chat(messages: list[dict], first: bool) -> dict | None:
-                return await _chat(policy, messages, request_kwargs or {}, first=first)
+                current["attempts"] = attempts = Attempts()
+                try:
+                    # the whole request, a response that keeps trickling and every retry included
+                    async with asyncio.timeout(request_timeout_s):
+                        return await resending(
+                            lambda: _chat(policy, messages, request_kwargs or {}, first=first), chat_retries, attempts
+                        )
+                except TimeoutError as e:
+                    raise InfraAbort("ModelCallFailed", f"chat request: no reply within {request_timeout_s} s") from e
 
-            return await run_episode(screen, record, verifier, chat, coordinates=config.coordinates)
+            if on_call is not None:
+                chat = _told(chat, policy, on_call, current)
+            return await run_episode(
+                screen,
+                record,
+                verifier,
+                chat,
+                coordinates=coordinates or config.coordinates,
+                whole_details=evidence is not None,
+            )
+
+
+@dataclass(frozen=True)
+class ChatCall:
+    """One chat request as it ended: the messages sent, the reply message (None when refused or failed), the HTTP
+    status and body the server sent (None when nothing came back), ``error``, why there is no reply, ``wall_s``, the
+    seconds of the attempt that ended it, ``lost``, each earlier attempt that lost its connection and was resent, and
+    ``facts``, what its failure tells a call log (``transport.ended``)."""
+
+    messages: list[dict]
+    reply: dict | None
+    status: int | None
+    response: str | None
+    error: str | None
+    wall_s: float
+    lost: tuple[Lost, ...] = ()
+    facts: dict = field(default_factory=dict)
+
+    @property
+    def retries(self) -> tuple[str, ...]:
+        return tuple(a.error for a in self.lost)
+
+
+def _told(chat: Chat, client: httpx.AsyncClient, on_call: Callable[[ChatCall], None], current: dict) -> Chat:
+    """``chat``, telling ``on_call`` of each request however it ends; a reply whose content is not text fails as
+    ``ModelCallFailed`` first."""
+    answered: dict = {}
+
+    async def keep(response: httpx.Response) -> None:
+        await response.aread()
+        answered.update(status=response.status_code, body=response.text)
+
+    client.event_hooks = {**client.event_hooks, "response": [*client.event_hooks["response"], keep]}
+
+    async def told(messages: list[dict], first: bool) -> dict | None:
+        answered.clear()
+        reply, error, facts = None, None, {}
+        try:
+            reply = await chat(messages, first)
+            if reply is not None and not isinstance(reply.get("content"), str | None):
+                kind, reply = type(reply.get("content")).__name__, None
+                raise InfraAbort("ModelCallFailed", f"chat request: the reply's content is a {kind}, not text")
+            error = None if reply is not None else "context-length refusal"
+            return reply
+        except InfraAbort as e:
+            error, facts = f"{e.exit_status}: {e}", transport.ended(e)
+            raise
+        finally:
+            attempts = current["attempts"]
+            wall_s = round(time.monotonic() - attempts.began, 3)
+            status, body = answered.get("status"), answered.get("body")
+            on_call(ChatCall(messages, reply, status, body, error, wall_s, tuple(attempts.lost), facts))
+
+    return told
 
 
 async def run_episode(
-    screen: Screen, record: RuntimeTaskRecord, verifier: Verifier, chat: Chat, *, coordinates: Coordinates
+    screen: Screen,
+    record: RuntimeTaskRecord,
+    verifier: Verifier,
+    chat: Chat,
+    *,
+    coordinates: Coordinates,
+    whole_details: bool = False,
 ) -> dict:
     """The loop on an open screen, then its verdict; ``chat`` answers a request with the assistant message, or None
-    when the session refused it as too long."""
+    when the session refused it as too long. A v2 record's verdict details stay whole, and so do any S4 episode's
+    (``whole_details``), since S4 parses the raw report."""
     started, log = time.monotonic(), EpisodeLog(family=screen.family)
     prompt = system_prompt(screen=screen.size, coordinates=coordinates, max_turns=screen.max_turns)
     messages = [{"role": "system", "content": prompt}, task_turn(screen.instruction, await screen.observe(None))]
-    answer, end = None, "max_turns"
+    answer, end, v2 = None, "max_turns", source_of(record) == CUA_SYNTH
+    whole = v2 or whole_details
+
+    async def early(reward: float, end: str) -> dict:
+        screen.end_episode(STOP_REASONS[end], None)
+        # a v2 row's state is judged on every exit, so S4 can compare it with the judge's
+        verdict = await _judge(record, verifier, screen, None, end, log.gate) if v2 else None
+        return _result(reward, end, log, started, verdict, whole=whole)
+
     for turn in range(1, screen.max_turns + 1):
         asked = time.monotonic()
         reply = await chat(trim_images(messages, KEEP_SCREENSHOTS), turn == 1)
         log.model_s += time.monotonic() - asked
         if reply is None:
-            return _result(0.0, "model_refused", log, started)
+            return await early(0.0, "model_refused")
         messages.append(reply)
         log.turns = turn
         try:
             action = parse(reply.get("content") or "", screen=screen.size, coordinates=coordinates)
         except FormatError as e:
             log.format_error = str(e)
-            return _result(FORMAT_FAILURE_REWARD, "format_error", log, started)
+            return await early(FORMAT_FAILURE_REWARD, "format_error")
         log.actions.append(describe(action))
         if isinstance(action, Done):
             # the verifiers read None as "never called done", which scores MobileGym as overdue
@@ -199,10 +312,32 @@ async def run_episode(
         except InputError as e:
             refused, log.refused = str(e), log.refused + 1
         messages.append(observation_turn(await screen.observe(action), turn=turn, refused=refused))
-    verdict = await verifier.verify(record, screen.session, answer)
+    verdict = await _judge(record, verifier, screen, answer, end, log.gate)
+    return _result(0.0 if log.gate else verdict.score, end, log, started, verdict, whole=whole)
+
+
+class FramedScreen:
+    """``screen``, saving each screenshot it shows the model as ``frames/<n>.png``, n counting from 0 at the start."""
+
+    def __init__(self, screen: Screen, frames: Path):
+        self._screen, self._frames, self._next = screen, frames, 0
+        frames.mkdir(parents=True, exist_ok=True)
+
+    def __getattr__(self, name: str):
+        return getattr(self._screen, name)  # config-access-exempt: a proxy serves the wrapped screen's attributes
+
+    async def observe(self, action) -> bytes:
+        png = await self._screen.observe(action)
+        (self._frames / f"{self._next}.png").write_bytes(png)
+        self._next += 1
+        return png
+
+
+async def _judge(record: RuntimeTaskRecord, verifier: Verifier, screen: Screen, answer: str | None, end: str, gate):
+    verdict = await verifier.verify(record, screen.session, answer, end=end, gate=gate)
     if verdict.error is not None:
         raise InfraAbort("VerifierError", f"{record.id}: {verdict.error}")
-    return _result(0.0 if log.gate else verdict.score, end, log, started, verdict)
+    return verdict
 
 
 def _watch(action, screen: Screen, log: EpisodeLog) -> None:
@@ -216,7 +351,8 @@ def _watch(action, screen: Screen, log: EpisodeLog) -> None:
         log.terminal_attempts += any(set(chord.split("+")) in _TERMINAL_KEYS for chord in action.keys.split())
 
 
-def _result(reward: float, end: str, log: EpisodeLog, started: float, verdict=None) -> dict:
+def _result(reward: float, end: str, log: EpisodeLog, started: float, verdict=None, *, whole: bool = False) -> dict:
+    """The episode's result; ``whole`` keeps the verdict's details uncut, as S4 reads a v2 row's raw report."""
     elapsed = time.monotonic() - started
     pillar1 = {
         "family": log.family,
@@ -227,10 +363,16 @@ def _result(reward: float, end: str, log: EpisodeLog, started: float, verdict=No
         "gate": log.gate,
         "format_error": log.format_error,
         "elapsed_s": round(elapsed, 3),
+        "state_success": None if verdict is None else verdict.success,
+        "eligible": end == "done" and log.gate is None,
     }
     if verdict is not None:
         details = json.dumps(verdict.details, ensure_ascii=False, default=str)
-        pillar1 |= {"score": verdict.score, "success": verdict.success, "details": details[-_DETAILS_CHARS:]}
+        pillar1 |= {
+            "score": verdict.score,
+            "success": verdict.success,
+            "details": details if whole else details[-_DETAILS_CHARS:],
+        }
     return {
         "reward": float(reward),
         "exit_status": end,
@@ -288,10 +430,15 @@ def _lines(prompt_data) -> list[str]:
     return [line for line in Path(path).read_text().split("\n") if line.strip()]
 
 
-def write_prompts(out: Path, catalog: list[Path], *, splits: list[str]) -> dict:
-    """The prompt data of ``catalog``'s judgeable records (``records.prompt_row``), and what was left out and why."""
+def write_prompts(out: Path, catalog: list[Path], *, splits: list[str], cua_synth: list[Path] = ()) -> dict:
+    """The prompt data of ``catalog``'s judgeable records (``records.prompt_row``), and what was left out and why;
+    ``cua_synth`` files are v2 exports, each imported only as its S6 manifest admits it (``records.load_cua_synth``).
+    """
     verifier = Config.from_env().make_verifier(osworld=True)
     records = verifier.load(catalog, splits=splits)
+    for record in (v2 := load_cua_synth(cua_synth, splits=splits)):
+        verifier.check(record)
+    records += v2
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("".join(json.dumps(prompt_row(r)) + "\n" for r in records))
     out.with_suffix(".excluded.json").write_text(json.dumps(verifier.excluded, indent=1, ensure_ascii=False))
@@ -304,8 +451,16 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--write-prompts", type=Path, required=True, help="the JSONL to write")
     parser.add_argument("--split", action="append", choices=SPLITS, help="repeatable; default train")
     parser.add_argument("catalog", type=Path, nargs="+", help="per-source catalog JSONL (.jsonl or .jsonl.gz)")
+    parser.add_argument(
+        "--cua-synth",
+        type=Path,
+        action="append",
+        default=[],
+        help="repeatable; a v2 export with its S6 manifest beside",
+    )
     args = parser.parse_args(argv)
-    print(json.dumps(write_prompts(args.write_prompts, args.catalog, splits=args.split or ["train"]), indent=1))
+    summary = write_prompts(args.write_prompts, args.catalog, splits=args.split or ["train"], cua_synth=args.cua_synth)
+    print(json.dumps(summary, indent=1))
 
 
 if __name__ == "__main__":

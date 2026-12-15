@@ -1,0 +1,456 @@
+{
+ "schema_version": 1,
+ "substrate": "desktop",
+ "version": 3,
+ "derived_from": {
+  "method": "examples/experimental/cua_synth/v2/stub_desktop.py"
+ },
+ "cells": [
+  {
+   "substrate": "desktop",
+   "family": "chrome",
+   "app": "chrome",
+   "app_name": "Google Chrome",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "chrome",
+   "app": "chrome",
+   "app_name": "Google Chrome",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "chrome",
+   "app": "chrome",
+   "app_name": "Google Chrome",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "chrome",
+   "app": "chrome",
+   "app_name": "Google Chrome",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "gimp",
+   "app": "gimp",
+   "app_name": "GIMP",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "gimp",
+   "app": "gimp",
+   "app_name": "GIMP",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "gimp",
+   "app": "gimp",
+   "app_name": "GIMP",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "gimp",
+   "app": "gimp",
+   "app_name": "GIMP",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "calc",
+   "app": "calc",
+   "app_name": "LibreOffice Calc",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "calc",
+   "app": "calc",
+   "app_name": "LibreOffice Calc",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "calc",
+   "app": "calc",
+   "app_name": "LibreOffice Calc",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "calc",
+   "app": "calc",
+   "app_name": "LibreOffice Calc",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "impress",
+   "app": "impress",
+   "app_name": "LibreOffice Impress",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "impress",
+   "app": "impress",
+   "app_name": "LibreOffice Impress",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "impress",
+   "app": "impress",
+   "app_name": "LibreOffice Impress",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "impress",
+   "app": "impress",
+   "app_name": "LibreOffice Impress",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "writer",
+   "app": "writer",
+   "app_name": "LibreOffice Writer",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "writer",
+   "app": "writer",
+   "app_name": "LibreOffice Writer",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "writer",
+   "app": "writer",
+   "app_name": "LibreOffice Writer",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "writer",
+   "app": "writer",
+   "app_name": "LibreOffice Writer",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "thunderbird",
+   "app": "thunderbird",
+   "app_name": "Thunderbird",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "thunderbird",
+   "app": "thunderbird",
+   "app_name": "Thunderbird",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "thunderbird",
+   "app": "thunderbird",
+   "app_name": "Thunderbird",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "thunderbird",
+   "app": "thunderbird",
+   "app_name": "Thunderbird",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "vlc",
+   "app": "vlc",
+   "app_name": "VLC",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "vlc",
+   "app": "vlc",
+   "app_name": "VLC",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "vlc",
+   "app": "vlc",
+   "app_name": "VLC",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "vlc",
+   "app": "vlc",
+   "app_name": "VLC",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "vscode",
+   "app": "vscode",
+   "app_name": "VS Code",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "vscode",
+   "app": "vscode",
+   "app_name": "VS Code",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "vscode",
+   "app": "vscode",
+   "app_name": "VS Code",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "vscode",
+   "app": "vscode",
+   "app_name": "VS Code",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "os",
+   "app": "os",
+   "app_name": "the Ubuntu desktop",
+   "operation": "create",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "os",
+   "app": "os",
+   "app_name": "the Ubuntu desktop",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "os",
+   "app": "os",
+   "app_name": "the Ubuntu desktop",
+   "operation": "delete",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "os",
+   "app": "os",
+   "app_name": "the Ubuntu desktop",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "provisional",
+   "evidence": [],
+   "added_in": 1
+  },
+  {
+   "substrate": "desktop",
+   "family": "text_editor",
+   "app": "text_editor",
+   "app_name": "gedit",
+   "operation": "edit",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "audit",
+     "ref": "gedit's open document: type, then Ctrl+S (the header bar's Save); LIN-3989 r4 gedit-append-save, gedit-replace-save"
+    }
+   ],
+   "added_in": 2
+  },
+  {
+   "substrate": "desktop",
+   "family": "text_editor",
+   "app": "text_editor",
+   "app_name": "gedit",
+   "operation": "settings",
+   "kind": "edit",
+   "basis": "demonstrated",
+   "evidence": [
+    {
+     "source": "audit",
+     "ref": "gedit's main menu (header bar, right) > Preferences > the grid-pattern option, which writes gsettings org.gnome.gedit.preferences.editor background-pattern; LIN-3989 r4 gedit-grid-pref"
+    }
+   ],
+   "added_in": 3
+  }
+ ],
+ "history": [
+  {
+   "version": 2,
+   "added": [
+    "desktop/text_editor/text_editor/edit"
+   ],
+   "demonstrated": [],
+   "reason": "gedit edit, reached as gedit's open document: type, then Ctrl+S (the header bar's Save); LIN-3989 r4 gedit-append-save, gedit-replace-save"
+  },
+  {
+   "version": 3,
+   "added": [
+    "desktop/text_editor/text_editor/settings"
+   ],
+   "demonstrated": [],
+   "reason": "gedit settings, reached as gedit's main menu (header bar, right) > Preferences > the grid-pattern option, which writes gsettings org.gnome.gedit.preferences.editor background-pattern; LIN-3989 r4 gedit-grid-pref"
+  }
+ ]
+}

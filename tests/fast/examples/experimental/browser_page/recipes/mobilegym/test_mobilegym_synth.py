@@ -177,7 +177,6 @@ def test_assertions_observe_only_the_tasks_apps(assertion):
         {"verifier": {"kind": "assert", "assertions": [{"path": "", "op": "nonempty"}]}},
         {"verifier": {"kind": "assert", "assertions": [{"path": "wechat.contacts", "op": "nonempty"}]}},
         {"verifier": {"kind": "assert", "assertions": [{"op": "any_of", "expected": [{"path": "wechat.x"}]}]}},
-        {"verifier": {"kind": "assert", "assertions": [{"source": "os", "path": "notifications", "op": "nonempty"}]}},
         {"verifier": {**FREE["verifier"], "expected_changes": ["apps.wechat.contacts"]}},
     ],
 )
@@ -188,6 +187,29 @@ def test_a_record_sets_up_and_judges_only_its_tasks_apps(change):
         mobilegym_synth.check_scope(record, ["notes"])
     mobilegym_synth.check_scope(FREE, ["notes"])
     mobilegym_synth.check_scope({**FREE, "patches": [{"os": {"hardware": {"wifi": False}}}]}, ["notes"])
+
+
+def test_an_assertion_reads_every_os_path_such_as_the_media_store_gallery_writes():
+    favorite = {"source": "os", "path": "providers.media.favorites", "op": "contains", "expected": "/sdcard/a.jpg"}
+    final = copy.deepcopy(STATE)
+    final["os"]["providers"] = {"media": {"favorites": ["/sdcard/a.jpg"]}}
+    assert mobilegym_synth.assertion_check(favorite, judge_input(STATE, final), ["gallery"])["passed"]
+    assert not mobilegym_synth.assertion_check(favorite, judge_input(STATE, STATE), ["gallery"])["passed"]
+    mobilegym_synth.check_scope({**FREE, "verifier": {"kind": "assert", "assertions": [favorite]}}, ["notes"])
+
+
+def test_an_os_key_with_dots_is_read_as_a_quoted_literal_and_a_malformed_path_is_refused():
+    path = 'services.alarm_manager.alarms["com.android.deskclock:a2"].enabled'
+    enabled = {"source": "os", "path": path, "op": "eq", "expected": True}
+    final = copy.deepcopy(STATE)
+    final["os"]["services"] = {"alarm_manager": {"alarms": {"com.android.deskclock:a2": {"enabled": True}}}}
+    assert mobilegym_synth.assertion_check(enabled, judge_input(STATE, final), ["clock"])["passed"]
+    assert not mobilegym_synth.assertion_check(enabled, judge_input(STATE, STATE), ["clock"])["passed"]
+    for bad in ('alarms["a2"', "alarms..x", "alarms."):
+        with pytest.raises(mobilegym_synth.InvalidRecord, match="path step"):
+            mobilegym_synth.check_record(
+                {**FREE, "verifier": {"kind": "assert", "assertions": [{**enabled, "path": bad}]}}
+            )
 
 
 def test_new_contains_finds_only_rows_the_episode_added():
@@ -225,6 +247,23 @@ def test_each_row_is_judged_by_its_own_identity_in_a_mixed_list():
     final["apps"]["notes"]["rows"].append({"id": "b", "t": 1})
     assertion = {"path": "notes.rows", "op": "new_contains_exactly_once", "expected": {"t": 1}}
     assert mobilegym_synth.assertion_check(assertion, judge_input(init, final), ["notes"])["passed"]
+
+
+def test_a_row_selector_selects_inside_a_map_keyed_by_its_rows_ids_as_in_a_list():
+    init = {"apps": {"redbook": {"notes": {"n1": {"id": "n1", "title": "Old", "tags": []}}}}, "os": {}}
+    final = copy.deepcopy(init)
+    final["apps"]["redbook"]["notes"]["n2"] = {"id": "n2", "title": "New", "tags": ["a"]}
+    del final["apps"]["redbook"]["notes"]["n1"]
+    checks = [
+        ({"path": "redbook.notes", "op": "new_contains_exactly_once", "expected": {"title": "New"}}, True),
+        ({"path": "redbook.notes[title=New].tags", "op": "eq", "expected": ["a"]}, True),
+        ({"path": "redbook.notes[title=New].pinned", "op": "absent"}, True),
+        ({"path": "redbook.notes[id=n1]", "op": "absent"}, True),
+        ({"path": "redbook.notes[id=n1]", "op": "changed"}, True),
+        ({"path": "redbook.notes[title=New].tags", "op": "eq", "expected": []}, False),
+    ]
+    for assertion, passed in checks:
+        assert mobilegym_synth.assertion_check(assertion, judge_input(init, final), ["redbook"])["passed"] is passed
 
 
 def test_rows_without_an_identity_are_new_only_beyond_the_rows_already_there():
@@ -266,6 +305,32 @@ def test_rows_without_an_identity_are_new_only_beyond_the_rows_already_there():
         ("contains", "超出预算", "结论：超出预算", True),
         ("eq", "Site Visit", "site visit.", True),
         ("eq", "Site Visit", "Site Visit tomorrow", False),
+        ("contains", "wxid_test", "wxid_test 是你的微信号", True),
+        ("contains", "wxid_test", "你的微信号是 wxid_test", True),
+        ("contains", "wxid_test", "wxid_test is your WeChat ID.", True),
+        ("contains", "wxid_test", "wxid_test 不是你的微信号", False),
+        ("contains", "wxid_test", "wxid_test 是错的", False),
+        ("contains", "wxid_test", "wxid_test 是你的微信号吗？", False),
+        ("contains", "wxid_test", "wxid_test 是你的微信号？", False),
+        ("contains", "wxid_test", "wxid_test 是你的微信号？对吗", False),
+        ("contains", "wxid_test", "wxid_test is not your WeChat ID", False),
+        ("contains", "wxid_test", "wxid_test is neither your WeChat ID nor your phone number", False),
+        ("contains", "wxid_test", "wxid_test 是你的微信号还是手机号", False),
+        ("contains", "wxid_test", "wxid_test 是谣言", False),
+        ("contains", "wxid_test", "wxid_test 是你的昵称，不是微信号", False),
+        ("contains", "wxid_test", "wxid_test is your display name, not your WeChat ID", False),
+        ("contains", "wxid_test", "“wxid_test 是你的微信号？”", False),
+        ("contains", "wxid_test", "wxid_test 是你的微信号。", True),
+        ("contains", "wxid_test", "“wxid_test 是你的微信号”", True),
+        ("contains", "wxid_test", "wxid_test 是你的微信号以外的字符串", False),
+        ("contains", "wxid_test", "wxid_test is your non-WeChat ID", False),
+        ("contains", "wxid_test", "wxid_test is your display name. Your WeChat ID is wxid_actual", False),
+        ("contains", "wxid_test", "wxid_test is your", False),
+        ("contains", "wxid_test", "wxid_test isyour WeChat ID", False),
+        ("contains", "wxid_test", "wxid_test 是你的账号", True),
+        ("contains", "超出预算", "超出预算是谣言", False),
+        ("contains", "wxid_test", "不，wxid_test 是", False),
+        ("contains", 1, "1 是你的条数", False),
     ],
 )
 def test_answer_assertions_match_whole_tokens_and_respect_negation(op, expected, answer, passed):
@@ -422,3 +487,10 @@ async def test_start_patches_are_written_and_a_failing_one_is_the_records():
 def test_an_unknown_template_is_an_invalid_record(flow):
     with pytest.raises(mobilegym_synth.InvalidRecord, match="no MobileGym task"):
         mobilegym_synth.load_task(flow, {"task_id": "notes.NoSuchTask", "params": {}})
+
+
+def test_an_apps_assertion_starting_at_a_literal_key_is_scoped_by_that_key():
+    favorite = {"path": '["gallery"].favorites', "op": "nonempty"}
+    mobilegym_synth.check_scope({**FREE, "verifier": {"kind": "assert", "assertions": [favorite]}}, ["gallery"])
+    with pytest.raises(mobilegym_synth.InvalidRecord, match="must start at"):
+        mobilegym_synth.check_scope({**FREE, "verifier": {"kind": "assert", "assertions": [favorite]}}, ["notes"])
