@@ -570,7 +570,7 @@ def _call_logs(out: Path) -> list[Path]:
 
 def _planner_report(out: Path) -> dict:
     state = PlannerState.model_validate_json((out / "planner.json").read_text())
-    body = Planner(out / "planner.json", state).report()
+    body = Planner(out / "planner.json", state, explore.launchable).report()
     return {k: v for k, v in body.items() if k != "cells"}
 
 
