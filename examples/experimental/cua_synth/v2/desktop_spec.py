@@ -45,6 +45,7 @@ from examples.experimental.cua_synth.v2 import snapshot_diff
 from examples.experimental.cua_synth.v2.bundle import Bundle
 from examples.experimental.cua_synth.v2.diff import DESKTOP_CONFIG_OWNERS, GSETTINGS_OWNERS, Change, Masks
 from examples.experimental.cua_synth.v2.spec import (
+    _QUOTED,
     MAX_ANY_OF,
     Entry,
     Spec,
@@ -67,6 +68,44 @@ SWITCHES = frozenset({"true", "false", "0", "1"})
 PROBE_FILE = "/home/user/Documents/probe.txt"
 _SAVE = re.compile(r"\bsav(?:e|es|ed|ing)\b", re.IGNORECASE)
 _WORD = re.compile(r"\w+")
+_ON = re.compile(r"\b(?:enable|activate|(?:turn|switch)(?: \w+)? on)\b", re.IGNORECASE)
+_OFF = re.compile(r"\b(?:disable|deactivate|uncheck|untick|(?:turn|switch)(?: \w+)? off)\b", re.IGNORECASE)
+_REPLACE = re.compile(r"\b(?:replac|chang|overwrit|rewrit|delet|clear|eras|remov)\w*", re.IGNORECASE)
+_GLUE = re.compile(r"(?<=[a-z])[A-Z]\w*")
+# a substitution: change/replace [the word] "old" [in the first line] to/with "new"
+_SUBSTITUTE = re.compile(
+    r"\b(?:change|replace|turn|rename|swap)\s+(?:(?:the|its|first|last|word|text|phrase)\s+){0,3}$", re.I
+)
+_SUBSTITUTE_TO = re.compile(r"(?:\s+(?:in|on|of|at|within)\b[^\"“”;:!?]{0,60}?)?\s+(?:to|with|into)\s+", re.I)
+# a substitution: change ... "new" instead of "old"
+_INSTEAD = re.compile(r"\s+instead\s+of\s+", re.IGNORECASE)
+_CLAUSE = re.compile(r"[;:!?]|\.(?:\s|$)|\b(?:and|but|then|while|also)\b", re.IGNORECASE)
+_CHANGE = re.compile(r"\b(?:change|replace)\b", re.IGNORECASE)
+_NEGATED = re.compile(
+    r"\b(?:not|no|nor|neither|never|keep|leave|without|except|unless|avoid\w*|refrain\w*|prevent\w*|stop\w*)\b"
+    r"|n['’‘`´]t\b",
+    re.IGNORECASE,
+)
+# where a quoted label names a setting: right after a verb that switches one, or in set "<label>" to ...; or listed
+# right after a label quoted there
+_AT_SWITCH = re.compile(
+    r"\b(?:enable|disable|activate|deactivate|check|uncheck|tick|untick|toggle|"
+    r"turn\s+(?:on|off)|switch\s+(?:on|off))\s+(?:(?:the|both|option|setting|checkbox)\s+)?$",
+    re.IGNORECASE,
+)
+_AT_OPTION = re.compile(r"\b(?:to|as|select|choose|pick|enable|turn\s+on|switch\s+on)\s+(?:the\s+)?$", re.IGNORECASE)
+# a single quote is left alone: it is also the apostrophe of "don't"
+_DOUBLE_QUOTED = re.compile(r'"[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』|《[^》]*》')
+_CHOOSE = frozenset({"to", "into", "as", "select", "choose", "pick", "use", "enable", "on", "show", "display"})
+_SET_VERBS = frozenset({"show", "shows", "ask", "asks", "display", "displays", "play", "plays", "start", "starts"})
+_STATE = frozenset({"currently", "already", "still", "now", "is", "was", "are", "been"})
+_PRONOUNS = frozenset({"it", "this", "that", "them"})
+_ASSIGN = frozenset({"set", "switch", "change", "turn", "select", "choose", "make", "use", "put"})
+_CLAUSES = re.compile(r"[,;:.!?]|\b(?:and|then|but)\b", re.IGNORECASE)
+_SUBORDINATE = frozenset({"with", "while", "if", "when", "since", "because", "once", "after", "before", "given"})
+_LISTED = re.compile(r"\s*(?:,\s*(?:and|or)?|and|or)\s+(?:the\s+)?", re.IGNORECASE)
+_AT_SET = re.compile(r"\bset\s+(?:the\s+)?$", re.IGNORECASE)
+_SET_TO = re.compile(r"\s+to\b", re.IGNORECASE)
 # a GVariant number as gsettings prints it, its type first: "uint32 8"
 _TYPED = re.compile(r"(?:u?int(?:16|32|64)|byte|double) (\S+)")
 
@@ -137,22 +176,23 @@ def check(spec: Spec, start: Bundle, end: Bundle) -> None:
     if not spec.required():
         raise SpecError("a spec needs at least one required entry")
     _check_deltas(spec, before, after)
+    _check_slips(spec)
     if any(e.source == "files" and e.entity == "member" for e in spec.required()) and not _SAVE.search(
         spec.instruction
     ):
         raise SpecError("a required document change needs an instruction that says to save: apps close unsaved")
-    _check_literals(spec)
+    _check_affirmative(spec)
+    _check_literals(spec, before)
     _check_labels(spec)
 
 
 def _check_labels(spec: Spec) -> None:
     """Each required setting is named by its label's words outside the values the instruction states, and a setting
-    with options by its value's label."""
-    tokens = _tokens(spec.instruction)
+    with options by its value's label, read in the command clauses that name it."""
     for index, entry in enumerate(spec.entries):
         if entry.cls != "required" or entry.source == "files":
             continue
-        named = _naming_tokens(spec, entry)
+        named = _naming_tokens(spec, entry, index)
         label = label_of(entry.source, keys_of(entry))
         if label is None:
             raise SpecError(
@@ -164,20 +204,176 @@ def _check_labels(spec: Spec) -> None:
                 f"required entry {index} is the setting {label['where']} shows as {label['label']!r}: "
                 "name it by that label in the instruction"
             )
+        for value in admitted(entry) if label.get("unit") else ():
+            if not _with_unit(value, entry.source, label["unit"], spec.instruction):
+                raise SpecError(
+                    f"required entry {index} sets {label['label']!r} to {value!r}: say the value with its unit, "
+                    f"{' or '.join(' '.join(w) for w in label['unit'])}"
+                )
+        if (wrong := _turned(entry, label, spec.instruction)) is not None:
+            raise SpecError(
+                f"required entry {index} turns {label['label']!r} {wrong[0]}, but the instruction asks to turn it "
+                f"{wrong[1]}: say the change the explorer made"
+            )
         options = label.get("options") or {}
+        commands = _assignment(spec, label)
         for value in admitted(entry) if options else ():
-            if not _said(options.get(str(value), [[str(value)]]), tokens):
+            allowed = [w for v in admitted(entry) for w in options.get(str(v), [])]
+            if not any(_chosen(w, commands, allowed, _names(spec)) for w in options.get(str(value), [[str(value)]])):
                 raise SpecError(
                     f"required entry {index} sets {label['label']!r} to {value!r}, which the app shows as "
-                    f"{' / '.join(' '.join(w) for w in options.get(str(value), []))!r}: name that option"
+                    f"{' / '.join(' '.join(w) for w in options.get(str(value), []))!r}: name that option as "
+                    "the one to choose (switch it to ..., select ..., turn on ...)"
+                )
+            chosen = [w for v in admitted(entry) for w in options.get(str(v), [])]
+            if others := [
+                " ".join(w)
+                for k, alts in options.items()
+                for w in alts
+                if w not in chosen and _said_not_from(w, _tokens(commands))
+            ]:
+                raise SpecError(
+                    f"required entry {index} sets {label['label']!r} to {value!r}, but the instruction also names its "
+                    f"option {others[0]!r}: name only the option the explorer set"
                 )
 
 
-def _naming_tokens(spec: Spec, entry: Entry) -> list[str]:
-    """The instruction's words less its quoted texts and the entry's own values, which state a value, not a setting."""
+def _said_not_from(words: list[str], tokens: list[str]) -> bool:
+    """Whether ``words`` occur in ``tokens`` other than as a setting's starting value, right after "from" ("from [the]
+    GTK [theme] ...")."""
+    return any(tokens[i : i + len(words)] == words and _before(tokens, i) != "from" for i in range(len(tokens)))
+
+
+def _assignment(spec: Spec, label: dict) -> str:
+    """The clause that sets this setting last: the last command clause that names it and has a destination, or one
+    whose assignment verb (set, switch ...) acts on "it" when the nearest clause before it naming a setting names this
+    one alone; or, with none, the clauses that name it. A setting set twice is read at its final assignment."""
+    labels = [lab for e in spec.required() if e.source != "files" and (lab := label_of(e.source, keys_of(e)))]
+    naming, assigning, last = [], [], set()
+    for clause in _clauses(spec.instruction, _names(spec)):
+        tokens = _tokens(clause)
+        named = {lab["label"] for lab in labels if _said(lab["words"], tokens)}
+        cue = set(tokens) & (_CHOOSE | {"back"})
+        if label["label"] in named:
+            naming.append(clause)
+            if cue:
+                assigning.append(clause)
+        elif not named and cue and set(tokens) & _PRONOUNS and set(tokens) & _ASSIGN and last == {label["label"]}:
+            assigning.append(clause)
+        last = named or last
+    return assigning[-1] if assigning else ". ".join(naming)
+
+
+def _names(spec: Spec) -> list[str]:
+    """The labels and names of the spec's required settings, which the clause split keeps whole ("Continue
+    playback?")."""
+    out = []
+    for entry in spec.required():
+        if entry.source != "files" and (label := label_of(entry.source, keys_of(entry))):
+            out += [label["label"], *label.get("names", [])]
+    return out
+
+
+def _chosen(words: list[str], instruction: str, allowed: list[list[str]], keep: list[str] = ()) -> bool:
+    """Whether ``words`` are the destination of a setting command, not merely named. Within one command clause (split
+    at punctuation, and, then, but; a clause opening with with/while/if/when/... states a condition, not a command):
+    right after to/as/select/use/turn on ... ("switch the theme to [the] Classic"), or listed with "or" after another
+    allowed option so ("to Classic or QT"), with no destination after it and no state described ("currently set to");
+    or as an adverb opening a clause before the verb it sets ("In VLC, always show ...")."""
+    opening = rf"(?:^|[,;:.!?])\s*{r'\s+'.join(map(re.escape, words))}\s+(?:{'|'.join(_SET_VERBS)})\b"
+    if re.search(opening, instruction, re.I):
+        return True
+    for clause in _clauses(instruction, keep):
+        tokens = _tokens(clause)
+        for i in range(len(tokens)):
+            if tokens[i : i + len(words)] != words:
+                continue
+            j = i
+            while _before(tokens, j) == "or":
+                k = _cue(tokens, j) - 1
+                listed = [w for w in allowed if w and k >= 0 and tokens[k - len(w) + 1 : k + 1] == w]
+                if not listed:
+                    break
+                j = k - len(listed[0]) + 1
+            cue = _cue(tokens, j)
+            later = set(tokens[i + len(words) :]) & (_CHOOSE | {"back"})
+            if _before(tokens, j) in _CHOOSE and not later and not set(tokens[max(0, cue - 3) : cue]) & _STATE:
+                return True
+    return False
+
+
+def _clauses(instruction: str, keep: list[str] = ()) -> list[str]:
+    """The instruction's clauses, split at punctuation and at and/then/but outside its quoted texts and the labels in
+    ``keep``; a clause opening with with/while/if/when/... states a condition, not a command, and is left out."""
+    masked = _DOUBLE_QUOTED.sub(lambda m: "x" * len(m.group(0)), instruction)
+    for text in keep:
+        masked = re.sub(re.escape(text), lambda m: "x" * len(m.group(0)), masked, flags=re.IGNORECASE)
+    cuts = [0, *(p for m in _CLAUSES.finditer(masked) for p in (m.start(), m.end())), len(instruction)]
+    pieces = [instruction[a:b] for a, b in zip(cuts[::2], cuts[1::2], strict=True)]
+    return [c for c in pieces if (t := _tokens(c)) and t[0] not in _SUBORDINATE]
+
+
+def _cue(tokens: list[str], i: int) -> int:
+    """The index of the word before ``tokens[i]``, past any article."""
+    while i > 0 and tokens[i - 1] in ("the", "a", "an"):
+        i -= 1
+    return i - 1
+
+
+def _before(tokens: list[str], i: int) -> str | None:
+    """The word before ``tokens[i]``, past any article."""
+    while i > 0 and tokens[i - 1] in ("the", "a", "an"):
+        i -= 1
+    return tokens[i - 1] if i > 0 else None
+
+
+def _check_affirmative(spec: Spec) -> None:
+    """Refuse an instruction that negates anything ("do not switch it to ..."): a desktop spec states only the changes
+    the explorer made. Double-quoted texts, and an option label of a value set right where a value is chosen ("to
+    Never"), are not read as negations."""
+    text = _DOUBLE_QUOTED.sub(" ", spec.instruction)
+    for entry in spec.required():
+        for value in admitted(entry):
+            for words in _options(entry, value):
+                phrase = r"\s+".join(map(re.escape, words))
+                text = re.sub(rf"(?<=\b(?:to|as)\s)(?:the\s+)?{phrase}\b", " ", text, flags=re.IGNORECASE)
+    if said := _NEGATED.search(text):
+        raise SpecError(
+            f"the instruction says {said.group(0)!r}: state only the changes the task makes, with nothing negated"
+        )
+
+
+def _with_unit(value: Any, source: str, unit: list[list[str]], instruction: str) -> bool:
+    units = "|".join(r"\s+".join(map(re.escape, words)) for words in unit)
+    return any(
+        re.search(rf"(?<!\w){re.escape(d)}\s*(?:{units})\b", instruction, re.IGNORECASE)
+        for d in value_displays(value, source)
+    )
+
+
+def _turned(entry: Entry, label: dict, instruction: str) -> tuple[str, str] | None:
+    """``(made, asked)`` when a switch's value is the opposite of the only way the instruction turns things."""
+    if label.get("options") or label.get("unit"):
+        return None
+    on, off = bool(_ON.search(instruction)), bool(_OFF.search(instruction))
+    if on == off:
+        return None
+    for value in admitted(entry):
+        text = str(value).strip("'").lower()
+        if text in SWITCHES and (text in ("true", "1")) != on:
+            return ("on" if text in ("true", "1") else "off", "on" if on else "off")
+    return None
+
+
+def _naming_tokens(spec: Spec, entry: Entry, index: int) -> list[str]:
+    """The instruction's words less its quoted texts and the entry's own values, which state a value, not a setting; a
+    quoted setting name stays."""
     text = spec.instruction
-    for quoted in instruction_literals(spec.instruction):
-        text = text.replace(quoted, " ")
+    literals = instruction_literals(spec.instruction)
+    names = _setting_names(spec, literals)
+    for quoted in literals:
+        if index not in names.get(_norm(quoted), ()):
+            text = text.replace(quoted, " ")
     stated = {t for v in admitted(entry) for d in value_displays(v, entry.source) for t in _tokens(d)}
     return [t for t in _tokens(text) if t not in stated]
 
@@ -301,26 +497,39 @@ def _check_member(entry: Entry, keys: tuple, before: dict, after: dict, where: s
             raise SpecError(f"{where}: the {name} holds no list of paragraphs or values there, but {value!r:.80}")
 
 
-def _check_literals(spec: Spec) -> None:
+def _check_literals(spec: Spec, before: dict) -> None:
     """The MobileGym literal rule on desktop values: every quoted text or number of the instruction states an entry's
-    value, and every value a required entry admits is stated, written as a whole word, or a switch."""
+    value or names a required setting, and every value a required entry admits is stated, written as a whole word, or a
+    switch. A removed line is also stated by a word changed inside it, or by a task that replaces a document's whole
+    text."""
     literals = instruction_literals(spec.instruction)
     said = {_norm(t) for t in literals}
+    edits = _word_edits(spec, literals)
+    named = _setting_names(spec, literals)
     for b in spec.literals:
         if _norm(b.text) not in said:
             raise SpecError(f"literal {b.text!r} is not a quoted text or number of the instruction")
+        if b.entry in named.get(_norm(b.text), ()):
+            continue
         if not 0 <= b.entry < len(spec.entries) or b.to != "value":
             raise SpecError(f"literal {b.text!r} binds no value of an entry: desktop entries have no keys")
         entry = spec.entries[b.entry]
+        if entry.cls == "incidental":
+            raise SpecError(
+                f"literal {b.text!r} states the value of incidental entry {b.entry}: the instruction asks for it, "
+                "so require it"
+            )
         shown = [d for v in _bindable(entry) for d in value_displays(v, entry.source)]
         shown += [" ".join(w) for v in _bindable(entry) for w in _options(entry, v)]
-        if _norm(b.text) not in {_norm(d) for d in shown}:
+        if _norm(b.text) not in {_norm(d) for d in shown} | edits.get(b.entry, set()):
             raise SpecError(f"literal {b.text!r} does not state the value of entry {b.entry} (shown as {shown})")
-    if unbound := [t for t in literals if _norm(t) not in {_norm(b.text) for b in spec.literals}]:
+    accounted = {_norm(b.text) for b in spec.literals} | set(named) | {t for texts in edits.values() for t in texts}
+    if unbound := [t for t in literals if _norm(t) not in accounted]:
         raise SpecError(f"the instruction's literals {unbound} are bound to no entry")
     words = {_norm(w) for w in _WORD.findall(spec.instruction)}
+    replaced = _replaced_whole(spec, before)
     for index, entry in enumerate(spec.entries):
-        if entry.cls != "required":
+        if entry.cls != "required" or index in replaced or index in edits:
             continue
         said = {_norm(b.text) for b in spec.literals if b.entry == index}
         for value in admitted(entry):
@@ -331,6 +540,152 @@ def _check_literals(spec: Spec) -> None:
                 continue
             if not (said & shown or (entry.entity == "field" and shown & words)):
                 raise SpecError(f"required entry {index} admits {value!r}, which the instruction never states")
+
+
+def _document_members(spec: Spec) -> list[tuple[str, list, list[tuple[int, Entry]]]]:
+    """The spec's required text members by document: ``(source, keys, [(index, entry)])``."""
+    out: dict[str, list[tuple[int, Entry]]] = {}
+    for index, entry in enumerate(spec.entries):
+        if entry.cls == "required" and entry.entity == "member" and isinstance(_target(entry), str):
+            out.setdefault(json.dumps([entry.source, list(keys_of(entry))]), []).append((index, entry))
+    return [(*json.loads(k), members) for k, members in out.items()]
+
+
+def _bare(text: str) -> str:
+    where = snapshot_diff.LOCATED.match(text)
+    return text[where.end() :] if where else text
+
+
+def _word_edits(spec: Spec, literals: list[str]) -> dict[int, set[str]]:
+    """The quoted texts that state a removed and an added line as one word changed between them, in the instruction's
+    direction: "change the word "Draft" to "Final"" states "Draft report." removed and "Final report." added."""
+    out: dict[int, set[str]] = {}
+    for _, _, members in _document_members(spec):
+        for (i, old), (j, new) in itertools.permutations(members, 2):
+            if old.change != "removed" or new.change != "added":
+                continue
+            was, now = _bare(old.value.target), _bare(new.value.target)
+            for a, b in itertools.permutations(literals, 2):
+                word = re.compile(rf"(?<!\w){re.escape(a)}(?!\w)")
+                if len(word.findall(was)) != 1 or word.sub(lambda _, b=b: b, was) != now:
+                    continue
+                if _directed(spec.instruction, a, b):
+                    out.setdefault(i, set()).add(_norm(a))
+                    out.setdefault(j, set()).add(_norm(b))
+    return out
+
+
+def _quoted_spans(instruction: str, text: str) -> list[re.Match]:
+    return [m for m in _QUOTED.finditer(instruction) if _norm(next(g for g in m.groups() if g)) == _norm(text)]
+
+
+def _directed(instruction: str, old: str, new: str) -> bool:
+    """Whether the instruction substitutes the quoted ``new`` for ``old`` in one phrase:
+    change/replace [the word] ``old`` [in ...] to/with/into ``new``, or change ... ``new`` instead of ``old``."""
+    for a in _quoted_spans(instruction, old):
+        for b in _quoted_spans(instruction, new):
+            if a.end() <= b.start():
+                lead, gap = instruction[: a.start()], instruction[a.end() : b.start()]
+                said = _SUBSTITUTE.search(lead) and _SUBSTITUTE_TO.fullmatch(gap) and not _CLAUSE.search(gap)
+            elif b.end() <= a.start() and _INSTEAD.fullmatch(instruction[b.end() : a.start()]):
+                lead = instruction[: b.start()]
+                said = _CHANGE.search(lead[max((m.end() for m in _CLAUSE.finditer(lead)), default=0) :])
+            else:
+                continue
+            clause = lead[max((m.end() for m in _CLAUSE.finditer(lead)), default=0) :]
+            if said and not _NEGATED.search(clause):
+                return True
+    return False
+
+
+def _replaced_whole(spec: Spec, before: dict) -> set[int]:
+    """The removed lines of a document whose every line, each distinct, the spec removes, under an instruction that
+    replaces or deletes: "replace the text with ..." names them as surely as quoting them."""
+    if not _REPLACE.search(spec.instruction):
+        return set()
+    out: set[int] = set()
+    for source, keys, members in _document_members(spec):
+        start = snapshot_diff.resolve(before.get(source), keys)
+        lines = [_bare(v) for v in start or [] if isinstance(v, str) and v.strip()]
+        removed = {i: _bare(e.value.target) for i, e in members if e.change == "removed"}
+        if lines and len(set(lines)) == len(lines) == len(removed) and set(lines) == set(removed.values()):
+            out |= set(removed)
+    return out
+
+
+def _setting_names(spec: Spec, literals: list[str]) -> dict[str, set[int]]:
+    """The required settings each quoted text names: by the setting's label or a name the app shows for it, whole or
+    short of one word ("Start in minimal view" of "Start in minimal view mode"), each time it is quoted right after a
+    verb that acts on a setting (enable, turn on, set ...); or by the option label of a value it admits, each time
+    quoted where a value is chosen (to, as, select ...). Names, not values, so they need no binding."""
+    labels: dict[str, set[int]] = {}
+    out: dict[str, set[int]] = {}
+    for index, entry in enumerate(spec.entries):
+        if entry.cls != "required" or entry.source == "files":
+            continue
+        label = label_of(entry.source, keys_of(entry))
+        if label is None:
+            continue
+        names = [_tokens(name) for name in [label["label"], *label.get("names", [])]]
+        options = {" ".join(w) for v in admitted(entry) for w in _options(entry, v)}
+        for text in literals:
+            tokens = _tokens(text)
+            if any(len(tokens) >= len(name) - 1 and _run(tokens, name) for name in names if tokens):
+                labels.setdefault(_norm(text), set()).add(index)
+            spans = _quoted_spans(spec.instruction, text)
+            if _norm(text) in options and all(_AT_OPTION.search(spec.instruction[: m.start()]) for m in spans):
+                out.setdefault(_norm(text), set()).add(index)
+    at = _label_positions(spec.instruction, labels)
+    for text, indexes in labels.items():
+        if all(m.start() in at for m in _quoted_spans(spec.instruction, text)):
+            out.setdefault(text, set()).update(indexes)
+    return out
+
+
+def _label_positions(instruction: str, labels: dict[str, set[int]]) -> set[int]:
+    """The starts of the quotes at a setting's place: a label quoted right after a verb that switches a setting or in
+    set "<label>" to ..., and a label listed right after one of those ("turn on "A", "B" and "C")."""
+    at: set[int] = set()
+    previous = None
+    for m in _QUOTED.finditer(instruction):
+        text = _norm(next(g for g in m.groups() if g))
+        lead, rest = instruction[: m.start()], instruction[m.end() :]
+        listed = (
+            previous is not None
+            and previous.start() in at
+            and _LISTED.fullmatch(instruction[previous.end() : m.start()])
+        )
+        if text in labels and (_AT_SWITCH.search(lead) or (_AT_SET.search(lead) and _SET_TO.match(rest)) or listed):
+            at.add(m.start())
+        previous = m
+    return at
+
+
+def _run(words: list[str], name: list[str]) -> bool:
+    return any(name[i : i + len(words)] == words for i in range(len(name) - len(words) + 1))
+
+
+def _check_slips(spec: Spec) -> None:
+    """Refuse a required line that is an explorer's slip: a piece of a line it removed ("eg" of "eggs"), or one that
+    glues new text onto a removed line's word ("- Team offsiteDraft report .")."""
+    for _, _, members in _document_members(spec):
+        removed = [_bare(e.value.target) for _, e in members if e.change == "removed"]
+        for index, entry in members:
+            line = _bare(entry.value.target)
+            if entry.change != "added" or not line.strip():
+                continue
+            for old in removed:
+                if line != old and line.strip() in old:
+                    raise SpecError(
+                        f"required entry {index} adds {line!r}, a piece of the removed {old!r}: the explorer left "
+                        "part of a line it was editing, a slip no user asks for, so this try is no task"
+                    )
+                glued = [m.group(0) for m in _GLUE.finditer(line) if m.group(0) in _WORD.findall(old)]
+                if glued:
+                    raise SpecError(
+                        f"required entry {index} adds {line!r}, which runs text into {glued[0]!r} of the removed "
+                        f"{old!r}: a typing slip no user asks for, so this try is no task"
+                    )
 
 
 def keys_of(entry: Entry, where: str = "") -> tuple[str, ...]:
