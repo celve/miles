@@ -830,12 +830,13 @@ def test_a_new_rows_time_said_in_words_needs_a_required_time_entry(said, refused
 
 
 @pytest.mark.usefixtures("timed_fields")
-def test_a_time_word_inside_a_bound_text_says_no_time():
-    # Codex's #305 review: a note titled "Tomorrow" asks for no reminder
+def test_a_time_word_inside_a_bound_text_is_still_read_as_a_time():
+    # sol's #305 round 4: 'for "tomorrow"' bound to the title would mask the date, so a time-named title is refused
     end = with_items(ROWS + [{"id": "n1", "text": "Tomorrow", "dueTs": 1_000_000}])
 
-    assert compiled([entry("todo.items", "Tomorrow", entity="new_row", field="text")], end=end,
-                    instruction='Add "Tomorrow"', literals=[{"text": "Tomorrow", "entry": 0}])  # fmt: skip
+    with pytest.raises(SpecError, match="says when"):
+        compiled([entry("todo.items", "Tomorrow", entity="new_row", field="text")], end=end,
+                 instruction='Add "Tomorrow"', literals=[{"text": "Tomorrow", "entry": 0}])  # fmt: skip
 
 
 @pytest.mark.parametrize(
