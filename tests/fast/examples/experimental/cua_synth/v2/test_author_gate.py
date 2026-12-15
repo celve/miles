@@ -9,11 +9,12 @@ import os
 from pathlib import Path
 
 import pytest
+from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import resolve
 from examples.experimental.cua_synth.v2 import gate
 from examples.experimental.cua_synth.v2.bundle import Episode
-from examples.experimental.cua_synth.v2.frames import Text, load_frames
+from examples.experimental.cua_synth.v2.frames import Text, holds, load_frames
 from examples.experimental.cua_synth.v2.incidental import incidental_step
-from examples.experimental.cua_synth.v2.spec import Spec, SpecError, compile_spec, task_record
+from examples.experimental.cua_synth.v2.spec import Spec, SpecError, compile_spec, label_texts, task_record
 
 from tests.fast.examples.experimental.cua_synth.v2 import author_cases as cases
 from tests.fast.examples.experimental.cua_synth.v2 import s5_cases
@@ -146,7 +147,7 @@ def todo_frames(*texts):
 def test_visibility_wants_each_discovered_value_whole_inside_the_viewport(shown, ok, tmp_path):
     trace, spec, _ = candidate("notes.todo_done", tmp_path, todo_frames(*shown))
 
-    check = gate.visibility(spec, trace.start, load_frames(tmp_path / "notes.todo_done"))
+    check = gate.visibility(spec, trace.start, trace.last, load_frames(tmp_path / "notes.todo_done"))
 
     assert check.ok is ok, check
 
@@ -160,7 +161,71 @@ def test_visibility_looks_for_a_discovered_value_as_the_start_state_holds_it(sho
     )  # fmt: skip
     trace, spec, _ = candidate("notes.list_view", tmp_path, [cases.frame(0, *shown)], reply=reply)
 
-    assert gate.visibility(spec, trace.start, load_frames(tmp_path / "notes.list_view")).ok is ok
+    assert gate.visibility(spec, trace.start, trace.last, load_frames(tmp_path / "notes.list_view")).ok is ok
+
+
+@pytest.mark.parametrize("shown, ok", [(("列表视图",), True), (("网格视图",), False)])
+def test_visibility_wants_each_label_the_instruction_quotes_on_screen(shown, ok, tmp_path):
+    reply = cases.reply('Switch the notes to list view under "列表视图"', [{"class": "required", "path": "notes.settings.notesViewMode",
+                        "entity": "field", "value": {"target": "list"}}])  # fmt: skip
+    trace, spec, _ = candidate("notes.list_view", tmp_path, [cases.frame(2, *shown)], reply=reply)
+
+    rules = gate.static_rules(spec, trace, load_frames(tmp_path / "notes.list_view"))
+
+    assert {c.name: c.ok for c in rules}["rule:visibility"] is ok
+
+
+SLEEP_TIMER = {"class": "required", "path": "spotify.settings.playback.sleepTimer", "entity": "field",
+               "value": {"discovered": "apps:sms._temp.pendingTimers.0"}}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "shown, ok",
+    [
+        ((cases.frame(1, "铁路12306"), cases.frame(7, "30")), False),
+        ((cases.frame(1, "30 分钟"),), True),
+        ((cases.frame(1, ".30", "-30", "20:30", "设置为-30分钟"),), False),
+    ],
+    ids=["inside a number, and in the app it is set in", "whole, with no other app in front", "inside other numbers"],
+)
+def test_a_value_read_in_one_app_is_never_found_inside_a_number_or_on_another_apps_screen(shown, ok, tmp_path):
+    # LIN-3997's sms30 rehearsal: Spotify is in front at frame 7, where its own sleep-timer option reads "30"
+    trace = cases.load("spotify.sms30", tmp_path, list(shown), cases.SMS30)
+    spec = Spec.from_reply(
+        cases.reply("Set the sleep timer to the minutes the SMS app holds", [SLEEP_TIMER]), "spotify"
+    )
+
+    rules = gate.static_rules(spec, trace, load_frames(tmp_path / "spotify.sms30"))
+
+    assert {c.name: c.ok for c in rules}["rule:visibility"] is ok
+
+
+@pytest.mark.parametrize(
+    "text, needle, ok",
+    [("铁路12306", "30", False), ("30", "30", True), ("30 分钟", "30", True), ("30.5", "30", False),
+     ("1,30", "30", False), (".30", "30", False), ("-30", "30", False), ("20:30", "30", False), ("v30", "30", False),
+     ("第30名", "30", True), ("设置为-30分钟", "30", False), ("Room-30", "30", True), ("-30 分钟", "30 分钟", False), ("Gymnastics", "Gym", False), ("Gym day", "Gym", True),
+     ("提醒我明天去车站吧", "明天去车站", True)],
+)  # fmt: skip
+def test_a_text_holds_a_needle_only_as_a_whole_token(text, needle, ok):
+    assert holds(text, needle) is ok
+
+
+def test_a_value_discovered_under_a_quoted_app_key_is_scoped_to_that_app(tmp_path):
+    trace = cases.load("spotify.sms30", tmp_path, fixture=cases.SMS30)
+    value = {"discovered": 'apps:["sms"]._temp.pendingTimers.0'}
+    spec = Spec.from_reply(
+        cases.reply("Set the sleep timer to the minutes the SMS app holds", [{**SLEEP_TIMER, "value": value}]),
+        "spotify",
+    )
+
+    check = gate.visibility(spec, trace.start, trace.last, [cases.frame(7, "30")], {7: "sms"})
+
+    assert check.ok, check
+
+
+def test_an_integer_seed_must_be_shown_too():
+    assert gate.seed_texts([{"apps": {"sms": {"_temp": {"pendingTimers": [30]}, "unread": True}}}]) == ["30"]
 
 
 def test_seeded_items_must_be_shown():
@@ -329,7 +394,7 @@ def test_an_incidental_container_and_overlapping_entries_are_refused(extra, erro
 @pytest.mark.parametrize(
     "instruction, literals, error",
     [
-        ('Add a note titled "Medication" that says "milk"', [("Medication", 0), ("milk", 1)], "does not state"),
+        ('Add a note titled "Medication" that says "milk"', [("Medication", 0), ("milk", 1)], "never states"),
         ('Add a note titled Medication that says "milk"', [("milk", 1)], "never states"),
         ('Add a note titled "Groceries" that says "milk" by 5:00', [("Groceries", 0), ("milk", 1)], "bound to no"),
         ('Add a note titled "Groceries" that says "milk" by 5:00', [("Groceries", 0), ("milk", 1), ("5:00", 1)],
@@ -341,6 +406,33 @@ def test_instruction_literals_must_state_what_they_bind(instruction, literals, e
 
     with pytest.raises(SpecError, match=error):
         candidate("notes.create", tmp_path, reply=cases.reply(instruction, new_note(), bindings))
+
+
+@pytest.mark.parametrize("overwritten", [False, True], ids=["kept to the end", "overwritten before the end"])
+def test_a_text_the_try_writes_is_never_a_label(overwritten, tmp_path):
+    title, content = new_note()
+    reply = cases.reply('Add a note titled "Groceries" that says "milk"', [title, {**content, "class": "incidental", "value": None}],
+                        [{"text": "Groceries", "entry": 0}])  # fmt: skip
+    trace = cases.load("notes.create", tmp_path, [cases.frame(6, "Groceries", "milk")])
+    end = edited_new_note(trace, content="coffee") if overwritten else trace.last
+    spec = Spec.from_reply(reply, "notes")
+
+    assert "milk" not in label_texts(spec, trace.start, end, trace.steps)
+    with pytest.raises(SpecError, match=r"\['milk'\] are bound to no entry"):
+        compile_spec(spec, trace.start, end, trace.steps)
+    if overwritten:  # a record saved before the steps were checked is refused again by the gate
+        record = task_record(spec, compile_spec(spec, trace.start, end), trace.record)
+        with pytest.raises(SpecError, match="milk"):
+            asyncio.run(gate.offline_gate(spec, record, trace.start, end, mobilegym_root=ROOT, during=trace.steps))
+
+
+def test_a_label_never_stands_for_a_rows_key(tmp_path):
+    _, good, _ = cases.CASES["notes.todo_done"]
+    reply = cases.reply('In "待办", tick off the item', [e.model_dump(by_alias=True) for e in good.entries],
+                        [{"text": "待办", "entry": 0, "to": "key"}])  # fmt: skip
+
+    with pytest.raises(SpecError, match="never names by its key"):
+        candidate("notes.todo_done", tmp_path, reply=reply)
 
 
 @pytest.mark.parametrize("key_text, ok", [("5:00", True), ("05:00", True), ("6:00", False)])
@@ -713,3 +805,139 @@ def test_a_user_set_time_near_the_clock_stays_pinned(tmp_path):
 
     assert run_gate(spec, record, trace.start, explorer).passed
     assert score(record, trace, edited_new_note(trace, alarmAt=now + 7_200_000)) == 0.0
+
+
+# (trace, fixture, app, source, list, the removed row's natural key, its key text, instruction); gallery is recorded, the
+# others remove the row from a real start as the app's store does (Calendar deleteEvent, Clock deleteAlarms, WeChat
+# deauthorizeApp, the file system's node removal)
+REMOVALS = {
+    "gallery": ("gallery.delete", cases.GALLERY_DELETE, "gallery", "os", "fileSystem.nodes",
+                {"name": "IMG_20260320_yiheyuan_wanshoushan.jpg"}, "IMG_20260320_yiheyuan_wanshoushan.jpg",
+                'Delete the photo "IMG_20260320_yiheyuan_wanshoushan.jpg"'),
+    "file_manager": ("notes.create", cases.FIXTURE, "file_manager", "os", "fileSystem.nodes", {"name": "morning_alarm.ogg"},
+                     "morning_alarm.ogg", 'Delete the file "morning_alarm.ogg"'),
+    "clock": ("notes.create", cases.FIXTURE, "clock", "apps", "clock.alarms", {"hour": 5, "minute": 0}, "5:00",
+              "Delete the 5:00 alarm"),
+    "wechat": ("notes.create", cases.FIXTURE, "wechat", "apps", "wechat.authorizedApps", {"name": "微信读书"}, "微信读书",
+               'Remove "微信读书" from the apps authorized to use WeChat'),
+    "calendar": ("calendar.create", cases.CALENDAR, "calendar", "apps", "calendar.events", {"title": "读书笔记"}, "读书笔记",
+                 'Delete the event "读书笔记"'),
+}  # fmt: skip
+OTHER_EVENT = {"alarmEnabled": False, "allDay": False, "calendarAccount": "小米日历", "endTs": 1797298200000,
+               "id": "evt_morning_run", "reminderMinutesBefore": 15, "startTs": 1797294600000, "title": "晨跑", "type": "event"}  # fmt: skip
+
+
+def removal(name, tmp_path, frames=()):
+    trace_id, fixture, app, source, path, key, text, instruction = REMOVALS[name]
+    trace = cases.load(trace_id, tmp_path, frames, fixture)
+    if fixture is cases.GALLERY_DELETE:
+        start, end = trace.start, trace.last
+    else:
+        before = copy.deepcopy(dict((trace.last if name == "calendar" else trace.start).sources))
+        if name == "calendar":
+            resolve(before[source], path).append(OTHER_EVENT)
+        after = copy.deepcopy(before)
+        rows = resolve(after[source], path)
+        rows.remove(next(r for r in rows if all(r.get(k) == v for k, v in key.items())))
+        start, end = dataclasses.replace(trace.start, sources=before), dataclasses.replace(trace.last, sources=after)
+    reply = cases.reply(instruction, [{"class": "required", "source": source, "path": path, "entity": "removed_row",
+                                       "key": key}], [{"text": text, "entry": 0, "to": "key"}])  # fmt: skip
+    spec = Spec.from_reply(reply, app)
+    return trace, start, end, spec, task_record(spec, compile_spec(spec, start, end), trace.record)
+
+
+@pytest.mark.parametrize("name", sorted(REMOVALS))
+def test_a_removed_row_compiles_to_its_absence_and_passes_the_gate_with_both_removal_probes_scoring_zero(
+    name, tmp_path
+):
+    _, start, end, spec, record = removal(name, tmp_path)
+    source, path = spec.entries[0].source, spec.entries[0].path
+    row = next(
+        r for r in resolve(start.sources[source], path) if all(r.get(k) == v for k, v in spec.entries[0].key.items())
+    )
+
+    report = run_gate(spec, record, start, end)
+
+    held = {"source": source, "path": f"{path}[id={row['id']}]"}
+    assert record["verifier"]["assertions"] == [{**held, "op": "absent"}, {**held, "op": "changed"}]
+    assert record["verifier"]["expected_changes"] == [f"{source}.{path}[id={row['id']}]"]
+    assert report.passed, report.failed()
+    built = {c.name: c for c in report.checks}
+    assert built["probe:partial:0"].detail == "scored 0.0, wants 0.0"
+    assert built["probe:wrong_record:0"].detail == "scored 0.0, wants 0.0"
+    for change in ("another row removed too", "another row edited"):
+        sources = copy.deepcopy(dict(end.sources))
+        rows = resolve(sources[source], path)
+        if change == "another row removed too":
+            rows.pop()
+        else:
+            rows[0]["id_probe"] = 1
+        probe = dataclasses.replace(end, sources=sources)
+        assert asyncio.run(gate.state_score(record, start, probe, mobilegym_root=ROOT)) == 0.0, change
+
+
+@pytest.mark.parametrize("shown, ok", [(("微信读书",), True), (("腾讯会议",), False)])
+def test_a_removed_rows_key_must_be_shown(shown, ok, tmp_path):
+    trace, start, end, spec, _ = removal("wechat", tmp_path, [cases.frame(1, *shown)])
+
+    assert gate.visibility(spec, start, end, load_frames(tmp_path / "notes.create")).ok is ok
+
+
+def test_a_reset_naming_the_row_by_another_identity_never_reads_as_its_removal(tmp_path):
+    _, start, end, spec, record = removal("wechat", tmp_path)
+    other = copy.deepcopy(dict(start.sources))
+    next(r for r in resolve(other["apps"], "wechat.authorizedApps") if r["name"] == "微信读书")["id"] = "reader_2"
+    reset = dataclasses.replace(start, sources=other)
+
+    assert asyncio.run(gate.state_score(record, reset, reset, mobilegym_root=ROOT)) == 0.0
+
+
+def test_a_row_whose_identity_carries_the_resets_clock_is_never_removed(tmp_path):
+    trace = cases.load("gallery.delete", tmp_path, fixture=cases.GALLERY_DELETE)
+    sources = copy.deepcopy(dict(trace.start.sources))
+    rows = resolve(sources["os"], "fileSystem.nodes")
+    rows.remove(next(r for r in rows if r.get("path") == "/sdcard/Alarms"))
+    spec = Spec.from_reply(cases.reply('Delete the "Alarms" folder', [{"class": "required", "source": "os", "path":
+                           "fileSystem.nodes", "entity": "removed_row", "key": {"path": "/sdcard/Alarms"}}],
+                           [{"text": "Alarms", "entry": 0, "to": "key"}]), "file_manager")  # fmt: skip
+
+    with pytest.raises(SpecError, match="carries the reset's clock"):
+        compile_spec(spec, trace.start, dataclasses.replace(trace.last, sources=sources))
+
+
+@pytest.mark.parametrize("instruction, text, ok", [("Delete the 6:00 alarm", "6:00", True),
+                                                   ("Delete the alarm that has hour 6", "6", False)])  # fmt: skip
+def test_a_removed_row_states_every_field_of_its_key(instruction, text, ok, tmp_path):
+    trace = cases.load("notes.create", tmp_path)
+    sources = copy.deepcopy(dict(trace.start.sources))
+    rows = resolve(sources["apps"], "clock.alarms")
+    rows.remove(next(r for r in rows if (r["hour"], r["minute"]) == (6, 0)))
+    spec = Spec.from_reply(cases.reply(instruction, [{"class": "required", "path": "clock.alarms", "entity":
+                           "removed_row", "key": {"hour": 6, "minute": 0}}], [{"text": text, "entry": 0, "to": "key"}]),
+                           "clock")  # fmt: skip
+    end = dataclasses.replace(trace.last, sources=sources)
+
+    if ok:
+        assert compile_spec(spec, trace.start, end)
+    else:
+        with pytest.raises(SpecError, match=r"key fields \['minute'\]"):
+            compile_spec(spec, trace.start, end)
+
+
+@pytest.mark.parametrize("text, ok", [("/sdcard/Android/data/com.tencent.mm/cache", True), ("cache", False)])
+def test_a_removed_rows_key_texts_name_it_alone_among_its_lists_rows(text, ok, tmp_path):
+    trace = cases.load("gallery.delete", tmp_path, fixture=cases.GALLERY_DELETE)
+    path = "/sdcard/Android/data/com.tencent.mm/cache"
+    sources = copy.deepcopy(dict(trace.start.sources))
+    rows = resolve(sources["os"], "fileSystem.nodes")
+    rows.remove(next(r for r in rows if r.get("path") == path))
+    spec = Spec.from_reply(cases.reply(f'Delete the file "{text}"', [{"class": "required", "source": "os", "path":
+                           "fileSystem.nodes", "entity": "removed_row", "key": {"path": path}}],
+                           [{"text": text, "entry": 0, "to": "key"}]), "file_manager")  # fmt: skip
+    end = dataclasses.replace(trace.last, sources=sources)
+
+    if ok:
+        assert compile_spec(spec, trace.start, end)
+    else:
+        with pytest.raises(SpecError, match="name 3 rows"):
+            compile_spec(spec, trace.start, end)

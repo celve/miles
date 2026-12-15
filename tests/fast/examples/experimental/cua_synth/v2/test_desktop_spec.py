@@ -5,9 +5,11 @@ reaches the author, S4, S5 and the explorer."""
 import ast
 import asyncio
 import base64
+import copy
 import dataclasses
 import io
 import json
+import re
 import subprocess
 import sys
 import zipfile
@@ -20,13 +22,13 @@ from examples.experimental.cua_synth.v2.author import SYSTEM_DESKTOP, author
 from examples.experimental.cua_synth.v2.bundle import Bundle, Episode, Trace
 from examples.experimental.cua_synth.v2.desktop_evidence import score
 from examples.experimental.cua_synth.v2.diff import diff, material
+from examples.experimental.cua_synth.v2.frames import load_frames
 from examples.experimental.cua_synth.v2.incidental import incidental_step
 from examples.experimental.cua_synth.v2.inventory import INVENTORY_DIR, Inventory
 from examples.experimental.cua_synth.v2.judge import Evidence, messages
 from examples.experimental.cua_synth.v2.planner import CellBrief
 from examples.experimental.cua_synth.v2.spec import Entry, Spec, SpecError, compile_spec, task_record
 from examples.experimental.cua_synth.v2.tries import Candidate
-
 from tests.fast.examples.experimental.cua_synth.v2.desktop_fixtures import FIXTURES
 from tests.fast.examples.experimental.cua_synth.v2.test_author import FixtureClient
 
@@ -574,10 +576,38 @@ def test_a_recorded_desktop_trace_is_kept_with_its_action_count_as_depth(tmp_pat
     assert explore.assess(idle, desktop_spec.masks(), "text_editor", None, tmp_path).drop == "empty"
 
 
+@pytest.mark.parametrize("name", sorted(SPECS))
+def test_each_recorded_desktop_spec_passes_the_static_rules(name):
+    trace, spec = loaded(name)
+
+    rules = gate.static_rules(spec, trace, load_frames(FIXTURES / name), masks=desktop_spec.masks())
+
+    assert [c.name for c in rules if not c.ok] == []
+
+
 def test_a_desktop_episode_end_is_what_the_gate_scores():
     trace, spec, record = compiled("gedit-grid-pref")
     assert trace.last.episode == Episode("COMPLETE", trace.last.episode.steps, "")
     assert scored(record, trace.start, trace.last) == 1.0
+
+
+@pytest.mark.parametrize("text", ["３０", "30"])
+def test_a_desktop_number_binds_in_the_width_the_instruction_writes_it_or_ascii(text):
+    trace = Trace.load(FIXTURES / "gedit-grid-pref")
+    sources = copy.deepcopy(dict(trace.last.sources))
+    editor = sources["gsettings"]["org.gnome.gedit.preferences.editor"]
+    editor["background-pattern"] = trace.start.sources["gsettings"]["org.gnome.gedit.preferences.editor"][
+        "background-pattern"
+    ]
+    editor["tabs-size"] = "uint32 30"
+    end = dataclasses.replace(trace.last, sources=sources)
+    spec = Spec.model_validate({"app": "text_editor", "instruction": "将 gedit 的 tab width 设置为３０", "literals": [{"text": text, "entry": 0}],
+                                "entries": [{"class": "required", "source": "gsettings", "value": {"target": "uint32 30"},
+                                             "path": '["org.gnome.gedit.preferences.editor"].tabs-size'}]})  # fmt: skip
+
+    record = task_record(spec, compile_spec(spec, trace.start, end), dict(trace.record))
+
+    assert scored(record, trace.start, end) == 1.0
 
 
 def test_a_desktop_try_runs_through_the_explorer_and_keeps_its_trace(tmp_path, monkeypatch):
@@ -633,7 +663,6 @@ def test_s5_admits_a_desktop_candidate_its_judge_and_verifier_agree_on(tmp_path)
     from examples.experimental.cua_synth.v2.judge import Judge
     from examples.experimental.cua_synth.v2.repair import Repairer
     from examples.experimental.cua_synth.v2.tries import ROLLOUT_SCHEMA
-
     from tests.fast.examples.experimental.cua_synth.v2 import s5_cases as fx
 
     shutil.copytree(FIXTURES / "gedit-append-save", tmp_path / "explorer")
@@ -668,3 +697,147 @@ def test_s5_admits_a_desktop_candidate_its_judge_and_verifier_agree_on(tmp_path)
     outcome = asyncio.run(s5.run())
     assert (outcome.status, outcome.label, outcome.successes["policy"]) == ("admitted", "trainable", 2)
     assert repair_chat.requests == [] and outcome.record["verify"]["lang"] == "python-reward"
+
+
+def with_setting(bundle, source, keys, value):
+    sources = copy.deepcopy(dict(bundle.sources))
+    holder = sources[source]
+    for key in keys[:-1]:
+        holder = holder.setdefault(key, {})
+    if value is ...:
+        holder.pop(keys[-1], None)
+    else:
+        holder[keys[-1]] = value
+    return dataclasses.replace(bundle, sources=sources)
+
+
+def test_a_document_path_written_bare_is_that_documents_one_key():
+    trace, _, record = compiled("gedit-append-save")
+    bare = {**SPECS["gedit-append-save"], "entries": [{**member(f"{D}/list.txt", "milk"), "path": f"{D}/list.txt"}]}
+    assert compiled("gedit-append-save", bare)[2]["verify"] == record["verify"]
+
+
+VLC = "/home/user/.config/vlc/vlcrc"
+
+
+@pytest.mark.parametrize(
+    "key,value,instruction,why",
+    [
+        ("one-instance", "1", "Allow only one instance of VLC.", None),
+        ("one-instance", "1", "Turn on the VLC setting.", "shows as 'Allow only one instance'"),
+        ("playlist-tree", "1", "In VLC, create a new playlist.", "shows as 'Display playlist tree'"),
+        ("qt-notification", "2", "In VLC, always show the media change popup.", None),
+        ("qt-notification", "2", 'In VLC, set the notification setting to "2".', "which the app shows as 'always'"),
+        ("qt-notification", "2", 'In VLC, set the media change popup to "Always".', None),
+        ("audio-filter", "equalizer", "In VLC, turn on the equalizer.", "no known label"),
+    ],
+)
+def test_a_required_setting_is_named_by_the_label_the_app_shows_for_it(key, value, instruction, why):
+    trace = Trace.load(FIXTURES / "vlc-one-instance")
+    end = with_setting(trace.last, "config", (VLC, key), value)
+    end = with_setting(end, "config", (VLC, "one-instance"), value if key == "one-instance" else "0")
+    start = with_setting(trace.start, "config", (VLC, "one-instance"), "0")
+    literals = [{"text": q, "entry": 0} for q in re.findall(r'"([^"]+)"', instruction)]
+    spec = Spec.model_validate({"app": "vlc", "instruction": instruction, "literals": literals, "entries": [
+        {"class": "required", "source": "config", "path": f'["{VLC}"].{key}', "value": {"target": value}}]})  # fmt: skip
+    if why is None:
+        record = task_record(spec, compile_spec(spec, start, end), dict(trace.record))
+        assert scored(record, start, end) == 1.0
+    else:
+        with pytest.raises(SpecError, match=why):
+            compile_spec(spec, start, end)
+
+
+@pytest.mark.parametrize("written", ["grid", '"grid"', "'grid'"])
+def test_a_setting_written_without_its_stored_quotes_compiles_to_the_stored_form(written):
+    from examples.experimental.cua_synth.v2.spec import label_texts
+
+    trace = Trace.load(FIXTURES / "gedit-grid-pref")
+    reply = {**SPECS["gedit-grid-pref"], "instruction": 'In gedit, change the background pattern to "grid".',
+             "literals": [{"text": "grid", "entry": 0}]}  # fmt: skip
+    reply["entries"] = [{**reply["entries"][0], "value": {"target": written}}]
+    spec = desktop_spec.as_stored(Spec.model_validate(reply), trace.last)
+    (assertion,) = compile_spec(spec, trace.start, trace.last)["checks"]["assertions"]
+    assert assertion["expected"] == "'grid'" and label_texts(spec, trace.start, trace.last) == []
+
+
+def test_a_try_whose_every_change_is_an_object_is_refused_before_any_author_call(tmp_path):
+    from examples.experimental.cua_synth.v2.bundle import TraceWriter
+    from examples.experimental.cua_synth.v2.funnel import author_reason
+
+    recorded = Trace.load(FIXTURES / "chrome-home-button")
+    prefs = json.loads(PREFS)[0]
+    home = ("browser", "show_home_button")
+    end = with_setting(recorded.last, "config", (prefs, *home), ...)
+    end = with_setting(end, "config", (prefs, "custom_links"), {"initialized": True, "list": [{"title": "Maps", "url": "https://maps.google.com/"}]})  # fmt: skip
+    end = with_setting(end, "config", (prefs, "ntp", "num_personal_suggestions"), 3)
+    writer = TraceWriter(tmp_path / "trace", family="desktop", record=recorded.record, template=recorded.template)
+    writer.add(recorded.start)
+    writer.add(end)
+    client = FixtureClient("{}")
+    brief = CellBrief(try_id="t", cell_id="desktop/chrome/chrome/create", wording="in Chrome, create something",
+                      memory=(), value_seeds=(), depth_target=4)  # fmt: skip
+    with pytest.raises(desktop_spec.Inexpressible, match="custom_links") as refused:
+        author(Generator(client, CostLedger()), tmp_path / "trace", desktop_spec.masks(), brief)
+    assert client.seen == [] and author_reason(refused.value) == "author:inexpressible"
+
+
+def test_the_author_sees_each_desktop_settings_label():
+    reply = {k: v for k, v in SPECS["vlc-one-instance"].items() if k != "app"} | {"literals": []}
+    client = FixtureClient(json.dumps(reply))
+    brief = CellBrief(try_id="t", cell_id="desktop/vlc/vlc/settings", wording="in VLC, change a setting",
+                      memory=(), value_seeds=(), depth_target=4)  # fmt: skip
+    author(Generator(client, CostLedger()), FIXTURES / "vlc-one-instance", desktop_spec.masks(), brief)
+    (change,) = json.loads(client.seen[0][1]["content"][0]["text"])["changes"]
+    assert change["label"].startswith("Allow only one instance (VLC Tools › Preferences")
+
+
+XCU = "/home/user/.config/libreoffice/4/user/registrymodifications.xcu"
+CITY = "/org.openoffice.UserProfile/Data/l"
+
+
+def authored(tmp_path, recorded, end, reply, cell):
+    from examples.experimental.cua_synth.v2.bundle import TraceWriter
+
+    writer = TraceWriter(tmp_path / "trace", family="desktop", record=recorded.record, template=recorded.template)
+    writer.add(recorded.start)
+    writer.add(end)
+    brief = CellBrief(try_id="t", cell_id=cell, wording="change a setting", memory=(), value_seeds=(), depth_target=4)
+    spec = author(
+        Generator(FixtureClient(json.dumps(reply)), CostLedger()), tmp_path / "trace", desktop_spec.masks(), brief
+    )
+    return spec, task_record(spec, compile_spec(spec, recorded.start, end), dict(recorded.record))
+
+
+def test_a_config_string_keeps_what_the_user_typed_quotes_included(tmp_path):
+    recorded = Trace.load(FIXTURES / "writer-append-docx")
+    unedited = dataclasses.replace(
+        recorded.last, sources={**recorded.last.sources, "files": recorded.start.sources["files"]}
+    )
+    typed = with_setting(unedited, "config", (XCU, CITY), '"Lisbon"')
+    plain = with_setting(unedited, "config", (XCU, CITY), "Lisbon")
+    reply = {"instruction": 'In LibreOffice, set the City in your user data to "Lisbon".', "literals": [{"text": "Lisbon", "entry": 0}],
+             "entries": [{"class": "required", "source": "config", "path": f'["{XCU}"]["{CITY}"]', "value": {"target": "Lisbon"}}]}  # fmt: skip
+    spec, record = authored(tmp_path, recorded, typed, reply, "desktop/writer/writer/settings")
+    assert spec.entries[0].value.target == "Lisbon"
+    assert (scored(record, recorded.start, typed), scored(record, recorded.start, plain)) == (0.0, 1.0)
+
+
+def test_a_documents_text_is_never_read_as_a_gvariant_number():
+    trace, _ = loaded("gedit-append-save")
+    end = with_file(trace.last, f"{D}/list.txt", "eggs\nuint32 8\n")
+    spec = Spec.model_validate({**SPECS["gedit-append-save"], "instruction": 'Add "8" at the end of the list and save it.',
+                                "entries": [member(f"{D}/list.txt", "uint32 8")], "literals": [{"text": "8", "entry": 0}]})  # fmt: skip
+    with pytest.raises(SpecError, match="does not state the value"):
+        compile_spec(spec, trace.start, end)
+
+
+def test_a_setting_is_named_outside_the_value_the_instruction_states():
+    recorded = Trace.load(FIXTURES / "writer-append-docx")
+    end = with_setting(recorded.last, "config", (XCU, CITY), "City of Lisbon")
+    spec = Spec.model_validate({"app": "writer", "instruction": 'Set the First name to "City of Lisbon".',
+                                "literals": [{"text": "City of Lisbon", "entry": 0}],
+                                "entries": [{"class": "required", "source": "config", "path": f'["{XCU}"]["{CITY}"]',
+                                             "value": {"target": "City of Lisbon"}}]})  # fmt: skip
+    with pytest.raises(SpecError, match="shows as 'City'"):
+        compile_spec(spec, recorded.start, end)

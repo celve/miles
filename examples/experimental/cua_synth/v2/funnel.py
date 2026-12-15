@@ -90,6 +90,8 @@ def author_reason(e: BaseException) -> str:
         return "author:infra"
     if isinstance(e, InvalidCandidate):
         return "author:unparsed"
+    if isinstance(e, desktop_spec.Inexpressible):
+        return "author:inexpressible"
     if isinstance(e, (SpecError, ValueError)):  # a pydantic ValidationError of the spec is a ValueError
         return "author:refused"
     return f"author:error:{type(e).__name__}"
@@ -146,12 +148,14 @@ class Funnel:
         out |= {"depth": row["depth"], "changes": row["changes"], "actor": actor(app, trace.start)}
         try:
             spec = await asyncio.to_thread(author, self.generator, trace_dir, masks, brief, actor=out["actor"])
-            record = task_record(spec, compile_spec(spec, trace.start, trace.last), trace.record)
+            record = task_record(spec, compile_spec(spec, trace.start, trace.last, trace.steps), trace.record)
         except Exception as e:  # every author failure is a loss with its reason; the call log keeps the reply
             return self._lose(home, out, "author", author_reason(e), f"{type(e).__name__}: {e}"[:2000])
         (home / "spec.json").write_text(json.dumps(spec.to_dict(), ensure_ascii=False, indent=1))
         out["instruction"] = spec.instruction
-        report = await offline_gate(spec, record, trace.start, trace.last, mobilegym_root=self.mobilegym_root)
+        report = await offline_gate(
+            spec, record, trace.start, trace.last, mobilegym_root=self.mobilegym_root, during=trace.steps
+        )
         (home / "gate.json").write_text(
             json.dumps({"record": record, **report.to_dict()}, ensure_ascii=False, indent=1)
         )
@@ -279,9 +283,7 @@ def main(argv: list[str] | None = None) -> None:
     go.add_argument("--concurrency", type=int, default=4, help="candidates (sandboxes) at once")
     go.add_argument("--run-seed", default="p2-funnel")
     go.add_argument("--inventory", type=Path, default=None, help="default: the MobileGym one; inventory/desktop.json")
-    go.add_argument(
-        "--allow-provisional", action="store_true", help="hand out provisional cells (the desktop stub's)"
-    )
+    go.add_argument("--allow-provisional", action="store_true", help="hand out provisional cells (the desktop stub's)")
     go.add_argument("--mobilegym-root", default=None, help="the offline judge's MobileGym checkout (default: env)")
     show = sub.add_parser("report", help="print the report of a run")
     show.add_argument("out", type=Path)

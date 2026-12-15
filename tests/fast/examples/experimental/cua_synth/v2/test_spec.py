@@ -62,7 +62,7 @@ def spec(entries, instruction=None, literals=None, app="todo", actor=None) -> Sp
             target = (e.get("value") or {}).get("target")
             if e["class"] != "required":
                 continue
-            if e.get("entity") == "row":
+            if e.get("entity") in ("row", "removed_row"):
                 text = next((str(v) for v in e.get("key", {}).values()), "row")
                 quoted, literals = quoted + [text], literals + [{"text": text, "entry": i, "to": "key"}]
             for value in e.get("options") or ([target] if target is not None else []):
@@ -503,15 +503,61 @@ THEME = [entry("todo.settings.theme", "dark")]
     "instruction, literals, error",
     [
         ('Set the theme to "dark"', [], r"\['dark'\] are bound to no entry"),
-        ("Set the theme to dark", [{"text": "dark", "entry": 0}], "not a quoted text or number"),
+        ("Set the theme to dork", [{"text": "dark", "entry": 0}], "not a quoted text or number"),
+        ("Set the theme to darkness", [{"text": "dark", "entry": 0}], "not a quoted text or number"),
+        ('Set the theme to "dark" for -30 minutes', [{"text": "dark", "entry": 0}, {"text": "30", "entry": 0}],
+         "not a quoted text or number"),
+        ('Set the theme to "dark", 设置为-30分钟', [{"text": "dark", "entry": 0}, {"text": "30", "entry": 0}],
+         "not a quoted text or number"),
+        ('Set the theme to "dark", 设置为－30分钟', [{"text": "dark", "entry": 0}, {"text": "30", "entry": 0}],
+         "not a quoted text or number"),
+        ('Set the theme to "dark", 设置为．30分钟', [{"text": "dark", "entry": 0}, {"text": "30", "entry": 0}],
+         "not a quoted text or number"),
         ('Set the theme to "dark" at 5:00', [{"text": "dark", "entry": 0}, {"text": "5:00", "entry": 0}], "does not state"),
-        ('Set the theme to "black"', [{"text": "black", "entry": 0}], "does not state the value"),
+        ('Set the theme to "black"', [{"text": "black", "entry": 0}], "admits 'dark', which the instruction never states"),
+        ('Set the theme to "Gym"', [{"text": "Gym", "entry": 0}], "does not state the value"),
         ('Set the theme to "dark"', [{"text": "dark", "entry": 3}], "lacks"),
         ('Set the theme to "dark"', [{"text": "dark", "entry": 0, "to": "key"}], "does not state the key"),
         ("Make it nicer", [], "never states"),
     ],
 )  # fmt: skip
 def test_an_instructions_literals_state_exactly_what_they_bind(instruction, literals, error):
+    with pytest.raises(SpecError, match=error):
+        compiled(THEME, instruction=instruction, literals=literals)
+
+
+def test_an_unquoted_word_of_the_instruction_may_state_its_entry():
+    assert compiled(THEME, instruction="Set the theme to dark", literals=[{"text": "dark", "entry": 0}])
+
+
+@pytest.mark.parametrize(
+    "instruction, literals",
+    [
+        ('Open "Display" and set the theme to "dark"', [{"text": "dark", "entry": 0}]),
+        ('Open "Display" and set the theme to "dark"', [{"text": "dark", "entry": 0}, {"text": "Display", "entry": 0}]),
+        ('Open Display and set the theme to "dark"', [{"text": "dark", "entry": 0}, {"text": "Display", "entry": 0, "to": "label"}]),
+    ],
+    ids=["unbound", "bound to an entry it does not state", "bound as a label"],
+)  # fmt: skip
+def test_a_quoted_label_no_state_value_holds_stands_and_must_be_shown(instruction, literals):
+    s = spec(THEME, instruction=instruction, literals=literals)
+
+    assert compile_spec(s, bundle(), bundle(END))
+    assert spec_module.label_texts(s, bundle(), bundle(END)) == ["Display"]
+    assert (["Display"], None) in spec_module.discovered_texts(s, bundle(), bundle(END))
+
+
+@pytest.mark.parametrize(
+    "instruction, literals, error",
+    [
+        ('Open "Gym" and set the theme to "dark"', [{"text": "dark", "entry": 0}], r"\['Gym'\] are bound to no entry"),
+        ('Open "12" and set the theme to "dark"', [{"text": "dark", "entry": 0}], r"\['12'\] are bound to no entry"),
+        ('Open "Gym" and set the theme to "dark"', [{"text": "dark", "entry": 0}, {"text": "Gym", "entry": 0, "to": "label"}],
+         "is a value of the app's state"),
+    ],
+    ids=["a state value", "a number", "a state value bound as a label"],
+)  # fmt: skip
+def test_a_quoted_text_the_state_holds_is_never_a_label(instruction, literals, error):
     with pytest.raises(SpecError, match=error):
         compiled(THEME, instruction=instruction, literals=literals)
 
@@ -532,11 +578,60 @@ def test_a_new_rows_list_or_object_field_is_declined():
         compiled([entry("todo.items", "Swim", entity="new_row", field="text")], end=end)
 
 
+@pytest.mark.parametrize(
+    "instruction, text", [("把字号设置为30", "30"), ("把字号设置为３０", "30"), ("把字号设置为３０", "３０")]
+)
+def test_a_number_binds_in_any_width_it_is_written_in(instruction, text):
+    assert compiled([entry("todo.settings.font", 30)], instruction=instruction, literals=[{"text": text, "entry": 0}])
+
+
 @pytest.mark.parametrize("instruction", ["Use the dark theme", 'Use the "DARK" theme'])
 def test_a_fields_word_value_may_appear_unquoted_and_a_quoted_one_binds_in_any_case(instruction):
     literals = [{"text": "DARK", "entry": 0}] if '"' in instruction else []
 
     compiled(THEME, instruction=instruction, literals=literals)
+
+
+REMOVED = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": ROWS[:2]}}}
+
+
+@pytest.mark.parametrize("path", ["todo.items", 'todo["items"]'])
+def test_a_removed_row_is_read_gone_by_its_identity_and_only_its_removal_is_allowed(path):
+    held = {"source": "apps", "path": "todo.items[id=t3]"}
+
+    assert compiled([entry(path, entity="removed_row", key={"text": "Read"})], end=REMOVED) == {
+        "kind": "assert",
+        "assertions": [{**held, "op": "absent"}, {**held, "op": "changed"}],
+        "expected_changes": ["apps.todo.items[id=t3]"],
+    }
+
+
+NO_IDS = {
+    **START,
+    "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": [{"text": "Gym"}, {"text": "Read"}]}},
+}
+
+
+@pytest.mark.parametrize(
+    "removed, kw, error",
+    [
+        (entry("todo.items", entity="removed_row", key={"text": "Read"}, field="done"), {}, "no field and no value"),
+        (entry("todo.items", True, entity="removed_row", key={"text": "Read"}), {}, "no field and no value"),
+        (entry("todo.items", cls="forbidden", entity="removed_row", key={"text": "Read"}), {}, "no field and no value"),
+        (entry("todo.items", cls="incidental", entity="removed_row", key={"text": "Read"}), {}, "no field and no value"),
+        (entry("todo.items", entity="removed_row", key={"id": "t3"}), {}, "natural key"),
+        (entry("todo.items", entity="removed_row", key={"text": "Read"}), {"end": END}, "still holds"),
+        (entry("todo.items", entity="removed_row", key={"text": "Read"}),
+         {"start": NO_IDS, "end": {**NO_IDS, "apps": {**NO_IDS["apps"], "todo": {**NO_IDS["apps"]["todo"], "items": [{"text": "Gym"}]}}},
+          "actor": {}}, "identity bench_env names rows by"),
+        (entry("todo.items", entity="removed_row", key={"text": "Read"}), {"instruction": "Delete it", "literals": []},
+         "never names by its key"),
+    ],
+    ids=["a field", "a value", "forbidden", "incidental", "a generated key", "still at the end", "no identity", "key unnamed"],
+)  # fmt: skip
+def test_a_removed_row_is_refused_unless_its_list_names_it_and_the_end_lacks_it(removed, kw, error):
+    with pytest.raises(SpecError, match=error):
+        compiled([removed], **{"end": REMOVED, **kw})
 
 
 def test_a_row_needs_its_key_named():
@@ -549,6 +644,9 @@ def test_a_row_needs_its_key_named():
 
 def test_literal_display_forms():
     assert instruction_literals("Rename 「旧」 to 'new' and call 13800138000") == ["旧", "new", "13800138000"]
+    assert instruction_literals("Set it to .30, -30 or 20:30 in Room-30") == [".30", "-30", "20:30", "30"]
+    assert instruction_literals("将睡眠定时器设置为-30分钟") == ["-30"]
+    assert instruction_literals("设置为－30分钟，．30 或 ３０") == ["-30", ".30", "30"]
     assert displays("/sdcard/DCIM/a.jpg") == ["/sdcard/DCIM/a.jpg", "a.jpg"]
     assert displays(True) == [] and displays(5.0) == ["5"]
     row = types.SimpleNamespace(key={"hour": 7, "minute": 5})

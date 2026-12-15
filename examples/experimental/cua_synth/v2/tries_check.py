@@ -172,7 +172,9 @@ async def explore(trace: Path) -> Path:
 def authored(explorer: Path) -> Candidate:
     spec = Spec.model_validate(AUTHORED)
     trace = Trace.load(explorer)
-    return Candidate.from_authored("wechat-s4-authored", spec, compile_spec(spec, trace.start, trace.last), explorer)
+    return Candidate.from_authored(
+        "wechat-s4-authored", spec, compile_spec(spec, trace.start, trace.last, trace.steps), explorer
+    )
 
 
 def _check(name: str, ok: bool, **facts) -> dict:
@@ -317,7 +319,7 @@ def desktop_author(out: Path, trace_dir: Path) -> tuple[Candidate, dict]:
         spec = author(generator, trace_dir, desktop_spec.masks(), brief)
     log.close()
     trace = Trace.load(trace_dir)
-    verifier = compile_spec(spec, trace.start, trace.last)
+    verifier = compile_spec(spec, trace.start, trace.last, trace.steps)
     record = task_record(spec, verifier, dict(trace.record))
     return Candidate.from_authored("gedit-s4-authored", spec, verifier, trace_dir), record
 
@@ -327,7 +329,7 @@ async def desktop_run(out: Path) -> list[dict]:
     candidate, record = desktop_author(out, trace_dir)
     trace = Trace.load(trace_dir)
     spec = Spec.model_validate(candidate.spec)
-    report = await gate.offline_gate(spec, record, trace.start, trace.last)
+    report = await gate.offline_gate(spec, record, trace.start, trace.last, during=trace.steps)
     checks.append(_check("desktop/s3.4", report.passed, failed=[c.name for c in report.failed()]))
     rules = gate.static_rules(spec, trace, load_frames(trace_dir), masks=desktop_spec.masks())
     checks.append(_check("desktop/static_rules", all(r.ok for r in rules), rules=[r.detail for r in rules]))

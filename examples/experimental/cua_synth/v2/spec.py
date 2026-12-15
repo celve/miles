@@ -6,7 +6,8 @@ required one, the value the end state must hold and how to match it:
 - ``entity``: ``field`` (a path to one value; a required one selects no row), ``row`` (a field of the one existing list
   row its natural ``key`` selects, never by a generated id or an owner field; in a list of several users' rows the
   compiler adds the acting user, ``Spec.actor``, which the run supplies), ``new_row`` (a field of a row the episode
-  adds, rows told apart by ``row``) or ``member`` (a value ``added`` to or ``removed`` from a flat list).
+  adds, rows told apart by ``row``), ``removed_row`` (the one existing row of a list its natural ``key`` selects, which
+  the episode removes whole; required, with no field or value, every key field stated) or ``member`` (a value ``added`` to or ``removed`` from a flat list).
 - ``class``: ``required`` (the instruction asks for it), ``incidental`` (allowed, not asked) or ``forbidden``. Every change
   the spec does not allow is forbidden: bench_env's side-effect diff fails it, a new row's other fields are pinned to
   the explorer's values (an app clock stamp ``CLOCK_STAMPS`` declares and no entry names excepted), and each field its
@@ -24,7 +25,7 @@ is stated, each ``any_of`` option included, and every row's key is named; a fiel
 as a whole word. A discovered value, and each literal naming a row, must be shown on screen (``gate.visibility``).
 
     spec = Spec.from_reply(reply, app="notes")
-    verifier = compile_spec(spec, trace.start, trace.last)  # {"kind": "assert", "assertions": [...], "expected_changes": [...]}
+    verifier = compile_spec(spec, trace.start, trace.last, trace.steps)  # {"kind": "assert", "assertions": [...], "expected_changes": [...]}
     record = task_record(spec, verifier, trace.record)
 """
 
@@ -35,6 +36,7 @@ import itertools
 import json
 import re
 import unicodedata
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
@@ -49,6 +51,7 @@ from examples.experimental.cua_synth.adapters import browser_page_fields
 from examples.experimental.cua_synth.v2 import clock_audit
 from examples.experimental.cua_synth.v2.bundle import Bundle
 from examples.experimental.cua_synth.v2.diff import AUTO_STAMPS
+from examples.experimental.cua_synth.v2.frames import NUMBER, holds, numbers
 from examples.experimental.cua_synth.v2.snapshot_diff import ID_FIELDS
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -62,12 +65,13 @@ OWNER_FIELDS = ("owner", "ownerId", "userId", "authorId", "senderId", "sender", 
 MAX_ANY_OF = 16
 # how far outside the episode's own clock readings a new row's stamp may fall: a write lands between two snapshots
 CLOCK_SLACK_MS = 60_000
+# how long before the start's capture a reset may have stamped ids into its seeded state
+RESET_SLACK_MS = 3_600_000
 # new-row fields an app fills from its own clock, never from the user: (list path, field) -> how the app writes them
 CLOCK_STAMPS = clock_audit.stamps(clock_audit.load_audit())
 _SELECTOR_VALUE = re.compile(r"[^\]]+")
 _BARE = re.compile(r'[^.\[\]"=]+')
 _QUOTED = re.compile(r'"([^"]+)"|“([^”]+)”|「([^」]+)」|『([^』]+)』|《([^》]+)》|\'([^\']+)\'')
-_NUMBER = re.compile(r"\d+(?:[:.]\d+)*")
 _WORD = re.compile(r"\w+")
 
 
@@ -86,9 +90,9 @@ class Entry(BaseModel):
     cls: Literal["required", "incidental", "forbidden"] = Field(alias="class")
     source: Literal["apps", "os"] = "apps"
     path: str = Field(description="a field's path, or the list a row or member lives in, e.g. notes.notes")
-    entity: Literal["field", "row", "new_row", "member"] = "field"
+    entity: Literal["field", "row", "new_row", "removed_row", "member"] = "field"
     role: str = Field(default="", description="which record, in words, for the judge and the log")
-    key: dict[str, Any] = Field(default_factory=dict, description="row: the natural key (and acting user) fields")
+    key: dict[str, Any] = Field(default_factory=dict, description="row, removed_row: the natural key fields")
     row: str = Field(default="", description="new_row: which new row, when the episode adds several")
     field: str | None = Field(default=None, description="row and new_row: the field within the row")
     change: Literal["added", "removed"] = "added"
@@ -107,7 +111,7 @@ class Binding(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str
     entry: int
-    to: Literal["value", "key"] = "value"
+    to: Literal["value", "key", "label"] = "value"
 
 
 class AuthorReply(BaseModel):
@@ -172,13 +176,14 @@ def task_record(spec: Spec, verifier: dict, base: dict | None = None) -> dict:
 # ---- compiling --------------------------------------------------------------------------------------------------
 
 
-def compile_spec(spec: Spec, start: Bundle, end: Bundle) -> dict:
+def compile_spec(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle] = ()) -> dict:
     """The ``mobilegym-assert`` verifier for ``spec``: discovered values and row identities read from ``start``, a new
-    row's unlisted fields from the explorer's ``end``, an owned row's user from ``spec.actor``; a desktop pair's
-    ``python-reward`` checks come from ``desktop_spec.compile``."""
+    row's unlisted fields from the explorer's ``end``, an owned row's user from ``spec.actor``; ``during``, the states
+    between, keeps their values from passing as labels; a desktop pair's ``python-reward`` checks come from
+    ``desktop_spec.compile``."""
     if start.family == "desktop":
         return _desktop().compile(spec, start, end)
-    check_spec(spec, start, end)
+    check_spec(spec, start, end, during)
     assertions, expected = [], []
     counted: dict[str, int] = {}
     for group in new_row_groups(spec):
@@ -188,7 +193,9 @@ def compile_spec(spec: Spec, start: Bundle, end: Bundle) -> dict:
     for entry in spec.entries:
         if entry.entity == "new_row" or entry.cls == "forbidden":
             continue
-        if entry.cls == "required":
+        if entry.cls == "required" and entry.entity == "removed_row":
+            assertions += _removed_assertions(entry, start, spec.actor)
+        elif entry.cls == "required":
             assertions.append(_assertion(entry, start, spec.actor))
         expected += allowed_changes(entry, start, spec.actor)
         if entry.entity == "member" and entry.change == "added":
@@ -200,7 +207,7 @@ def compile_spec(spec: Spec, start: Bundle, end: Bundle) -> dict:
     return {"kind": "assert", "assertions": assertions, "expected_changes": list(dict.fromkeys(expected))}
 
 
-def check_spec(spec: Spec, start: Bundle, end: Bundle) -> None:
+def check_spec(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle] = ()) -> None:
     """Raise ``SpecError`` for a spec the compiler cannot turn into a check of exactly what it names."""
     if start.family == "desktop":
         return _desktop().check(spec, start, end)
@@ -231,7 +238,7 @@ def check_spec(spec: Spec, start: Bundle, end: Bundle) -> None:
                and e.field in BOOKKEEPING]  # fmt: skip
     if stamped:
         raise SpecError(f"{stamped} are stamped by the app itself and cannot be forbidden")
-    _check_literals(spec, start)
+    _check_literals(spec, start, end, during)
 
 
 def _check_entry(entry: Entry, spec: Spec, start: Bundle, end: Bundle, where: str) -> None:
@@ -245,8 +252,14 @@ def _check_entry(entry: Entry, spec: Spec, start: Bundle, end: Bundle, where: st
         raise SpecError(f"{where}: a field path selects no row; name a row by a row entry and its natural key")
     if entry.entity in ("row", "new_row") and not entry.field:
         raise SpecError(f"{where}: a {entry.entity} entry names its field")
-    if entry.entity == "row":
+    if entry.entity in ("row", "removed_row"):
         _check_key(entry, start, spec.actor, where)
+    if entry.entity == "removed_row":
+        # an incidental removal could only be allowed whole, which would also allow any edit to the row it keeps
+        if entry.field or entry.value is not None or entry.cls != "required":
+            raise SpecError(f"{where}: a removed row is required, with no field and no value")
+        _check_removed(entry, start, end, spec.actor)
+        return
     if entry.cls == "incidental" and entry.entity == "field" and _container_both(entry, start, end):
         raise SpecError(f"{where}: an incidental field is a leaf or a subtree added or removed whole, not a container")
     if entry.cls != "required":
@@ -296,29 +309,46 @@ def _check_overlaps(spec: Spec, start: Bundle) -> None:
             raise SpecError(f"entries {a.source}:{a.path} and {b.source}:{b.path} overlap; list each field once")
 
 
-def _check_literals(spec: Spec, start: Bundle) -> None:
+def _check_literals(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle]) -> None:
     literals = instruction_literals(spec.instruction)
+    said = {_norm(t) for t in literals}
+    labels = set(label_texts(spec, start, end, during))
     for b in spec.literals:
-        if b.text not in literals:
+        if b.text in labels:
+            continue
+        if _norm(b.text) not in said and not holds(spec.instruction, b.text):
             raise SpecError(f"literal {b.text!r} is not a quoted text or number of the instruction")
         if not 0 <= b.entry < len(spec.entries):
             raise SpecError(f"literal {b.text!r} binds entry {b.entry}, which the spec lacks")
-        entry = spec.entries[b.entry]
-        shown = key_displays(entry) if b.to == "key" else [d for v in _bindable(entry, start) for d in displays(v)]
-        if _norm(b.text) not in {_norm(d) for d in shown}:
+        if b.to == "label":
+            raise SpecError(
+                f"label {b.text!r} is a value of the app's state or not in the instruction; bind it to its entry"
+            )
+        if not _states(b, spec.entries[b.entry], start):
+            shown = _shown(b, spec.entries[b.entry], start)
             raise SpecError(f"literal {b.text!r} does not state the {b.to} of entry {b.entry} (shown as {shown})")
-    bound = {b.text for b in spec.literals}
-    unbound = [t for t in literals if t not in bound]
+    bound = {_norm(t) for t in [*(b.text for b in spec.literals), *labels]}
+    unbound = [t for t in literals if _norm(t) not in bound]
     if unbound:
         raise SpecError(f"the instruction's literals {unbound} are bound to no entry")
     words = {_norm(w) for w in _WORD.findall(spec.instruction)}
     for index, entry in enumerate(spec.entries):
         if entry.cls != "required":
             continue
-        bound = [b for b in spec.literals if b.entry == index]
-        if entry.entity == "row" and not any(b.to == "key" for b in bound):
+        bound = [b for b in spec.literals if b.entry == index and b.text not in labels]
+        if entry.entity in ("row", "removed_row") and not any(b.to == "key" for b in bound):
             raise SpecError(f"required entry {index} names a row the instruction never names by its key")
-        if entry.match != "any_of" and not _stated(entry, start):
+        if entry.entity == "removed_row":
+            keys = [b for b in bound if b.to == "key"]
+            if unstated := _unstated_key(entry, keys):
+                raise SpecError(
+                    f"required entry {index} removes a row whose key fields {unstated} the instruction never states"
+                )
+            if (named := _named_rows(entry, keys, start, spec.actor)) != 1:
+                raise SpecError(
+                    f"required entry {index}: the instruction's key texts name {named} rows of the list, not 1"
+                )
+        if entry.value is None or (entry.match != "any_of" and not _stated(entry, start)):
             continue
         said = {_norm(b.text) for b in bound if b.to == "value"}
         for value in admitted(entry, start):
@@ -327,11 +357,91 @@ def _check_literals(spec: Spec, start: Bundle) -> None:
                 raise SpecError(f"required entry {index} admits {value!r}, which the instruction never states")
 
 
+def _unstated_key(entry: Entry, bindings: list[Binding]) -> list[str]:
+    """The key fields no key binding states: each field by its own value's display, or hour and minute by ``H:MM``."""
+    said = {_norm(b.text) for b in bindings}
+    stated = {k for k, v in entry.key.items() if said & {_norm(d) for d in displays(v)}}
+    clock = {_norm(d) for d in key_displays(entry)} - {_norm(d) for v in entry.key.values() for d in displays(v)}
+    if said & clock:
+        stated |= {"hour", "minute"}
+    return sorted(k for k in entry.key if k not in stated)
+
+
+def _named_rows(entry: Entry, bindings: list[Binding], start: Bundle, actor: dict) -> int:
+    """How many of the acting user's rows show every key text, read as each row's own key fields show (``H:MM`` too)."""
+    owned = {k: v for k, v in row_match(entry, start, actor).items() if k in OWNER_FIELDS}
+    rows = resolve(start.sources.get(entry.source), entry.path)
+    said = {_norm(b.text) for b in bindings}
+    named = 0
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or any(row.get(k) != v for k, v in owned.items()):
+            continue
+        own = entry.model_copy(update={"key": {k: row.get(k) for k in entry.key}})
+        named += said <= {_norm(d) for k in entry.key for d in displays(row.get(k))} | {
+            _norm(d) for d in key_displays(own)
+        }
+    return named
+
+
+def label_texts(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle] = ()) -> list[str]:
+    """The instruction's texts that name what the user sees on screen, never a value of the app's state: a ``label``
+    binding, a value or key binding that states nothing of its entry, and a quoted text no binding names.
+
+    A label is a reference, not an asserted value, so it must be no value any state of the try (start, ``during``, end)
+    or an entry holds and no bare number; ``visibility`` requires it on a screen of the try."""
+    if start.family == "desktop":  # desktop_spec owns its literal rule, and a desktop trace saves no frame text
+        return []
+    held = {_norm(d) for e in spec.entries for v in _entry_values(e) for d in displays(v)}
+    for state in (start, *during, end):
+        held |= _state_texts(state)
+    bound = {_norm(b.text) for b in spec.literals}
+    found = []
+    for b in spec.literals:
+        if b.to == "label" or (0 <= b.entry < len(spec.entries) and not _states(b, spec.entries[b.entry], start)):
+            found.append(b.text)
+    found += [t for t in instruction_literals(spec.instruction) if _norm(t) not in bound]
+    return [t for t in dict.fromkeys(found)
+            if holds(spec.instruction, t) and _norm(t) not in held and not NUMBER.fullmatch(t.strip())]  # fmt: skip
+
+
+def _states(binding: Binding, entry: Entry, start: Bundle) -> bool:
+    return binding.to != "label" and _norm(binding.text) in {_norm(d) for d in _shown(binding, entry, start)}
+
+
+def _shown(binding: Binding, entry: Entry, start: Bundle) -> list[str]:
+    if binding.to == "key":
+        return key_displays(entry)
+    return [d for v in _bindable(entry, start) for d in displays(v)]
+
+
+def _entry_values(entry: Entry) -> list[Any]:
+    target = entry.value.target if entry.value is not None else None
+    return [target, *entry.options, *entry.key.values()]
+
+
+def _state_texts(start: Bundle) -> set[str]:
+    """Every scalar of the start state, as an instruction would show it."""
+    found: set[str] = set()
+
+    def walk(value: Any) -> None:
+        if isinstance(value, dict):
+            for v in value.values():
+                walk(v)
+        elif isinstance(value, list):
+            for v in value:
+                walk(v)
+        else:
+            found.update(_norm(d) for d in displays(value))
+
+    walk({k: v for k, v in start.sources.items() if k in ("apps", "os")})
+    return found
+
+
 def instruction_literals(instruction: str) -> list[str]:
     """The quoted spans and numbers in ``instruction``, each of which must state a target or a value shown on screen."""
     quoted = [next(g for g in m.groups() if g) for m in _QUOTED.finditer(instruction)]
     rest = _QUOTED.sub(" ", instruction)
-    return list(dict.fromkeys(quoted + _NUMBER.findall(rest)))
+    return list(dict.fromkeys(quoted + numbers(rest)))
 
 
 def displays(value: Any) -> list[str]:
@@ -353,11 +463,20 @@ def key_displays(entry: Entry) -> list[str]:
     return out
 
 
-def discovered_texts(spec: Spec, start: Bundle) -> list[list[str]]:
-    """What the visibility rule must find on screen, each as the texts any one of which shows it: a literal bound to a
-    key, and each discovered value itself, read from the start state."""
-    texts = [[b.text] for b in spec.literals if b.to == "key"]
-    texts += [displays(value_of(e, start)) for e in spec.entries if e.value is not None and e.value.discovered]
+def discovered_texts(
+    spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle] = ()
+) -> list[tuple[list[str], str | None]]:
+    """What the visibility rule must find on screen, each as the texts any one of which shows it and the app whose
+    screen must show it (None for any): a literal bound to a key, a label, and each discovered value itself, read from
+    the start state on its own app's screen."""
+    labels = label_texts(spec, start, end, during)
+    texts = [([b.text], None) for b in spec.literals if b.to == "key" and b.text not in labels]
+    texts += [([t], None) for t in labels]
+    for e in spec.entries:
+        if e.value is not None and e.value.discovered:
+            source, _, path = e.value.discovered.partition(":")
+            app = path_steps(path)[0] if source == "apps" else None
+            texts.append((displays(value_of(e, start)), app[0] if isinstance(app, tuple) else app))
     return [t for i, t in enumerate(texts) if t not in texts[:i]]
 
 
@@ -398,6 +517,32 @@ def row_of(entry: Entry, start: Bundle, actor: dict) -> tuple[dict, list]:
     if len(hits) != 1:
         raise SpecError(f"{entry.source}:{entry.path}: {match} selects {len(hits)} rows at the start, not 1")
     return hits[0], rows
+
+
+def _check_removed(entry: Entry, start: Bundle, end: Bundle, actor: dict) -> None:
+    """A removed row has an identity bench_env names it by, and the explorer's end no longer holds it."""
+    row, rows = row_of(entry, start, actor)
+    field = _id_field(rows)
+    if not field or field not in row or not _SELECTOR_VALUE.fullmatch(str(row[field])):
+        raise SpecError(f"{entry.source}:{entry.path}: a removed row needs the identity bench_env names rows by")
+    after = resolve(end.sources.get(entry.source), entry.path)
+    if not isinstance(after, list) or identity(row) in identities(after):
+        raise SpecError(f"{entry.source}:{entry.path}: the explorer's end still holds the row {entry.key} names")
+    if _reset_stamped(str(row[field]), start):
+        raise SpecError(
+            f"{entry.source}:{entry.path}: the row's {field} {row[field]!r} carries the reset's clock, so another reset "
+            "names it differently and its absence there would read as the removal"
+        )
+
+
+def _reset_stamped(value: str, start: Bundle) -> bool:
+    """Whether ``value`` holds a millisecond or second clock reading from the hour before the start was captured."""
+    now = _clock(start).get("timestamp")
+    if not isinstance(now, (int, float)) or isinstance(now, bool):
+        return False
+    readings = [int(d) for d in re.findall(r"(?<!\d)\d{13}(?!\d)", value)]
+    readings += [int(d) * 1000 for d in re.findall(r"(?<!\d)\d{10}(?!\d)", value)]
+    return any(now - RESET_SLACK_MS <= t <= now + CLOCK_SLACK_MS for t in readings)
 
 
 def new_row_groups(spec: Spec) -> list[list[Entry]]:
@@ -635,6 +780,7 @@ def _assertion(entry: Entry, start: Bundle, actor: dict) -> dict:
     if entry.entity == "member":
         op = "contains" if entry.change == "added" else "not_contains"
         return {"source": entry.source, "path": entry.path, "op": op, "expected": values[0]}
+
     # a row is found at the start by its natural key and the acting user, then followed by its identity, which a
     # change to a key field (a rename) leaves alone
     row, rows = row_of(entry, start, actor)
@@ -647,6 +793,20 @@ def _assertion(entry: Entry, start: Bundle, actor: dict) -> dict:
     options = [{"source": entry.source, "path": entry.path, "op": "contains",
                 "expected": {**match, entry.field: v}} for v in values]  # fmt: skip
     return options[0] if len(options) == 1 else {"op": "any_of", "expected": options}
+
+
+def _removed_assertions(entry: Entry, start: Bundle, actor: dict) -> list[dict]:
+    """The row gone, through the identity it had at the start, and there at the start too, so a reset lacking that
+    identity scores nothing; the other rows' staying as they were is bench_env's side-effect diff."""
+    row, rows = row_of(entry, start, actor)
+    path = ".".join(
+        _step(s) if isinstance(s, str) else f"{_step(s[0])}[{s[1]}={s[2]}]" for s in path_steps(entry.path)
+    )
+    path += f"[{_id_field(rows)}={row[_id_field(rows)]}]"
+    return [
+        {"source": entry.source, "path": path, "op": "absent"},
+        {"source": entry.source, "path": path, "op": "changed"},
+    ]
 
 
 def _new_row_assertions(group: list[Entry], start: Bundle, end: Bundle) -> list[dict]:
@@ -689,6 +849,8 @@ def allowed_changes(entry: Entry, start: Bundle, actor: dict) -> list[str]:
         return []
     if entry.entity == "member":
         return [f"{base}[-={value_of(entry, start)}]"]
+    if entry.entity == "removed_row":
+        return [_row_path(entry, start, actor)]
     row, _ = row_of(entry, start, actor)
     # an edited row may move: apps keep lists sorted by state or by its clock stamp
     fields = [f for f in (entry.field, *sorted(AUTO_STAMPS)) if f == entry.field or f in row]
@@ -699,6 +861,8 @@ def entry_scope(entry: Entry, start: Bundle, actor: dict) -> str:
     """The bench_env path an entry speaks for: a field, a row's field, or the list a new row or member goes into."""
     if entry.entity == "row":
         return f"{_row_path(entry, start, actor)}.{entry.field}"
+    if entry.entity == "removed_row":
+        return _row_path(entry, start, actor)
     return bench_path(entry.source, entry.path)
 
 
@@ -737,6 +901,27 @@ def _steps(path: str, where: str) -> list:
 
 def _name(step: Any) -> str:
     return step[0] if isinstance(step, tuple) else step
+
+
+# fields a person names a row by, tried first when a row's natural key is chosen
+NAME_FIELDS = ("title", "name", "displayName", "text", "label", "nickname", "username", "phone", "phoneNumber", "url")
+# look, not identity: never a natural key
+_LOOK = re.compile(r"(avatar|cover|icon|color|colour|image|thumb)", re.IGNORECASE)
+
+
+def natural_key(row: dict, rows: list) -> dict | None:
+    """The fewest readable fields that tell ``row`` from the other rows of its list, never a generated id or an owner
+    field, name-like fields first; None when no one or two fields do."""
+    fields = [k for k, v in row.items() if not _generated(k) and k not in OWNER_FIELDS and k not in BOOKKEEPING
+              and not _LOOK.search(k)
+              and isinstance(v, (str, int)) and not isinstance(v, bool) and displays(v)]  # fmt: skip
+    fields.sort(key=lambda k: (NAME_FIELDS.index(k) if k in NAME_FIELDS else len(NAME_FIELDS), k))
+    others = [r for r in rows if isinstance(r, dict) and r is not row]
+    for size in (1, 2):
+        for keys in itertools.combinations(fields, size):
+            if not any(all(same(r.get(k), row[k]) for k in keys) for r in others):
+                return {k: row[k] for k in keys}
+    return None
 
 
 def _generated(field: str) -> bool:
