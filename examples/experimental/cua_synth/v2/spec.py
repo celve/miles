@@ -83,7 +83,7 @@ RESET_SLACK_MS = 3_600_000
 CLOCK_STAMPS = clock_audit.stamps(clock_audit.load_audit())
 _SELECTOR_VALUE = re.compile(r"[^\]]+")
 _BARE = re.compile(r'[^.\[\]"=]+')
-_QUOTED = re.compile(r'"([^"]+)"|“([^”]+)”|「([^」]+)」|『([^』]+)』|《([^》]+)》|\'([^\']+)\'')
+_QUOTED = re.compile(r'"([^"]+)"|“([^”]+)”|‘([^’]+)’|「([^」]+)」|『([^』]+)』|《([^》]+)》|\'([^\']+)\'')
 _WORD = re.compile(r"\w+")
 # when a new row's time is said in words: a relative day, a weekday, a date, a clock time or a part of the day
 TIME_WORDS = re.compile(
@@ -715,11 +715,12 @@ def discovered_texts(
     spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle] = ()
 ) -> list[tuple[list[str], str | None]]:
     """What the visibility rule must find on screen, each as the texts any one of which shows it and the app whose
-    screen must show it (None for any): a literal bound to a key, a label, and each discovered value itself, read from
-    the start state on its own app's screen."""
+    screen must show it (None for any): a literal bound to a key, a label, a quoted id (``quoted_ids``), and each
+    discovered value itself, read from the start state on its own app's screen."""
     labels = label_texts(spec, start, end, during)
     texts = [([b.text], None) for b in spec.literals if b.to == "key" and b.text not in labels]
     texts += [([t], None) for t in labels]
+    texts += [([t], None) for t in quoted_ids(spec, start, end)]
     for e in spec.entries:
         if e.value is not None and e.value.discovered is not None:
             value = value_of(e, start)  # first, so a malformed or missing source raises SpecError
@@ -727,6 +728,52 @@ def discovered_texts(
             app = path_steps(path)[0] if source == "apps" else None
             texts.append((displays(value), app[0] if isinstance(app, tuple) else app))
     return [t for i, t in enumerate(texts) if t not in texts[:i]]
+
+
+# a list of ids by its name (X's likedPostIds, followingIds)
+_ID_LIST = re.compile(r"(?:Ids|_ids|IDs)$")
+
+
+def quoted_ids(spec: Spec, start: Bundle, end: Bundle) -> list[str]:
+    """The instruction's quoted texts that are an identity in the start or end state, a row's id (``BENCH_ID_FIELDS`` or
+    a generated field) or a member of a list of ids, unless bound as the value of an entry that is no identity (a font
+    level "3" beside a contact id 3); a user sees one only where the screen shows it."""
+    ids: set[str] = set()
+
+    def walk(value: Any) -> None:
+        if isinstance(value, dict):
+            for k, v in value.items():
+                if isinstance(v, (str, int)) and not isinstance(v, bool) and (k in BENCH_ID_FIELDS or _generated(k)):
+                    ids.update(_norm(d) for d in displays(v))
+                elif isinstance(v, list) and _ID_LIST.search(k):
+                    ids.update(_norm(d) for x in v if isinstance(x, (str, int)) for d in displays(x))
+                walk(v)
+        elif isinstance(value, list):
+            for v in value:
+                walk(v)
+
+    for bundle in (start, end):
+        walk([bundle.sources.get("apps"), bundle.sources.get("os")])
+    bound = [(_norm(b.text), _identity_entry(spec.entries[b.entry])) for b in spec.literals
+             if b.to == "value" and 0 <= b.entry < len(spec.entries)]  # fmt: skip
+    # a text an identity entry holds stays checked however else it is bound (the plain-word route included)
+    held = {_norm(d) for e in spec.entries if e.value is not None and _identity_entry(e)
+            for v in _bindable(e, start) for d in displays(v)}  # fmt: skip
+    plain = {t for t, identity in bound if not identity} - {t for t, identity in bound if identity} - held
+    # NFKC reads a fullwidth ＂ as "
+    quoted = [
+        next(g for g in m.groups() if g) for m in _QUOTED.finditer(unicodedata.normalize("NFKC", spec.instruction))
+    ]
+    return [t for t in dict.fromkeys(quoted) if _norm(t) in ids and _norm(t) not in plain]
+
+
+def _identity_entry(entry: Entry) -> bool:
+    """Whether the entry's field holds an identity: an id, a reference, or a list of ids."""
+    try:
+        leaf = entry.field if entry.entity in ("row", "new_row") else _name(path_steps(entry.path)[-1])
+    except ValueError:
+        return False
+    return isinstance(leaf, str) and (leaf in BENCH_ID_FIELDS or _generated(leaf) or bool(_ID_LIST.search(leaf)))
 
 
 def admitted(entry: Entry, start: Bundle) -> list[Any]:

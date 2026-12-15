@@ -1261,3 +1261,49 @@ def test_a_duration_or_a_text_outside_a_time_field_is_no_relative_time(value):
         [entry("todo.items", value, entity="new_row", field="text")],
         end=with_items(ROWS + [{**NEW_ROWS[0], "text": value}]),
     )
+
+
+def test_a_quoted_id_must_be_shown_on_screen():
+    # LIN-3995's author A/B: "set the city to 'chongqing'" quotes an id no screen shows
+    from examples.experimental.cua_synth.v2.frames import Frame, Text
+    from examples.experimental.cua_synth.v2.gate import visibility
+
+    start = with_items(
+        ROWS, other={"liked": {"likedPostIds": ["p_77"]}, "cities": {"bj": {"id": "bj", "name": "北京"}}}
+    )
+    for quoted in ("t3", "p_77", "bj"):
+        end = {**start, "apps": {**start["apps"], "todo": {**start["apps"]["todo"], "cityId": quoted}}}
+        s = spec([entry("todo.cityId", quoted)])
+        hidden = visibility(s, bundle(start), bundle(end), [Frame(0, (1, 1), (Text("Read", (0, 0, 1, 1)),))])
+        shown = visibility(s, bundle(start), bundle(end), [Frame(0, (1, 1), (Text(quoted, (0, 0, 1, 1)),))])
+        assert (hidden.ok, shown.ok) == (False, True), quoted
+    assert spec_module.quoted_ids(spec([entry("todo.settings.theme", "dark")]), bundle(start), bundle(START)) == []
+
+
+def test_a_quoted_text_bound_as_a_plain_value_is_no_id():
+    # sol's #321 round 1: a font level "3" beside a contact id 3, and a city id quoted in ‘…’
+    start = with_items(ROWS + [{"id": "3", "text": "Swim"}], other={"weather": {"selectedCityId": "bj"}})
+    level = spec([entry("todo.settings.theme", "3")], instruction='Set the theme to level "3"',
+                 literals=[{"text": "3", "entry": 0}])  # fmt: skip
+    assert spec_module.quoted_ids(level, bundle(start), bundle(start)) == []
+
+
+@pytest.mark.parametrize("quote", ['"{}"', "‘{}’", "＂{}＂"])
+def test_an_id_bound_to_an_id_field_is_quoted_in_any_quotes(quote):
+    start = with_items(ROWS + [{"id": "3", "text": "Swim"}])
+    city = spec([entry("todo.settings.theme", "dark"), entry("todo.cityId", "t3", "incidental")],
+                instruction=f'Set "dark" for {quote.format("t3")}',
+                literals=[{"text": "dark", "entry": 0}, {"text": "t3", "entry": 1}])  # fmt: skip
+    assert spec_module.quoted_ids(city, bundle(start), bundle(start)) == ["t3"]
+
+
+def test_an_id_bound_to_an_id_field_stays_an_id_when_also_bound_as_a_plain_value():
+    # sol's #321 round 2: a second, plain binding of the same text must not hide the id binding
+    start = with_items(ROWS)
+    city = spec([entry("todo.settings.theme", "t3"), entry("todo.cityId", "t3", "incidental")],
+                instruction='Set "t3"', literals=[{"text": "t3", "entry": 0}, {"text": "t3", "entry": 1}])  # fmt: skip
+    assert spec_module.quoted_ids(city, bundle(start), bundle(start)) == ["t3"]
+    # sol's round 3: the id entry left unbound, its value said as a word, and the text bound only to a plain entry
+    word = spec([entry("todo.settings.theme", "t3", "incidental"), entry("todo.cityId", "t3")],
+                instruction='Set "t3"', literals=[{"text": "t3", "entry": 0}])  # fmt: skip
+    assert spec_module.quoted_ids(word, bundle(start), bundle(start)) == ["t3"]

@@ -22,6 +22,7 @@ from examples.experimental.cua_synth.generator import Generator, InvalidCandidat
 from examples.experimental.cua_synth.v2 import desktop_spec
 from examples.experimental.cua_synth.v2.bundle import Bundle, Trace
 from examples.experimental.cua_synth.v2.diff import Change, Masks, diff, material, render
+from examples.experimental.cua_synth.v2.frames import load_frames, shown_on
 from examples.experimental.cua_synth.v2.planner import CellBrief
 from examples.experimental.cua_synth.v2.spec import (
     AuthorReply,
@@ -32,6 +33,7 @@ from examples.experimental.cua_synth.v2.spec import (
     compile_spec,
     counterparty_fields,
     natural_key,
+    quoted_ids,
     table,
     task_record,
 )
@@ -53,7 +55,8 @@ Rules:
   reads to find the place (a menu, a section, a toggle's name) that is no value of the app's state, before or after;
   a label is checked on a screenshot and states no entry (give it entry 0). A text the state holds (an app's name, a
   contact, a title) is never a label: bind it to the entry it states, or leave it unquoted when it only says where to
-  go. A text naming the row an entry's path selects by its id (the chat a message is sent in) is that entry's "key". A value or key binding must equal what it binds (a
+  go. Never quote an id the app keeps internally (a post id, "my_post_1", a city id): name the item by what the screen
+  shows. A text naming the row an entry's path selects by its id (the chat a message is sent in) is that entry's "key". A value or key binding must equal what it binds (a
   path may be named by its file name, an hour and minute key by "H:MM"). Every row has a key binding on one of its entries, and every
   text or number an entry sets is bound or, for a setting's plain word value, written as that word.
 - One entry per changed field below. "required": the instruction asks for it. "incidental": a consequence the
@@ -133,6 +136,7 @@ def author(
         if changes and len(bad := desktop_spec.inexpressible(changes)) == len(changes):
             raise desktop_spec.Inexpressible(f"every change is an object no entry can state: {bad}")
     asked = messages(trace, trace_dir, masks, brief)
+    frames = load_frames(trace_dir)
     context = {"trace": str(trace_dir), "cell_id": brief.cell_id, "try_id": brief.try_id}
     last: list[AuthorReply] = []
 
@@ -144,6 +148,11 @@ def author(
         last[:] = [reply]
         spec = spec_of(reply)
         task_record(spec, compile_spec(spec, trace.start, trace.last, trace.steps), trace.record)
+        if hidden := [t for t in quoted_ids(spec, trace.start, trace.last) if shown_on(frames, t) is None]:
+            raise SpecError(
+                f"the instruction quotes {hidden}, an internal id no screen shows: name the item by what the screen"
+                " shows (its title, name or text) and quote that instead"
+            )
         return reply
 
     for attempt in range(MAX_RETRIES + 1):
