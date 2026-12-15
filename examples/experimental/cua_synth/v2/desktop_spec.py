@@ -29,6 +29,7 @@ from __future__ import annotations
 import base64
 import copy
 import dataclasses
+import fnmatch
 import functools
 import io
 import itertools
@@ -68,8 +69,12 @@ SWITCHES = frozenset({"true", "false", "0", "1"})
 PROBE_FILE = "/home/user/Documents/probe.txt"
 _SAVE = re.compile(r"\bsav(?:e|es|ed|ing)\b", re.IGNORECASE)
 _WORD = re.compile(r"\w+")
-_ON = re.compile(r"\b(?:enable|activate|(?:turn|switch)(?: \w+)? on)\b", re.IGNORECASE)
-_OFF = re.compile(r"\b(?:disable|deactivate|uncheck|untick|(?:turn|switch)(?: \w+)? off)\b", re.IGNORECASE)
+_ON = re.compile(r"\b(?:enable|activate|check|tick|(?:turn|switch)(?: \w+)? on)\b", re.IGNORECASE)
+_OFF = re.compile(
+    r"\b(?:disable|deactivate|uncheck|untick|deselect|hide|(?:turn|switch)(?: \w+)? off)\b", re.IGNORECASE
+)
+# a verb a switch's label or name opens with, which commands the switch on
+_LABEL_VERBS = frozenset({"show", "display", "allow", "save", "highlight", "start"})
 _GLUE = re.compile(r"(?<=[a-z])[A-Z]\w*")
 # a substitution: change/replace [the word] "old" [in the first line] to/with "new"
 _SUBSTITUTE = re.compile(
@@ -147,12 +152,17 @@ class Inexpressible(SpecError):
 
 
 @functools.cache
-def labels() -> dict[tuple[str, str, str], dict]:
-    """``desktop_labels.json`` by ``(source, file or schema, key)``."""
+def _labels_file() -> dict:
     body = json.loads(LABELS.read_text())
     if body.get("schema") != LABELS_SCHEMA:
         raise ValueError(f"{LABELS}: schema {body.get('schema')!r} is not {LABELS_SCHEMA!r}")
-    return {(e["source"], e["file"], e["key"]): e for e in body["labels"]}
+    return body
+
+
+@functools.cache
+def labels() -> dict[tuple[str, str, str], dict]:
+    """``desktop_labels.json`` by ``(source, file or schema, key)``."""
+    return {(e["source"], e["file"], e["key"]): e for e in _labels_file()["labels"]}
 
 
 def label_of(source: str, keys) -> dict | None:
@@ -162,6 +172,21 @@ def label_of(source: str, keys) -> dict | None:
         return None
     head = keys[0].rsplit("/", 1)[-1] if source == "config" else keys[0]
     return labels().get((source, head, ".".join(str(k) for k in keys[1:])))
+
+
+def _app_written(spec: Spec, entry: Entry) -> bool:
+    """Whether ``entry`` is a setting the app writes itself (``desktop_labels.json`` ``app_writes``), derived from a
+    setting the spec requires where it names one."""
+    keys = keys_of(entry)
+    head = keys[0].rsplit("/", 1)[-1] if entry.source == "config" else keys[0]
+    key = ".".join(str(k) for k in keys[1:])
+    required = {".".join(str(k) for k in keys_of(e)[1:]) for e in spec.required() if keys_of(e)[:1] == keys[:1]}
+    return any(
+        (w["source"], w["file"]) == (entry.source, head)
+        and fnmatch.fnmatchcase(key, w["key"])
+        and (not w.get("with") or required & set(w["with"]))
+        for w in _labels_file()["app_writes"]
+    )
 
 
 def check_template(template: str | None) -> None:
@@ -186,6 +211,7 @@ def check(spec: Spec, start: Bundle, end: Bundle) -> None:
     if not spec.required():
         raise SpecError("a spec needs at least one required entry")
     _check_deltas(spec, before, after)
+    _check_incidental(spec, before, after)
     _check_slips(spec)
     if any(e.source == "files" and e.entity == "member" for e in spec.required()) and not _SAVE.search(
         spec.instruction
@@ -194,6 +220,29 @@ def check(spec: Spec, start: Bundle, end: Bundle) -> None:
     _check_affirmative(spec)
     _check_literals(spec, before)
     _check_labels(spec)
+
+
+def _check_incidental(spec: Spec, before: dict, after: dict) -> None:
+    """A setting the explorer changed is incidental only when the app writes it itself; any other is the explorer's
+    change, which the instruction must ask for. One the explorer left unchanged (S5 allows those) is skipped."""
+    for index, entry in enumerate(spec.entries):
+        if entry.cls != "incidental" or entry.source not in ("config", "gsettings") or _app_written(spec, entry):
+            continue
+        keys = keys_of(entry)
+        was, now = (snapshot_diff.resolve(state.get(entry.source), keys) for state in (before, after))
+        if was == now:
+            continue
+        change = f"{was!r:.60} -> {now!r:.60}"
+        label = label_of(entry.source, keys)
+        mend = (
+            f"make it required, with the instruction asking to set {label['label']!r}"
+            if label
+            else "it has no known label, so no instruction can ask for it and this try is no task"
+        )
+        raise SpecError(
+            f"incidental entry {index} ({entry.source}:{entry.path}) changes {change}, a setting the explorer "
+            f"changed, not one the app writes itself: {mend}"
+        )
 
 
 def _check_labels(spec: Spec) -> None:
@@ -220,6 +269,11 @@ def _check_labels(spec: Spec) -> None:
                     f"required entry {index} sets {label['label']!r} to {value!r}: say the value with its unit, "
                     f"{' or '.join(' '.join(w) for w in label['unit'])}"
                 )
+        if (way := _unturned(entry, label, spec.instruction)) is not None:
+            raise SpecError(
+                f"required entry {index} turns {label['label']!r} {way}, but the instruction never says to turn it "
+                f"{way}: say turn {way} ({'enable' if way == 'on' else 'disable, uncheck'})"
+            )
         if (wrong := _turned(entry, label, spec.instruction)) is not None:
             raise SpecError(
                 f"required entry {index} turns {label['label']!r} {wrong[0]}, but the instruction asks to turn it "
@@ -384,6 +438,30 @@ def _turned(entry: Entry, label: dict, instruction: str) -> tuple[str, str] | No
         if text in SWITCHES and (text in ("true", "1")) != on:
             return ("on" if text in ("true", "1") else "off", "on" if on else "off")
     return None
+
+
+def _unturned(entry: Entry, label: dict, instruction: str) -> str | None:
+    """The way a switch turns when the instruction has no word that turns a switch, and for an on value neither names
+    the setting as the state to choose ("switch the interface to the minimal view") nor commands it by the verb its
+    label opens with ("show the home button"): "delete the browsing history" names a switch, never its value."""
+    values = {str(v).strip("'").lower() for v in admitted(entry)}
+    if label.get("options") or label.get("unit") or not values or not values <= SWITCHES:
+        return None
+    way = "on" if values <= {"true", "1"} else "off" if values <= {"false", "0"} else None
+    if way is None or _ON.search(instruction) or _OFF.search(instruction):
+        return None
+    if way == "off":
+        return way
+    if any(_chosen(w, instruction, label["words"]) for w in label["words"]):
+        return None
+    verbs = {_tokens(t)[0] for t in [label["label"], *label.get("names", [])]} & _LABEL_VERBS
+    commanded = any(
+        tokens[i : i + len(w)] == w and verbs & set(tokens[:i])
+        for tokens in map(_tokens, _clauses(instruction))
+        for w in label["words"]
+        for i in range(len(tokens))
+    )
+    return None if commanded else way
 
 
 def _naming_tokens(spec: Spec, entry: Entry, index: int) -> list[str]:
@@ -620,8 +698,9 @@ def _directed(instruction: str, old: str, new: str) -> bool:
 
 
 def _the_file(name: str, paths: set[str]) -> str | None:
-    """The one path ``name`` names among ``paths``, by the whole path or its trailing components."""
-    named = [p for p in paths if p == name or p.endswith("/" + name.lstrip("/"))]
+    """The one path ``name`` names among ``paths``: an absolute name the path itself, a relative one its trailing
+    components."""
+    named = [p for p in paths if p == name or (not name.startswith("/") and p.endswith("/" + name))]
     return named[0] if len(named) == 1 else None
 
 
