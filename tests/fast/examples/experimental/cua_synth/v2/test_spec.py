@@ -4,6 +4,7 @@ against MobileGym's own assertion code."""
 import copy
 import dataclasses
 import random
+import re
 import types
 
 import pytest
@@ -19,6 +20,7 @@ from examples.experimental.cua_synth.v2.spec import (
     displays,
     instruction_literals,
     key_displays,
+    natural_key,
 )
 
 ROWS = [
@@ -967,7 +969,7 @@ def test_a_reference_into_data_no_state_holds_stays_pinned_unless_it_carries_the
     "e, error",
     [
         (entry("todo.items", True, entity="row", key={"text": "Swim"}, field="done"),
-         r"selects 0 rows at the start, not 1; its rows' readable fields are \['owner', 'text'\], and a row the episode adds is a new_row entry"),
+         r"selects 0 rows at the start, not 1; its rows' readable fields are \['text'\], and a row the episode adds is a new_row entry"),
         (entry("providers.media.favorites", "/a.jpg", entity="member"),
          "providers.media.favorites is os state, so its source is 'os'"),
     ],
@@ -1069,3 +1071,134 @@ def test_an_empty_discovered_source_is_refused_in_any_class():
 
     with pytest.raises(SpecError, match=r"is not <apps\|os>:<path>"):
         compiled([swim, read], instruction='Add "Swim"', literals=[{"text": "Swim", "entry": 0}])
+
+
+CHATS = [
+    {"id": "w1", "isMuted": False, "isSticky": False, "user": {"name": "张伟", "wxid": "w1", "avatar": "a.jpg"}},
+    {"id": "w2", "isMuted": True, "isSticky": False, "user": {"name": "王芳", "wxid": "w2", "avatar": "b.jpg"}},
+]
+
+
+def with_todo(**kw):
+    return {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], **kw}}}
+
+
+def test_a_row_is_keyed_by_a_field_one_level_deep_when_no_top_level_field_tells_it_apart():
+    start, end = with_todo(chats=CHATS), with_todo(chats=[{**CHATS[0], "isMuted": True, "isSticky": True}, CHATS[1]])
+    both = [
+        entry("todo.chats", True, entity="row", key={"user.name": "张伟"}, field=f) for f in ("isMuted", "isSticky")
+    ]
+
+    verifier = compiled(both, start=start, end=end, instruction="把“张伟”的聊天设为免打扰并置顶",
+                        literals=[{"text": "张伟", "entry": 0, "to": "key"}])  # fmt: skip
+
+    assert [a["path"] for a in verifier["assertions"]] == ["todo.chats[id=w1].isMuted", "todo.chats[id=w1].isSticky"]
+    assert passes(verifier, start, end) and not passes(verifier, start, start)
+    assert natural_key(CHATS[0], CHATS) == {"user.name": "张伟"}
+    assert natural_key(ROWS[2], ROWS) == {"text": "Read"}
+    with pytest.raises(SpecError, match=r"readable fields are \['user.name'\]"):
+        compiled(
+            [entry("todo.chats", True, entity="row", key={"name": "张伟"}, field="isMuted")], start=start, end=end
+        )
+    with pytest.raises(SpecError, match="not the generated or owner fields"):
+        compiled(
+            [entry("todo.chats", True, entity="row", key={"user.wxid": "w1"}, field="isMuted")], start=start, end=end
+        )
+
+
+def test_a_row_key_field_the_instruction_never_states_is_refused():
+    twins = [
+        {**CHATS[0], "isAlert": True},
+        {**CHATS[1], "user": {**CHATS[1]["user"], "name": "张伟"}, "isAlert": False},
+    ]
+    gyms = [*ROWS, {"id": "t4", "text": "Gym", "owner": "me", "done": False, "color": "red"}]
+    start = with_todo(chats=twins, items=gyms)
+    cases = [
+        ("todo.chats", {"user.name": "张伟", "isAlert": True}, "isMuted", "张伟"),
+        ("todo.items", {"text": "Gym", "color": "red"}, "done", "Gym"),
+    ]
+
+    for path, key, field, text in cases:
+        with pytest.raises(SpecError, match="selects a row by key fields .* the instruction never states"):
+            compiled([entry(path, True, entity="row", key=key, field=field)], start=start, end=start,
+                     instruction=f"Do it for “{text}”", literals=[{"text": text, "entry": 0, "to": "key"}])  # fmt: skip
+
+
+def test_a_key_bound_on_one_entry_of_a_row_names_that_row_only():
+    end = with_todo(chats=[{**CHATS[0], "isMuted": True}, {**CHATS[1], "isSticky": True}])
+    rows = [
+        entry("todo.chats", True, entity="row", key={"user.name": n}, field=f)
+        for n, f in (("张伟", "isMuted"), ("王芳", "isSticky"))
+    ]
+
+    with pytest.raises(SpecError, match="required entry 1 names a row the instruction never names by its key"):
+        compiled(rows, start=with_todo(chats=CHATS), end=end, instruction="把“张伟”设为免打扰，并置顶王芳",
+                 literals=[{"text": "张伟", "entry": 0, "to": "key"}])  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "forbidden, done",
+    [
+        (entry("todo.settings.font", cls="forbidden"), "'Sans' -> 'Mono'"),
+        (entry("todo.items", cls="forbidden", entity="row", key={"text": "Read"}, field="done"), "True -> False"),
+        (
+            entry("providers.media.favorites", "/b.jpg", "forbidden", source="os", entity="member", change="added"),
+            "'/b.jpg' added",
+        ),
+    ],
+)
+def test_a_forbidden_change_the_explorers_end_holds_is_refused(forbidden, done):
+    rows = copy.deepcopy(ROWS)
+    rows[2]["done"] = False
+    end = with_todo(items=rows, settings={"theme": "dark", "font": "Mono"})
+    end = {**end, "os": {"providers": {"media": {"favorites": ["/a.jpg", "/b.jpg"]}}}}
+    dark = entry("todo.settings.theme", "dark")
+
+    with pytest.raises(
+        SpecError, match=f"the explorer's end holds the change this entry forbids \\({re.escape(done)}\\)"
+    ):
+        compiled([dark, forbidden], end=end)
+    compiled([dark, forbidden], end=with_todo(settings={"theme": "dark", "font": "Sans"}))
+
+
+def test_the_start_value_of_a_required_change_may_be_said_unbound():
+    start, end = with_todo(settings={"size": 2}), with_todo(settings={"size": 3})
+    size = [entry("todo.settings.size", 3)]
+
+    compiled(size, start=start, end=end, instruction="把字号从 2 调到 3", literals=[{"text": "3", "entry": 0}])
+    compiled(
+        size,
+        start=start,
+        end=end,
+        instruction="Move the size from level 2 to level 3",
+        literals=[{"text": "3", "entry": 0}],
+    )
+    for said, unbound in (
+        ("把字号从 4 调到 3", "4"),
+        ("把字号从 3 调到 2", "2"),
+        ("把字号调到 3，不是 2", "2"),
+        ("把字号从 2 调到 3，再调回 2", "2"),
+        ("把字号从 2 调到 3，再调回 ２", "2"),
+        ("把字号从 2 调到 3，再调回 ²", "2"),
+    ):
+        with pytest.raises(SpecError, match=rf"literals \['{unbound}'\] are bound to no entry"):
+            compiled(size, start=start, end=end, instruction=said, literals=[{"text": "3", "entry": 0}])
+
+
+def test_a_required_member_written_in_its_field_is_told_where_its_value_goes():
+    removed = entry("providers.media.favorites", source="os", entity="member", change="removed", field="/a.jpg")
+
+    with pytest.raises(SpecError, match=r"a member is the value, \{'target': '/a.jpg'\}, with no field"):
+        compiled([removed], end={**START, "os": {"providers": {"media": {"favorites": []}}}})
+
+
+def test_a_key_bound_on_one_entry_names_every_entry_of_that_row():
+    rows = copy.deepcopy(ROWS)
+    rows[2].update(done=False, color="red")
+    read = [entry("todo.items", False, entity="row", key={"text": "Read"}, field="done"),
+            entry("todo.items", "red", entity="row", key={"text": "Read"}, field="color")]  # fmt: skip
+
+    verifier = compiled(read, end=with_todo(items=rows), instruction='把 "Read" 标为未完成，颜色设为 "red"',
+                        literals=[{"text": "Read", "entry": 0, "to": "key"}, {"text": "red", "entry": 1}])  # fmt: skip
+
+    assert [a["path"] for a in verifier["assertions"]] == ["todo.items[id=t3].done", "todo.items[id=t3].color"]

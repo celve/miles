@@ -54,22 +54,24 @@ Rules:
   a label is checked on a screenshot and states no entry (give it entry 0). A text the state holds (an app's name, a
   contact, a title) is never a label: bind it to the entry it states, or leave it unquoted when it only says where to
   go. A text naming the row an entry's path selects by its id (the chat a message is sent in) is that entry's "key". A value or key binding must equal what it binds (a
-  path may be named by its file name, an hour and minute key by "H:MM"). Every row entry has a key binding, and every
+  path may be named by its file name, an hour and minute key by "H:MM"). Every row has a key binding on one of its entries, and every
   text or number an entry sets is bound or, for a setting's plain word value, written as that word.
 - One entry per changed field below. "required": the instruction asks for it. "incidental": a consequence the
-  instruction does not ask for (a mirror the system keeps). "forbidden": the explorer did it but the task must not.
-  Any change you do not list is forbidden. A new row's unlisted references, kind and lists keep the explorer's values
+  instruction does not ask for (a mirror the system keeps). "forbidden": a change the task must not make; outside a new
+  row, never one the explorer made, since the verifier must pass its run. Any change you do not list is forbidden. A new row's unlisted references, kind and lists keep the explorer's values
   and its other fields are free, so require each one the instruction states, a date or time said in words included. List
   each field once: entries never overlap, and an incidental field is a single value or a record added or removed whole.
   A field you forbid on a new row is one the row holds; a new row always has a required field.
 - entity "field": the path is the field itself, with no row selector. "row": an existing row of the list at path,
-  chosen by "key", its natural key fields (a name, a title, a time), never a generated id or an owner field (the
+  chosen by "key", its natural key fields (a name, a title, a time, or one level deep, as a chat's "user.name", when the
+  row's own fields tell it from no other), never a generated id or an owner field (the
   acting user is added for you). A change below whose path selects a row by a generated id ([id=...]) gives that
   row's natural key as "row_key": write a "row" entry on the list path (no selector) with that key, its field as
   "field", and quote the key's text in the instruction. "new_row": a field of a row the try added ("row" names it when several
   were added). "removed_row": a row the try removed whole from the list at path, chosen by "key" as a "row" entry is
   (its "row_key" below), with no field and no value; quote the key's text in the instruction and bind it with "to":
-  "key". "member": a value "added" to or "removed" from a list of plain values.
+  "key". "member": a value "added" to or "removed" from a list of plain values, written as its "value", with no
+  field. A changed field's start value may be said unbound ("from level 2 to level 3").
 - value: {"target": <value>} for what the instruction sets, or {"discovered": "<apps|os>:<path>"} for a value copied
   from the start state, which must be on screen.
 - match: "exact", or "any_of" with "options" when the instruction itself names each option.
