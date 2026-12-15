@@ -287,3 +287,12 @@ def test_every_captured_task_is_classified_as_the_operation_its_app_writes(name,
     trace = cases.load(name, tmp_path)
 
     assert dedup.operation_of(Spec.from_reply(reply, app=app), trace.start) == CAPTURED[name]
+
+
+def test_a_bare_document_path_is_the_same_document_as_its_bracketed_spelling():
+    trace = Trace.load(FIXTURES / "gedit-append-save")
+    bare = Spec.model_validate({**milk().model_dump(by_alias=True), "entries": [
+        required("/home/user/Documents/list.txt", "milk", "files", entity="member")]})  # fmt: skip
+    a, b = (dedup.key(s, GEDIT, None, trace.start, trace.last) for s in (milk(), bare))
+
+    assert (a.signature, a.instance) == (b.signature, b.instance)

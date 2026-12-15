@@ -32,8 +32,8 @@ request's quoted word added to that list:
 | --- | --- | --- |
 | 1 | milk | policy 2/4: emitted ``trainable``, imported on its desktop template, and through ``agent.run`` |
 | 2 | milk | ``dedup:duplicate`` of try 1 |
-| 3 | bread | policy 1/4, then S5's confirming episode on the final record succeeds: emitted ``trainable`` |
-| 4 | milk, bread | policy 0/4: ``s5:held`` |
+| 3 | bread | policy 1/4: emitted ``trainable`` |
+| 4 | milk, bread | policy 0/4 and solver 0/2: ``s5:held`` |
 """
 
 from __future__ import annotations
@@ -341,9 +341,9 @@ def run_desktop(out: Path) -> list[dict]:
     author = Replies(lambda body: line_reply(queue.pop(0)))
     milk, bread, both = LINES[1], LINES[3], LINES[4]
     policy = Episodes({line_instruction(milk): [line(milk), line(milk), NO_OP, NO_OP],
-                       line_instruction(bread): [line(bread), NO_OP, NO_OP, NO_OP, line(bread)],
+                       line_instruction(bread): [line(bread), NO_OP, NO_OP, NO_OP],
                        line_instruction(both): [NO_OP] * 4}, by_task=True)  # fmt: skip
-    solver = Episodes({}, by_task=True)
+    solver = Episodes({line_instruction(both): [NO_OP] * 2}, by_task=True)
     judge = Replies(line_judge_answer)
     checks = []
     with explorer, author, policy, solver, judge:
@@ -365,13 +365,6 @@ def run_desktop(out: Path) -> list[dict]:
         statuses = [(t["status"], t.get("reason")) for t in planner["tries"]]
         checks.append(_check("desktop/planner/booked", statuses == [("accepted", None), ("failed", "dedup:duplicate"),
                              ("accepted", None), ("failed", "s5:held")], statuses=statuses))  # fmt: skip
-        log = out / "log" / f"{pipeline.candidate_id(_slug(try_id(3, DESKTOP_CELL)))}.jsonl"
-        events = [json.loads(e) for e in log.open()] if log.exists() else []
-        s5 = next((e for e in events if e["event"] == "s5"), {})
-        extra = s5.get("extra") or []
-        checks.append(
-            _check("desktop/s5/confirming_episode", [r.get("actor") for r in extra] == ["policy"], extra=extra)
-        )
         keys = [json.loads(p.read_text())["key"] for p in sorted((out / "candidates").glob("*/pipeline.json"))]
         checks.append(_check("desktop/dedup/operation", [k["operation"] for k in keys] == ["edit"] * 3,
                              operations=[k["operation"] for k in keys]))  # fmt: skip

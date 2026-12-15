@@ -168,14 +168,22 @@ class JudgeChat(fx.FakeChat):
 
 
 def make(
-    out: Path, traces: list[str], plans: dict, *, author_kill=False, judge_kill=False, kill_at=None, replies=None
+    out: Path,
+    traces: list[str],
+    plans: dict,
+    *,
+    author_kill=False,
+    judge_kill=False,
+    kill_at=None,
+    replies=None,
+    **setup,
 ):
     explorer = FakeExplorer(out, traces)
     author = Generator(AuthorClient(explorer, author_kill, replies), CostLedger(), explorer.log)
     tries = FakeTries(out, plans, kill_at)
     return pipeline.Pipeline(
         explorer, author, tries, JudgeChat(kill_after=3 if judge_kill else None), judge_family="glm", author_family="qwen",
-        mobilegym_root=ROOT,
+        mobilegym_root=ROOT, **setup,
     )  # fmt: skip
 
 
@@ -558,3 +566,51 @@ def test_a_pending_desktop_candidate_gets_its_extra_episodes_on_the_desktop_veri
     asyncio.run(p.s5("desk", cand))
 
     assert PendingS5.resumed == {"confirm": ["policy"], "solver": ["solver", "solver"]}
+
+
+def test_s5_judges_with_the_frozen_prompt_and_frame_set(tmp_path):
+    from examples.experimental.cua_synth.v2 import judge as judge_mod
+
+    p = make(tmp_path, ["notes.todo_done"], plan_of(notes__todo_done=ADMITTED), judge_prompt="v2", frame_set="context")
+
+    go(p, 1)
+
+    systems = {r["messages"][0]["content"] for r in p.judge.requests if "verdict" in json.dumps(r["messages"])}
+    assert systems == {judge_mod.SYSTEM + judge_mod.RULES}
+
+
+def run_args(out, *extra):
+    return ["run", str(out), "--base-url", "http://x", "--policy-url", "http://p", "--policy-checkpoint", "p",
+            "--solver-url", "http://s", "--solver-checkpoint", "s", "--judge-url", "http://j", "--judge-family", "glm",
+            "--author-family", "qwen", *extra]  # fmt: skip
+
+
+def frozen_judge_file(tmp_path):
+    from examples.experimental.cua_synth.v2 import calibrate
+
+    path = tmp_path / "frozen.json"
+    calibrate.freeze(path, "default", "http://j/v1", "none", [], 16384, calibrate.Setup("v2", "context"))
+    return path
+
+
+@pytest.mark.parametrize(
+    "flag", [["--judge-temperature", "0.8"], ["--judge-max-tokens", "2048"], ["--judge-model", "m"]]
+)
+def test_a_frozen_judge_refuses_any_other_sampling_or_budget_or_model(tmp_path, flag):
+    with pytest.raises(SystemExit):
+        pipeline.main(run_args(tmp_path / "out", "--judge-frozen", str(frozen_judge_file(tmp_path)), *flag))
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_run_is_never_resumed_under_another_judge(tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    setup = {"prompt": "v1", "frame_set": "key", "model": "default", "max_tokens": 2048, "temperature": 0.0,
+             "digest": pipeline.prompt_digest()}  # fmt: skip
+    (out / "pipeline.json").write_text(json.dumps({"judge": setup}))
+
+    with pytest.raises(SystemExit):
+        pipeline.main(run_args(out, "--judge-frozen", str(frozen_judge_file(tmp_path))))
+    assert json.loads((out / "pipeline.json").read_text()) == {"judge": setup}
+    assert pipeline.resumed_judge(out, {**setup, "base_url": "http://elsewhere"}) is None
+    assert pipeline.resumed_judge(tmp_path / "new", setup) is None

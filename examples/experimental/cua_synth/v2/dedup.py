@@ -30,7 +30,7 @@ from pathlib import PurePosixPath
 from typing import Any, Literal
 
 from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import path_steps, resolve
-from examples.experimental.cua_synth.v2 import snapshot_diff
+from examples.experimental.cua_synth.v2 import desktop_spec, snapshot_diff
 from examples.experimental.cua_synth.v2.bundle import Bundle
 from examples.experimental.cua_synth.v2.inventory import Cell, Operation
 from examples.experimental.cua_synth.v2.planner import SATURATED_AT, ChangeSignature
@@ -42,6 +42,8 @@ MAX_INSTANCES = SATURATED_AT
 Verdict = Literal["duplicate", "instance_cap"]
 UNCLASSIFIED = "unclassified"
 ANY = "*"
+# a desktop entry's location is the compiler's keys (``desktop_spec.keys_of``): a bare file path is one key
+DESKTOP_SOURCES = ("files", "config", "gsettings")
 
 
 def workflow_steps(path: str) -> tuple[str, ...]:
@@ -76,7 +78,7 @@ def _place(entry: Entry) -> tuple[list, Any, tuple[str, ...]]:
     """The list a change lands in, the path step naming its row, and the field it changes: a field reached through a
     row selector or index (``notes.notes[id=x].pinned``) is the field of a row in that list, as a row entry names it.
     """
-    steps = path_steps(entry.path)
+    steps = list(desktop_spec.keys_of(entry)) if entry.source in DESKTOP_SOURCES else path_steps(entry.path)
     if entry.entity != "field":
         return steps, None, (entry.field,) if entry.field else ()
     at = next((i for i in reversed(range(len(steps))) if isinstance(steps[i], tuple) or steps[i].isdigit()), None)

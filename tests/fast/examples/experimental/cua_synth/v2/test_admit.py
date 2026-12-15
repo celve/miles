@@ -34,7 +34,7 @@ INCIDENTAL_COUNT = {"class": "incidental", "path": fx.WORD_COUNT}
 
 
 def make(tmp_path, rollouts, judge_answer, *, spec=None, repairs=(), rounds=2, trace_id="notes.todo_done", masks=None,
-         other_reset=()):  # fmt: skip
+         other_reset=(), frame_set="key"):  # fmt: skip
     """An S5 over ``rollouts`` (``(edit, reward, actor)``), the ones in ``other_reset`` run from a later reset, with the
     fixture judge and the repair replies in order."""
     explorer = cases.write_trace(trace_id, tmp_path / "explorer")
@@ -49,7 +49,7 @@ def make(tmp_path, rollouts, judge_answer, *, spec=None, repairs=(), rounds=2, t
         spec or todo_spec(),
         explorer,
         load_rollouts(folder),
-        Judge(judge_gen, family="glm", author_family="qwen"),
+        Judge(judge_gen, family="glm", author_family="qwen", frame_set=frame_set),
         Repairer(repair_gen, family="glm"),
         masks or cases.masks(trace_id.split(".")[0]),
         label=tries.label,
@@ -681,3 +681,18 @@ def test_a_negative_never_renders_as_the_explorers_change(tmp_path):
     assert (held["negative"], held["independent"]) == ("negative:forbidden", False)
     negative = next(s for s in s5.states if s.id == held["negative"])
     assert all(r["body"]["explorer_changes"] != json.loads(s5._ev(negative)) for r in repair.requests)
+
+
+@pytest.mark.parametrize("frame_set", ["key", "context"])
+def test_s5_shows_the_judge_the_frames_of_its_frozen_frame_set(tmp_path, frame_set):
+    from examples.experimental.cua_synth.v2.judge import frame_paths
+
+    s5, _, _ = make(tmp_path, [(None, 1.0)], fx.todo_judge(), frame_set=frame_set)
+    rollout = s5.rollouts[0]
+    for n in range(12):
+        (rollout.trace_dir / "frames" / f"{n}.png").write_bytes(fx.PNG)
+
+    shown = s5._rollout_state(rollout, "policy").frames
+
+    assert shown == frame_paths(rollout.trace, rollout.trace_dir, s5.masks, frame_set)
+    assert len(shown) == (2 if frame_set == "key" else 6)
