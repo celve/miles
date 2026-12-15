@@ -96,6 +96,8 @@ _AT_SWITCH = re.compile(
 _AT_OPTION = re.compile(r"\b(?:to|as|select|choose|pick|enable|turn\s+on|switch\s+on)\s+(?:the\s+)?$", re.IGNORECASE)
 # a single quote is left alone: it is also the apostrophe of "don't"
 _DOUBLE_QUOTED = re.compile(r'"[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』|《[^》]*》')
+_CHOOSE = frozenset({"to", "into", "as", "select", "choose", "pick", "use", "enable", "on", "show", "display"})
+_SET_VERBS = frozenset({"show", "shows", "ask", "asks", "display", "displays", "play", "plays", "start", "starts"})
 _LISTED = re.compile(r"\s*(?:,\s*(?:and|or)?|and|or)\s+(?:the\s+)?", re.IGNORECASE)
 _AT_SET = re.compile(r"\bset\s+(?:the\s+)?$", re.IGNORECASE)
 _SET_TO = re.compile(r"\s+to\b", re.IGNORECASE)
@@ -211,10 +213,12 @@ def _check_labels(spec: Spec) -> None:
             )
         options = label.get("options") or {}
         for value in admitted(entry) if options else ():
-            if not any(_said_not_from(w, tokens) for w in options.get(str(value), [[str(value)]])):
+            allowed = [w for v in admitted(entry) for w in options.get(str(v), [])]
+            if not any(_chosen(w, tokens, allowed) for w in options.get(str(value), [[str(value)]])):
                 raise SpecError(
                     f"required entry {index} sets {label['label']!r} to {value!r}, which the app shows as "
-                    f"{' / '.join(' '.join(w) for w in options.get(str(value), []))!r}: name that option"
+                    f"{' / '.join(' '.join(w) for w in options.get(str(value), []))!r}: name that option as "
+                    "the one to choose (switch it to ..., select ..., turn on ...)"
                 )
             chosen = [w for v in admitted(entry) for w in options.get(str(v), [])]
             if others := [
@@ -230,13 +234,33 @@ def _check_labels(spec: Spec) -> None:
 
 
 def _said_not_from(words: list[str], tokens: list[str]) -> bool:
-    """Whether ``words`` occur in ``tokens`` other than as a setting's starting value, which only "from <option> to"
-    names ("from GTK to Classic")."""
-    n = len(words)
-    return any(
-        tokens[i : i + n] == words and not (tokens[i - 1 : i] == ["from"] and tokens[i + n : i + n + 1] == ["to"])
-        for i in range(len(tokens))
-    )
+    """Whether ``words`` occur in ``tokens`` other than as a setting's starting value, right after "from" ("from [the]
+    GTK [theme] ...")."""
+    return any(tokens[i : i + len(words)] == words and _before(tokens, i) != "from" for i in range(len(tokens)))
+
+
+def _chosen(words: list[str], tokens: list[str], allowed: list[list[str]], depth: int = 0) -> bool:
+    """Whether ``words`` occur where an option is chosen, not merely named: right after to/as/select/use/turn on ...
+    ("switch the theme to [the] Classic"), as an adverb before the verb it sets ("always show"), or after "or" past
+    another allowed option chosen so ("to Classic or QT")."""
+    for i in range(len(tokens)):
+        if tokens[i : i + len(words)] != words:
+            continue
+        before, after = _before(tokens, i), tokens[i + len(words) : i + len(words) + 1]
+        if before in _CHOOSE or after and after[0] in _SET_VERBS:
+            return True
+        if before == "or" and depth < 3:
+            head = tokens[: i - 1]
+            if any(head[len(head) - len(w) :] == w and _chosen(w, head, allowed, depth + 1) for w in allowed if w):
+                return True
+    return False
+
+
+def _before(tokens: list[str], i: int) -> str | None:
+    """The word before ``tokens[i]``, past any article."""
+    while i > 0 and tokens[i - 1] in ("the", "a", "an"):
+        i -= 1
+    return tokens[i - 1] if i > 0 else None
 
 
 def _check_affirmative(spec: Spec) -> None:
