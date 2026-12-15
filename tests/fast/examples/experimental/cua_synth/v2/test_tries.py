@@ -15,12 +15,12 @@ import pytest
 from examples.experimental.browser_page.episode import _chat
 from examples.experimental.cua_synth.calls import read_calls
 from examples.experimental.cua_synth.record import Verdict
-from examples.experimental.cua_synth.v2 import smoke, tries, tries_check, utility
+from examples.experimental.cua_synth.v2 import pipeline, smoke, tries, tries_check, utility
 from examples.experimental.cua_synth.v2.bundle import Bundle, Episode, Trace, TraceWriter
 from examples.experimental.cua_synth.v2.export_manifest import record_digest
 from examples.experimental.cua_synth.v2.spec import Spec
 from examples.experimental.cua_synth.v2.tries import Actor, Candidate, Tries
-from examples.experimental.pillar1 import agent, records
+from examples.experimental.pillar1 import agent, records, transport
 from examples.experimental.pillar1.actions import Click
 
 from tests.fast.examples.experimental.pillar1.test_agent import FakeScreen, FakeVerifier
@@ -474,7 +474,7 @@ async def test_a_model_request_that_stalls_trickles_or_fails_oddly_is_logged_rer
 
 class DroppingEndpoint:
     """A chat endpoint that drops the connection, unanswered, on the request numbers in ``drop`` (every request when
-    None): by a TCP reset (``ReadError``) or a plain close (``RemoteProtocolError``); otherwise it plays ``replies``."""
+    None): by a TCP reset or a plain close; otherwise it plays ``replies``."""
 
     def __init__(self, how, drop, replies=()):
         endpoint = self
@@ -513,41 +513,64 @@ class DroppingEndpoint:
         self.server.server_close()
 
 
-DROPPED = {"reset": "ReadError", "close": "RemoteProtocolError"}
+# a reset reads as ReadError, or as RemoteProtocolError when the client sees the close first (seen under load)
+DROPPED = {"reset": ("ReadError", "RemoteProtocolError"), "close": ("RemoteProtocolError",)}
 
 
 @pytest.mark.parametrize("how", ["reset", "close"])
 async def test_a_dropped_connection_is_retried_inside_the_episode_and_logged(
     monkeypatch, traced_sandbox, tmp_path, how
 ):
-    monkeypatch.setattr(agent, "CHAT_BACKOFF_S", 0.001)
+    monkeypatch.setattr(transport, "BACKOFF_S", 0.001)
     replies = ["Action: click(x=1, y=2)", "Action: click(x=3, y=4)", 'Action: done(answer="ok")']
     with DroppingEndpoint(how, drop={2, 3}, replies=replies) as endpoint:
         rows = await Tries(tmp_path, Actor("policy", endpoint.base_url, "ck")).rollouts(candidate(), "policy", 1)
     assert [(r["valid"], r["exit_status"], r["infra_error"]) for r in rows] == [(True, "done", None)]
     assert endpoint.requests == 5 and traced_sandbox[0].acted == [Click(1, 2), Click(3, 4)]
     calls = read_calls(tmp_path / "candidates" / "c1" / tries.CALLS)
-    assert [(c.context["turn"], c.error, len(c.context["retries"])) for c in calls] == [
-        (1, None, 0),
-        (2, None, 2),
-        (3, None, 0),
+    got = [
+        (c.context["turn"], c.context.get("resent", False), c.error is None, c.context.get("retries")) for c in calls
     ]
-    assert all(r.startswith(DROPPED[how]) for r in calls[1].context["retries"])
+    assert [g[:3] for g in got] == [
+        (1, False, True),
+        (2, True, False),
+        (2, True, False),
+        (2, False, True),
+        (3, False, True),
+    ]
+    assert (
+        all(r.startswith(DROPPED[how]) for r in calls[3].context["retries"]) and len(calls[3].context["retries"]) == 2
+    )
+    assert all(
+        c.error.startswith("ModelCallFailed: chat request: ") and c.context["reached"] is None for c in calls[1:3]
+    )
+    assert calls[1].started_at < calls[2].started_at < calls[3].started_at
+    # a report rebuilt from the log counts each attempt, the lost ones as failed with unknown usage
+    cost = pipeline.replay(calls, {"default": 1}, key=lambda c: c.stage).to_dict()["default s4-policy"]
+    assert (cost["calls"], cost["failed"], cost["unknown_usage"]) == (5, 2, 2)
 
 
 async def test_a_connection_that_keeps_dropping_is_retried_a_bounded_number_of_times_then_rerun_as_infra(
     monkeypatch, traced_sandbox, tmp_path
 ):
-    monkeypatch.setattr(agent, "CHAT_BACKOFF_S", 0.001)
+    monkeypatch.setattr(transport, "BACKOFF_S", 0.001)
     with DroppingEndpoint("reset", drop=None) as endpoint:
         rows = await Tries(tmp_path, Actor("policy", endpoint.base_url, "ck")).rollouts(
             candidate(), "policy", 1, tries.Budget(1)
         )
-    assert rows == [] and endpoint.requests == 2 * (tries.CHAT_RETRIES + 1)
+    assert rows == [] and endpoint.requests == 2 * (transport.STATELESS_RESENDS + 1)
     rows = tries.load_rollouts(tmp_path / "candidates" / "c1")
-    assert [r["infra_error"].split("(")[0] for r in rows] == ["ModelCallFailed: chat request: ReadError"] * 2
-    calls = read_calls(tmp_path / "candidates" / "c1" / tries.CALLS)
-    assert [len(c.context["retries"]) for c in calls] == [tries.CHAT_RETRIES] * 2
+    assert all(
+        r["infra_error"].startswith(tuple(f"ModelCallFailed: chat request: {e}" for e in DROPPED["reset"]))
+        for r in rows
+    )
+    assert len(rows) == 2
+    calls = [c for c in read_calls(tmp_path / "candidates" / "c1" / tries.CALLS) if not c.context.get("resent")]
+    assert [len(c.context["retries"]) for c in calls] == [transport.STATELESS_RESENDS] * 2
+    logged = read_calls(tmp_path / "candidates" / "c1" / tries.CALLS)
+    assert len(logged) == endpoint.requests and all(c.context["reached"] is None for c in logged)
+    cost = pipeline.replay(logged, {"default": 1}, key=lambda c: c.stage).to_dict()["default s4-policy"]
+    assert (cost["calls"], cost["failed"], cost["unknown_usage"]) == (8, 8, 8)
 
 
 async def test_a_resend_is_logged_only_once_sent_so_a_deadline_inside_the_backoff_logs_none(traced_sandbox, tmp_path):
@@ -562,7 +585,7 @@ async def test_a_resend_is_logged_only_once_sent_so_a_deadline_inside_the_backof
 async def test_training_never_resends_a_lost_request_its_session_server_may_still_commit(fake_sandbox):
     row = records.prompt_row(candidate().record)
     with DroppingEndpoint("reset", drop=None) as endpoint:
-        with pytest.raises(InfraAbort, match="ReadError"):
+        with pytest.raises(InfraAbort, match="ReadError|RemoteProtocolError"):
             await agent.run(endpoint.base_url, row["prompt"], {}, row["metadata"])
     assert endpoint.requests == 1
 
