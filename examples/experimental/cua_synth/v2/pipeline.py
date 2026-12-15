@@ -7,7 +7,7 @@ then dedup → S4 → S5 → label → emit, for MobileGym or the desktop (``--i
 | ``explore`` … ``static`` | as ``funnel`` says | as ``funnel`` says |
 | ``dedup`` | its instance key is held by a pending or accepted candidate, or its signature is at its cap | ``dedup:duplicate``, ``dedup:instance_cap`` |
 | ``s4`` | S4 holds it for infra or a record that cannot run | ``s4:infra``, ``s4:record_error`` |
-| ``s5`` | S5 holds or drops it | ``s5:held``, ``s5:dropped`` |
+| ``s5`` | S5 holds or drops it, or a judge or repair reply holds no JSON reply | ``s5:held``, ``s5:dropped``, ``s5:judge_unparsed`` |
 | ``emit`` | the check at emit finds an accepted duplicate | ``emit:duplicate``, ``emit:instance_cap`` |
 
 What S5 admits is accepted in the planner with its canonical signature (``dedup``) and its label: a ``trainable``
@@ -168,7 +168,7 @@ class Pipeline(funnel.Funnel):
             return self.close(slug, "s4", f"s4:{s4['reason']}", s4.get("error"))
         outcome = await self.s5(slug, cand)
         if outcome.status != "admitted":
-            return self.close(slug, "s5", f"s5:{outcome.status}", outcome.reason)
+            return self.close(slug, "s5", f"s5:{outcome.cause or outcome.status}", outcome.reason)
         return self.emit(slug, cand, outcome)
 
     async def s5(self, slug: str, cand: Candidate) -> admit.Outcome:

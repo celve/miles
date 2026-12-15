@@ -167,6 +167,17 @@ class JudgeChat(fx.FakeChat):
         return super().complete(messages)
 
 
+class CutOffJudge(JudgeChat):
+    """Spends its whole budget reasoning on one task's requests and answers no content, as GLM did in P4's desktop run."""
+
+    def complete(self, messages):
+        completion = super().complete(messages)
+        if not self.requests[-1]["body"]["request"].startswith("Show the notes as a list and hide"):
+            return completion
+        body = {"choices": [{"message": {"content": "", "reasoning_content": "Let me analyze"}, "finish_reason": "length"}]}
+        return Completion(text="", prompt_tokens=759, completion_tokens=16384, raw=json.dumps(body), status=200)
+
+
 def make(
     out: Path,
     traces: list[str],
@@ -176,14 +187,15 @@ def make(
     judge_kill=False,
     kill_at=None,
     replies=None,
+    judge=None,
     **setup,
 ):
     explorer = FakeExplorer(out, traces)
     author = Generator(AuthorClient(explorer, author_kill, replies), CostLedger(), explorer.log)
     tries = FakeTries(out, plans, kill_at)
+    judge = judge or JudgeChat(kill_after=3 if judge_kill else None)
     return pipeline.Pipeline(
-        explorer, author, tries, JudgeChat(kill_after=3 if judge_kill else None), judge_family="glm", author_family="qwen",
-        mobilegym_root=ROOT, **setup,
+        explorer, author, tries, judge, judge_family="glm", author_family="qwen", mobilegym_root=ROOT, **setup,
     )  # fmt: skip
 
 
@@ -242,6 +254,20 @@ def test_a_run_emits_a_trainable_record_pillar1_imports_and_logs_every_loss(tmp_
     negative = next(x for x in s5["held_out"]["states"] if x["kind"] == "negative")
     home = tmp_path / "candidates" / cid(rows[0]["try_id"])
     assert Bundle.load(home / negative["end"]).meta["probe"] == negative["id"].removeprefix("negative:")
+
+
+def test_a_judge_reply_cut_off_before_any_json_drops_that_candidate_alone_and_the_run_goes_on(tmp_path):
+    plans = plan_of(notes__list_view_and_count=ONE_WIN, notes__todo_done=ADMITTED)
+    p = make(tmp_path, ["notes.list_view_and_count", "notes.todo_done"], plans, judge=CutOffJudge())
+
+    rows = go(p, 2)
+
+    assert [(r["stage"], r["reason"]) for r in rows] == [("s5", "s5:judge_unparsed"), ("emitted", None)]
+    home = tmp_path / "candidates" / cid(rows[0]["try_id"])
+    unparsed = json.loads((home / "s5.json").read_text())["unparsed"]
+    assert (unparsed["stage"], unparsed["at"], unparsed["finish_reason"]) == ("judge", "explorer", "length")
+    assert "finish_reason length" in json.loads((home / "result.json").read_text())["detail"]
+    assert [t.reason for t in p.planner.state.tries] == ["s5:judge_unparsed", None]
 
 
 def test_a_run_from_before_the_planner_kept_labels_gets_them_on_resume(tmp_path):

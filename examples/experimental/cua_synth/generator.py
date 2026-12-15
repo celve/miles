@@ -56,6 +56,8 @@ class InvalidCandidate(ValueError):
     def __init__(self, error: str, raw: str):
         super().__init__(error)
         self.raw = raw
+        self.call_id: str | None = None
+        self.finish_reason: str | None = None  # the engine's, which ``Generator.ask`` sets: "length" is a cut-off reply
 
 
 class ChatClient:
@@ -401,6 +403,8 @@ class Generator:
             if check is not None:
                 reply = check(reply)
         except Exception as e:
+            if isinstance(e, InvalidCandidate):
+                e.call_id, e.finish_reason = call.call_id, finish_reason(completion.raw)
             self._write(call.model_copy(update={"error": _cause(e)}))
             raise
         self._write(call)
@@ -409,6 +413,14 @@ class Generator:
     def _write(self, call: ModelCall) -> None:
         if self.log is not None:
             self.log.write(call)
+
+
+def finish_reason(raw: str | None) -> str | None:
+    """The first choice's ``finish_reason`` in a chat completion body, if it has one."""
+    try:
+        return json.loads(raw)["choices"][0].get("finish_reason")
+    except (TypeError, ValueError, KeyError, IndexError, AttributeError):
+        return None
 
 
 def _cause(e: BaseException) -> str:

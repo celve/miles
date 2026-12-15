@@ -369,6 +369,16 @@ def test_a_repair_that_makes_the_verifier_agree_ends_the_loop_and_reruns_the_gat
     assert [c.stage for c in read_calls(tmp_path / "calls.jsonl")].count("repair") == 1
 
 
+def test_a_repair_reply_with_no_json_drops_the_candidate_as_unparsed_without_spending_another_round(tmp_path):
+    s5, _, repair = loose_word_count(tmp_path, ["I would forbid the word count"])
+
+    outcome = run(s5)
+
+    assert len(repair.requests) == 1
+    assert (outcome.status, outcome.cause) == ("dropped", admit_mod.UNPARSED)
+    assert log(tmp_path)["unparsed"]["stage"] == "repair" and "no JSON object" in log(tmp_path)["repairs"][0]["error"]
+
+
 @pytest.mark.parametrize("rounds", [1, 2])
 def test_repair_stops_at_its_cap_and_drops_the_candidate(rounds, tmp_path):
     s5, _, repair = loose_word_count(tmp_path, [KEEP] * rounds, rounds=rounds)
