@@ -385,7 +385,9 @@ class Generator:
                     prompt_tokens=received.get("prompt_tokens", 0),
                     completion_tokens=received.get("completion_tokens", 0),
                 )  # fmt: skip
-                self._write(call.model_copy(update={"wall_s": wall_s, "error": _cause(e), **received}))
+                failed = {**call.context, "reached": _reached(e)}
+                self._write(call.model_copy(update={"wall_s": wall_s, "error": _cause(e), "context": failed,
+                                                    **received}))  # fmt: skip
                 raise
         wall_s = time.monotonic() - start
         self.ledger.add(self.client.model, completion, wall_s, key=key, start=start)

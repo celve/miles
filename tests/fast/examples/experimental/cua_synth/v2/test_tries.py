@@ -567,7 +567,10 @@ async def test_a_connection_that_keeps_dropping_is_retried_a_bounded_number_of_t
     assert len(rows) == 2
     calls = [c for c in read_calls(tmp_path / "candidates" / "c1" / tries.CALLS) if not c.context.get("resent")]
     assert [len(c.context["retries"]) for c in calls] == [transport.STATELESS_RESENDS] * 2
-    assert len(read_calls(tmp_path / "candidates" / "c1" / tries.CALLS)) == endpoint.requests
+    logged = read_calls(tmp_path / "candidates" / "c1" / tries.CALLS)
+    assert len(logged) == endpoint.requests and all(c.context["reached"] is None for c in logged)
+    cost = pipeline.replay(logged, {"default": 1}, key=lambda c: c.stage).to_dict()["default s4-policy"]
+    assert (cost["calls"], cost["failed"], cost["unknown_usage"]) == (8, 8, 8)
 
 
 async def test_a_resend_is_logged_only_once_sent_so_a_deadline_inside_the_backoff_logs_none(traced_sandbox, tmp_path):

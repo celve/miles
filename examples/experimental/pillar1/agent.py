@@ -46,9 +46,11 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+
 from examples.experimental.browser_page.episode import _chat, trim_images
 from examples.experimental.browser_page.sandbox import SandboxSpec
 from examples.experimental.cua_synth.runtime_catalog import RuntimeTaskRecord
+from examples.experimental.pillar1 import transport
 from examples.experimental.pillar1.actions import (
     COORDINATES,
     Coordinates,
@@ -76,7 +78,6 @@ from examples.experimental.pillar1.transport import Attempts, Lost, limits, rese
 from examples.experimental.pillar1.verify import Verifier
 from examples.experimental.pillar1.x11 import Screen, open_screen
 from examples.experimental.pillar1.x11_chrome.session import STOP_REASONS, InputError
-
 from miles.rollout.agentic.agent_function import only_worker_mode
 from miles.rollout.agentic.errors import InfraAbort
 
@@ -212,7 +213,8 @@ async def run(
 class ChatCall:
     """One chat request as it ended: the messages sent, the reply message (None when refused or failed), the HTTP
     status and body the server sent (None when nothing came back), ``error``, why there is no reply, ``wall_s``, the
-    seconds of the attempt that ended it, and ``lost``, each earlier attempt that lost its connection and was resent."""
+    seconds of the attempt that ended it, ``lost``, each earlier attempt that lost its connection and was resent, and
+    ``facts``, what its failure tells a call log (``transport.ended``)."""
 
     messages: list[dict]
     reply: dict | None
@@ -221,6 +223,7 @@ class ChatCall:
     error: str | None
     wall_s: float
     lost: tuple[Lost, ...] = ()
+    facts: dict = field(default_factory=dict)
 
     @property
     def retries(self) -> tuple[str, ...]:
@@ -240,7 +243,7 @@ def _told(chat: Chat, client: httpx.AsyncClient, on_call: Callable[[ChatCall], N
 
     async def told(messages: list[dict], first: bool) -> dict | None:
         answered.clear()
-        reply, error = None, None
+        reply, error, facts = None, None, {}
         try:
             reply = await chat(messages, first)
             if reply is not None and not isinstance(reply.get("content"), str | None):
@@ -249,13 +252,13 @@ def _told(chat: Chat, client: httpx.AsyncClient, on_call: Callable[[ChatCall], N
             error = None if reply is not None else "context-length refusal"
             return reply
         except InfraAbort as e:
-            error = f"{e.exit_status}: {e}"
+            error, facts = f"{e.exit_status}: {e}", transport.ended(e)
             raise
         finally:
             attempts = current["attempts"]
             wall_s = round(time.monotonic() - attempts.began, 3)
             status, body = answered.get("status"), answered.get("body")
-            on_call(ChatCall(messages, reply, status, body, error, wall_s, tuple(attempts.lost)))
+            on_call(ChatCall(messages, reply, status, body, error, wall_s, tuple(attempts.lost), facts))
 
     return told
 

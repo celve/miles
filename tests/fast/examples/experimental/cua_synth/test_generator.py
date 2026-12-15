@@ -292,9 +292,35 @@ def test_a_call_that_keeps_dropping_is_resent_a_bounded_number_of_times_and_an_e
     assert len(lost) == 3 and all(c.context["reached"] is False for c in lost)
     assert len(sent) == transport.STATELESS_RESENDS + 1 and len(call.context["retries"]) == transport.STATELESS_RESENDS
     assert ledger.to_dict()["m"]["failed"] == transport.STATELESS_RESENDS + 1
+    assert call.context["reached"] is False
     sent = _post_playing(monkeypatch, [(500, {"text": "engine overloaded"})])
     with pytest.raises(ReplyError):
         Generator(ChatClient(base_url="http://x/v1", model="m"), CostLedger()).ask(
             [{"role": "user", "content": "q"}], _Answer
         )
     assert len(sent) == 1
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        [httpx.ReadError("")] * (transport.STATELESS_RESENDS + 1),
+        [httpx.ConnectError("refused")] * (transport.STATELESS_RESENDS + 1),
+        [httpx.ReadError(""), (503, {"text": "<html>gateway</html>"})],
+        [httpx.ReadError(""), (500, {"text": json.dumps(_ENGINE_ERROR)})],
+    ],
+)
+def test_a_report_rebuilt_from_the_log_of_a_call_that_ended_failing_books_what_the_live_ledger_did(
+    tmp_path, monkeypatch, answers
+):
+    _post_playing(monkeypatch, answers)
+    ledger, log = CostLedger(gpus={"m": 8}), CallLog(tmp_path / "calls.jsonl")
+    with pytest.raises((ReplyError, httpx.TransportError)):
+        Generator(ChatClient(base_url="http://x/v1", model="m"), ledger, log, resends=3).ask(
+            [{"role": "user", "content": "q"}], _Answer
+        )
+    counts = ("calls", "failed", "unknown_usage", "prompt_tokens")
+    live = ledger.to_dict()["m"]
+    rebuilt = pipeline.replay(read_calls(tmp_path / "calls.jsonl"), {"m": 8}, key=lambda c: c.stage)
+    assert tuple(rebuilt.to_dict()["m generate"][k] for k in counts) == tuple(live[k] for k in counts)
+    assert rebuilt.total_gpu_hours == pytest.approx(ledger.total_gpu_hours, abs=1e-6)

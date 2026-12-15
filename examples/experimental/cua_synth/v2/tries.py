@@ -374,7 +374,7 @@ def _call_log(log: CallLog, actor: Actor, candidate_id: str, dest: Path) -> Call
                 completion_tokens=completion_tokens,
                 wall_s=call.wall_s,
                 error=call.error,
-                context={**context, "turn": turns, "retries": list(call.retries)},
+                context={**context, "turn": turns, "retries": list(call.retries), **call.facts},
             )
         )
 

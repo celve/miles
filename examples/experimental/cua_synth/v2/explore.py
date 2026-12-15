@@ -860,7 +860,7 @@ class Explorer:
                 async def chat(messages: list[dict], first: bool) -> dict | None:
                     nonlocal turn
                     turn += 1
-                    reply, error, attempts = None, None, transport.Attempts()
+                    reply, error, facts, attempts = None, None, {}, transport.Attempts()
                     answered.clear()
                     try:
                         reply = await transport.resending(
@@ -871,7 +871,7 @@ class Explorer:
                         error = None if reply is not None else "context-length refusal"
                         return reply
                     except InfraAbort as e:
-                        error = f"{e.exit_status}: {e}"
+                        error, facts = f"{e.exit_status}: {e}", transport.ended(e)
                         raise
                     finally:
                         row["calls"] += 1 + len(attempts.lost)
@@ -902,7 +902,7 @@ class Explorer:
                                 completion_tokens=usage.get("completion_tokens") or 0,
                                 wall_s=round(time.monotonic() - attempts.began, 3),
                                 error=error,
-                                context={**context, "retries": attempts.resent},
+                                context={**context, "retries": attempts.resent, **facts},
                             )
                         )
 

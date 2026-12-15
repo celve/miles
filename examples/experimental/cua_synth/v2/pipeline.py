@@ -501,8 +501,8 @@ def replay(calls: list[ModelCall], gpus: dict[str, float], key) -> CostLedger:
             done = Completion(text=c.reply or "", prompt_tokens=c.prompt_tokens, completion_tokens=c.completion_tokens)
             ledger.add(c.model, done, c.wall_s, key=f"{c.model} {key(c)}", start=start)
         else:
-            # a resent attempt's own row says whether it reached the engine; an older row knows only its status
-            reached = c.context["reached"] if c.context.get("resent") else c.status is not None
+            # a row that says whether it reached the engine is taken at its word; an older row knows only its status
+            reached = c.context["reached"] if "reached" in c.context else c.status is not None
             ledger.add_failed(c.model, c.wall_s, reached=reached, key=f"{c.model} {key(c)}", start=start,
                               prompt_tokens=c.prompt_tokens, completion_tokens=c.completion_tokens)  # fmt: skip
     return ledger

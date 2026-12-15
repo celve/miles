@@ -43,7 +43,7 @@ class Lost:
     @classmethod
     def of(cls, e: BaseException, started_at: str, wall_s: float) -> "Lost":
         cause = e.__cause__ if isinstance(e, InfraAbort) else e
-        return cls(repr(cause), started_at, round(wall_s, 3), False if isinstance(cause, httpx.ConnectError) else None)
+        return cls(repr(cause), started_at, round(wall_s, 3), reached(e))
 
     @property
     def ended_at(self) -> str:
@@ -75,6 +75,18 @@ class Attempts:
 
     def lose(self, e: BaseException, ended: float) -> None:
         self.lost.append(Lost.of(e, self.began_at, ended - self.began))
+
+
+def reached(e: BaseException) -> bool | None:
+    """Whether a lost connection reached the engine: no when it never connected, else unknown."""
+    cause = e.__cause__ if isinstance(e, InfraAbort) else e
+    return False if isinstance(cause, httpx.ConnectError) else None
+
+
+def ended(e: BaseException) -> dict:
+    """What a call log row of a request that failed with ``e`` adds to its context: ``reached`` when it lost its
+    connection, which ``replay`` reads before the row's status."""
+    return {"reached": reached(e)} if transient(e) else {}
 
 
 def limits() -> httpx.Limits:
