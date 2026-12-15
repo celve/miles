@@ -6,7 +6,9 @@ import json
 import pytest
 from examples.experimental.cua_synth.calls import read_calls
 from examples.experimental.cua_synth.v2 import calibrate
-from examples.experimental.cua_synth.v2.judge import Evidence, Judge, messages
+from examples.experimental.cua_synth.v2 import judge as judge_mod
+from examples.experimental.cua_synth.v2.bundle import Trace
+from examples.experimental.cua_synth.v2.judge import Evidence, Judge, context_frames, messages
 from examples.experimental.cua_synth.v2.repair import check_frozen
 from examples.experimental.cua_synth.v2.spec import Entry, Spec, SpecError
 
@@ -59,6 +61,49 @@ def test_the_same_prompt_is_judged_once(tmp_path):
 
     assert j.label(evidence, MASKS) == j.label(evidence, MASKS)
     assert len(chat.requests) == 1
+
+
+def test_context_frames_add_the_screen_before_each_change_and_the_last_frames(tmp_path, monkeypatch):
+    trace = Trace.load(rollout(tmp_path, 0).trace_dir)
+
+    assert context_frames(trace, MASKS, range(12)) == [0, 1, 2, 9, 10, 11]
+    monkeypatch.setattr(judge_mod, "MAX_CONTEXT_FRAMES", 5)
+    assert context_frames(trace, MASKS, range(12)) == [0, 9, 10, 11]
+
+
+def test_the_context_cap_keeps_each_change_with_the_screen_before_it(tmp_path, monkeypatch):
+    trace = Trace.load(rollout(tmp_path, 0).trace_dir)
+    monkeypatch.setattr(judge_mod, "change_frames", lambda trace, masks: [0, 2, 4, 6, 8, 10, 12, 14, 28])
+
+    shown = context_frames(trace, MASKS, range(31))
+
+    assert len(shown) <= judge_mod.MAX_CONTEXT_FRAMES
+    assert shown == [0, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 27, 28, 29, 30]
+
+
+def test_context_evidence_shows_more_frames_than_key_evidence(tmp_path):
+    r = rollout(tmp_path, 0)
+    for n in range(12):
+        (r.trace_dir / "frames" / f"{n}.png").write_bytes(fx.PNG)
+
+    key = Evidence.of_trace("Tick off the to-do", r.trace_dir, MASKS)
+    context = Evidence.of_trace("Tick off the to-do", r.trace_dir, MASKS, frame_set="context")
+
+    assert [p.stem for p in key.frames] == ["0", "2"]
+    assert [p.stem for p in context.frames] == ["0", "1", "2", "9", "10", "11"]
+
+
+def test_prompt_v2_adds_the_strict_rules_and_v1_is_unchanged(tmp_path):
+    r = rollout(tmp_path, 0)
+    gen, chat = fx.generator(fx.todo_judge(), tmp_path / "calls.jsonl", "glm-judge")
+    evidence = Evidence.of_trace("Tick off the to-do", r.trace_dir, MASKS)
+
+    Judge(gen, family="glm", author_family="qwen", prompt="v2").label(evidence, MASKS)
+
+    assert chat.requests[0]["messages"][0]["content"] == judge_mod.SYSTEM + judge_mod.RULES
+    assert messages(evidence, MASKS)[0]["content"] == judge_mod.SYSTEM
+    with pytest.raises(ValueError, match="prompt"):
+        Judge(gen, family="glm", author_family="qwen", prompt="v3")
 
 
 @pytest.mark.parametrize("family, author", [("qwen", "qwen"), ("Qwen ", "qwen"), ("", "qwen")])
@@ -188,6 +233,9 @@ def test_evaluation_refuses_a_judge_not_frozen_on_the_development_half(tmp_path,
         calibrate.check_frozen(frozen, "glm-judge", url, masks, evaluation, max_tokens=16384)
     with pytest.raises(ValueError, match="development half"):
         calibrate.check_frozen(frozen, "glm-judge", url, masks, dev)
+    for setup in (calibrate.Setup(prompt="v2"), calibrate.Setup(frame_set="context")):
+        with pytest.raises(ValueError, match="changed since it was frozen"):
+            calibrate.check_frozen(frozen, "glm-judge", url, masks, evaluation, setup=setup)
     monkeypatch.setattr(calibrate, "prompt_digest", lambda: "sha256:edited")
     with pytest.raises(ValueError, match="changed since it was frozen"):
         calibrate.check_frozen(frozen, "glm-judge", url, masks, evaluation)
@@ -205,7 +253,7 @@ def test_the_masks_digest_follows_their_content(tmp_path):
     assert calibrate.masks_digest(folder) != first
 
 
-@pytest.mark.parametrize("module", ["judge", "author", "diff"])
+@pytest.mark.parametrize("module", ["judge", "author", "diff", "snapshot_diff"])
 def test_the_frozen_prompt_covers_how_the_judges_input_is_built(module, monkeypatch):
     import inspect
 
@@ -284,3 +332,26 @@ def test_a_reply_with_no_verdict_is_an_abstention_listed_apart_not_a_stopped_run
     assert "replies with no valid verdict, counted as abstentions: {'frames': 1, 'diff_only': 0}" in calibrate.render(
         result
     )
+
+
+def test_a_fresh_split_evaluates_the_whole_manifest_as_the_frozen_judge_and_setup(tmp_path, capsys):
+    from examples.experimental.cua_synth.v2.smoke import ScriptedPolicy
+
+    manifest = calibration_set(tmp_path)
+    items = calibrate.load_manifest(manifest)
+    fresh = tmp_path / "fresh.jsonl"
+    fresh.write_text("".join(json.dumps({**json.loads(line), "workflow": f"fresh-{n}"}) + "\n"
+                             for n, line in enumerate(manifest.read_text().splitlines())))  # fmt: skip
+    server = ScriptedPolicy([], filler=json.dumps({"verdict": "failed", "reason": "fixture"}))
+    with server:
+        args = ["--freeze", str(tmp_path / "frozen.json"), "--base-url", server.base_url, "--model", "judge",
+                "--family", "glm", "--author-family", "qwen", "--out", str(tmp_path / "out")]  # fmt: skip
+        assert calibrate.main([*args, "--manifest", str(manifest), "--split", "dev", "--prompt", "v2"]) == 0
+        with pytest.raises(ValueError, match="changed since it was frozen"):
+            calibrate.main([*args, "--manifest", str(fresh), "--split", "fresh"])
+        assert calibrate.main([*args, "--manifest", str(fresh), "--split", "fresh", "--prompt", "v2"]) == 0
+
+    body = json.loads((tmp_path / "out" / "report-fresh.json").read_text())
+    assert body["setup"] == {"prompt": "v2", "frame_set": "key"}
+    assert len(body["rows"]["frames"]) + len(body["report"]["incomplete"]) == len(items)
+    assert {calibrate.half(f"fresh-{n}") for n in range(len(items))} == {"dev", "eval"}

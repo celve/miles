@@ -10,6 +10,9 @@ Every upstream train task (``runtime_catalog.mobilegym``) is an S4 candidate wit
       <folder>/<n>/{rollout.json, trace/}     folder ``rollouts`` for the policy, ``solver-<name>`` for a solver
 
 A task's workflow is its task id, so the development and evaluation halves (``calibrate.half``) never share a task.
+``--split test`` takes MobileGym's 256 benchmark test tasks instead, which share no id with the train tasks: their
+prompts exist only after reset, so each record's instruction is a placeholder, and a fresh evaluation set built on them
+needs an independent label on every rollout (``manifest --independent all``).
 The verifier's label is the upstream verifier's state verdict, MobileGym's ``signals.passed`` in the saved report (the
 signal the v2 path reads), not the rollout's ``state_success``, which on upstream rows is the episode's ``is_correct``
 and so fails a right state that never called done (design A3); a rollout the verifier never scored has none.
@@ -19,11 +22,11 @@ evaluation-half rollout must have one (``cant_tell`` excludes it). Packets carry
 ids that name neither the actor nor the task; the key that maps them back is written beside the packets' folder.
 
     python -m examples.experimental.cua_synth.v2.p3 rollouts <out> --url URL --checkpoint iter_39 [--role policy] \\
-        [--name iter_39] [--tasks all|dev|eval|<file>] [--count 2] [--concurrency 32]
+        [--name iter_39] [--split train|test] [--tasks all|dev|eval|<file>] [--count 2] [--concurrency 32]
     python -m examples.experimental.cua_synth.v2.p3 masks <dir> [--tasks all]   # learn the no-op masks still missing
     python -m examples.experimental.cua_synth.v2.p3 packets <out> <dest> --masks DIR [--half dev|eval|all]
     python -m examples.experimental.cua_synth.v2.p3 manifest <out> <manifest.jsonl> --labels <dest>/labels.jsonl \\
-        [--half dev|eval|all]
+        [--half dev|eval|all] [--independent eval|all]
     python -m examples.experimental.cua_synth.v2.p3 solvers <out>
     python -m examples.experimental.cua_synth.v2.p3 latency <out>
 """
@@ -53,30 +56,56 @@ LABELS = (*calibrate.LABELS, "cant_tell")
 PACKET_SCHEMA = "cua_synth.v2.p3.packet/1"
 TASK_PREFIX = "Task: "  # pillar1.prompt.task_turn
 INDEPENDENT_HALVES = frozenset({"eval"})
+SPLITS = ("train", "test")
 
 
-def candidates(tasks: Iterable[str] | None = None) -> list[Candidate]:
-    """The upstream train tasks as spec-less candidates, in catalog order; ``tasks`` narrows them by task id."""
+def candidates(tasks: Iterable[str] | None = None, split: str = "train") -> list[Candidate]:
+    """The upstream tasks of ``split`` as spec-less candidates, in catalog order; ``tasks`` narrows them by task id."""
+    if split not in SPLITS:
+        raise ValueError(f"split {split!r}; one of {SPLITS}")
     wanted = None if tasks is None else set(tasks)
-    found = []
-    # every train task counts here, whatever split its family takes in training
-    splits = {row["suite"]: "train" for row in runtime_catalog._mobilegym_rows("train")}
-    for item in runtime_catalog.mobilegym(splits):
-        if isinstance(item, runtime_catalog.Converted):
-            task_id = item.record.reset["task_id"]
-            if wanted is None or task_id in wanted:
-                found.append(Candidate(id=task_id, record=item.record))
+    every = train_candidates() if split == "train" else test_candidates()
+    found = [c for c in every if wanted is None or c.id in wanted]
     if wanted is not None and (missing := sorted(wanted - {c.id for c in found})):
-        raise ValueError(f"not upstream MobileGym train tasks with a rendered prompt: {missing}")
+        raise ValueError(f"not upstream MobileGym {split} tasks with a prompt: {missing}")
     return found
 
 
-def pick(spec: str) -> list[str] | None:
+def train_candidates() -> list[Candidate]:
+    # every train task counts here, whatever split its family takes in training
+    splits = {row["suite"]: "train" for row in runtime_catalog._mobilegym_rows("train")}
+    items = runtime_catalog.mobilegym(splits)
+    return [
+        Candidate(id=i.record.reset["task_id"], record=i.record)
+        for i in items
+        if isinstance(i, runtime_catalog.Converted)
+    ]
+
+
+def test_candidates() -> list[Candidate]:
+    """MobileGym's benchmark test tasks, on the train tasks' template; the instruction shown is the one reset renders."""
+    template = runtime_catalog.mobilegym_template.alias()
+    out = []
+    for row in runtime_catalog._mobilegym_rows("test"):
+        record = runtime_catalog.RuntimeTaskRecord(
+            id=f"mobilegym:{row['task_id']}",
+            template=template,
+            instruction=f"MobileGym test task {row['task_id']}, rendered at reset",
+            reset={"task_id": row["task_id"], "task_seed": row["task_seed"]},
+            verify={"lang": "mobilegym-judge", "source": json.dumps({"task_id": row["task_id"]})},
+            split="held_out",
+            family=row["suite"],
+        )
+        out.append(Candidate(id=row["task_id"], record=record))
+    return out
+
+
+def pick(spec: str, split: str = "train") -> list[str] | None:
     """``all``, a half of the workflows (``dev``/``eval``), or a file of task ids, one per line."""
     if spec == "all":
         return None
     if spec in ("dev", "eval"):
-        return [c.id for c in candidates() if calibrate.half(c.id) == spec]
+        return [c.id for c in candidates(split=split) if calibrate.half(c.id) == spec]
     return [line.strip() for line in Path(spec).read_text().splitlines() if line.strip()]
 
 
@@ -227,10 +256,13 @@ def manifest_rows(
 ) -> tuple[list[dict], list[dict]]:
     """The calibration manifest (independent label where given and decided, else the verifier's) and its label
     table: every rollout's verifier label, independent label and the one used (None when excluded: ``cant_tell``, or
-    no label at all). A rollout in a half named by ``require`` without an independent label is refused, never filled
-    from the verifier."""
-    if missing := [r["dir"] for r in rows if calibrate.half(r["task"]) in require and packet_id(r["dir"]) not in labels]:
-        raise ValueError(f"{len(missing)} rollouts of the {sorted(require)} half have no independent label: {missing[:5]}")
+    no label at all). A rollout in a half named by ``require``, or of a held-out task (``--split test``, a fresh
+    evaluation set), without an independent label is refused, never filled from the verifier."""
+    needs = [r for r in rows if calibrate.half(r["task"]) in require or r["record"].split == "held_out"]
+    if missing := [r["dir"] for r in needs if packet_id(r["dir"]) not in labels]:
+        raise ValueError(
+            f"{len(missing)} rollouts of the {sorted(require)} half or held out have no independent label: {missing[:5]}"
+        )
     manifest, table = [], []
     for row in rows:
         verifier = row["verifier"]
@@ -287,8 +319,15 @@ def latency(out: Path) -> dict:
             walls.setdefault(call["stage"], []).append(float(call.get("wall_s") or 0.0))
             errors[call["stage"]] = errors.get(call["stage"], 0) + bool(call.get("error"))
     return {
-        stage: {"calls": len(w), "errors": errors[stage], "mean": statistics.fmean(w), "p50": quantile(w, 0.5),
-                "p90": quantile(w, 0.9), "p99": quantile(w, 0.99), "max": max(w)}  # fmt: skip
+        stage: {
+            "calls": len(w),
+            "errors": errors[stage],
+            "mean": statistics.fmean(w),
+            "p50": quantile(w, 0.5),
+            "p90": quantile(w, 0.9),
+            "p99": quantile(w, 0.99),
+            "max": max(w),
+        }  # fmt: skip
         for stage, w in sorted(walls.items())
     }
 
@@ -304,11 +343,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     run.add_argument("--name", default=None, help="a solver's folder is solver-<name>")
     run.add_argument("--request", default="{}", help="JSON merged into each chat request (model, sampling)")
     run.add_argument("--timeout", type=float, default=600.0, help="seconds per chat request")
+    run.add_argument("--split", choices=SPLITS, default="train", help="MobileGym's train or benchmark test tasks")
     run.add_argument("--tasks", default="all", help="all, dev, eval, or a file of task ids")
     run.add_argument("--count", type=int, default=2)
     run.add_argument("--concurrency", type=int, default=32)
     mk = sub.add_parser("masks", help="learn the no-op masks the task set's apps still lack")
     mk.add_argument("dir", type=Path)
+    mk.add_argument("--split", choices=SPLITS, default="train")
     mk.add_argument("--tasks", default="all")
     pk = sub.add_parser("packets", help="blind packets for the independent labeller")
     pk.add_argument("out", type=Path)
@@ -323,6 +364,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     mf.add_argument("--folder", default=POLICY_FOLDER)
     mf.add_argument("--actor", default="policy")
     mf.add_argument("--half", choices=("dev", "eval", "all"), default="all", help="the rollouts to write")
+    mf.add_argument("--independent", choices=("eval", "all"), default="eval", help="halves needing independent labels")
     for name in ("solvers", "latency"):
         sub.add_parser(name).add_argument("out", type=Path)
     args = parser.parse_args(argv)
@@ -337,10 +379,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         tries = Tries(args.out, actor if args.role == "policy" else stand_in, actor if args.role == "solver" else None,
                       concurrency=args.concurrency)  # fmt: skip
         folder = POLICY_FOLDER if args.role == "policy" else f"solver-{args.name}"
-        rows = asyncio.run(collect(tries, args.role, candidates(pick(args.tasks)), args.count, folder))
+        chosen = candidates(pick(args.tasks, args.split), args.split)
+        rows = asyncio.run(collect(tries, args.role, chosen, args.count, folder))
         print(json.dumps({"rollouts": len(rows), "successes": sum(r["success"] for r in rows), "folder": folder}))
     elif args.command == "masks":
-        apps = {a for c in candidates(pick(args.tasks)) for a in runtime_catalog._mobilegym_apps()[c.id]}
+        chosen = candidates(pick(args.tasks, args.split), args.split)
+        apps = {a for c in chosen for a in runtime_catalog._mobilegym_apps()[c.id]}
         print(json.dumps(asyncio.run(learn_masks(args.dir, apps)), indent=1))
     elif args.command == "packets":
         rows = [r for r in rollouts(args.out, args.folder) if args.half in ("all", calibrate.half(r["task"]))]
@@ -351,7 +395,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps({"packets": len(key), "key": str(key_path)}))
     elif args.command == "manifest":
         rows = [r for r in rollouts(args.out, args.folder) if args.half in ("all", calibrate.half(r["task"]))]
-        manifest, table = manifest_rows(rows, load_labels(args.labels), args.actor)
+        require = INDEPENDENT_HALVES if args.independent == "eval" else frozenset({"dev", "eval"})
+        manifest, table = manifest_rows(rows, load_labels(args.labels), args.actor, require=require)
         args.manifest.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in manifest))
         table_path = args.manifest.with_suffix(".labels.jsonl")
         table_path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in table))

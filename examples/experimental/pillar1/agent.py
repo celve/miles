@@ -190,7 +190,14 @@ async def run(
 
             if on_call is not None:
                 chat = _told(chat, policy, on_call)
-            return await run_episode(screen, record, verifier, chat, coordinates=coordinates or config.coordinates)
+            return await run_episode(
+                screen,
+                record,
+                verifier,
+                chat,
+                coordinates=coordinates or config.coordinates,
+                whole_details=evidence is not None,
+            )
 
 
 @dataclass(frozen=True)
@@ -238,20 +245,28 @@ def _told(chat: Chat, client: httpx.AsyncClient, on_call: Callable[[ChatCall], N
 
 
 async def run_episode(
-    screen: Screen, record: RuntimeTaskRecord, verifier: Verifier, chat: Chat, *, coordinates: Coordinates
+    screen: Screen,
+    record: RuntimeTaskRecord,
+    verifier: Verifier,
+    chat: Chat,
+    *,
+    coordinates: Coordinates,
+    whole_details: bool = False,
 ) -> dict:
     """The loop on an open screen, then its verdict; ``chat`` answers a request with the assistant message, or None
-    when the session refused it as too long."""
+    when the session refused it as too long. A v2 record's verdict details stay whole, and so do any S4 episode's
+    (``whole_details``), since S4 parses the raw report."""
     started, log = time.monotonic(), EpisodeLog(family=screen.family)
     prompt = system_prompt(screen=screen.size, coordinates=coordinates, max_turns=screen.max_turns)
     messages = [{"role": "system", "content": prompt}, task_turn(screen.instruction, await screen.observe(None))]
     answer, end, v2 = None, "max_turns", source_of(record) == CUA_SYNTH
+    whole = v2 or whole_details
 
     async def early(reward: float, end: str) -> dict:
         screen.end_episode(STOP_REASONS[end], None)
         # a v2 row's state is judged on every exit, so S4 can compare it with the judge's
         verdict = await _judge(record, verifier, screen, None, end, log.gate) if v2 else None
-        return _result(reward, end, log, started, verdict, whole=v2)
+        return _result(reward, end, log, started, verdict, whole=whole)
 
     for turn in range(1, screen.max_turns + 1):
         asked = time.monotonic()
@@ -279,7 +294,7 @@ async def run_episode(
             refused, log.refused = str(e), log.refused + 1
         messages.append(observation_turn(await screen.observe(action), turn=turn, refused=refused))
     verdict = await _judge(record, verifier, screen, answer, end, log.gate)
-    return _result(0.0 if log.gate else verdict.score, end, log, started, verdict, whole=v2)
+    return _result(0.0 if log.gate else verdict.score, end, log, started, verdict, whole=whole)
 
 
 class FramedScreen:
