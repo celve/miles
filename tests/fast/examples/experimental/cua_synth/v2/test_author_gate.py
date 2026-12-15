@@ -778,10 +778,11 @@ def test_a_new_events_unstated_defaults_are_free_while_its_title_and_kind_stay_p
 @pytest.mark.parametrize(
     "instruction, title",
     [("为下个月新建一个日程，标题写‘读书笔记’", "读书笔记"), ('Create an event next month called "读书笔记".', "读书笔记"),
-     ('Create an event tomorrow titled "tomorrow".', "tomorrow")],
+     ('Create an event tomorrow titled "tomorrow".', "tomorrow"),
+     ('Create an event for "tomorrow" titled "tomorrow".', "tomorrow")],
 )  # fmt: skip
 def test_a_new_event_whose_time_is_said_in_words_needs_its_time_entry(instruction, title, tmp_path):
-    # sol's #305 round-1 and round-2 cases on the real calendar trace: an event moved a day or a month must not pass
+    # sol's #305 round-1 to round-3 cases on the real calendar trace: an event moved a day or a month must not pass
     trace = cases.load("calendar.create", tmp_path, fixture=cases.CALENDAR)
     end = edited_event(trace, title=title)
     reply = cases.reply(instruction, [calendar_event("title", title, "required")], [{"text": title, "entry": 0}])

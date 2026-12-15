@@ -36,6 +36,7 @@ import itertools
 import json
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
@@ -795,12 +796,18 @@ def _copied_fields(row: dict, start: Bundle) -> set[str]:
 def _check_time(group: list[Entry], spec: Spec, start: Bundle, end: Bundle) -> None:
     """Refuse a new row whose time the instruction says in words while no required entry checks a time field, since
     the row's unstated fields are free and the verifier would accept any time."""
-    # a quoted text bound to an entry is what it states (a note titled "Tomorrow"), not when; the words around it stay
-    stated = {_norm(b.text) for b in spec.literals if b.to != "label"}
-    instruction = _QUOTED.sub(
-        lambda m: " " if _norm(next(g for g in m.groups() if g is not None)) in stated else m.group(0),
-        spec.instruction,
-    )
+    # a quoted text bound to an entry is what it states (a note titled "Tomorrow"), not when; one quoted span per
+    # binding is masked, so a second "tomorrow" that could be the date stays in the scan
+    stated = Counter(_norm(b.text) for b in spec.literals if b.to != "label")
+
+    def mask(m: re.Match) -> str:
+        text = _norm(next(g for g in m.groups() if g is not None))
+        if stated[text] <= 0:
+            return m.group(0)
+        stated[text] -= 1
+        return " "
+
+    instruction = _QUOTED.sub(mask, spec.instruction)
     said = list(dict.fromkeys(m.group(0) for m in TIME_WORDS.finditer(instruction)))
     if not said:
         return
