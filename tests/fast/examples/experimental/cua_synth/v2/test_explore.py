@@ -814,9 +814,12 @@ def test_each_try_logs_its_goals_and_the_runs_share_and_the_report_sets_compound
     assert by_goals["1"]["diff_size"] == 1
 
 
-def test_the_share_flag_reaches_the_planner(tmp_path):
+def test_the_share_flag_reaches_a_new_planner_and_a_resume_keeps_the_saved_share(tmp_path):
     parser = argparse.ArgumentParser()
     explore.add_compound_share(parser)
-    assert parser.parse_args([]).compound_share == explore.COMPOUND_SHARE == 0.5
+    (tmp_path / "new").mkdir()
+    new = explore.open_planner(tmp_path / "new", run_seed="r", compound_share=parser.parse_args([]).compound_share)
+    assert new.state.compound_share == explore.COMPOUND_SHARE == 0.5
     share = parser.parse_args(["--compound-share", "0.25"]).compound_share
     assert explore.open_planner(tmp_path, run_seed="r", compound_share=share).state.compound_share == 0.25
+    assert explore.open_planner(tmp_path, run_seed="r", compound_share=None).state.compound_share == 0.25

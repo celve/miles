@@ -979,7 +979,7 @@ def open_planner(
     run_seed: str,
     inventory: Path | None = None,
     allow_provisional: bool = False,
-    compound_share: float = COMPOUND_SHARE,
+    compound_share: float | None = None,
 ) -> Planner:
     inv = Inventory.load(inventory or INVENTORY_DIR / "mobilegym.json")
     splits = split_policy.load_or_create(out / "split.json", [inv])
@@ -997,8 +997,9 @@ def add_compound_share(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--compound-share",
         type=float,
-        default=COMPOUND_SHARE,
-        help="the share of each cell's tries that ask for 2 or 3 related changes, fixed for the run (0 to 1)",
+        default=None,
+        help=f"the share of each cell's tries that ask for 2 or 3 related changes, fixed for the run (0 to 1); default"
+        f" {COMPOUND_SHARE} for a new run, the saved share on resume",
     )
 
 

@@ -367,16 +367,17 @@ def test_a_compound_brief_is_one_depth_step_deeper_per_extra_change_and_keeps_it
     t, brief = p.next_try()
     assert brief.goals in COMPOUND_GOALS and brief.depth_target == DEPTHS[brief.goals - 1]
     assert p.brief(t.id).goals == brief.goals
-    assert _only(tmp_path, compound_share=1.0).brief(t.id) == brief
+    assert _only(tmp_path, compound_share=1.0).brief(t.id) == brief == _only(tmp_path).brief(t.id)
     with pytest.raises(PlannerError, match="compound_share"):
         _only(tmp_path, compound_share=0.5)
 
 
-def test_a_state_saved_before_compound_tries_resumes_single_goal_only(tmp_path):
+def test_a_state_saved_before_compound_tries_resumes_single_goal_unless_given_another_share(tmp_path):
     p = _only(tmp_path, compound_share=0.0)
     body = json.loads(p.path.read_text())
     del body["compound_share"]
     p.path.write_text(json.dumps(body))
-    assert _only(tmp_path, compound_share=0.0).next_try()[1].goals == 1
+    assert _only(tmp_path).next_try()[1].goals == 1
+    assert _only(tmp_path, compound_share=0.0).state.compound_share == 0.0
     with pytest.raises(PlannerError, match="compound_share"):
-        _only(tmp_path)
+        _only(tmp_path, compound_share=0.5)

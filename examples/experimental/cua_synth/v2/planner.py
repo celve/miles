@@ -9,8 +9,8 @@ as uncovered, or it is `stuck`: `STUCK_AFTER` failures in a row, in the order tr
 A stuck cell stays stuck, whatever its pending tries return, until a human releases it.
 
 Every try gets its reset seed when it is handed out, derived from the run seed, cell and attempt and never from a
-record id, and the try is saved before the explorer sees it. A share of each cell's tries (``compound_share``, fixed for
-the run) are compound: the brief asks for 2 or 3 related changes in one episode (``CellBrief.goals``), one depth step
+record id, and the try is saved before the explorer sees it. About a share of each cell's tries (``compound_share``, fixed
+for the run) are compound: the brief asks for 2 or 3 related changes in one episode (``CellBrief.goals``), one depth step
 deeper, which a one-change task too easy for a trained policy cannot give. All state lives in one JSON file, rewritten atomically
 after every change, so reopening the file resumes the run.
 """
@@ -133,9 +133,10 @@ class Planner:
         *,
         run_seed: str,
         allow_provisional: bool = False,
-        compound_share: float = COMPOUND_SHARE,
+        compound_share: float | None = None,
     ) -> "Planner":
-        """Resume the run saved at `path`, refusing other inputs than it started from, or start one there."""
+        """Resume the run saved at `path`, refusing other inputs than it started from, or start one there; a new run's
+        `compound_share` defaults to `COMPOUND_SHARE`, a resumed one keeps its saved share unless given another."""
         path = Path(path)
         base = {inv.substrate: inv.digest() for inv in inventories}
         if len(base) != len(inventories):
@@ -149,7 +150,7 @@ class Planner:
                 "run_seed": run_seed,
                 "splits": splits,
                 "allow_provisional": allow_provisional,
-                "compound_share": compound_share,
+                "compound_share": state.compound_share if compound_share is None else compound_share,
                 "base": base,
             }
             saved = {
@@ -167,7 +168,7 @@ class Planner:
             run_seed=run_seed,
             splits=splits,
             allow_provisional=allow_provisional,
-            compound_share=compound_share,
+            compound_share=COMPOUND_SHARE if compound_share is None else compound_share,
             base_digests=base,
             inventories={inv.substrate: inv for inv in inventories},
         )
@@ -290,9 +291,9 @@ class Planner:
         )
 
     def goals(self, t: Try) -> int:
-        """1, or for a compound try 2 or 3: a cell's attempts are compound at exactly ``compound_share`` over any run
-        of them (a low-discrepancy sequence started at a phase drawn from the run seed and cell), and how many changes
-        is drawn from the try's seed."""
+        """1, or for a compound try 2 or 3: in any run of a cell's attempts the compound ones stay within one of
+        ``compound_share`` of them (a low-discrepancy sequence started at a phase drawn from the run seed and cell),
+        and how many changes is drawn from the try's seed."""
         share = self.state.compound_share
         phase = int.from_bytes(
             hashlib.sha256(f"{self.state.run_seed}\0compound\0{t.cell_id}".encode()).digest()[:4], "big"

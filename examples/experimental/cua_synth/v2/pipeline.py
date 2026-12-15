@@ -815,19 +815,20 @@ def main(argv: list[str] | None = None) -> None:
         if problem := resumed_judge(args.out, judge_setup):
             parser.error(problem)
         args.out.mkdir(parents=True, exist_ok=True)
+        planner = explore.open_planner(
+            args.out,
+            run_seed=args.run_seed,
+            inventory=args.inventory,
+            allow_provisional=args.allow_provisional,
+            compound_share=args.compound_share,
+        )
         config = {"schema": SCHEMA, "gpus": _gpus(args.gpus), "judge_family": args.judge_family,
                   "author_family": args.author_family, "run_seed": args.run_seed, "judge": judge_setup}  # fmt: skip
         _write_json(args.out / "pipeline.json", config)
         kwargs = {"model": args.model, "temperature": args.temperature, "max_tokens": args.max_tokens}
         explorer = explore.Explorer(
             args.out,
-            explore.open_planner(
-                args.out,
-                run_seed=args.run_seed,
-                inventory=args.inventory,
-                allow_provisional=args.allow_provisional,
-                compound_share=args.compound_share,
-            ),
+            planner,
             base_url=args.base_url,
             request_kwargs={k: v for k, v in kwargs.items() if v is not None},
             spec=SandboxSpec(
