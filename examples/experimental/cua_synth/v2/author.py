@@ -173,8 +173,13 @@ def messages(trace: Trace, trace_dir: Path, masks: Masks, brief: CellBrief) -> l
 
 
 def key_frames(trace: Trace, masks: Masks) -> list[int]:
-    """The first screen (frame 0, before any action), each frame where the material change moved, and the last, at
-    most ``MAX_KEY_FRAMES``."""
+    """``change_frames``, at most ``MAX_KEY_FRAMES``: the first, the earliest changes, and the last."""
+    frames = change_frames(trace, masks)
+    return frames if len(frames) <= MAX_KEY_FRAMES else [*frames[: MAX_KEY_FRAMES - 1], frames[-1]]
+
+
+def change_frames(trace: Trace, masks: Masks) -> list[int]:
+    """The first screen (frame 0, before any action), each frame where the material change moved, and the last."""
     bundles = [*trace.steps, *([trace.end] if trace.end else [])]
     frames, seen = [0], frozenset()
     for i, bundle in enumerate(bundles):
@@ -182,8 +187,7 @@ def key_frames(trace: Trace, masks: Masks) -> list[int]:
         if bundle.frame is not None and (now != seen or i == len(bundles) - 1):
             frames.append(bundle.frame)
         seen = now
-    frames = list(dict.fromkeys(frames))
-    return frames if len(frames) <= MAX_KEY_FRAMES else [*frames[: MAX_KEY_FRAMES - 1], frames[-1]]
+    return list(dict.fromkeys(frames))
 
 
 def _action(step: int, action: Any) -> dict:

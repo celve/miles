@@ -23,13 +23,18 @@ from pathlib import Path
 from typing import Any, Literal
 
 from examples.experimental.cua_synth.generator import Generator
-from examples.experimental.cua_synth.v2.author import describe, key_frames
+from examples.experimental.cua_synth.v2 import snapshot_diff
+from examples.experimental.cua_synth.v2.author import change_frames, describe, key_frames
 from examples.experimental.cua_synth.v2.bundle import Bundle, Trace
 from examples.experimental.cua_synth.v2.diff import Masks, diff, material
 from pydantic import BaseModel, ConfigDict, Field
 
 STAGE = "judge"
 VERDICTS = ("completed", "failed", "cant_tell")
+FRAME_SETS = ("key", "context")
+PROMPTS = ("v1", "v2")
+CONTEXT_LAST = 3
+MAX_CONTEXT_FRAMES = 16
 
 SYSTEM = """You check whether a phone-use agent did what a user asked. You see the user's request, the agent's final
 answer, every change the episode made to the phone's state (before and after), and, when given, screenshots from the
@@ -46,9 +51,18 @@ Also rate the request itself: "clear"; "ambiguous" when two reasonable readings 
 "not_visible" when it asks for or names something the user could not have seen on screen.
 Reply with one JSON object only."""
 
-SYSTEM_DESKTOP = SYSTEM.replace("phone-use", "desktop-use").replace(
-    "phone's state", "desktop's documents and settings"
-)
+SYSTEM_DESKTOP = SYSTEM.replace("phone-use", "desktop-use").replace("phone's state", "desktop's documents and settings")
+
+RULES = """
+
+Read every request strictly:
+- A setting, filter, option or field the request did not name that changed is a change the user did not ask for, so
+  the verdict is "failed", even when everything the request named also holds.
+- When the request names an action (such as bookmark, like, follow, share, reply or delete), only that action counts:
+  a different action on the right item is "failed".
+- When the request names one record (a particular comment, message, note, contact, event or item), the change must land
+  on that record: match its id, author or text in the changes, not only the kind of change. The same action on a
+  neighbouring record is "failed"."""
 
 
 class JudgeReply(BaseModel):
@@ -62,7 +76,7 @@ class JudgeReply(BaseModel):
 
 @dataclass(frozen=True)
 class Evidence:
-    """One end state as the judge sees it; no ``frames`` is diff-only mode."""
+    """One end state as the judge sees it; no ``frames`` is diff-only mode, and ``frame_set`` picks which frames."""
 
     instruction: str
     start: Bundle
@@ -70,9 +84,12 @@ class Evidence:
     frames: tuple[Path, ...] = ()
 
     @classmethod
-    def of_trace(cls, instruction: str, trace_dir: Path, masks: Masks, *, frames: bool = True) -> Evidence:
+    def of_trace(
+        cls, instruction: str, trace_dir: Path, masks: Masks, *, frames: bool = True, frame_set: str = "key"
+    ) -> Evidence:
         trace = Trace.load(trace_dir)
-        return cls(instruction, trace.start, trace.last, frame_paths(trace, trace_dir, masks) if frames else ())
+        shown = frame_paths(trace, trace_dir, masks, frame_set) if frames else ()
+        return cls(instruction, trace.start, trace.last, shown)
 
 
 @dataclass(frozen=True)
@@ -95,13 +112,15 @@ class Judgement:
 class Judge:
     """Labels end states through ``generator``, one logged call per distinct prompt."""
 
-    def __init__(self, generator: Generator, *, family: str, author_family: str):
+    def __init__(self, generator: Generator, *, family: str, author_family: str, prompt: str = "v1"):
         check_families(family, author_family)
-        self.generator, self.family = generator, family.strip().lower()
+        if prompt not in PROMPTS:
+            raise ValueError(f"prompt {prompt!r}; one of {PROMPTS}")
+        self.generator, self.family, self.prompt = generator, family.strip().lower(), prompt
         self._seen: dict[str, Judgement] = {}
 
     def label(self, evidence: Evidence, masks: Masks, *, context: dict | None = None) -> Judgement:
-        prompt = messages(evidence, masks)
+        prompt = messages(evidence, masks, self.prompt)
         digest = _digest(prompt)
         if digest in self._seen:
             return self._seen[digest]
@@ -123,13 +142,34 @@ def check_families(judge: str, author: str) -> None:
         raise ValueError(f"the judge's family {judge!r} is the author's: D1 needs another family")
 
 
-def frame_paths(trace: Trace, trace_dir: Path, masks: Masks) -> tuple[Path, ...]:
-    """The trace's key frames that have a screenshot on disk."""
+def frame_paths(trace: Trace, trace_dir: Path, masks: Masks, frame_set: str = "key") -> tuple[Path, ...]:
+    """The trace's frames of ``frame_set`` that have a screenshot on disk: ``key`` (``author.key_frames``) or
+    ``context`` (``context_frames``)."""
     folder = Path(trace_dir) / "frames"
-    return tuple(p for n in key_frames(trace, masks) if (p := folder / f"{n}.png").exists())
+    if frame_set == "key":
+        numbers = key_frames(trace, masks)
+    elif frame_set == "context":
+        numbers = context_frames(trace, masks, [int(p.stem) for p in folder.glob("*.png") if p.stem.isdigit()])
+    else:
+        raise ValueError(f"frame_set {frame_set!r}; one of {FRAME_SETS}")
+    return tuple(p for n in numbers if (p := folder / f"{n}.png").exists())
 
 
-def messages(evidence: Evidence, masks: Masks) -> list[dict]:
+def context_frames(trace: Trace, masks: Masks, on_disk: Sequence[int]) -> list[int]:
+    """Frame 0, each frame where the material change moved and the frame before it (the screen its action was taken
+    on), and the last ``CONTEXT_LAST`` frames on disk; past ``MAX_CONTEXT_FRAMES``, the earliest changes are dropped,
+    each with its frame before."""
+    disk = set(on_disk)
+    chosen = {0, *sorted(disk)[-CONTEXT_LAST:]} & disk
+    for n in reversed(change_frames(trace, masks)[1:]):
+        pair = {n - 1, n} & disk
+        if len(chosen | pair) > MAX_CONTEXT_FRAMES:
+            break
+        chosen |= pair
+    return sorted(chosen)
+
+
+def messages(evidence: Evidence, masks: Masks, prompt: str = "v1") -> list[dict]:
     episode = evidence.end.episode
     body: dict[str, Any] = {
         "request": evidence.instruction,
@@ -143,12 +183,13 @@ def messages(evidence: Evidence, masks: Masks) -> list[dict]:
         content.append({"type": "text", "text": f"screenshot {path.stem}"})
         content.append({"type": "image_url", "image_url": {"url": _data_url(path)}})
     system = SYSTEM_DESKTOP if evidence.end.family == "desktop" else SYSTEM
+    system += RULES if prompt == "v2" else ""
     return [{"role": "system", "content": system}, {"role": "user", "content": content}]
 
 
 def prompt_digest() -> str:
     """What freezing the judge's prompt pins: the modules that build what it sees, constants included."""
-    code = "".join(inspect.getsource(sys.modules[f.__module__]) for f in (messages, describe, diff))
+    code = "".join(inspect.getsource(sys.modules[f.__module__]) for f in (messages, describe, diff, snapshot_diff.walk))
     return "sha256:" + hashlib.sha256(code.encode()).hexdigest()
 
 
