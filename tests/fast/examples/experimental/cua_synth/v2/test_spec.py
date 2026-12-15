@@ -928,3 +928,18 @@ def test_a_forbidden_object_on_a_new_row_is_pinned_whole():
 
     assert passes(verifier, START, end)
     assert not passes(verifier, START, with_items(ROWS + [{**new, "style": {"bold": True, "italic": True}}]))
+
+
+def test_a_new_rows_fields_copied_from_the_item_it_refers_to_stay_pinned():
+    # LIN-3993's S5 rerun: a liked 搁浅 by another artist passed, since the instruction names only the title
+    catalog = [{"id": "c9", "text": "Swim", "list": "pool", "color": "blue"}]
+    start = with_items(ROWS, other={"catalog": catalog})
+    liked = {"id": "c9", "text": "Swim", "list": "pool", "color": "blue", "done": False}
+    end = with_items(ROWS + [liked], start)
+
+    verifier = compiled([entry("todo.items", "Swim", entity="new_row", field="text")], start=start, end=end)
+
+    (expected,) = [a["expected"] for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once"]
+    assert expected == {"id": "c9", "text": "Swim", "list": "pool", "color": "blue"}
+    assert not passes(verifier, start, with_items(ROWS + [{**liked, "list": "other"}], start))
+    assert passes(verifier, start, with_items(ROWS + [{**liked, "done": True}], start))

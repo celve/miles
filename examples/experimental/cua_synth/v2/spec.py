@@ -744,8 +744,34 @@ def frozen_fields(group: list[Entry], start: Bundle, end: Bundle) -> dict:
     # a reference the start holds nowhere is one the app minted for this row, as it mints an id (a meeting's number)
     minted = {k for k, v in row.items() if _reference(k) and not {_norm(d) for d in displays(v)} & held}
     forbidden = {e.field for e in group if e.cls == "forbidden"}
-    return {k: v for k, v in row.items() if k not in listed and k not in BOOKKEEPING and k not in stamped
-            and (k in forbidden or (k not in minted and pinned(k, declared.get(k), v)))}  # fmt: skip
+    copied = _copied_fields(row, start)
+    return {k: v for k, v in row.items() if k not in listed and k not in stamped
+            and (k in copied or (k not in BOOKKEEPING
+                                 and (k in forbidden or (k not in minted and pinned(k, declared.get(k), v)))))}  # fmt: skip
+
+
+def _copied_fields(row: dict, start: Bundle) -> set[str]:
+    """The fields a new row copies from the existing item it refers to (a liked song from its track: id, title, artist),
+    which name which item it is; empty when the row's id is the app's own new one."""
+    field = next((f for f in BENCH_ID_FIELDS if f in row), None)
+    if field is None or not isinstance(row[field], (str, int)) or isinstance(row[field], bool):
+        return set()
+    found: set[str] = set()
+
+    def walk(value: Any) -> None:
+        if isinstance(value, dict):
+            if str(value.get(field)) == str(row[field]):
+                shared = {k for k, v in value.items() if k in row and same(row[k], v)}
+                if shared - {field}:
+                    found.update(shared)
+            for v in value.values():
+                walk(v)
+        elif isinstance(value, list):
+            for v in value:
+                walk(v)
+
+    walk([start.sources.get("apps"), start.sources.get("os")])
+    return found
 
 
 def _check_time(group: list[Entry], spec: Spec, start: Bundle, end: Bundle) -> None:
