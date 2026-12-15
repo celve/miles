@@ -101,8 +101,9 @@ Rules:
   names the place and quotes only the text after it. An office document's {"format"} and {"slide"} items are its
   structure: they come with its paragraphs and are never entries.
 - A setting's "label" is what the app shows for it: an instruction that requires the setting names it by that label,
-  and a setting with options by its option's label, never by its config key or stored value; a quoted label or option
-  needs no binding. A setting whose label is null cannot be required.
+  and a setting with options by its option's label, never by its config key or stored value: say "set <label> to
+  <option>", without describing the value it had. A quoted label or option needs no binding. A setting whose label
+  is null cannot be required.
 - match: "exact", or "any_of" with "options" when the instruction itself names each option.
 - Values are targets, never "discovered".
 Reply with one JSON object only."""

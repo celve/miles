@@ -98,6 +98,7 @@ _AT_OPTION = re.compile(r"\b(?:to|as|select|choose|pick|enable|turn\s+on|switch\
 _DOUBLE_QUOTED = re.compile(r'"[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』|《[^》]*》')
 _CHOOSE = frozenset({"to", "into", "as", "select", "choose", "pick", "use", "enable", "on", "show", "display"})
 _SET_VERBS = frozenset({"show", "shows", "ask", "asks", "display", "displays", "play", "plays", "start", "starts"})
+_STATE = frozenset({"currently", "already", "still", "now", "is", "was", "are", "been"})
 _LISTED = re.compile(r"\s*(?:,\s*(?:and|or)?|and|or)\s+(?:the\s+)?", re.IGNORECASE)
 _AT_SET = re.compile(r"\bset\s+(?:the\s+)?$", re.IGNORECASE)
 _SET_TO = re.compile(r"\s+to\b", re.IGNORECASE)
@@ -214,7 +215,7 @@ def _check_labels(spec: Spec) -> None:
         options = label.get("options") or {}
         for value in admitted(entry) if options else ():
             allowed = [w for v in admitted(entry) for w in options.get(str(v), [])]
-            if not any(_chosen(w, tokens, allowed) for w in options.get(str(value), [[str(value)]])):
+            if not any(_chosen(w, spec.instruction, allowed) for w in options.get(str(value), [[str(value)]])):
                 raise SpecError(
                     f"required entry {index} sets {label['label']!r} to {value!r}, which the app shows as "
                     f"{' / '.join(' '.join(w) for w in options.get(str(value), []))!r}: name that option as "
@@ -239,21 +240,37 @@ def _said_not_from(words: list[str], tokens: list[str]) -> bool:
     return any(tokens[i : i + len(words)] == words and _before(tokens, i) != "from" for i in range(len(tokens)))
 
 
-def _chosen(words: list[str], tokens: list[str], allowed: list[list[str]], depth: int = 0) -> bool:
-    """Whether ``words`` occur where an option is chosen, not merely named: right after to/as/select/use/turn on ...
-    ("switch the theme to [the] Classic"), as an adverb before the verb it sets ("always show"), or after "or" past
-    another allowed option chosen so ("to Classic or QT")."""
+def _chosen(words: list[str], instruction: str, allowed: list[list[str]]) -> bool:
+    """Whether ``words`` are the destination of the instruction's setting command, not merely named: right after
+    to/as/select/use/turn on ... ("switch the theme to [the] Classic"), or listed with "or" after another allowed
+    option so ("to Classic or QT"), with no destination after it and no state described ("currently set to"); or as an
+    adverb opening a clause before the verb it sets ("In VLC, always show ...")."""
+    tokens = _tokens(instruction)
+    if re.search(
+        rf"(?:^|[,;:.!?])\s*{r'\s+'.join(map(re.escape, words))}\s+(?:{'|'.join(_SET_VERBS)})\b", instruction, re.I
+    ):
+        return True
     for i in range(len(tokens)):
         if tokens[i : i + len(words)] != words:
             continue
-        before, after = _before(tokens, i), tokens[i + len(words) : i + len(words) + 1]
-        if before in _CHOOSE or after and after[0] in _SET_VERBS:
+        j = i
+        while _before(tokens, j) == "or":
+            k = _cue(tokens, j) - 1
+            if not any(tokens[k - len(w) + 1 : k + 1] == w for w in allowed if w):
+                break
+            j = next(k - len(w) + 1 for w in allowed if w and tokens[k - len(w) + 1 : k + 1] == w)
+        cue = _cue(tokens, j)
+        later = set(tokens[i + len(words) :]) & (_CHOOSE | {"back"})
+        if _before(tokens, j) in _CHOOSE and not later and not set(tokens[max(0, cue - 3) : cue]) & _STATE:
             return True
-        if before == "or" and depth < 3:
-            head = tokens[: i - 1]
-            if any(head[len(head) - len(w) :] == w and _chosen(w, head, allowed, depth + 1) for w in allowed if w):
-                return True
     return False
+
+
+def _cue(tokens: list[str], i: int) -> int:
+    """The index of the word before ``tokens[i]``, past any article."""
+    while i > 0 and tokens[i - 1] in ("the", "a", "an"):
+        i -= 1
+    return i - 1
 
 
 def _before(tokens: list[str], i: int) -> str | None:

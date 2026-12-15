@@ -941,6 +941,7 @@ def test_a_removed_line_is_stated_by_a_word_changed_in_it_or_by_replacing_all_th
         ("qt-continue", "0", 'In VLC, set "Continue playback?" to "Never".', None),
         ("qt-continue", "0", 'In VLC, set "Continue playback?" to Never.', None),
         ("qt-continue", "0", 'Never set "Continue playback?" to "Never".', "the instruction says 'Never'"),
+        ("qt-notification", "2", "In VLC, turn off the Always show media change popup setting.", "name that option"),
         ("qt-continue", "2", 'In VLC, set "Continue playback?" to "Ask".', "literal 'Ask' does not state the value"),
     ],
 )  # fmt: skip
@@ -973,6 +974,9 @@ def test_a_quoted_label_names_its_setting_and_a_switch_turns_the_way_the_instruc
         ('In Google Chrome, open the Appearance settings and switch the theme from "Classic" back to the system option.', True, "name that option"),
         ("Switch the theme from the Classic theme to the system option.", False, "name that option"),
         ('In Google Chrome, switch the theme to the "Classic" theme.', False, None),
+        ("In Google Chrome, change the theme currently set to Classic back to the system option.", False, "name that option"),
+        ('In Google Chrome, change the theme currently set to "Classic" back to the system option.', True, "name that option"),
+        ("With the Chrome theme on Classic, switch it back to the system option.", False, "name that option"),
     ],
 )  # fmt: skip
 def test_chromes_theme_is_named_by_the_button_that_sets_it_and_no_other(instruction, bound, why):
