@@ -703,3 +703,21 @@ def test_a_run_is_never_resumed_under_another_judge(tmp_path):
     assert json.loads((out / "pipeline.json").read_text()) == {"judge": setup}
     assert pipeline.resumed_judge(out, {**setup, "base_url": "http://elsewhere"}) is None
     assert pipeline.resumed_judge(tmp_path / "new", setup) is None
+
+
+def test_a_run_resumed_under_another_compound_share_is_refused_before_its_metadata_is_rewritten(tmp_path):
+    from examples.experimental.cua_synth.v2.planner import PlannerError
+
+    out = tmp_path / "out"
+    out.mkdir()
+    explore.open_planner(out, run_seed="pipeline", compound_share=0.5)
+
+    with pytest.raises(PlannerError, match="compound_share"):
+        pipeline.main(run_args(out, "--run-seed", "pipeline", "--compound-share", "0.25"))
+    assert not (out / "pipeline.json").exists()
+
+
+def test_a_bad_gpus_argument_is_refused_before_any_planner_state_is_written(tmp_path):
+    with pytest.raises(ValueError, match="--gpus"):
+        pipeline.main(run_args(tmp_path / "out", "--gpus", "bad"))
+    assert not (tmp_path / "out" / "planner.json").exists()

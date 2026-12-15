@@ -288,6 +288,7 @@ def main(argv: list[str] | None = None) -> None:
     go.add_argument("--run-seed", default="p2-funnel")
     go.add_argument("--inventory", type=Path, default=None, help="default: the MobileGym one; inventory/desktop.json")
     go.add_argument("--allow-provisional", action="store_true", help="hand out provisional cells (the desktop stub's)")
+    explore.add_compound_share(go)
     go.add_argument("--mobilegym-root", default=None, help="the offline judge's MobileGym checkout (default: env)")
     show = sub.add_parser("report", help="print the report of a run")
     show.add_argument("out", type=Path)
@@ -300,7 +301,11 @@ def main(argv: list[str] | None = None) -> None:
         explorer = explore.Explorer(
             args.out,
             explore.open_planner(
-                args.out, run_seed=args.run_seed, inventory=args.inventory, allow_provisional=args.allow_provisional
+                args.out,
+                run_seed=args.run_seed,
+                inventory=args.inventory,
+                allow_provisional=args.allow_provisional,
+                compound_share=args.compound_share,
             ),
             base_url=args.base_url,
             request_kwargs={k: v for k, v in kwargs.items() if v is not None},

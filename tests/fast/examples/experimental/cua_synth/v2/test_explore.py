@@ -1,3 +1,4 @@
+import argparse
 import asyncio
 import json
 import os
@@ -786,3 +787,39 @@ def test_a_kill_while_saving_the_mask_cache_never_leaves_a_half_written_file(tmp
 
 def _refused():
     raise ConnectionError("no sandbox")
+
+
+def test_a_compound_brief_asks_for_its_count_of_related_changes_and_a_single_one_reads_as_before():
+    compound = explore_prompt(BRIEF.model_copy(update={"goals": 3}))
+    assert "Make 3 related real changes in this one session, each saved in the app" in compound
+    assert "about 6 steps in all" in compound and "one real change" not in compound
+    single = explore_prompt(BRIEF)
+    assert "Make one real change that is saved in the app" in single and "about 6 steps, then call done" in single
+
+
+def test_each_try_logs_its_goals_and_the_runs_share_and_the_report_sets_compound_tries_apart(tmp_path, monkeypatch):
+    async def episode(self, t, record, task, verifier, home, row, attempt):
+        record_trace(home / "raw", [snapshot(NEW)])
+        return {"exit_status": "done", "pillar1": {"turns": 2, "actions": []}}
+
+    monkeypatch.setattr(Explorer, "_episode", episode)
+    cached_masks(tmp_path)
+    inv = Inventory(substrate="mobilegym", version=1, cells=(NOTES,))
+    p = Planner.open(tmp_path / "planner.json", [inv], {"notes": "train"}, run_seed="r", compound_share=0.5)
+    explorer = Explorer(tmp_path, p, base_url="http://unused")
+    rows = [asyncio.run(explorer.run_try()) for _ in range(4)]
+    assert [r["goals"] > 1 for r in rows].count(True) == 2 and {r["compound_share"] for r in rows} == {0.5}
+    by_goals = explore.report(tmp_path)["by_goals"]
+    assert sum(v["tries"] for k, v in by_goals.items() if k != "1") == 2 and by_goals["1"]["tries"] == 2
+    assert by_goals["1"]["diff_size"] == 1
+
+
+def test_the_share_flag_reaches_a_new_planner_and_a_resume_keeps_the_saved_share(tmp_path):
+    parser = argparse.ArgumentParser()
+    explore.add_compound_share(parser)
+    (tmp_path / "new").mkdir()
+    new = explore.open_planner(tmp_path / "new", run_seed="r", compound_share=parser.parse_args([]).compound_share)
+    assert new.state.compound_share == explore.COMPOUND_SHARE == 0.5
+    share = parser.parse_args(["--compound-share", "0.25"]).compound_share
+    assert explore.open_planner(tmp_path, run_seed="r", compound_share=share).state.compound_share == 0.25
+    assert explore.open_planner(tmp_path, run_seed="r", compound_share=None).state.compound_share == 0.25

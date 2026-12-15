@@ -11,7 +11,9 @@ saturated (one signature holds `SATURATED_AT` accepted tasks), so it stops count
 A stuck cell stays stuck, whatever its pending tries return, until a human releases it.
 
 Every try gets its reset seed when it is handed out, derived from the run seed, cell and attempt and never from a
-record id, and the try is saved before the explorer sees it. All state lives in one JSON file, rewritten atomically
+record id, and the try is saved before the explorer sees it. About a share of each cell's tries (``compound_share``, fixed
+for the run) are compound: the brief asks for 2 or 3 related changes in one episode (``CellBrief.goals``), one depth step
+deeper, which a one-change task too easy for a trained policy cannot give. All state lives in one JSON file, rewritten atomically
 after every change, so reopening the file resumes the run.
 """
 
@@ -44,6 +46,8 @@ EASY_AFTER = 2
 MEMORY_SIZE = 10
 N_VALUE_SEEDS = 3
 DEPTHS = (3, 6, 9, 12)  # GUI steps asked of the explorer, deeper as a cell's distinct workflows grow
+COMPOUND_SHARE = 0.5
+COMPOUND_GOALS = (2, 3)
 MAX_DEPTH_SHARE = 0.7  # S3.4 drops a trimmed trajectory over 70% of the turn cap
 VALUE_SEEDS = {
     "mobilegym": (
@@ -97,6 +101,7 @@ class CellBrief(BaseModel):
     memory: tuple[str, ...]  # concrete changes already accepted in the cell, in the order they closed, newest last
     value_seeds: tuple[str, ...]
     depth_target: int
+    goals: int = Field(default=1, ge=1, le=max(COMPOUND_GOALS))  # related changes asked for in the one episode
 
 
 class PlannerState(BaseModel):
@@ -106,6 +111,7 @@ class PlannerState(BaseModel):
     run_seed: str
     splits: dict[str, Literal["train", "held_out"]]
     allow_provisional: bool
+    compound_share: float = Field(default=0.0, ge=0.0, le=1.0)  # a state saved before compound tries had none
     base_digests: dict[str, str]  # substrate -> digest of the inventory the run started from
     inventories: dict[str, Inventory]
     tries: list[Try] = Field(default_factory=list)
@@ -137,8 +143,10 @@ class Planner:
         *,
         run_seed: str,
         allow_provisional: bool = False,
+        compound_share: float | None = None,
     ) -> "Planner":
-        """Resume the run saved at `path`, refusing other inputs than it started from, or start one there."""
+        """Resume the run saved at `path`, refusing other inputs than it started from, or start one there; a new run's
+        `compound_share` defaults to `COMPOUND_SHARE`, a resumed one keeps its saved share unless given another."""
         path = Path(path)
         base = {inv.substrate: inv.digest() for inv in inventories}
         if len(base) != len(inventories):
@@ -148,11 +156,18 @@ class Planner:
             if state.schema_version != SCHEMA_VERSION:
                 raise PlannerError(f"{path} is planner state version {state.schema_version}, not {SCHEMA_VERSION}")
             cls._check_splits(state.splits, list(state.inventories.values()))
-            given = {"run_seed": run_seed, "splits": splits, "allow_provisional": allow_provisional, "base": base}
+            given = {
+                "run_seed": run_seed,
+                "splits": splits,
+                "allow_provisional": allow_provisional,
+                "compound_share": state.compound_share if compound_share is None else compound_share,
+                "base": base,
+            }
             saved = {
                 "run_seed": state.run_seed,
                 "splits": state.splits,
                 "allow_provisional": state.allow_provisional,
+                "compound_share": state.compound_share,
                 "base": state.base_digests,
             }
             if changed := [k for k in given if given[k] != saved[k]]:
@@ -163,6 +178,7 @@ class Planner:
             run_seed=run_seed,
             splits=splits,
             allow_provisional=allow_provisional,
+            compound_share=COMPOUND_SHARE if compound_share is None else compound_share,
             base_digests=base,
             inventories={inv.substrate: inv for inv in inventories},
         )
@@ -282,14 +298,30 @@ class Planner:
         accepted = [x.summary for x in closed if x.summary]
         distinct = self._counts(cell.id)["distinct"]
         pool = VALUE_SEEDS[cell.substrate]
+        goals = self.goals(t)
+        depth = DEPTHS[min(distinct + goals - 1, len(DEPTHS) - 1)]
         return CellBrief(
             try_id=t.id,
             cell_id=cell.id,
             wording=cell.wording,
             memory=tuple(accepted[-MEMORY_SIZE:]),
             value_seeds=tuple(random.Random(t.seed).sample(pool, N_VALUE_SEEDS)),
-            depth_target=min(DEPTHS[min(distinct, len(DEPTHS) - 1)], int(TURN_CAPS[cell.substrate] * MAX_DEPTH_SHARE)),
+            depth_target=min(depth, int(TURN_CAPS[cell.substrate] * MAX_DEPTH_SHARE)),
+            goals=goals,
         )
+
+    def goals(self, t: Try) -> int:
+        """1, or for a compound try 2 or 3: in any run of a cell's attempts the compound ones stay within one of
+        ``compound_share`` of them (a low-discrepancy sequence started at a phase drawn from the run seed and cell),
+        and how many changes is drawn from the try's seed."""
+        share = self.state.compound_share
+        phase = int.from_bytes(
+            hashlib.sha256(f"{self.state.run_seed}\0compound\0{t.cell_id}".encode()).digest()[:4], "big"
+        )
+        u = phase / 2**32
+        if int((t.attempt + 1) * share + u) == int(t.attempt * share + u):
+            return 1
+        return random.Random(f"{t.seed}\0goals").choice(COMPOUND_GOALS)
 
     def brief(self, try_id: str) -> CellBrief:
         """The brief of a try already handed out, as it reads now (its seed, and so its values, never change)."""
