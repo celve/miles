@@ -32,7 +32,8 @@ request's quoted word added to that list:
 | --- | --- | --- |
 | 1 | milk | policy 2/4: emitted ``trainable``, imported on its desktop template, and through ``agent.run`` |
 | 2 | milk | ``dedup:duplicate`` of try 1 |
-| 3 | bread | policy 0/4 and solver 0/2: ``s5:held`` |
+| 3 | bread | policy 1/4, then S5's confirming episode on the final record succeeds: emitted ``trainable`` |
+| 4 | milk, bread | policy 0/4: ``s5:held`` |
 """
 
 from __future__ import annotations
@@ -296,43 +297,39 @@ def result_checks(out: Path) -> list[dict]:
 
 DESKTOP_CELL = "desktop/text_editor/text_editor/edit"
 DESKTOP_LIST = '["/home/user/Documents/list.txt"]'
-LINES = {1: "milk", 2: "milk", 3: "bread"}
+LINES = {1: ("milk",), 2: ("milk",), 3: ("bread",), 4: ("milk", "bread")}
+TYPED = {"milk": smoke.MILK, "bread": smoke.BREAD}
 
 
-def line(word: str) -> list[str]:
-    """The explorer's and a successful policy's desktop episode: ``word`` on a new last line of the list, saved."""
-    return [*smoke.EDIT, *{"milk": smoke.MILK, "bread": smoke.BREAD}[word], *smoke.SAVE, smoke.DONE]
+def line(words: tuple[str, ...]) -> list[str]:
+    """The explorer's and a successful policy's desktop episode: ``words`` on new last lines of the list, saved."""
+    return [*smoke.EDIT, *(a for w in words for a in TYPED[w]), *smoke.SAVE, smoke.DONE]
 
 
-def line_instruction(word: str) -> str:
-    return f'Add "{word}" on a new line at the end of the shopping list and save it.'
+def line_instruction(words: tuple[str, ...]) -> str:
+    said = " and ".join(f'"{w}"' for w in words)
+    return f"Add {said} on {'a new line' if len(words) == 1 else 'new lines'} at the end of the shopping list and save it."
 
 
-def line_reply(word: str) -> str:
-    entry = {
-        "class": "required",
-        "source": "files",
-        "path": DESKTOP_LIST,
-        "entity": "member",
-        "value": {"target": word},
-    }
-    return json.dumps(
-        {"instruction": line_instruction(word), "entries": [entry], "literals": [{"text": word, "entry": 0}]}
-    )
+def line_reply(words: tuple[str, ...]) -> str:
+    entries = [{"class": "required", "source": "files", "path": DESKTOP_LIST, "entity": "member", "value": {"target": w}}
+               for w in words]  # fmt: skip
+    literals = [{"text": w, "entry": i} for i, w in enumerate(words)]
+    return json.dumps({"instruction": line_instruction(words), "entries": entries, "literals": literals})
 
 
 def line_judge_answer(body: dict) -> str | None:
-    """Completed when the only change is the request's quoted word added as the shopping list's new last line."""
+    """Completed when the only change is the request's quoted words added as the shopping list's new last lines."""
     user = body["messages"][-1]["content"]
     shown = json.loads(user[0]["text"] if isinstance(user, list) else user)
     if "request" not in shown:
         return None
-    (word,) = re.findall(r'"([^"]+)"', shown["request"])
+    words = re.findall(r'"([^"]+)"', shown["request"])
     changes = shown["changes"]
     done = (
         len(changes) == 1
         and changes[0]["path"] == DESKTOP_LIST
-        and changes[0]["after"] == [*changes[0]["before"], word]
+        and changes[0]["after"] == [*changes[0]["before"], *words]
     )
     return json.dumps({"verdict": "completed" if done else "failed", "reason": "fixture", "instruction": "clear"})
 
@@ -342,17 +339,20 @@ def run_desktop(out: Path) -> list[dict]:
     explorer = Episodes([line(LINES[n]) for n in sorted(LINES)], by_task=False)
     queue = [LINES[n] for n in sorted(LINES)]
     author = Replies(lambda body: line_reply(queue.pop(0)))
-    policy = Episodes({line_instruction("milk"): [line("milk"), line("milk"), NO_OP, NO_OP],
-                       line_instruction("bread"): [NO_OP] * 4}, by_task=True)  # fmt: skip
-    solver = Episodes({line_instruction("bread"): [NO_OP] * 2}, by_task=True)
+    milk, bread, both = LINES[1], LINES[3], LINES[4]
+    policy = Episodes({line_instruction(milk): [line(milk), line(milk), NO_OP, NO_OP],
+                       line_instruction(bread): [line(bread), NO_OP, NO_OP, NO_OP, line(bread)],
+                       line_instruction(both): [NO_OP] * 4}, by_task=True)  # fmt: skip
+    solver = Episodes({}, by_task=True)
     judge = Replies(line_judge_answer)
     checks = []
     with explorer, author, policy, solver, judge:
         urls = {"explorer": explorer.base_url, "author": author.base_url, "policy": policy.base_url,
                 "solver": solver.base_url, "judge": judge.base_url}  # fmt: skip
-        code = run_until(command(out, urls, inventory, 3, "--allow-provisional"), out / "run.log", None)
+        code = run_until(command(out, urls, inventory, 4, "--allow-provisional"), out / "run.log", None)
         checks.append(_check("desktop/exit", code == 0, exit=code))
-        want = {1: ("emitted", None, "trainable"), 2: ("dedup", "dedup:duplicate", None), 3: ("s5", "s5:held", None)}
+        want = {1: ("emitted", None, "trainable"), 2: ("dedup", "dedup:duplicate", None),
+                3: ("emitted", None, "trainable"), 4: ("s5", "s5:held", None)}  # fmt: skip
         for n, expected in want.items():
             row = json.loads((out / "tries" / _slug(try_id(n, DESKTOP_CELL)) / "funnel.json").read_text())
             got = (row["stage"], row["reason"], row.get("label"))
@@ -364,20 +364,27 @@ def run_desktop(out: Path) -> list[dict]:
         planner = json.loads((out / "planner.json").read_text())
         statuses = [(t["status"], t.get("reason")) for t in planner["tries"]]
         checks.append(_check("desktop/planner/booked", statuses == [("accepted", None), ("failed", "dedup:duplicate"),
-                                                                    ("failed", "s5:held")], statuses=statuses))  # fmt: skip
+                             ("accepted", None), ("failed", "s5:held")], statuses=statuses))  # fmt: skip
+        log = out / "log" / f"{pipeline.candidate_id(_slug(try_id(3, DESKTOP_CELL)))}.jsonl"
+        events = [json.loads(e) for e in log.open()] if log.exists() else []
+        s5 = next((e for e in events if e["event"] == "s5"), {})
+        extra = s5.get("extra") or []
+        checks.append(
+            _check("desktop/s5/confirming_episode", [r.get("actor") for r in extra] == ["policy"], extra=extra)
+        )
         keys = [json.loads(p.read_text())["key"] for p in sorted((out / "candidates").glob("*/pipeline.json"))]
-        checks.append(_check("desktop/dedup/operation", [k["operation"] for k in keys] == ["edit"] * 2,
+        checks.append(_check("desktop/dedup/operation", [k["operation"] for k in keys] == ["edit"] * 3,
                              operations=[k["operation"] for k in keys]))  # fmt: skip
         try:
-            (loaded,) = records.load_cua_synth([out / "emit" / "train.jsonl"])
-            ok = loaded.template in records.V2_DESKTOP_TEMPLATES and re.fullmatch(
-                r"cua_synth:text_editor-[0-9a-f]{12}-[0-9a-f]{12}", loaded.id
-            )
-            checks.append(_check("desktop/emit/imports", ok, id=loaded.id, template=loaded.template))
-            policy.queues[loaded.instruction] = [line("milk"), NO_OP]
+            emitted = records.load_cua_synth([out / "emit" / "train.jsonl"])
+            ok = len(emitted) == 2 and all(r.template in records.V2_DESKTOP_TEMPLATES and re.fullmatch(
+                r"cua_synth:text_editor-[0-9a-f]{12}-[0-9a-f]{12}", r.id) for r in emitted)  # fmt: skip
+            checks.append(_check("desktop/emit/imports", ok, ids=[r.id for r in emitted]))
+            loaded = next(r for r in emitted if r.instruction == line_instruction(milk))
+            policy.queues[loaded.instruction] = [line(milk), NO_OP]
             checks += [{**c, "check": "desktop/" + c["check"]} for c in asyncio.run(smoke_path(loaded, policy))]
-        except (records.RecordError, ValueError) as e:
-            checks.append(_check("desktop/emit/imports", False, error=str(e)))
+        except (records.RecordError, ValueError, StopIteration) as e:
+            checks.append(_check("desktop/emit/imports", False, error=repr(e)))
     for c in checks:
         print(json.dumps(c, ensure_ascii=False, default=str), flush=True)
     (out / "check.jsonl").write_text("".join(json.dumps(c, ensure_ascii=False, default=str) + "\n" for c in checks))

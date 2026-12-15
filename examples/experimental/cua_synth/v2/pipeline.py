@@ -129,7 +129,7 @@ class Pipeline(funnel.Funnel):
         cand = Candidate.from_authored(
             cid, spec, compile_spec(spec, trace.start, trace.last, trace.steps), home / "trace", split=split
         )
-        k = dedup.key(spec, cell, cand.record.reset, trace.start)
+        k = dedup.key(spec, cell, cand.record.reset, trace.start, trace.last)
         self.discover(row["try_id"], cell, k.operation)
         # the candidate S4 runs is kept here, written whole, since S4 rewrites its own candidate.json in place
         state = {"schema": SCHEMA, "try_id": row["try_id"], "cell_id": row["cell_id"], "row": out, "key": _key(k),
@@ -188,7 +188,7 @@ class Pipeline(funnel.Funnel):
                 split=cand.record.split,
             )  # fmt: skip
             final.save(chome / "final")
-            want = s5.record["verifier"]
+            want = admit.verifier_of(s5.record)
             confirm = await self._extra(final, "policy", 1, want, s4_dirs) if "confirm" in outcome.needs else []
             solver = (
                 await self._extra(final, "solver", SOLVER_TRIES, want, s4_dirs) if "solver" in outcome.needs else []
@@ -209,7 +209,7 @@ class Pipeline(funnel.Funnel):
 
         def saved() -> list[admit.Rollout]:
             return [r for r in admit.load_rollouts(path) if r.rollout_id not in ran and r.actor == role
-                    and r.trace.record.get("verifier") == verifier]  # fmt: skip
+                    and admit.verifier_of(r.trace.record) == verifier]  # fmt: skip
 
         if missing := count - len(saved()):
             await self.tries.rollouts(final, role, missing)
@@ -219,7 +219,7 @@ class Pipeline(funnel.Funnel):
         state = json.loads((self.candidate_home(slug) / "pipeline.json").read_text())
         cell = self.explorer.cell(state["cell_id"])
         trace = Trace.load(Path(cand.explorer))
-        k = dedup.key(outcome.spec, cell, cand.record.reset, trace.start)
+        k = dedup.key(outcome.spec, cell, cand.record.reset, trace.start, trace.last)
         if k.instance != state["key"]["instance"]:  # S5 changes no frozen entry; a final key that differs is a bug
             return self.close(
                 slug, "emit", "emit:key_changed", {"claimed": state["key"]["instance"], "final": k.instance}

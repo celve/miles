@@ -113,7 +113,8 @@ class Funnel:
     """Takes each try the explorer runs on through author, gate and static rules."""
 
     def __init__(self, explorer: explore.Explorer, generator: Generator, *, mobilegym_root: str | None = None):
-        offline.load_adapter(mobilegym_root)  # a missing checkout fails here, before any sandbox opens
+        if any(c.substrate == "mobilegym" for c in explorer.planner.cells()):
+            offline.load_adapter(mobilegym_root)  # a missing checkout fails here, before any sandbox opens
         self.explorer, self.generator, self.mobilegym_root = explorer, generator, mobilegym_root
 
     async def candidate(self) -> dict | None:

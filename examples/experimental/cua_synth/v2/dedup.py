@@ -26,9 +26,11 @@ import hashlib
 import json
 from collections.abc import Iterable
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import Any, Literal
 
 from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import path_steps, resolve
+from examples.experimental.cua_synth.v2 import snapshot_diff
 from examples.experimental.cua_synth.v2.bundle import Bundle
 from examples.experimental.cua_synth.v2.inventory import Cell, Operation
 from examples.experimental.cua_synth.v2.planner import SATURATED_AT, ChangeSignature
@@ -124,6 +126,10 @@ OPERATIONS: tuple[Row, ...] = (
     Row("calendar", APPS, ("calendar", "events"), "added", (), "create", "system/Calendar/pages/CalendarNewEventPage.tsx:210 createEvent"),
     Row("calendar", APPS, ("calendar", "events"), "set", (ANY,), "edit", "system/Calendar/pages/CalendarNewEventPage.tsx:211 updateEvent (state.ts:61)"),
     Row("clock", APPS, ("clock", "alarms"), "added", (), "create", "system/Clock/ClockApp.tsx:156 saveAlarm"),
+    Row("clock", APPS, ("clock", "alarms"), "set", ("enabled",), "edit", "system/Clock/state.ts:57 toggleAlarm"),
+    *(Row("clock", OS, ("services", "alarm_manager", "alarms", ANY) + (ANY,) * n, c, (), EITHER,
+          "system/Clock/state.ts:148 mirrors every alarm change to AlarmManagerService")
+      for n in (0, 1) for c in ("added", "set", "cleared")),
     *(Row("clock", APPS, ("clock", "alarms"), "set", (f,), "edit", "system/Clock/ClockApp.tsx:156 saveAlarm (AlarmEditorSheet.tsx:86)")
       for f in ("hour", "minute", "note", "vibrate", "autoDelete", "repeat")),
     *(Row("clock", APPS, ("clock", "alarms", ANY, "repeat"), c, (), "edit", "system/Clock/ClockApp.tsx:325 the repeat picker")
@@ -141,6 +147,9 @@ OPERATIONS: tuple[Row, ...] = (
     *(Row("gallery", OS, ("providers", "media", "favorites"), c, (), "organize", "system/Gallery/GalleryApp.tsx:1552 toggles the favorite (MediaProvider.ts:149)")
       for c in ("added", "removed")),
     Row("notes", APPS, ("notes", "notes"), "added", (), "create", "system/Notes/pages/NoteEditorPage.tsx:182 addNote"),
+    Row("notes", APPS, ("notes", "todos"), "added", (), "create", "system/Notes/state.ts:187 addTodo"),
+    Row("notes", APPS, ("notes", "todos"), "set", ("completed",), "edit", "system/Notes/pages/TodoListPage.tsx:313 toggleTodo (state.ts:198)"),
+    Row("notes", APPS, ("notes", "todos"), "set", ("text",), "edit", "system/Notes/state.ts:209 updateTodoText"),
     Row("notes", APPS, ("notes", "notes"), "set", ("title",), "edit", "system/Notes/pages/NoteEditorPage.tsx:188 updateNote"),
     Row("notes", APPS, ("notes", "notes"), "set", ("content",), "edit", "system/Notes/pages/NoteEditorPage.tsx:188 updateNote"),
     Row("notes", APPS, ("notes", "notes"), "set", ("pinned",), "organize", "system/Notes/pages/NotesListPage.tsx:268 updateNote({pinned})"),
@@ -282,18 +291,34 @@ class Key:
         return self.signature.removeprefix("sha256:")[:12], self.instance.removeprefix("sha256:")[:12]
 
 
-def key(spec: Spec, cell: Cell, reset: dict | None, start: Bundle) -> Key:
+def key(spec: Spec, cell: Cell, reset: dict | None, start: Bundle, end: Bundle) -> Key:
+    """``end`` is the explorer's: a desktop document a required member changes is checked as its end sequence."""
     operation = operation_of(spec, start) or UNCLASSIFIED
     required = spec.required()
     places = [(e, *_place(e)) for e in required]
-    workflow = [[e.source, _wildcard(rows), field, change_kind(e, start)] for e, rows, _, field in places]
+    workflow = [[e.source, _role(e, rows), field, change_kind(e, start)] for e, rows, _, field in places]
     signature = {"family": cell.family, "app": spec.app, "operation": operation, "kind": cell.kind,
                  "entries": sorted(workflow, key=_canonical)}  # fmt: skip
+    documents = snapshot_diff.state(end.sources) if any(e.source == FILES for e in required) else {}
     concrete = [[e.source, rows, _row(e, step, rows, start, spec.actor), field, change_kind(e, start),
-                 value_of(e, start)] for e, rows, step, field in places]  # fmt: skip
+                 value_of(e, start), _sequence(e, rows, documents)] for e, rows, step, field in places]  # fmt: skip
     instance = {"signature": signature, "entries": sorted(concrete, key=_canonical), "reset": reset or {}}
     return Key(ChangeSignature(_digest(signature)), _digest(instance), operation, {"signature": signature,
                "instance": instance})  # fmt: skip
+
+
+def _role(entry: Entry, rows: list) -> tuple[str, ...]:
+    """A file by its kind (``*.txt``), since which document a task edits is part of the task, not of the workflow."""
+    if entry.source == FILES:
+        return (ANY + PurePosixPath(str(rows[-1])).suffix.lower(),)
+    return _wildcard(rows)
+
+
+def _sequence(entry: Entry, rows: list, documents: dict) -> Any:
+    """A document's end sequence, which the desktop verifier checks whole (``desktop_spec.compile``)."""
+    if entry.source != FILES or entry.entity != "member":
+        return None
+    return snapshot_diff.resolve(documents.get(FILES), rows)
 
 
 def _row(entry: Entry, step: Any, rows: list, start: Bundle, actor: dict) -> str | None:

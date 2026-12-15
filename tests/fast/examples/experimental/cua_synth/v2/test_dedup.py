@@ -1,9 +1,11 @@
 """Design §6: the canonical change signature names a workflow, the instance key one concrete task of it, and the index
 refuses a held instance and an instance past the per-workflow cap."""
 
+import dataclasses
+
 import pytest
 from examples.experimental.cua_synth.v2 import dedup
-from examples.experimental.cua_synth.v2.bundle import Trace
+from examples.experimental.cua_synth.v2.bundle import Bundle, Trace
 from examples.experimental.cua_synth.v2.inventory import INVENTORY_DIR, Cell, Evidence, Inventory
 from examples.experimental.cua_synth.v2.spec import Spec
 
@@ -39,7 +41,7 @@ def new_note(title: str = "Groceries", content: str = "milk", **kw) -> list[dict
 
 
 def key(s: Spec, start, cell: Cell = NOTES, reset: dict = RESET) -> dedup.Key:
-    return dedup.key(s, cell, reset, start)
+    return dedup.key(s, cell, reset, start, start)
 
 
 def test_a_rename_to_another_title_is_another_instance_of_the_same_workflow(start):
@@ -127,7 +129,7 @@ def test_the_authors_new_row_label_and_what_repair_may_change_do_not_change_the_
         ([row("title", "Groceries")], "edit"),
         ([{"class": "required", "path": "notes.settings.notesViewMode", "value": {"target": "list"}}], "settings"),
         ([row("pinned", True), row("title", "Groceries")], None),
-        ([{"class": "required", "path": "notes.todos[id=xt_1].completed", "value": {"target": True}}], None),
+        ([{"class": "required", "path": "notes.todos[id=xt_1].completed", "value": {"target": True}}], "edit"),
         ([{"class": "required", "path": "notes.folders", "entity": "member", "change": "removed",
            "value": {"target": "x"}}], None),
     ],
@@ -239,3 +241,49 @@ def test_a_desktop_task_is_classified_only_where_the_desktop_inventory_has_evide
     s = Spec.model_validate({"app": app, "instruction": "x", "entries": [entry]})
 
     assert dedup.operation_of(s, Trace.load(FIXTURES / fixture).start) == operation
+
+
+GEDIT = Cell(substrate="desktop", family="text_editor", app="text_editor", app_name="gedit", operation="edit",
+             evidence=(Evidence(source="audit", ref="gedit"),), added_in=2)  # fmt: skip
+
+
+def with_file(bundle: Bundle, path: str, text: str) -> Bundle:
+    return dataclasses.replace(bundle, sources={**bundle.sources, "files": {**bundle.sources["files"], path: text}})
+
+
+def milk(path: str = "/home/user/Documents/list.txt") -> Spec:
+    return Spec.model_validate({"app": "text_editor", "instruction": 'Add "milk" and save it.', "entries": [
+        required(f'["{path}"]', "milk", "files", entity="member")], "literals": [{"text": "milk", "entry": 0}]})  # fmt: skip
+
+
+def test_a_desktop_line_added_in_another_place_is_another_instance_of_the_same_workflow():
+    trace = Trace.load(FIXTURES / "gedit-append-save")
+    first = with_file(trace.last, "/home/user/Documents/list.txt", "milk\neggs\n")
+    at_end = dedup.key(milk(), GEDIT, trace.record.get("reset"), trace.start, trace.last)
+    at_start = dedup.key(milk(), GEDIT, trace.record.get("reset"), trace.start, first)
+
+    assert at_end.signature == at_start.signature and at_end.instance != at_start.instance
+
+
+def test_which_document_a_task_edits_is_its_instance_not_its_workflow():
+    trace = Trace.load(FIXTURES / "gedit-append-save")
+    other = "/home/user/Documents/todo.txt"
+    renamed = with_file(trace.last, other, "eggs\nmilk\n")
+    a = dedup.key(milk(), GEDIT, trace.record.get("reset"), trace.start, trace.last)
+    b = dedup.key(milk(other), GEDIT, trace.record.get("reset"), trace.start, renamed)
+
+    assert a.signature == b.signature and a.instance != b.instance
+
+
+CAPTURED = {"notes.create": "create", "notes.rename": "edit", "notes.list_view": "settings",
+            "notes.list_view_and_count": "settings", "notes.todo_done": "edit", "gallery.favorite": "organize",
+            "clock.enable_alarm": "edit", "clock.disable_alarm": "edit", "settings.bluetooth_off": "settings",
+            "contacts.star": "organize"}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", sorted(cases.CASES))
+def test_every_captured_task_is_classified_as_the_operation_its_app_writes(name, tmp_path):
+    app, reply, _ = cases.CASES[name]
+    trace = cases.load(name, tmp_path)
+
+    assert dedup.operation_of(Spec.from_reply(reply, app=app), trace.start) == CAPTURED[name]
