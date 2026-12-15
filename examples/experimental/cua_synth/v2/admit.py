@@ -47,6 +47,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from examples.experimental.cua_synth.generator import InvalidCandidate
 from examples.experimental.cua_synth.v2 import gate
 from examples.experimental.cua_synth.v2.author import describe
 from examples.experimental.cua_synth.v2.bundle import Bundle, Trace
@@ -62,6 +63,8 @@ REPAIR_ROUNDS = 2
 SCORED_EXITS = ("done", "max_turns")  # exits the training reward takes from the verifier (pillar1/agent.py)
 NEGATIVE_KINDS = ("wrong_record", "collateral", "forbidden")
 UNJUDGED = ("collateral_new_row",)
+# at temperature 0 and a frozen max_tokens, asking again repeats an unparsable reply, so it drops the candidate
+UNPARSED = "judge_unparsed"
 Label = Callable[[int, int | None], str]
 
 
@@ -172,6 +175,7 @@ class Outcome:
     successes: dict = field(default_factory=dict)
     spec: Spec | None = None
     record: dict | None = None
+    cause: str | None = None  # a drop the pipeline books under its own reason: UNPARSED
 
     def to_dict(self) -> dict:
         out = dataclasses.asdict(self) | {"needs": list(self.needs)}
@@ -179,7 +183,11 @@ class Outcome:
 
 
 class _Dropped(Exception):
-    """The judge called the instruction ambiguous or not visible."""
+    """The judge called the instruction ambiguous or not visible, or a judge or repair reply held no JSON reply."""
+
+    def __init__(self, reason: str, cause: str | None = None):
+        super().__init__(reason)
+        self.cause = cause
 
 
 class S5:
@@ -223,7 +231,7 @@ class S5:
         try:
             return self._finish(await self._run())
         except _Dropped as e:
-            return self._finish(Outcome("dropped", str(e)))
+            return self._finish(Outcome("dropped", str(e), cause=e.cause))
 
     async def _run(self) -> Outcome:
         explorer = State(
@@ -281,7 +289,7 @@ class S5:
         try:
             await self._judge(added)
         except _Dropped as e:
-            return self._finish(Outcome("dropped", str(e)))
+            return self._finish(Outcome("dropped", str(e), cause=e.cause))
         await self._score(added)
         return self._finish(self._decide())
 
@@ -457,6 +465,8 @@ class S5:
             )
         except Exception as e:  # a refused reply is in the call log; the round is spent
             entry["error"] = f"{type(e).__name__}: {e}"[:500]
+            if isinstance(e, InvalidCandidate):
+                raise self._unparsed("repair", f"round {round_no}", e) from e
             return
         entry |= {"reason": why, "entries": [e.model_dump(by_alias=True, mode="json") for e in spec.entries]}
         record, refused = await self._check_change(spec)
@@ -537,10 +547,19 @@ class S5:
             if s.judgement is None:
                 evidence = Evidence(self.spec.instruction, s.start, s.end, s.frames)
                 context = {"candidate": self.candidate, "state": s.id}
-                s.judgement = await asyncio.to_thread(self.judge.label, evidence, self.masks, context=context)
+                try:
+                    s.judgement = await asyncio.to_thread(self.judge.label, evidence, self.masks, context=context)
+                except InvalidCandidate as e:
+                    raise self._unparsed("judge", s.id, e) from e
                 if s.judgement.instruction != "clear":
                     raise _Dropped(f"the judge called the instruction {s.judgement.instruction} on {s.id}: "
                                    f"{s.judgement.reason}")  # fmt: skip
+
+    def _unparsed(self, stage: str, at: str, e: InvalidCandidate) -> _Dropped:
+        self.log["unparsed"] = {"stage": stage, "at": at, "call_id": e.call_id, "finish_reason": e.finish_reason,
+                                "error": str(e)[:300]}  # fmt: skip
+        why = f"the {stage} reply on {at} holds no JSON reply (finish_reason {e.finish_reason}, call {e.call_id})"
+        return _Dropped(why, UNPARSED)
 
     async def _score(self, states: Iterable[State]) -> None:
         for s in states:
