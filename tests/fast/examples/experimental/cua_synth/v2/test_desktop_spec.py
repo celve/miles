@@ -1305,6 +1305,8 @@ def test_a_setting_the_explorer_changed_is_incidental_only_when_the_app_writes_i
         ("In Chrome's Delete browsing data dialog, turn off Browsing history.", False, None),
         ("In Chrome's Delete browsing data dialog, tick Browsing history.", True, None),
         ("In Chrome's Delete browsing data dialog, deselect Browsing history.", False, None),
+        ("Turn browsing history off in Chrome.", False, None),
+        ("Turn browsing history on in Chrome.", False, "turns 'Browsing history' off, but the instruction asks to turn it on"),
         ("In Chrome's Delete browsing data dialog, check Browsing history.", False, "turns 'Browsing history' off, but the instruction asks to turn it on"),
         ("In Chrome's Delete browsing data dialog, tick Browsing history.", False, "asks to turn it on"),
         ("In Chrome's Delete browsing data dialog, uncheck Browsing history.", True, "asks to turn it off"),
@@ -1358,4 +1360,72 @@ def test_a_switch_is_turned_on_by_choosing_its_state_or_by_the_verb_its_name_ope
 def test_hiding_a_shown_setting_turns_it_off():
     trace, spec = loaded("chrome-home-button", {**SPECS["chrome-home-button"], "instruction": "Hide the home button in Chrome's toolbar."})  # fmt: skip
     with pytest.raises(SpecError, match="turns 'Show home button' on, but the instruction asks to turn it off"):
+        compile_spec(spec, trace.start, trace.last)
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    ["Turn the home button on in Chrome.", "In Chrome, switch the toolbar home button on."],
+)
+def test_a_switch_turned_with_its_name_between_the_verb_and_the_direction(instruction):
+    trace, spec = loaded("chrome-home-button", {**SPECS["chrome-home-button"], "instruction": instruction})
+    assert scored(task_record(spec, compile_spec(spec, trace.start, trace.last), dict(trace.record)), trace.start, trace.last) == 1.0  # fmt: skip
+
+
+def test_a_label_that_opens_with_its_verb_commands_its_switch_on():
+    trace = Trace.load(FIXTURES / "gedit-grid-pref")
+    schema = "org.gnome.gedit.preferences.editor"
+    start = with_setting(trace.start, "gsettings", (schema, "highlight-current-line"), "false")
+    end = with_setting(trace.last, "gsettings", (schema, "highlight-current-line"), "true")
+    end = with_setting(end, "gsettings", (schema, "background-pattern"), trace.start.sources["gsettings"][schema]["background-pattern"])  # fmt: skip
+    spec = Spec.model_validate({"app": "text_editor", "instruction": "Highlight current line in gedit.", "entries": [
+        {"class": "required", "source": "gsettings", "path": f'["{schema}"].highlight-current-line', "value": {"target": "true"}}]})  # fmt: skip
+    assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
+
+
+def test_a_turn_command_reads_its_first_direction_not_a_later_locative_on():
+    trace, spec = loaded("chrome-home-button", {**SPECS["chrome-home-button"], "instruction": "Turn off the home button on the Chrome toolbar."})  # fmt: skip
+    with pytest.raises(SpecError, match="turns 'Show home button' on, but the instruction asks to turn it off"):
+        compile_spec(spec, trace.start, trace.last)
+
+
+def test_a_label_verb_inside_a_control_named_as_a_place_commands_nothing():
+    trace = Trace.load(FIXTURES / "gedit-grid-pref")
+    schema = "org.gnome.gedit.preferences.editor"
+    start = with_setting(trace.start, "gsettings", (schema, "highlight-current-line"), "false")
+    end = with_setting(trace.last, "gsettings", (schema, "highlight-current-line"), "true")
+    spec = Spec.model_validate({**SPECS["gedit-grid-pref"], "instruction": "In gedit Preferences, find the Highlight current line setting and set the background pattern to grid.",
+                                "entries": [*SPECS["gedit-grid-pref"]["entries"], {"class": "required", "source": "gsettings", "path": f'["{schema}"].highlight-current-line', "value": {"target": "true"}}]})  # fmt: skip
+    with pytest.raises(
+        SpecError, match="turns 'Highlight current line' on, but the instruction never says to turn it on"
+    ):
+        compile_spec(spec, start, end)
+
+
+@pytest.mark.parametrize(
+    "instruction,value,why",
+    [
+        ("In LibreOffice, turn Show tips on startup off.", "false", "both on and off after the verb"),
+        ("In LibreOffice, turn Show tips on startup off.", "true", "both on and off after the verb"),
+        ("In LibreOffice, turn off Show tips on startup.", "false", None),
+        ("In LibreOffice, turn off Show tips on startup.", "true", "asks to turn it off"),
+    ],
+)  # fmt: skip
+def test_a_setting_name_holding_on_leaves_a_trailing_direction_unsure(instruction, value, why):
+    trace = Trace.load(FIXTURES / "chrome-home-button")
+    keys = (XCU, "/org.openoffice.Office.Common/Misc/ShowTipOfTheDay")
+    start = with_setting(trace.start, "config", keys, "false" if value == "true" else "true")
+    end = with_setting(with_setting(trace.last, "config", (json.loads(PREFS)[0], "browser", "show_home_button"), ...), "config", keys, value)  # fmt: skip
+    spec = Spec.model_validate({"app": "writer", "instruction": instruction, "entries": [
+        {"class": "required", "source": "config", "path": f'["{XCU}"]["{keys[1]}"]', "value": {"target": value}}]})  # fmt: skip
+    if why is None:
+        assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
+    else:
+        with pytest.raises(SpecError, match=re.escape(why)):
+            compile_spec(spec, start, end)
+
+
+def test_a_turn_with_a_locative_on_before_its_off_is_unsure():
+    trace, spec = loaded("chrome-home-button", {**SPECS["chrome-home-button"], "instruction": "Turn the home button on the Chrome toolbar off."})  # fmt: skip
+    with pytest.raises(SpecError, match="both on and off after the verb"):
         compile_spec(spec, trace.start, trace.last)
