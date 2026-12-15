@@ -99,6 +99,7 @@ _DOUBLE_QUOTED = re.compile(r'"[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』|
 _CHOOSE = frozenset({"to", "into", "as", "select", "choose", "pick", "use", "enable", "on", "show", "display"})
 _SET_VERBS = frozenset({"show", "shows", "ask", "asks", "display", "displays", "play", "plays", "start", "starts"})
 _STATE = frozenset({"currently", "already", "still", "now", "is", "was", "are", "been"})
+_REVERSED = re.compile(r"\b(?:back|again|revert\w*|undo\w*|restor\w*)\b", re.IGNORECASE)
 _CLAUSES = re.compile(r"[,;:.!?]|\b(?:and|then|but)\b", re.IGNORECASE)
 _SUBORDINATE = frozenset({"with", "while", "if", "when", "since", "because", "once", "after", "before", "given"})
 _LISTED = re.compile(r"\s*(?:,\s*(?:and|or)?|and|or)\s+(?:the\s+)?", re.IGNORECASE)
@@ -186,8 +187,7 @@ def check(spec: Spec, start: Bundle, end: Bundle) -> None:
 
 def _check_labels(spec: Spec) -> None:
     """Each required setting is named by its label's words outside the values the instruction states, and a setting
-    with options by its value's label."""
-    tokens = _tokens(spec.instruction)
+    with options by its value's label, read in the command clauses that name it."""
     for index, entry in enumerate(spec.entries):
         if entry.cls != "required" or entry.source == "files":
             continue
@@ -215,9 +215,10 @@ def _check_labels(spec: Spec) -> None:
                 f"{wrong[1]}: say the change the explorer made"
             )
         options = label.get("options") or {}
+        commands = ". ".join(c for c in _clauses(spec.instruction) if _said(label["words"], _tokens(c)))
         for value in admitted(entry) if options else ():
             allowed = [w for v in admitted(entry) for w in options.get(str(v), [])]
-            if not any(_chosen(w, spec.instruction, allowed) for w in options.get(str(value), [[str(value)]])):
+            if not any(_chosen(w, commands, allowed) for w in options.get(str(value), [[str(value)]])):
                 raise SpecError(
                     f"required entry {index} sets {label['label']!r} to {value!r}, which the app shows as "
                     f"{' / '.join(' '.join(w) for w in options.get(str(value), []))!r}: name that option as "
@@ -228,7 +229,7 @@ def _check_labels(spec: Spec) -> None:
                 " ".join(w)
                 for k, alts in options.items()
                 for w in alts
-                if w not in chosen and _said_not_from(w, tokens)
+                if w not in chosen and _said_not_from(w, _tokens(commands))
             ]:
                 raise SpecError(
                     f"required entry {index} sets {label['label']!r} to {value!r}, but the instruction also names its "
@@ -251,10 +252,8 @@ def _chosen(words: list[str], instruction: str, allowed: list[list[str]]) -> boo
     opening = rf"(?:^|[,;:.!?])\s*{r'\s+'.join(map(re.escape, words))}\s+(?:{'|'.join(_SET_VERBS)})\b"
     if re.search(opening, instruction, re.I):
         return True
-    for clause in _CLAUSES.split(instruction):
+    for clause in _clauses(instruction):
         tokens = _tokens(clause)
-        if not tokens or tokens[0] in _SUBORDINATE:
-            continue
         for i in range(len(tokens)):
             if tokens[i : i + len(words)] != words:
                 continue
@@ -270,6 +269,15 @@ def _chosen(words: list[str], instruction: str, allowed: list[list[str]]) -> boo
             if _before(tokens, j) in _CHOOSE and not later and not set(tokens[max(0, cue - 3) : cue]) & _STATE:
                 return True
     return False
+
+
+def _clauses(instruction: str) -> list[str]:
+    """The instruction's clauses, split at punctuation and at and/then/but outside its quoted texts; a clause opening
+    with with/while/if/when/... states a condition, not a command, and is left out."""
+    masked = _DOUBLE_QUOTED.sub(lambda m: "x" * len(m.group(0)), instruction)
+    cuts = [0, *(p for m in _CLAUSES.finditer(masked) for p in (m.start(), m.end())), len(instruction)]
+    pieces = [instruction[a:b] for a, b in zip(cuts[::2], cuts[1::2], strict=True)]
+    return [c for c in pieces if (t := _tokens(c)) and t[0] not in _SUBORDINATE]
 
 
 def _cue(tokens: list[str], i: int) -> int:
@@ -299,6 +307,11 @@ def _check_affirmative(spec: Spec) -> None:
     if said := _NEGATED.search(text):
         raise SpecError(
             f"the instruction says {said.group(0)!r}: state only the changes the task makes, with nothing negated"
+        )
+    if said := _REVERSED.search(text):
+        raise SpecError(
+            f"the instruction says {said.group(0)!r}: state each change once, as the value it ends with, never one "
+            "that is made and then undone"
         )
 
 
