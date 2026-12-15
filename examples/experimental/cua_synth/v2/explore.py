@@ -79,7 +79,7 @@ from examples.experimental.cua_synth.v2.diff import (
 )
 from examples.experimental.cua_synth.v2.inventory import INVENTORY_DIR, Cell, Inventory
 from examples.experimental.cua_synth.v2.planner import COMPOUND_SHARE, MAX_DEPTH_SHARE, CellBrief, Planner, Try
-from examples.experimental.pillar1 import agent, records
+from examples.experimental.pillar1 import agent, records, transport
 from examples.experimental.pillar1.records import MobileGymTask, RecordError, Task
 from examples.experimental.pillar1.x11 import TURN_CAPS, open_screen
 from examples.experimental.pillar1.x11_chrome import session as x11_chrome
@@ -850,7 +850,9 @@ class Explorer:
         try:
             async with (
                 open_screen(task, self.spec, evidence=raw) as screen,
-                httpx.AsyncClient(base_url=self.base_url, timeout=None, event_hooks={"response": [keep]}) as policy,
+                httpx.AsyncClient(
+                    base_url=self.base_url, timeout=None, limits=transport.limits(), event_hooks={"response": [keep]}
+                ) as policy,
             ):
                 framed = FramedScreen(screen, raw / "frames")
                 turn = 0
@@ -859,10 +861,14 @@ class Explorer:
                     nonlocal turn
                     turn += 1
                     row["calls"] += 1
-                    asked, reply, error = time.monotonic(), None, None
+                    asked, reply, error, resent = time.monotonic(), None, None, []
                     answered.clear()
                     try:
-                        reply = await _chat(policy, messages, self.request_kwargs, first=first)
+                        reply = await transport.resending(
+                            lambda: _chat(policy, messages, self.request_kwargs, first=first),
+                            transport.STATELESS_RESENDS,
+                            resent,
+                        )
                         error = None if reply is not None else "context-length refusal"
                         return reply
                     except InfraAbort as e:
@@ -882,7 +888,13 @@ class Explorer:
                                 completion_tokens=usage.get("completion_tokens") or 0,
                                 wall_s=round(time.monotonic() - asked, 3),
                                 error=error,
-                                context={"try_id": t.id, "cell_id": t.cell_id, "attempt": attempt, "turn": turn},
+                                context={
+                                    "try_id": t.id,
+                                    "cell_id": t.cell_id,
+                                    "attempt": attempt,
+                                    "turn": turn,
+                                    "retries": resent,
+                                },
                             )
                         )
 

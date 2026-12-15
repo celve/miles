@@ -3,6 +3,7 @@ call log."""
 
 import hashlib
 import json
+import logging
 import os
 import re
 import threading
@@ -13,9 +14,12 @@ from typing import TypeVar
 import httpx
 from examples.experimental.cua_synth.calls import CallLog, ModelCall, new_call_id
 from examples.experimental.cua_synth.record import Candidate
+from examples.experimental.pillar1 import transport
 from pydantic import BaseModel, ValidationError
 
 T = TypeVar("T", bound=BaseModel)
+
+logger = logging.getLogger(__name__)
 
 
 class Completion(BaseModel):
@@ -313,10 +317,18 @@ def _members_after(text: str, end: int) -> str:
 
 
 class Generator:
-    """Books every call in `ledger` and, with a `log`, writes its full prompt and raw reply there."""
+    """Books every call in `ledger` and, with a `log`, writes its full prompt and raw reply there. A call that loses its
+    connection is sent again up to `resends` times (every endpoint here keeps no state); each lost attempt is booked as
+    failed, and the logged call names the errors it was resent after in `context["retries"]`."""
 
-    def __init__(self, client: ChatClient, ledger: CostLedger, log: CallLog | None = None):
-        self.client, self.ledger, self.log = client, ledger, log
+    def __init__(
+        self,
+        client: ChatClient,
+        ledger: CostLedger,
+        log: CallLog | None = None,
+        resends: int = transport.STATELESS_RESENDS,
+    ):
+        self.client, self.ledger, self.log, self.resends = client, ledger, log, resends
 
     @property
     def model(self) -> str:
@@ -343,21 +355,32 @@ class Generator:
             context=context or {},
         )  # fmt: skip
         key = None if stage is None else f"{self.client.model} {stage}"
-        start = time.monotonic()
-        try:
-            completion = self.client.complete(messages)
-        except Exception as e:
-            wall_s = time.monotonic() - start
-            received = {}
-            if isinstance(e, ReplyError):
-                received = {"response": e.raw, "status": e.status, "prompt_tokens": e.prompt_tokens,
-                            "completion_tokens": e.completion_tokens}  # fmt: skip
-            self.ledger.add_failed(
-                self.client.model, wall_s, reached=_reached(e), key=key, start=start,
-                prompt_tokens=received.get("prompt_tokens", 0), completion_tokens=received.get("completion_tokens", 0),
-            )  # fmt: skip
-            self._write(call.model_copy(update={"wall_s": wall_s, "error": _cause(e), **received}))
-            raise
+        resent: list[str] = []
+        while True:
+            start = time.monotonic()
+            try:
+                completion = self.client.complete(messages)
+                break
+            except Exception as e:
+                wall_s = time.monotonic() - start
+                if isinstance(e, transport.TRANSIENT) and len(resent) < self.resends:
+                    self.ledger.add_failed(self.client.model, wall_s, reached=_reached(e), key=key, start=start)
+                    time.sleep(transport.backoff(len(resent) + 1))
+                    resent.append(repr(e))
+                    logger.warning(f"{call.stage} call {call.call_id} resent ({len(resent)}) after {e!r}")
+                    call = call.model_copy(update={"context": {**call.context, "retries": list(resent)}})
+                    continue
+                received = {}
+                if isinstance(e, ReplyError):
+                    received = {"response": e.raw, "status": e.status, "prompt_tokens": e.prompt_tokens,
+                                "completion_tokens": e.completion_tokens}  # fmt: skip
+                self.ledger.add_failed(
+                    self.client.model, wall_s, reached=_reached(e), key=key, start=start,
+                    prompt_tokens=received.get("prompt_tokens", 0),
+                    completion_tokens=received.get("completion_tokens", 0),
+                )  # fmt: skip
+                self._write(call.model_copy(update={"wall_s": wall_s, "error": _cause(e), **received}))
+                raise
         wall_s = time.monotonic() - start
         self.ledger.add(self.client.model, completion, wall_s, key=key, start=start)
         call = call.model_copy(

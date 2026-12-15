@@ -20,6 +20,7 @@ from examples.experimental.cua_synth.generator import (
 )
 from examples.experimental.cua_synth.record import Candidate
 from examples.experimental.cua_synth.runner import _parse_gpus
+from examples.experimental.pillar1 import transport
 from pydantic import BaseModel
 
 ECHO = json.dumps(Candidate.model_json_schema()) + "\n"
@@ -182,7 +183,7 @@ def test_a_failed_call_is_logged_with_what_came_back_and_booked_by_whether_it_re
     monkeypatch.setattr(generator_module.time, "monotonic", lambda: next(clock))
     ledger, log = CostLedger(gpus={"m": 8}), CallLog(tmp_path / "calls.jsonl")
     with pytest.raises((ReplyError, httpx.TransportError)):
-        Generator(ChatClient(base_url="http://x/v1", model="m"), ledger, log).ask(
+        Generator(ChatClient(base_url="http://x/v1", model="m"), ledger, log, resends=0).ask(
             [{"role": "user", "content": "q"}], _Answer
         )
     [call] = read_calls(tmp_path / "calls.jsonl")
@@ -222,3 +223,57 @@ def test_a_stage_key_books_calls_apart_at_the_models_price():
     ledger = CostLedger({"paid": (2.0, 10.0)})
     ledger.add("paid", Completion(text="", prompt_tokens=1_000_000, completion_tokens=0), wall_s=1, key="paid judge")
     assert set(ledger.models) == {"paid judge"} and ledger.models["paid judge"].usd == pytest.approx(2.0)
+
+
+def _post_playing(monkeypatch, answers):
+    sent = []
+
+    def post(url, **kwargs):
+        sent.append(url)
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return httpx.Response(answer[0], **answer[1], request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", post)
+    monkeypatch.setattr(transport, "BACKOFF_S", 0.0)
+    return sent
+
+
+_OK = (200, {"json": {"choices": [{"message": {"content": '{"failed": false}'}}], "usage": {"prompt_tokens": 3}}})
+
+
+def test_a_call_whose_connection_drops_is_resent_each_lost_attempt_booked_failed_and_named_on_the_logged_call(
+    tmp_path, monkeypatch
+):
+    sent = _post_playing(monkeypatch, [httpx.ReadError(""), httpx.RemoteProtocolError("Server disconnected"), _OK])
+    ledger, log = CostLedger(gpus={"m": 8}), CallLog(tmp_path / "calls.jsonl")
+    reply = Generator(ChatClient(base_url="http://x/v1", model="m"), ledger, log).ask(
+        [{"role": "user", "content": "q"}], _Answer
+    )
+    assert reply == _Answer(failed=False) and len(sent) == 3
+    [call] = read_calls(tmp_path / "calls.jsonl")
+    assert call.error is None and call.prompt_tokens == 3
+    assert [r.split("(")[0] for r in call.context["retries"]] == ["ReadError", "RemoteProtocolError"]
+    cost = ledger.to_dict()["m"]
+    assert (cost["calls"], cost["failed"], cost["unknown_usage"]) == (3, 2, 2)
+
+
+def test_a_call_that_keeps_dropping_is_resent_a_bounded_number_of_times_and_an_error_reply_never(
+    tmp_path, monkeypatch
+):
+    sent = _post_playing(monkeypatch, [httpx.ConnectError("refused")] * (transport.STATELESS_RESENDS + 1))
+    ledger, log = CostLedger(), CallLog(tmp_path / "calls.jsonl")
+    with pytest.raises(httpx.ConnectError):
+        Generator(ChatClient(base_url="http://x/v1", model="m"), ledger, log).ask(
+            [{"role": "user", "content": "q"}], _Answer
+        )
+    [call] = read_calls(tmp_path / "calls.jsonl")
+    assert len(sent) == transport.STATELESS_RESENDS + 1 and len(call.context["retries"]) == transport.STATELESS_RESENDS
+    assert ledger.to_dict()["m"]["failed"] == transport.STATELESS_RESENDS + 1
+    sent = _post_playing(monkeypatch, [(500, {"text": "engine overloaded"})])
+    with pytest.raises(ReplyError):
+        Generator(ChatClient(base_url="http://x/v1", model="m"), CostLedger()).ask(
+            [{"role": "user", "content": "q"}], _Answer
+        )
+    assert len(sent) == 1

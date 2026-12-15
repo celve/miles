@@ -35,7 +35,6 @@ Env vars, read where the agent runs:
 import argparse
 import asyncio
 import json
-import logging
 import os
 import tempfile
 import time
@@ -73,6 +72,7 @@ from examples.experimental.pillar1.records import (
     source_of,
 )
 from examples.experimental.pillar1.terminal_block import typed_code
+from examples.experimental.pillar1.transport import limits, resending
 from examples.experimental.pillar1.verify import Verifier
 from examples.experimental.pillar1.x11 import Screen, open_screen
 from examples.experimental.pillar1.x11_chrome.session import STOP_REASONS, InputError
@@ -87,13 +87,6 @@ DEFAULT_MAX_SANDBOXES = 64
 GATE = "typed shell or code text"
 _TERMINAL_KEYS = ({"ctrl", "alt", "t"}, {"alt", "F2"})
 _DETAILS_CHARS = 4000
-# a connection lost before a reply; the server may still have run the request, so only a stateless endpoint resends
-TRANSIENT = (httpx.ConnectError, httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError)
-CHAT_BACKOFF_S = 0.5
-# below uvicorn's 5 s keep-alive (SGLang's server): at httpx's own 5 s a reused connection races the server's close
-KEEPALIVE_S = 2.0
-
-logger = logging.getLogger(__name__)
 
 Chat = Callable[[list[dict], bool], Awaitable[dict | None]]
 
@@ -166,8 +159,7 @@ async def run(
     and each screenshot the model was shown, as ``frames/<n>.png``; ``request_timeout_s``, the wall-clock deadline of each
     chat request, past which it fails as ``ModelCallFailed``; ``on_call``, told of each chat request as it ends;
     ``coordinates``, the space of the model's points, in place of ``PILLAR1_COORDINATES``; ``chat_retries``, how often a
-    request that loses its connection is sent again, with doubling backoff, within its deadline. Training keeps 0: its
-    session server may still commit the lost request, and its reward would then follow a reply the agent never used."""
+    request that loses its connection is sent again within its deadline (``transport.resending``; training keeps 0)."""
     config = Config.from_env()
     if coordinates is not None and coordinates not in COORDINATES:
         raise ValueError(f"coordinates={coordinates!r}; one of {COORDINATES}")
@@ -186,9 +178,7 @@ async def run(
         async with (
             # only an S4 call names evidence, so a screen opener that takes none still serves training
             open_screen(task, spec, **({} if evidence is None else {"evidence": evidence})) as screen,
-            httpx.AsyncClient(
-                base_url=base_url, timeout=None, limits=httpx.Limits(keepalive_expiry=KEEPALIVE_S)
-            ) as policy,
+            httpx.AsyncClient(base_url=base_url, timeout=None, limits=limits()) as policy,
         ):
             if evidence is not None:
                 screen = FramedScreen(screen, Path(evidence) / "frames")
@@ -200,7 +190,7 @@ async def run(
                 try:
                     # the whole request, a response that keeps trickling and every retry included
                     async with asyncio.timeout(request_timeout_s):
-                        return await _retrying(
+                        return await resending(
                             lambda: _chat(policy, messages, request_kwargs or {}, first=first), chat_retries, retried
                         )
                 except TimeoutError as e:
@@ -216,23 +206,6 @@ async def run(
                 coordinates=coordinates or config.coordinates,
                 whole_details=evidence is not None,
             )
-
-
-async def _retrying(call: Callable[[], Awaitable[dict | None]], retries: int, retried: list[str]) -> dict | None:
-    """``call``, sent again up to ``retries`` times with doubling backoff while it fails on a ``TRANSIENT`` connection
-    error; each resend, once it goes out, is logged and the error it follows appended to ``retried``."""
-    lost = ""
-    for attempt in range(retries + 1):
-        if attempt:
-            await asyncio.sleep(CHAT_BACKOFF_S * 2 ** (attempt - 1))
-            retried.append(lost)
-            logger.warning(f"chat request resent ({attempt}/{retries}) after {lost}")
-        try:
-            return await call()
-        except InfraAbort as e:
-            if attempt == retries or not isinstance(e.__cause__, TRANSIENT):
-                raise
-            lost = repr(e.__cause__)
 
 
 @dataclass(frozen=True)

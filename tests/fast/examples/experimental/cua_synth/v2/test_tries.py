@@ -20,7 +20,7 @@ from examples.experimental.cua_synth.v2.bundle import Bundle, Episode, Trace, Tr
 from examples.experimental.cua_synth.v2.export_manifest import record_digest
 from examples.experimental.cua_synth.v2.spec import Spec
 from examples.experimental.cua_synth.v2.tries import Actor, Candidate, Tries
-from examples.experimental.pillar1 import agent, records
+from examples.experimental.pillar1 import agent, records, transport
 from examples.experimental.pillar1.actions import Click
 
 from tests.fast.examples.experimental.pillar1.test_agent import FakeScreen, FakeVerifier
@@ -520,7 +520,7 @@ DROPPED = {"reset": "ReadError", "close": "RemoteProtocolError"}
 async def test_a_dropped_connection_is_retried_inside_the_episode_and_logged(
     monkeypatch, traced_sandbox, tmp_path, how
 ):
-    monkeypatch.setattr(agent, "CHAT_BACKOFF_S", 0.001)
+    monkeypatch.setattr(transport, "BACKOFF_S", 0.001)
     replies = ["Action: click(x=1, y=2)", "Action: click(x=3, y=4)", 'Action: done(answer="ok")']
     with DroppingEndpoint(how, drop={2, 3}, replies=replies) as endpoint:
         rows = await Tries(tmp_path, Actor("policy", endpoint.base_url, "ck")).rollouts(candidate(), "policy", 1)
@@ -538,16 +538,16 @@ async def test_a_dropped_connection_is_retried_inside_the_episode_and_logged(
 async def test_a_connection_that_keeps_dropping_is_retried_a_bounded_number_of_times_then_rerun_as_infra(
     monkeypatch, traced_sandbox, tmp_path
 ):
-    monkeypatch.setattr(agent, "CHAT_BACKOFF_S", 0.001)
+    monkeypatch.setattr(transport, "BACKOFF_S", 0.001)
     with DroppingEndpoint("reset", drop=None) as endpoint:
         rows = await Tries(tmp_path, Actor("policy", endpoint.base_url, "ck")).rollouts(
             candidate(), "policy", 1, tries.Budget(1)
         )
-    assert rows == [] and endpoint.requests == 2 * (tries.CHAT_RETRIES + 1)
+    assert rows == [] and endpoint.requests == 2 * (transport.STATELESS_RESENDS + 1)
     rows = tries.load_rollouts(tmp_path / "candidates" / "c1")
     assert [r["infra_error"].split("(")[0] for r in rows] == ["ModelCallFailed: chat request: ReadError"] * 2
     calls = read_calls(tmp_path / "candidates" / "c1" / tries.CALLS)
-    assert [len(c.context["retries"]) for c in calls] == [tries.CHAT_RETRIES] * 2
+    assert [len(c.context["retries"]) for c in calls] == [transport.STATELESS_RESENDS] * 2
 
 
 async def test_a_resend_is_logged_only_once_sent_so_a_deadline_inside_the_backoff_logs_none(traced_sandbox, tmp_path):
