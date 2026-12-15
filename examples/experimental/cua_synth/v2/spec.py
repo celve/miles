@@ -342,6 +342,8 @@ def label_texts(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle]
 
     A label is a reference, not an asserted value, so it must be no value any state of the try (start, ``during``, end)
     or an entry holds and no bare number; ``visibility`` requires it on a screen of the try."""
+    if start.family == "desktop":  # desktop_spec owns its literal rule, and a desktop trace saves no frame text
+        return []
     held = {_norm(d) for e in spec.entries for v in _entry_values(e) for d in displays(v)}
     for state in (start, *during, end):
         held |= _state_texts(state)
