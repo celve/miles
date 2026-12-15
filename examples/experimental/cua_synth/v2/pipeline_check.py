@@ -365,9 +365,9 @@ def run_desktop(out: Path) -> list[dict]:
         statuses = [(t["status"], t.get("reason")) for t in planner["tries"]]
         checks.append(_check("desktop/planner/booked", statuses == [("accepted", None), ("failed", "dedup:duplicate"),
                                                                     ("failed", "s5:held")], statuses=statuses))  # fmt: skip
-        dedup_key = json.loads(next((out / "candidates").glob("*/pipeline.json")).read_text())["key"]
-        checks.append(_check("desktop/dedup/operation", dedup_key["signature"]["operation"] == "edit",
-                             signature=dedup_key["signature"]))  # fmt: skip
+        keys = [json.loads(p.read_text())["key"] for p in sorted((out / "candidates").glob("*/pipeline.json"))]
+        checks.append(_check("desktop/dedup/operation", [k["operation"] for k in keys] == ["edit"] * 3,
+                             operations=[k["operation"] for k in keys]))  # fmt: skip
         try:
             (loaded,) = records.load_cua_synth([out / "emit" / "train.jsonl"])
             ok = loaded.template in records.V2_DESKTOP_TEMPLATES and re.fullmatch(
