@@ -11,9 +11,9 @@ from pathlib import Path
 import pytest
 from examples.experimental.cua_synth.v2 import gate
 from examples.experimental.cua_synth.v2.bundle import Episode
-from examples.experimental.cua_synth.v2.frames import Text, load_frames
+from examples.experimental.cua_synth.v2.frames import Text, holds, load_frames
 from examples.experimental.cua_synth.v2.incidental import incidental_step
-from examples.experimental.cua_synth.v2.spec import Spec, SpecError, compile_spec, task_record
+from examples.experimental.cua_synth.v2.spec import Spec, SpecError, compile_spec, label_texts, task_record
 
 from tests.fast.examples.experimental.cua_synth.v2 import author_cases as cases
 from tests.fast.examples.experimental.cua_synth.v2 import s5_cases
@@ -146,7 +146,7 @@ def todo_frames(*texts):
 def test_visibility_wants_each_discovered_value_whole_inside_the_viewport(shown, ok, tmp_path):
     trace, spec, _ = candidate("notes.todo_done", tmp_path, todo_frames(*shown))
 
-    check = gate.visibility(spec, trace.start, load_frames(tmp_path / "notes.todo_done"))
+    check = gate.visibility(spec, trace.start, trace.last, load_frames(tmp_path / "notes.todo_done"))
 
     assert check.ok is ok, check
 
@@ -160,7 +160,71 @@ def test_visibility_looks_for_a_discovered_value_as_the_start_state_holds_it(sho
     )  # fmt: skip
     trace, spec, _ = candidate("notes.list_view", tmp_path, [cases.frame(0, *shown)], reply=reply)
 
-    assert gate.visibility(spec, trace.start, load_frames(tmp_path / "notes.list_view")).ok is ok
+    assert gate.visibility(spec, trace.start, trace.last, load_frames(tmp_path / "notes.list_view")).ok is ok
+
+
+@pytest.mark.parametrize("shown, ok", [(("列表视图",), True), (("网格视图",), False)])
+def test_visibility_wants_each_label_the_instruction_quotes_on_screen(shown, ok, tmp_path):
+    reply = cases.reply('Switch the notes to list view under "列表视图"', [{"class": "required", "path": "notes.settings.notesViewMode",
+                        "entity": "field", "value": {"target": "list"}}])  # fmt: skip
+    trace, spec, _ = candidate("notes.list_view", tmp_path, [cases.frame(2, *shown)], reply=reply)
+
+    rules = gate.static_rules(spec, trace, load_frames(tmp_path / "notes.list_view"))
+
+    assert {c.name: c.ok for c in rules}["rule:visibility"] is ok
+
+
+SLEEP_TIMER = {"class": "required", "path": "spotify.settings.playback.sleepTimer", "entity": "field",
+               "value": {"discovered": "apps:sms._temp.pendingTimers.0"}}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "shown, ok",
+    [
+        ((cases.frame(1, "铁路12306"), cases.frame(7, "30")), False),
+        ((cases.frame(1, "30 分钟"),), True),
+        ((cases.frame(1, ".30", "-30", "20:30", "设置为-30分钟"),), False),
+    ],
+    ids=["inside a number, and in the app it is set in", "whole, with no other app in front", "inside other numbers"],
+)
+def test_a_value_read_in_one_app_is_never_found_inside_a_number_or_on_another_apps_screen(shown, ok, tmp_path):
+    # LIN-3997's sms30 rehearsal: Spotify is in front at frame 7, where its own sleep-timer option reads "30"
+    trace = cases.load("spotify.sms30", tmp_path, list(shown), cases.SMS30)
+    spec = Spec.from_reply(
+        cases.reply("Set the sleep timer to the minutes the SMS app holds", [SLEEP_TIMER]), "spotify"
+    )
+
+    rules = gate.static_rules(spec, trace, load_frames(tmp_path / "spotify.sms30"))
+
+    assert {c.name: c.ok for c in rules}["rule:visibility"] is ok
+
+
+@pytest.mark.parametrize(
+    "text, needle, ok",
+    [("铁路12306", "30", False), ("30", "30", True), ("30 分钟", "30", True), ("30.5", "30", False),
+     ("1,30", "30", False), (".30", "30", False), ("-30", "30", False), ("20:30", "30", False), ("v30", "30", False),
+     ("第30名", "30", True), ("设置为-30分钟", "30", False), ("Room-30", "30", True), ("-30 分钟", "30 分钟", False), ("Gymnastics", "Gym", False), ("Gym day", "Gym", True),
+     ("提醒我明天去车站吧", "明天去车站", True)],
+)  # fmt: skip
+def test_a_text_holds_a_needle_only_as_a_whole_token(text, needle, ok):
+    assert holds(text, needle) is ok
+
+
+def test_a_value_discovered_under_a_quoted_app_key_is_scoped_to_that_app(tmp_path):
+    trace = cases.load("spotify.sms30", tmp_path, fixture=cases.SMS30)
+    value = {"discovered": 'apps:["sms"]._temp.pendingTimers.0'}
+    spec = Spec.from_reply(
+        cases.reply("Set the sleep timer to the minutes the SMS app holds", [{**SLEEP_TIMER, "value": value}]),
+        "spotify",
+    )
+
+    check = gate.visibility(spec, trace.start, trace.last, [cases.frame(7, "30")], {7: "sms"})
+
+    assert check.ok, check
+
+
+def test_an_integer_seed_must_be_shown_too():
+    assert gate.seed_texts([{"apps": {"sms": {"_temp": {"pendingTimers": [30]}, "unread": True}}}]) == ["30"]
 
 
 def test_seeded_items_must_be_shown():
@@ -329,7 +393,7 @@ def test_an_incidental_container_and_overlapping_entries_are_refused(extra, erro
 @pytest.mark.parametrize(
     "instruction, literals, error",
     [
-        ('Add a note titled "Medication" that says "milk"', [("Medication", 0), ("milk", 1)], "does not state"),
+        ('Add a note titled "Medication" that says "milk"', [("Medication", 0), ("milk", 1)], "never states"),
         ('Add a note titled Medication that says "milk"', [("milk", 1)], "never states"),
         ('Add a note titled "Groceries" that says "milk" by 5:00', [("Groceries", 0), ("milk", 1)], "bound to no"),
         ('Add a note titled "Groceries" that says "milk" by 5:00', [("Groceries", 0), ("milk", 1), ("5:00", 1)],
@@ -341,6 +405,33 @@ def test_instruction_literals_must_state_what_they_bind(instruction, literals, e
 
     with pytest.raises(SpecError, match=error):
         candidate("notes.create", tmp_path, reply=cases.reply(instruction, new_note(), bindings))
+
+
+@pytest.mark.parametrize("overwritten", [False, True], ids=["kept to the end", "overwritten before the end"])
+def test_a_text_the_try_writes_is_never_a_label(overwritten, tmp_path):
+    title, content = new_note()
+    reply = cases.reply('Add a note titled "Groceries" that says "milk"', [title, {**content, "class": "incidental", "value": None}],
+                        [{"text": "Groceries", "entry": 0}])  # fmt: skip
+    trace = cases.load("notes.create", tmp_path, [cases.frame(6, "Groceries", "milk")])
+    end = edited_new_note(trace, content="coffee") if overwritten else trace.last
+    spec = Spec.from_reply(reply, "notes")
+
+    assert "milk" not in label_texts(spec, trace.start, end, trace.steps)
+    with pytest.raises(SpecError, match=r"\['milk'\] are bound to no entry"):
+        compile_spec(spec, trace.start, end, trace.steps)
+    if overwritten:  # a record saved before the steps were checked is refused again by the gate
+        record = task_record(spec, compile_spec(spec, trace.start, end), trace.record)
+        with pytest.raises(SpecError, match="milk"):
+            asyncio.run(gate.offline_gate(spec, record, trace.start, end, mobilegym_root=ROOT, during=trace.steps))
+
+
+def test_a_label_never_stands_for_a_rows_key(tmp_path):
+    _, good, _ = cases.CASES["notes.todo_done"]
+    reply = cases.reply('In "待办", tick off the item', [e.model_dump(by_alias=True) for e in good.entries],
+                        [{"text": "待办", "entry": 0, "to": "key"}])  # fmt: skip
+
+    with pytest.raises(SpecError, match="never names by its key"):
+        candidate("notes.todo_done", tmp_path, reply=reply)
 
 
 @pytest.mark.parametrize("key_text, ok", [("5:00", True), ("05:00", True), ("6:00", False)])

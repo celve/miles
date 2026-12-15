@@ -10,6 +10,7 @@ boxes in X11 screen pixels and whether the element cut its text short; ``<frame>
 from __future__ import annotations
 
 import json
+import re
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,7 +47,7 @@ class Frame:
         width, height = self.viewport
         want = _norm(needle)
         return bool(want) and any(
-            want in _norm(t.text)
+            holds(t.text, needle)
             and not t.truncated
             and 0 <= t.box[0] < t.box[2] <= width
             and 0 <= t.box[1] < t.box[3] <= height
@@ -63,6 +64,33 @@ def load_frames(trace_dir: Path) -> list[Frame]:
 
 def shown_on(frames: list[Frame], needle: str) -> int | None:
     return next((f.frame for f in frames if f.shows(needle)), None)
+
+
+# one number as it reads: a sign no Latin letter or digit precedes (Room-30 is a name, 为-30 a negative), a leading
+# decimal point and clock or decimal parts belong to it
+NUMBER = re.compile(r"(?:(?<![0-9A-Za-z])[-+−])?(?:\d+(?:[.,:]\d+)*|[.,]\d+(?:[.,:]\d+)*)")
+
+
+def numbers(text: str) -> list[str]:
+    """The numbers ``text`` reads as, each whole and spelled as NFKC gives it: "-30", "－30", ".30" and "20:30" are
+    not "30"."""
+    return [m.group() for m in NUMBER.finditer(unicodedata.normalize("NFKC", text))]
+
+
+def holds(text: str, needle: str) -> bool:
+    """Whether ``text`` holds ``needle`` as a whole token: a number as one of the numbers it reads as, with no Latin
+    letter next to it, and other text with no Latin letter or digit, sign or number part running on at an edge where
+    the needle has one ("30" is not in "12306", "30.5", "-30" or "20:30")."""
+    want, said = _norm(needle), _norm(text)
+    if not want:
+        return False
+    if NUMBER.fullmatch(want):
+        return any(m.group() == want and not re.match(r"[a-z]", said[m.end() : m.end() + 1])
+                   and not re.match(r"[a-z]", said[max(m.start() - 1, 0) : m.start()])
+                   for m in NUMBER.finditer(said))  # fmt: skip
+    before = r"(?<![0-9a-z])(?<![0-9][.,:])(?<![-+−.,])" if re.match(r"[0-9a-z]", want) else ""
+    after = r"(?![0-9a-z])(?![.,:][0-9])" if re.search(r"[0-9a-z]$", want) else ""
+    return re.search(before + re.escape(want) + after, said) is not None
 
 
 def _norm(text: str) -> str:
