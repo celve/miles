@@ -80,7 +80,9 @@ Rules:
 - The instruction asks for the change as a user would. When it changes a document it says to save it: every app is
   closed without saving once the task ends. Put every text the task types or a document must hold in double quotes, and
   bind each quoted text and each number in "literals" to the entry whose value it states ("to": "value"). A setting
-  turned on or off needs no stated value; a word value (grid, dark) appears as that word.
+  turned on or off needs no stated value, but say which; a word value (grid, dark) appears as that word.
+- A removed paragraph is stated by quoting it, by quoting a word changed inside it (change the word "Draft" to
+  "Final"), or, when the task replaces or deletes all of a document's text, by saying so (replace the text with "...").
 - One entry per changed path below: "source" is the change's source ("files", "config" or "gsettings") and "path" its
   path exactly as shown. "required": the instruction asks for it. "incidental": a consequence the instruction does not
   ask for. "forbidden": the explorer did it but the task must not. Any change you do not list is forbidden. List each
@@ -94,8 +96,8 @@ Rules:
   names the place and quotes only the text after it. An office document's {"format"} and {"slide"} items are its
   structure: they come with its paragraphs and are never entries.
 - A setting's "label" is what the app shows for it: an instruction that requires the setting names it by that label,
-  and a setting with options by its option's label, never by its config key or stored value. A setting whose label is
-  null cannot be required.
+  and a setting with options by its option's label, never by its config key or stored value; a quoted label or option
+  needs no binding. A setting whose label is null cannot be required.
 - match: "exact", or "any_of" with "options" when the instruction itself names each option.
 - Values are targets, never "discovered".
 Reply with one JSON object only."""
