@@ -49,12 +49,15 @@ Rules:
   double quotes. Bind each quoted text and each number in "literals" to the entry it states: "to": "value" for the
   value an entry sets or matches, "to": "key" for the key that names a row, "to": "label" for on-screen text the user
   reads to find the place (a menu, a section, a toggle's name) that is no value of the app's state, before or after;
-  a label is checked on a screenshot and states no entry (give it entry 0). A value or key binding must equal what it binds (a
+  a label is checked on a screenshot and states no entry (give it entry 0). A text the state holds (an app's name, a
+  contact, a title) is never a label: bind it to the entry it states, or leave it unquoted when it only says where to
+  go. A text naming the row an entry's path selects by its id (the chat a message is sent in) is that entry's "key". A value or key binding must equal what it binds (a
   path may be named by its file name, an hour and minute key by "H:MM"). Every row entry has a key binding, and every
   text or number an entry sets is bound or, for a setting's plain word value, written as that word.
 - One entry per changed field below. "required": the instruction asks for it. "incidental": a consequence the
   instruction does not ask for (a mirror the system keeps). "forbidden": the explorer did it but the task must not.
-  Any change you do not list is forbidden, and a new row's unlisted fields must stay as the explorer left them. List
+  Any change you do not list is forbidden. A new row's unlisted references, kind and lists keep the explorer's values
+  and its other fields are free, so require each one the instruction states, a date or time said in words included. List
   each field once: entries never overlap, and an incidental field is a single value or a record added or removed whole.
   A field you forbid on a new row is one the row holds; a new row always has a required field.
 - entity "field": the path is the field itself, with no row selector. "row": an existing row of the list at path,
