@@ -69,13 +69,8 @@ SWITCHES = frozenset({"true", "false", "0", "1"})
 PROBE_FILE = "/home/user/Documents/probe.txt"
 _SAVE = re.compile(r"\bsav(?:e|es|ed|ing)\b", re.IGNORECASE)
 _WORD = re.compile(r"\w+")
-# a command that turns a switch: one word, or turn/switch then the first on/off up to four words later ("turn the home
-# button on", but "turn off the button on the toolbar" is off)
-_DIRECTION = re.compile(
-    r"\b(?:(enable|activate|check|tick)|(disable|deactivate|uncheck|untick|deselect|hide)"
-    r"|(?:turn|switch)(?:\s+\w+){0,4}?\s+(on|off))\b",
-    re.IGNORECASE,
-)
+_TURN_ON = frozenset({"enable", "activate", "check", "tick"})
+_TURN_OFF = frozenset({"disable", "deactivate", "uncheck", "untick", "deselect", "hide"})
 # a verb a switch's label or name opens with, which commands the switch on
 _LABEL_VERBS = frozenset({"show", "display", "allow", "save", "highlight", "start"})
 _GLUE = re.compile(r"(?<=[a-z])[A-Z]\w*")
@@ -272,6 +267,11 @@ def _check_labels(spec: Spec) -> None:
                     f"required entry {index} sets {label['label']!r} to {value!r}: say the value with its unit, "
                     f"{' or '.join(' '.join(w) for w in label['unit'])}"
                 )
+        if _switch_way(entry, label) and None in _turns(spec.instruction):
+            raise SpecError(
+                f"required entry {index} is the switch {label['label']!r}, but the instruction turns a setting with "
+                "both on and off after the verb (turn ... on ... off): say turn on or turn off before the setting"
+            )
         if (way := _unturned(entry, label, spec.instruction)) is not None:
             raise SpecError(
                 f"required entry {index} turns {label['label']!r} {way}, but the instruction never says to turn it "
@@ -444,9 +444,29 @@ def _turned(entry: Entry, label: dict, instruction: str) -> tuple[str, str] | No
     return None
 
 
+def _turns(instruction: str) -> list[str | None]:
+    """Each switch command's direction, per clause: a one-word command (enable, uncheck ...), "turn on/off X", or
+    "turn X on/off" with up to four words between and no other on/off after the verb in its clause; None for a "turn"
+    with several ("turn Show tips on startup off", "turn the button on the toolbar off"), whose direction is unsure."""
+    out: list[str | None] = []
+    for tokens in map(_tokens, _CLAUSES.split(instruction)):
+        for j, token in enumerate(tokens):
+            if token in _TURN_ON or token in _TURN_OFF:
+                out.append("on" if token in _TURN_ON else "off")
+            elif token in ("turn", "switch") and tokens[j + 1 : j + 2] in (["on"], ["off"]):
+                out.append(tokens[j + 1])
+            elif token in ("turn", "switch"):
+                ways = [(k, w) for k, w in enumerate(tokens[j + 1 :]) if w in ("on", "off")]
+                if len(ways) > 1:
+                    out.append(None)
+                elif ways and ways[0][0] <= 4:
+                    out.append(ways[0][1])
+    return out
+
+
 def _directions(instruction: str) -> set[str]:
-    """The ways the instruction's switch commands turn, each command read once."""
-    return {"on" if m[1] or (m[3] or "").lower() == "on" else "off" for m in _DIRECTION.finditer(instruction)}
+    """The ways the instruction's switch commands surely turn."""
+    return {way for way in _turns(instruction) if way}
 
 
 def _commands(tokens: list[str], j: int) -> bool:
@@ -454,15 +474,20 @@ def _commands(tokens: list[str], j: int) -> bool:
     return j == 0 or (tokens[j - 1] == "to" and bool(_ASSIGN & set(tokens[: j - 1])))
 
 
+def _switch_way(entry: Entry, label: dict) -> str | None:
+    """ "on" or "off" for a switch entry, else None."""
+    values = {str(v).strip("'").lower() for v in admitted(entry)}
+    if label.get("options") or label.get("unit") or not values or not values <= SWITCHES:
+        return None
+    return "on" if values <= {"true", "1"} else "off" if values <= {"false", "0"} else None
+
+
 def _unturned(entry: Entry, label: dict, instruction: str) -> str | None:
     """The way a switch turns when the instruction has no word that turns a switch, and for an on value neither names
     the setting as the state to choose ("switch the interface to the minimal view") nor commands it by the verb its
     label opens with, in a command's place ("show the home button", not "find the Highlight current line setting"):
     "delete the browsing history" names a switch, never its value."""
-    values = {str(v).strip("'").lower() for v in admitted(entry)}
-    if label.get("options") or label.get("unit") or not values or not values <= SWITCHES:
-        return None
-    way = "on" if values <= {"true", "1"} else "off" if values <= {"false", "0"} else None
+    way = _switch_way(entry, label)
     if way is None or _directions(instruction):
         return None
     if way == "off":

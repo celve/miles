@@ -1400,3 +1400,32 @@ def test_a_label_verb_inside_a_control_named_as_a_place_commands_nothing():
         SpecError, match="turns 'Highlight current line' on, but the instruction never says to turn it on"
     ):
         compile_spec(spec, start, end)
+
+
+@pytest.mark.parametrize(
+    "instruction,value,why",
+    [
+        ("In LibreOffice, turn Show tips on startup off.", "false", "both on and off after the verb"),
+        ("In LibreOffice, turn Show tips on startup off.", "true", "both on and off after the verb"),
+        ("In LibreOffice, turn off Show tips on startup.", "false", None),
+        ("In LibreOffice, turn off Show tips on startup.", "true", "asks to turn it off"),
+    ],
+)  # fmt: skip
+def test_a_setting_name_holding_on_leaves_a_trailing_direction_unsure(instruction, value, why):
+    trace = Trace.load(FIXTURES / "chrome-home-button")
+    keys = (XCU, "/org.openoffice.Office.Common/Misc/ShowTipOfTheDay")
+    start = with_setting(trace.start, "config", keys, "false" if value == "true" else "true")
+    end = with_setting(with_setting(trace.last, "config", (json.loads(PREFS)[0], "browser", "show_home_button"), ...), "config", keys, value)  # fmt: skip
+    spec = Spec.model_validate({"app": "writer", "instruction": instruction, "entries": [
+        {"class": "required", "source": "config", "path": f'["{XCU}"]["{keys[1]}"]', "value": {"target": value}}]})  # fmt: skip
+    if why is None:
+        assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
+    else:
+        with pytest.raises(SpecError, match=re.escape(why)):
+            compile_spec(spec, start, end)
+
+
+def test_a_turn_with_a_locative_on_before_its_off_is_unsure():
+    trace, spec = loaded("chrome-home-button", {**SPECS["chrome-home-button"], "instruction": "Turn the home button on the Chrome toolbar off."})  # fmt: skip
+    with pytest.raises(SpecError, match="both on and off after the verb"):
+        compile_spec(spec, trace.start, trace.last)
