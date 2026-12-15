@@ -1,5 +1,6 @@
 """The end-to-end synthesis driver (design §2, §6, §7): planner → explore → author → S3.4 → static rules (``funnel``),
-then dedup → S4 → S5 → label → emit, for MobileGym, resumable from disk.
+then dedup → S4 → S5 → label → emit, for MobileGym or the desktop (``--inventory inventory/desktop.json
+--allow-provisional``, as ``explore`` runs it), resumable from disk.
 
 | stage | lost when | reason |
 | --- | --- | --- |
@@ -44,6 +45,7 @@ import os
 import re
 import shutil
 from collections import Counter
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -53,9 +55,10 @@ from examples.experimental.cua_synth.calls import CallLog, ModelCall, read_calls
 from examples.experimental.cua_synth.generator import ChatClient, Completion, CostLedger, Generator
 from examples.experimental.cua_synth.runtime_catalog import RuntimeTaskRecord
 from examples.experimental.cua_synth.v2 import admit, calibrate, dedup, explore, funnel
-from examples.experimental.cua_synth.v2.bundle import Trace
+from examples.experimental.cua_synth.v2.bundle import Trace, write_atomic
 from examples.experimental.cua_synth.v2.diff import Masks
 from examples.experimental.cua_synth.v2.export_manifest import manifest_path, record_digest, write_manifest
+from examples.experimental.cua_synth.v2.inventory import Cell
 from examples.experimental.cua_synth.v2.judge import Judge, prompt_digest
 from examples.experimental.cua_synth.v2.planner import Planner, PlannerState
 from examples.experimental.cua_synth.v2.repair import Repairer
@@ -105,7 +108,7 @@ class Pipeline(funnel.Funnel):
         self.judge_prompt, self.frame_set = judge_prompt, frame_set
         self.ledger = ledger or CostLedger()
         self.out = explorer.out
-        self.index = dedup.Index(_held(self.out))
+        self.index = dedup.Index(_held(self.out, self.explorer.cell, self.planner))
 
     @property
     def planner(self):
@@ -122,14 +125,16 @@ class Pipeline(funnel.Funnel):
         finally:
             write_log(self.out, explore._slug(row["try_id"]))
 
-    async def passed(self, home: Path, out: dict, row: dict, *, spec, record: dict, trace: Trace, masks: Masks) -> dict:
+    async def passed(
+        self, home: Path, out: dict, row: dict, *, spec, record: dict, trace: Trace, masks: Masks
+    ) -> dict:
         slug, cid = home.name, candidate_id(home.name)
         cell = self.explorer.cell(row["cell_id"])
         split = self.planner.state.splits[cell.family]
         cand = Candidate.from_authored(
             cid, spec, compile_spec(spec, trace.start, trace.last, trace.steps), home / "trace", split=split
         )
-        k = dedup.key(spec, cell, cand.record.reset, trace.start)
+        k = dedup.key(spec, cell, cand.record.reset, trace.start, trace.last)
         self.discover(row["try_id"], cell, k.operation)
         # the candidate S4 runs is kept here, written whole, since S4 rewrites its own candidate.json in place
         state = {"schema": SCHEMA, "try_id": row["try_id"], "cell_id": row["cell_id"], "row": out, "key": _key(k),
@@ -189,7 +194,7 @@ class Pipeline(funnel.Funnel):
                 split=cand.record.split,
             )  # fmt: skip
             final.save(chome / "final")
-            want = s5.record["verifier"]
+            want = admit.verifier_of(s5.record)
             confirm = await self._extra(final, "policy", 1, want, s4_dirs) if "confirm" in outcome.needs else []
             solver = (
                 await self._extra(final, "solver", SOLVER_TRIES, want, s4_dirs) if "solver" in outcome.needs else []
@@ -210,7 +215,7 @@ class Pipeline(funnel.Funnel):
 
         def saved() -> list[admit.Rollout]:
             return [r for r in admit.load_rollouts(path) if r.rollout_id not in ran and r.actor == role
-                    and r.trace.record.get("verifier") == verifier]  # fmt: skip
+                    and admit.verifier_of(r.trace.record) == verifier]  # fmt: skip
 
         if missing := count - len(saved()):
             await self.tries.rollouts(final, role, missing)
@@ -220,7 +225,7 @@ class Pipeline(funnel.Funnel):
         state = json.loads((self.candidate_home(slug) / "pipeline.json").read_text())
         cell = self.explorer.cell(state["cell_id"])
         trace = Trace.load(Path(cand.explorer))
-        k = dedup.key(outcome.spec, cell, cand.record.reset, trace.start)
+        k = dedup.key(outcome.spec, cell, cand.record.reset, trace.start, trace.last)
         if k.instance != state["key"]["instance"]:  # S5 changes no frozen entry; a final key that differs is a bug
             return self.close(
                 slug, "emit", "emit:key_changed", {"claimed": state["key"]["instance"], "final": k.instance}
@@ -267,7 +272,7 @@ class Pipeline(funnel.Funnel):
         self.index.accept(candidate_id(slug))
         rebuild(self.out)
         if t.status == "pending":
-            self.planner.accept(t.id, result["signature"], result["record"]["instruction"])
+            self.planner.accept(t.id, state["key"]["signature"], result["record"]["instruction"])
         return self._write(home, {**out, "stage": EMITTED, "reason": None, "detail": None, "candidate": candidate_id(slug),
                                   "label": result["label"], "id": result["record"]["id"]})  # fmt: skip
 
@@ -282,8 +287,7 @@ class Pipeline(funnel.Funnel):
         )  # fmt: skip
 
     def masks_of(self, cand: Candidate) -> Masks:
-        app = Spec.model_validate(cand.spec).app
-        return Masks.from_dict(json.loads(self.explorer.masks.path(app).read_text()))
+        return self.masks(Spec.model_validate(cand.spec).app, Trace.load(Path(cand.explorer)).family)
 
     def _try(self, try_id: str):
         return next(t for t in self.planner.state.tries if t.id == try_id)
@@ -643,20 +647,42 @@ def candidate_id(slug: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "-", slug)
 
 
-def _held(out: Path) -> list[dedup.Held]:
-    """The dedup index as the candidates' directories leave it: claimed and not failed, or emitted."""
+def _held(out: Path, cell_of: Callable[[str], Cell], planner: Planner) -> list[dedup.Held]:
+    """The dedup index as the candidates' directories leave it: claimed and not failed, or emitted. A key an earlier
+    ``dedup.KEY_VERSION`` saved is re-keyed from the candidate's spec and trace; an accepted try's planner signature
+    is always the current key's."""
     held = []
     for path in sorted((Path(out) / "candidates").glob("*/pipeline.json")):
         state, result = json.loads(path.read_text()), _read(path.parent / "result.json")
         if result is not None and result["status"] != EMITTED:
             continue
+        if state["key"].get("version") != dedup.KEY_VERSION:
+            state = _rekey(path, state, cell_of(state["cell_id"]))
+        if result is not None:  # every open, so a migration stopped before this line is finished here
+            planner.resign(state["try_id"], state["key"]["signature"])
         status = "accepted" if result is not None else "pending"
         held.append(dedup.Held(path.parent.name, state["key"]["signature"], state["key"]["instance"], status))
     return held
 
 
+def _rekey(path: Path, state: dict, cell: Cell) -> dict:
+    """An emitted record keeps the id its old key gave it; only the claim moves to the current key."""
+    cand = Candidate.model_validate(state["candidate"])
+    trace = Trace.load(Path(cand.explorer))
+    k = dedup.key(Spec.model_validate(cand.spec), cell, cand.record.reset, trace.start, trace.last)
+    state = {**state, "key": _key(k), "key_was": state["key"]}
+    _write_json(path, state)
+    return state
+
+
 def _key(k: dedup.Key) -> dict:
-    return {"signature": k.signature, "instance": k.instance, "operation": k.operation, "body": k.body}
+    return {
+        "version": dedup.KEY_VERSION,
+        "signature": k.signature,
+        "instance": k.instance,
+        "operation": k.operation,
+        "body": k.body,
+    }
 
 
 def _holders(index: dedup.Index, cid: str, k: dedup.Key) -> list[str]:
@@ -687,9 +713,7 @@ def _read(path: Path) -> dict | None:
 
 def _write_json(path: Path, body: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text(json.dumps(body, ensure_ascii=False, indent=1, default=str))
-    os.replace(tmp, path)
+    write_atomic(path, json.dumps(body, ensure_ascii=False, indent=1, default=str).encode())
 
 
 def _rel(path: Path, out: Path) -> str:
@@ -740,7 +764,9 @@ def main(argv: list[str] | None = None) -> None:
     actor_args(go, "solver")
     go.add_argument("--judge-url", required=True, help="the judge's and repair's server")
     go.add_argument("--judge-model", default=None, help="default: the frozen judge's, else default")
-    go.add_argument("--judge-temperature", type=float, default=None, help="default 0.0; a frozen judge allows only 0.0")
+    go.add_argument(
+        "--judge-temperature", type=float, default=None, help="default 0.0; a frozen judge allows only 0.0"
+    )
     go.add_argument("--judge-max-tokens", type=int, default=None, help="default: the frozen judge's, else 2048")
     go.add_argument(
         "--judge-frozen", type=Path, default=None, help="calibrate's frozen judge: its prompt, frames, budget"
@@ -752,7 +778,8 @@ def main(argv: list[str] | None = None) -> None:
     go.add_argument("--concurrency", type=int, default=4, help="candidates at once")
     go.add_argument("--episodes", type=int, default=4, help="S4 episodes at once")
     go.add_argument("--run-seed", default="cua-synth-v2")
-    go.add_argument("--inventory", type=Path, default=None)
+    go.add_argument("--inventory", type=Path, default=None, help="default: the MobileGym one; inventory/desktop.json")
+    go.add_argument("--allow-provisional", action="store_true", help="hand out provisional cells (the desktop stub's)")
     go.add_argument("--mobilegym-root", default=None)
     go.add_argument(
         "--gpus",
@@ -775,7 +802,9 @@ def main(argv: list[str] | None = None) -> None:
         ):
             want = {**frozen, **frozen_temperature}.get(key)
             if frozen and getattr(args, flag) not in (None, want):
-                parser.error(f"--{flag.replace('_', '-')} {getattr(args, flag)} differs from the frozen judge's {want}")
+                parser.error(
+                    f"--{flag.replace('_', '-')} {getattr(args, flag)} differs from the frozen judge's {want}"
+                )
         judge_setup = {"prompt": frozen.get("judge_prompt", "v1"), "frame_set": frozen.get("frame_set", "key"),
                        "model": args.judge_model or frozen.get("model", "default"),
                        "max_tokens": args.judge_max_tokens or frozen.get("max_tokens", 2048),
@@ -791,7 +820,9 @@ def main(argv: list[str] | None = None) -> None:
         kwargs = {"model": args.model, "temperature": args.temperature, "max_tokens": args.max_tokens}
         explorer = explore.Explorer(
             args.out,
-            explore.open_planner(args.out, run_seed=args.run_seed, inventory=args.inventory),
+            explore.open_planner(
+                args.out, run_seed=args.run_seed, inventory=args.inventory, allow_provisional=args.allow_provisional
+            ),
             base_url=args.base_url,
             request_kwargs={k: v for k, v in kwargs.items() if v is not None},
             spec=SandboxSpec(

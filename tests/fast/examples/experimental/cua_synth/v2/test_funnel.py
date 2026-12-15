@@ -127,7 +127,9 @@ class DesktopExplorer(FakeExplorer):
         self.out, self.log, self.drop = out, CallLog(out / "calls.jsonl"), None
         cell = Inventory.load(INVENTORY_DIR / "desktop.json").cell("desktop/vlc/vlc/settings")
         inv = Inventory(substrate="desktop", version=1, cells=(cell.model_copy(update={"added_in": 1}),))
-        self.planner = Planner.open(out / "planner.json", [inv], {"vlc": "train"}, run_seed="r", allow_provisional=True)
+        self.planner = Planner.open(
+            out / "planner.json", [inv], {"vlc": "train"}, run_seed="r", allow_provisional=True
+        )
         self.masks = SimpleNamespace(path=lambda app: out / "masks" / f"{app}.json")
 
     async def run_try(self) -> dict:
@@ -201,3 +203,16 @@ def test_the_report_counts_each_stage_from_what_reached_it(tmp_path):
     )
     assert (report["yield"], report["yield_ran"]) == (0.167, 0.2)
     assert (report["author_calls_per_candidate"], report["author_calls_per_authored"]) == (0.833, 1.25)
+
+
+@pytest.mark.parametrize("substrate, needs_mobilegym", [("desktop", False), ("mobilegym", True)])
+def test_only_a_run_with_mobilegym_cells_needs_a_mobilegym_checkout(substrate, needs_mobilegym, tmp_path, monkeypatch):
+    monkeypatch.setenv("MOBILEGYM_ROOT", str(tmp_path / "absent"))
+    cell = SimpleNamespace(substrate=substrate)
+    explorer = SimpleNamespace(planner=SimpleNamespace(cells=lambda: [cell]))
+
+    if needs_mobilegym:
+        with pytest.raises(FileNotFoundError):
+            funnel.Funnel(explorer, None)
+    else:
+        funnel.Funnel(explorer, None)
