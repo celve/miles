@@ -885,7 +885,15 @@ def frozen_fields(group: list[Entry], start: Bundle, end: Bundle) -> dict:
 def _check_copied(group: list[Entry], first: Entry, start: Bundle, end: Bundle) -> None:
     """Refuse a second required field the new row copies from the item it refers to: the copies stay pinned with the
     item, so requiring one apart only asks the judge about a part it reads as the whole (a liked song's artist)."""
-    copied = _copied_fields(explorer_new_row(group, start, end), start)
+    row = explorer_new_row(group, start, end)
+    copied = _copied_fields(row, start)
+    # an incidental copy is pinned at the explorer's value, so a different value stated for it would not be checked
+    if wrong := [e.field for e in group if e.cls == "incidental" and e.field in copied and e.value is not None
+                 and not any(same(v, row[e.field]) for v in admitted(e, start))]:  # fmt: skip
+        raise SpecError(
+            f"{group[0].path}: {wrong} are copied from the item the new row refers to, which holds"
+            f" {[row[f] for f in wrong]}: an incidental copy states that value or none"
+        )
     required = [e for e in group if e.cls == "required" and e.field in copied]
     kept = first if first in required else required[0] if required else None
     if extra := [e.field for e in required if e is not kept]:

@@ -1221,6 +1221,11 @@ def test_a_second_field_a_new_row_copies_from_its_item_is_refused_as_a_required_
     assert not passes(
         verifier, start, with_items(ROWS + [{"id": "c9", "text": "Swim", "list": "gym", "color": "blue"}], start)
     )
+    # sol's #320 round 2: an incidental copy stating another value than the item's would pass unchecked
+    with pytest.raises(SpecError, match=r"\['list'\] are copied from the item .* which holds \['pool'\]"):
+        compiled([swim, entry("todo.items", "gym", "incidental", entity="new_row", field="list")],
+                 start=start, end=end, instruction='Add "Swim" from "gym"',
+                 literals=[{"text": "Swim", "entry": 0}, {"text": "gym", "entry": 1}])  # fmt: skip
     compiled([entry("todo.items", "Swim", entity="new_row", field="text"),
               entry("todo.items", "home", entity="new_row", field="list")])  # fmt: skip
     # Codex's #320 case: an uncopied required field first leaves the one copied field allowed
