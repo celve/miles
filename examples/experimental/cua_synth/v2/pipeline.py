@@ -10,10 +10,10 @@ then dedup → S4 → S5 → label → emit, for MobileGym or the desktop (``--i
 | ``s5`` | S5 holds or drops it | ``s5:held``, ``s5:dropped`` |
 | ``emit`` | the check at emit finds an accepted duplicate | ``emit:duplicate``, ``emit:instance_cap`` |
 
-What S5 admits is accepted in the planner with its canonical signature (``dedup``): a ``trainable`` task is emitted to
-``<out>/emit/train.jsonl``, a ``reserve`` one to ``<out>/emit/reserve.jsonl`` (which training import refuses), each with
-its S6 manifest; an ``easy`` one is logged, not emitted. Everything else is failed in the planner with its reason.
-A spec whose change shows another operation than its cell's (``dedup.operation_of``) adds that cell to the inventory.
+What S5 admits is accepted in the planner with its canonical signature (``dedup``) and its label: a ``trainable``
+task is emitted to ``<out>/emit/train.jsonl``, a ``reserve`` one to ``<out>/emit/reserve.jsonl`` (which training import
+refuses), each with its S6 manifest; an ``easy`` one is logged, not emitted. Everything else is failed in the
+planner with its reason. A spec whose change shows another operation than its cell's (``dedup.operation_of``) adds that cell to the inventory.
 
 Per try: ``tries/<slug>/`` (the explorer's and author's artifacts, ``funnel.json``), ``candidates/<id>/`` from dedup
 on (S4's and S5's, ``calls.s5.jsonl`` for the judge and repair, ``result.json``), and the synthesis log
@@ -272,7 +272,9 @@ class Pipeline(funnel.Funnel):
         self.index.accept(candidate_id(slug))
         rebuild(self.out)
         if t.status == "pending":
-            self.planner.accept(t.id, state["key"]["signature"], result["record"]["instruction"])
+            self.planner.accept(t.id, state["key"]["signature"], result["record"]["instruction"], result["label"])
+        elif t.status == "accepted":  # a run from before the planner kept labels gets them on resume
+            self.planner.relabel(t.id, result["label"])
         return self._write(home, {**out, "stage": EMITTED, "reason": None, "detail": None, "candidate": candidate_id(slug),
                                   "label": result["label"], "id": result["record"]["id"]})  # fmt: skip
 

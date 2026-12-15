@@ -238,6 +238,74 @@ def test_distinct_signatures_do_not_saturate(tmp_path):
     assert p.next_try() is not None
 
 
+def _synthetic_run(p: Planner, n: int, labels: dict[str, str]) -> list[str]:
+    """`n` tries, each admitted with a new signature and its app's label."""
+    picked = []
+    for _ in range(n):
+        t, _ = p.next_try()
+        app = t.cell_id.split("/")[2]
+        picked.append(app)
+        p.accept(t.id, f"{app}-{len(picked)}", "x", labels[app])
+    return picked
+
+
+EASY_NOTES = {"notes": "easy", "clock": "trainable", "sms": "reserve"}
+
+
+def test_a_cell_with_two_admitted_tasks_all_easy_goes_behind_cells_with_signal(tmp_path):
+    p = _open(tmp_path, _inv(_cell("notes"), _cell("clock")))
+    picked = _synthetic_run(p, 10, EASY_NOTES)
+    assert picked.count("notes") == 2 and picked[-1] == "clock"
+    r = p.report()
+    assert r["easy_only"] == ["mobilegym/notes/notes/create"]
+    assert r["labels_by_cell"]["mobilegym/notes/notes/create"] == {"trainable": 0, "reserve": 0, "easy": 2}
+    assert r["labels_by_cell"]["mobilegym/clock/clock/create"] == {"trainable": 8, "reserve": 0, "easy": 0}
+
+
+def test_a_reserve_or_trainable_result_keeps_an_easy_cell_in_front(tmp_path):
+    p = _open(tmp_path, _inv(_cell("notes"), _cell("sms")))
+    assert _synthetic_run(p, 10, {**EASY_NOTES, "sms": "easy", "notes": "reserve"}).count("sms") == 2
+    (tmp_path / "q").mkdir()
+    q = _open(tmp_path / "q", _inv(_cell("notes"), _cell("sms")))
+    for t in [q.next_try()[0] for _ in range(6)]:
+        q.accept(t.id, t.id, "x", "reserve" if t.attempt == 0 and "notes" in t.cell_id else "easy")
+    assert q.report()["easy_only"] == ["mobilegym/sms/sms/create"]
+
+
+def test_an_easy_only_cell_is_still_handed_out_when_nothing_else_is_open(tmp_path):
+    p = _only(tmp_path)
+    _synthetic_run(p, 3, {"notes": "easy"})
+    assert p.report()["easy_only"] == [NOTES]
+    assert p.next_try()[0].cell_id == NOTES
+
+
+def test_resume_keeps_the_label_feedback(tmp_path):
+    (tmp_path / "whole").mkdir()
+    whole = _open(tmp_path / "whole", _inv(_cell("notes"), _cell("clock")))
+    expected = _synthetic_run(whole, 10, EASY_NOTES)
+    first = _open(tmp_path, _inv(_cell("notes"), _cell("clock")))
+    head = _synthetic_run(first, 5, EASY_NOTES)
+    resumed = _open(tmp_path, _inv(_cell("notes"), _cell("clock")))
+    assert resumed.report()["easy_only"] == ["mobilegym/notes/notes/create"]
+    assert head + _synthetic_run(resumed, 5, EASY_NOTES) == expected
+
+
+def test_a_label_is_one_of_an_admitted_tasks_and_relabel_takes_only_accepted_tries(tmp_path):
+    p = _only(tmp_path)
+    t = p.next_try()[0]
+    with pytest.raises(PlannerError, match="not 'held'"):
+        p.accept(t.id, "s", "x", "held")
+    p.accept(t.id, "s", "x")
+    p.relabel(t.id, "easy")
+    assert (
+        Planner.open(tmp_path / "state.json", [_inv(_cell("notes"))], SPLITS, run_seed="r").state.tries[0].label
+        == "easy"
+    )
+    pending = p.next_try()[0]
+    with pytest.raises(PlannerError, match="pending, not accepted"):
+        p.relabel(pending.id, "easy")
+
+
 def test_the_seed_is_saved_before_the_try_is_returned(tmp_path):
     p = _only(tmp_path)
     t, brief = p.next_try()
