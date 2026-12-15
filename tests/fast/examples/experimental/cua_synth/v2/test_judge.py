@@ -9,7 +9,7 @@ from examples.experimental.cua_synth.v2 import calibrate
 from examples.experimental.cua_synth.v2 import judge as judge_mod
 from examples.experimental.cua_synth.v2.bundle import Trace
 from examples.experimental.cua_synth.v2.judge import Evidence, Judge, context_frames, messages
-from examples.experimental.cua_synth.v2.repair import check_frozen
+from examples.experimental.cua_synth.v2.repair import Repairer, build_packet, check_frozen
 from examples.experimental.cua_synth.v2.spec import Entry, Spec, SpecError
 
 from tests.fast.examples.experimental.cua_synth.v2 import author_cases as cases
@@ -31,7 +31,9 @@ def test_the_judge_sees_the_instruction_answer_diff_and_key_frames_never_the_ver
     r = rollout(tmp_path, 0)
     j, chat = judge(tmp_path)
 
-    verdict = j.label(Evidence.of_trace("Tick off the to-do", r.trace_dir, MASKS), MASKS, context={"state": "policy:0"})
+    verdict = j.label(
+        Evidence.of_trace("Tick off the to-do", r.trace_dir, MASKS), MASKS, context={"state": "policy:0"}
+    )
 
     sent = chat.requests[0]
     assert set(sent["body"]) == {"request", "final_answer", "changes", "screenshots", "reply_schema"}
@@ -141,6 +143,18 @@ def revised(**changes):
 )
 def test_repair_may_change_classes_of_unrequired_entries_and_match_modes(entries):
     check_frozen(frozen_spec(), entries)
+
+
+def test_repair_takes_a_reply_that_copies_the_packets_entry_numbers(tmp_path):
+    trace, frozen = cases.load("clock.enable_alarm", tmp_path), frozen_spec()
+    packet = build_packet(frozen, trace.start, trace.last, cases.masks("clock"), [])
+    reply = {"entries": packet["entries"], "reason": "the checker is right"}
+    gen, chat = fx.generator(lambda body, images: reply, tmp_path / "calls.jsonl", "glm-judge")
+
+    spec, why = Repairer(gen, family="glm").repair(frozen, frozen, packet, trace.start, trace.last)
+
+    assert "index" in chat.requests[0]["body"]["entries"][0]
+    assert (spec.entries, why) == (frozen.entries, "the checker is right")
 
 
 @pytest.mark.parametrize(

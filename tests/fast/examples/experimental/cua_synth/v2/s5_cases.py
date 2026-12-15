@@ -25,6 +25,7 @@ PNG = b"\x89PNG\r\n\x1a\n fixture"
 DONE = "notes.todos[id=xt_1].completed"
 OTHER = "notes.todos[id=xt_2].completed"
 WORD_COUNT = "notes.settings.showWordCount"
+VIEW_MODE = "notes.settings.notesViewMode"  # a settings field no probe of a todo candidate targets
 
 
 class FakeChat:

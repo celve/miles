@@ -13,6 +13,7 @@ from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import
 from examples.experimental.cua_synth.v2 import gate
 from examples.experimental.cua_synth.v2 import spec as spec_module
 from examples.experimental.cua_synth.v2.bundle import Episode
+from examples.experimental.cua_synth.v2.diff import Masks
 from examples.experimental.cua_synth.v2.frames import Text, holds, load_frames
 from examples.experimental.cua_synth.v2.incidental import incidental_step
 from examples.experimental.cua_synth.v2.spec import Spec, SpecError, compile_spec, label_texts, task_record
@@ -596,16 +597,16 @@ def test_the_incidental_step_runs_on_a_create_task_and_keeps_its_rows_and_probes
     probed = gate.probes(spec, trace.start, end, mobilegym_root=ROOT)
     protected = [t for p in probed for t in p.targets]
     completed = {
-        "r1": edited(end, showWordCount=False),
+        "r1": edited(end, notesViewMode="list"),
         "r2": edited_new_note(trace, folderId="call"),
-        "held": edited(end, notesViewMode="list"),
+        "held": edited(end, showWordCount=False),
     }
 
     new, added, _ = incidental_step(
         spec, trace.start, end, ran(trace, completed), held_out={"held"}, masks=masks, protected=protected
     )
 
-    assert added == ["apps.notes.settings.showWordCount"]
+    assert added == ["apps.notes.settings.notesViewMode"]
     relaxed = task_record(new, compile_spec(new, trace.start, end), trace.record)
     assert score(relaxed, trace, completed["r1"]) == 1.0
     assert score(relaxed, trace, completed["r2"]) == 0.0
@@ -1005,3 +1006,39 @@ def test_a_removed_rows_key_texts_name_it_alone_among_its_lists_rows(text, ok, t
     else:
         with pytest.raises(SpecError, match="name 3 rows"):
             compile_spec(spec, trace.start, end)
+
+
+def probe(name, spec, trace, masks=None):
+    extra = {} if masks is None else {"masks": masks}
+    return next(p for p in gate.probes(spec, trace.start, trace.last, mobilegym_root=ROOT, **extra) if p.name == name)
+
+
+def test_a_wrong_string_is_another_value_and_the_probe_records_it(tmp_path):
+    trace, spec, record = candidate("notes.create", tmp_path)
+
+    [(path, before, after)] = probe("wrong_value:0", spec, trace).values
+
+    assert path.endswith(".title") and before == "Groceries" and before not in after
+    assert run_gate(spec, record, trace.start, trace.last).passed
+
+
+def test_the_far_forbidden_edit_is_a_setting_never_an_identity_or_a_hidden_field(tmp_path):
+    trace, spec, record = candidate("notes.todo_done", tmp_path)
+
+    assert probe("forbidden", spec, trace).targets == ("apps.notes.settings.showWordCount",)
+    settings = probe("forbidden", spec, trace, Masks(frozenset({("apps", ("notes", "settings"))})))
+    assert settings.targets and not any(".settings." in t or t.endswith((".id", "].id")) for t in settings.targets)
+    assert probe("forbidden", spec, trace, Masks(frozenset({("apps", ("notes",))}))).missing.startswith(gate.NA)
+    assert run_gate(spec, record, trace.start, trace.last).passed
+
+
+def test_hidden_fields_are_passed_over_without_a_whole_state_diff_each(tmp_path, monkeypatch):
+    trace, spec, _ = candidate("notes.todo_done", tmp_path)
+    calls, real = [], gate.diff
+    monkeypatch.setattr(gate, "diff", lambda *a, **k: calls.append(1) or real(*a, **k))
+    everything = Masks(frozenset({("apps", ("notes",))}))
+
+    built = gate.probes(spec, trace.start, trace.last, mobilegym_root=ROOT, masks=everything)
+
+    assert next(p for p in built if p.name == "forbidden").missing.startswith(gate.NA)
+    assert len(calls) <= len(built) + 1
