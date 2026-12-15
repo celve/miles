@@ -251,8 +251,9 @@ class Planner:
         }
 
     def setup_stuck(self, cell: Cell) -> str | None:
-        """The setup reason that ended the last `SETUP_STUCK_AFTER` tries of the cell's app, in the order they closed,
-        counting only tries closed after this cell's last release; None otherwise."""
+        """The reason of the first `SETUP_STUCK_AFTER` setup failures in a row with one reason among the cell's app's
+        tries closed after this cell's last release, in close order; once reached it holds until a release, whatever
+        closes later (a try still in flight may succeed). None otherwise."""
         released = self.state.released_at.get(cell.id, 0)
         same_app = {c.id for c in self.cells() if (c.substrate, c.app) == (cell.substrate, cell.app)}
         closed = sorted(
@@ -264,7 +265,9 @@ class Planner:
             setup = t.reason if t.status == "failed" and (t.reason or "").startswith(SETUP_PREFIX) else None
             run = run + 1 if setup is not None and setup == reason else int(setup is not None)
             reason = setup
-        return reason if run >= SETUP_STUCK_AFTER else None
+            if run >= SETUP_STUCK_AFTER:
+                return reason
+        return None
 
     def ineligible(self, cell: Cell) -> Ineligible | None:
         if self.state.splits[cell.family] == "held_out":
@@ -454,8 +457,8 @@ class Planner:
         cells, supported, provisional, not_run = {}, [], [], {}
         for c in self.cells():
             cells[c.id] = {"status": self.ineligible(c) or "open", **self._counts(c.id)}
-            if cells[c.id]["status"] == "stuck_not_run":
-                not_run[c.id] = self.setup_stuck(c)
+            if why := self.setup_stuck(c):  # whatever its status, as an unlaunchable cell's tries show why
+                not_run[c.id] = why
             if self.state.splits[c.family] == "train" and c.kind in SUPPORTED_KINDS and self.launchable(c):
                 (supported if c.basis == "demonstrated" else provisional).append(c.id)
         by_status: dict[str, list[str]] = {}
@@ -468,7 +471,7 @@ class Planner:
             "accepted": sum(cells[i]["accepted"] > 0 for i in supported),
             "stuck": sorted(i for i in by_status.get("stuck", []) if i in supported),
             "saturated": sorted(by_status.get("saturated", [])),
-            "stuck_not_run": dict(sorted(not_run.items())),  # cell -> the setup reason, provisional cells included
+            "stuck_not_run": dict(sorted(not_run.items())),  # cell -> the setup reason, whatever the cell's status
             "easy_only": sorted(i for i, v in cells.items() if v["easy_only"]),
             "labels_by_cell": {i: v["labels"] for i, v in cells.items() if any(v["labels"].values())},
             "provisional": {

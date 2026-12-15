@@ -338,6 +338,24 @@ def test_three_setup_failures_in_a_row_make_the_cell_stuck_not_run_and_a_resume_
     assert resumed.next_try() is not None
 
 
+def test_a_try_in_flight_that_succeeds_after_the_third_setup_failure_leaves_the_cell_stuck(tmp_path):
+    p = _only(tmp_path)
+    tries = [p.next_try()[0] for _ in range(4)]
+    for t in tries[:3]:
+        p.fail(t.id, LAUNCH)
+    p.accept(tries[3].id, "s", "x")
+    resumed = _open(tmp_path, _inv(_cell("notes")))
+    assert resumed.next_try() is None and resumed.report()["stuck_not_run"] == {NOTES: LAUNCH}
+
+
+def test_the_report_gives_the_setup_reason_of_a_cell_now_unlaunchable(tmp_path):
+    inv = _inv(_cell("notes"))
+    p = Planner.open(tmp_path / "s.json", [inv], SPLITS, run_seed="r")
+    _setup_fail(p, 3)
+    r = Planner.open(tmp_path / "s.json", [inv], SPLITS, run_seed="r", launchable=lambda c: False).report()
+    assert r["cells"][NOTES]["status"] == "unlaunchable" and r["stuck_not_run"] == {NOTES: LAUNCH}
+
+
 def test_a_setup_failure_is_the_apps_so_every_cell_of_the_app_stops_after_three(tmp_path):
     p = _open(tmp_path, _inv(*(_cell("os", op) for op in ("create", "edit", "delete", "settings")), _cell("notes")),
               splits={**SPLITS, "os": "train"})  # fmt: skip
