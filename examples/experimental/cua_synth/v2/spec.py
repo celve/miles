@@ -105,6 +105,12 @@ TIME_WORDS = re.compile(
 # a new row's fields that hold when it is: a start or end, a date, a time
 _TIME_FIELD = re.compile(r"(?:Ts|Time|Date|At)$|^(?:ts|time|date|start|end|due|hour|minute)$")
 _ENUM = re.compile(r'"[^"]*"(?:\|"[^"]*")+')
+# a time an app shows relative to now ("刚刚", "3分钟前", "just now"), derived from a stamp and changing as time passes
+_RELATIVE_TIME = re.compile(
+    r"\s*(?:刚刚|刚才|just now|[0-9一两二三四五六七八九十几半]+\s*(?:秒|分钟|小时|天|周|个月|年)(?:以)?前"
+    r"|(?:[0-9]+|an?|one)\s*(?:s|m|h|d|w|y|secs?|seconds?|mins?|minutes?|hrs?|hours?|days?|weeks?|months?|years?)\s+ago)\s*",
+    re.IGNORECASE,
+)
 
 
 class SpecError(ValueError):
@@ -272,7 +278,7 @@ def check_spec(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle] 
         if len(set(named)) != len(named):
             raise SpecError(f"{group[0].path}: a new row's field is listed once, not {named}")
         frozen_fields(group, start, end)
-        anchor(group, start)
+        _check_copied(group, anchor(group, start), start, end)
     stamped = [e.field for e in spec.entries if e.cls == "forbidden" and e.entity in ("row", "new_row")
                and e.field in BOOKKEEPING]  # fmt: skip
     if stamped:
@@ -336,6 +342,12 @@ def _check_entry(entry: Entry, spec: Spec, start: Bundle, end: Bundle, where: st
         raise SpecError(f"{where}: a discovered value is a text or a number someone can read on screen")
     if len(admitted(entry, start)) > MAX_ANY_OF:
         raise SpecError(f"{where}: more than {MAX_ANY_OF} admitted values")
+    if shown := [v for v in admitted(entry, start) if isinstance(v, str) and _RELATIVE_TIME.fullmatch(v)]:
+        raise SpecError(
+            f"{where}: {shown} is a time shown relative to now, which the app derives from its stamp and which changes"
+            " as time passes, so no task requires it: leave the time out of the instruction, since the app stamps a"
+            " new row itself"
+        )
 
 
 def counterparty_fields(source: str, steps: Sequence) -> frozenset[str]:
@@ -867,6 +879,19 @@ def frozen_fields(group: list[Entry], start: Bundle, end: Bundle) -> dict:
                                  and (k in forbidden or (k not in minted and pinned(k, declared.get(k), v)))))}  # fmt: skip
 
 
+def _check_copied(group: list[Entry], first: Entry, start: Bundle, end: Bundle) -> None:
+    """Refuse a second required field the new row copies from the item it refers to: the copies stay pinned with the
+    item, so requiring one apart only asks the judge about a part it reads as the whole (a liked song's artist)."""
+    copied = _copied_fields(explorer_new_row(group, start, end), start)
+    extra = [e.field for e in group if e.cls == "required" and e.field in copied and e is not first]
+    if extra:
+        raise SpecError(
+            f"{group[0].path}: {extra} are copied from the item the new row refers to and stay pinned with it, so the"
+            f" row requires that item once, by {first.field!r}: make {extra} incidental, with their text bound there,"
+            " or leave them out"
+        )
+
+
 def _copied_fields(row: dict, start: Bundle) -> set[str]:
     """The fields a new row copies from the existing item it refers to (a liked song from its track: id, title, artist),
     which name which item it is; empty when the row's id is the app's own new one."""
@@ -899,8 +924,11 @@ def _check_time(group: list[Entry], spec: Spec, start: Bundle, end: Bundle) -> N
     if not said:
         return
     target = _stamp_target(group, end)
-    fields = sorted(f for f in {*row_fields(group), *explorer_new_row(group, start, end)}
-                    if _TIME_FIELD.search(f) and f not in BOOKKEEPING and not declared_stamps(target, f))  # fmt: skip
+    row = explorer_new_row(group, start, end)
+    # a time the app shows relative to now (X's "刚刚") is derived from its stamp, so no policy sets it
+    fields = sorted(f for f in {*row_fields(group), *row}
+                    if _TIME_FIELD.search(f) and f not in BOOKKEEPING and not declared_stamps(target, f)
+                    and not (isinstance(row.get(f), str) and _RELATIVE_TIME.fullmatch(row[f])))  # fmt: skip
     if fields and not any(e.cls == "required" and e.field in fields for e in group):
         raise SpecError(
             f"{group[0].path}: the instruction says when ({said}) but no required entry checks the new row's time"
