@@ -823,3 +823,53 @@ def test_the_share_flag_reaches_a_new_planner_and_a_resume_keeps_the_saved_share
     share = parser.parse_args(["--compound-share", "0.25"]).compound_share
     assert explore.open_planner(tmp_path, run_seed="r", compound_share=share).state.compound_share == 0.25
     assert explore.open_planner(tmp_path, run_seed="r", compound_share=None).state.compound_share == 0.25
+
+
+@pytest.mark.parametrize("how", ["reset", "close"])
+def test_an_explorer_turn_whose_connection_drops_is_resent_and_logged_and_its_client_drops_idle_connections(
+    tmp_path, monkeypatch, how
+):
+    from examples.experimental.cua_synth.calls import read_calls
+    from examples.experimental.cua_synth.record import Verdict
+    from examples.experimental.cua_synth.v2 import smoke
+    from examples.experimental.pillar1 import transport
+
+    from tests.fast.examples.experimental.cua_synth.v2.test_tries import DROPPED, DroppingEndpoint
+    from tests.fast.examples.experimental.pillar1.test_agent import FakeScreen, FakeVerifier
+
+    async def run(cmd, **kwargs):
+        return SimpleNamespace(exit_code=1, stdout="", stderr="no frame text here")
+
+    screen = FakeScreen()
+    screen.session = SimpleNamespace(run=run)
+
+    class Opened:
+        async def __aenter__(self):
+            return screen
+
+        async def __aexit__(self, *exc):
+            return False
+
+    limits = []
+
+    class Client(explore.httpx.AsyncClient):
+        def __init__(self, **kwargs):
+            limits.append(kwargs.get("limits", explore.httpx.Limits()))
+            super().__init__(**kwargs)
+
+    monkeypatch.setattr(explore, "open_screen", lambda *a, **k: Opened())
+    monkeypatch.setattr(explore.httpx, "AsyncClient", Client)
+    monkeypatch.setattr(transport, "BACKOFF_S", 0.001)
+    replies = ["Action: click(x=1, y=2)", 'Action: done(answer="ok")']
+    row = {"calls": 0, "sandbox_s": 0.0}
+    t = SimpleNamespace(id="t1", cell_id=NOTES.id)
+    verifier = FakeVerifier(Verdict(score=0.0, success=False))
+    with DroppingEndpoint(how, drop={2}, replies=replies) as endpoint:
+        explorer = Explorer(tmp_path, planner(tmp_path), base_url=endpoint.base_url)
+        episode = asyncio.run(explorer._episode(t, smoke.wechat_record(), None, verifier, tmp_path / "try", row, 0))
+    assert episode["exit_status"] == "done" and endpoint.requests == 3 and row["calls"] == 3
+    calls = read_calls(tmp_path / "calls.jsonl")
+    got = [(c.context["turn"], c.context.get("resent", False), c.error is None) for c in calls]
+    assert got == [(1, False, True), (2, True, False), (2, False, True)]
+    assert calls[2].context["retries"][0].startswith(DROPPED[how]) and calls[1].context["reached"] is None
+    assert len(limits) == 1 and limits[0].keepalive_expiry == transport.KEEPALIVE_S < 5.0
