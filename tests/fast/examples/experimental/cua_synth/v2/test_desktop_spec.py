@@ -948,17 +948,26 @@ def test_a_quoted_label_names_its_setting_and_a_switch_turns_the_way_the_instruc
 
 
 @pytest.mark.parametrize(
-    "option,why",
-    [("Classic", None), ("GTK", r"literal 'GTK' does not state the value of entry 0 \(shown as \['0', 'classic'\]\)")],
-)
-def test_chromes_theme_is_named_by_the_button_that_sets_it(option, why):
+    "instruction,bound,why",
+    [
+        ('In Chrome Settings › Appearance, switch the theme to "Classic".', False, None),
+        ('In Chrome Settings › Appearance, switch the theme to "Classic".', True, None),
+        ('In Chrome Settings › Appearance, switch the theme to "GTK".', True, r"literal 'GTK' does not state the value of entry 0 \(shown as \['0', 'classic'\]\)"),
+        ('Use QT instead of "Classic" for the Chrome theme.', False, r"literals \['Classic'\] are bound to no entry"),
+        ('Use QT instead of "Classic" for the Chrome theme.', True, "also names its option 'qt'"),
+        ('Switch the Chrome theme to QT and create a New Tab shortcut named "Classic".', False, r"literals \['Classic'\] are bound to no entry"),
+        ('Switch the Chrome theme to QT and create a New Tab shortcut named "Classic".', True, "also names its option 'qt'"),
+    ],
+)  # fmt: skip
+def test_chromes_theme_is_named_by_the_button_that_sets_it_and_no_other(instruction, bound, why):
     trace = Trace.load(FIXTURES / "chrome-home-button")
     prefs = json.loads(PREFS)[0]
     end = with_setting(trace.last, "config", (prefs, "browser", "show_home_button"), ...)
     end = with_setting(end, "config", (prefs, "extensions", "theme", "system_theme"), 0)
     start = with_setting(trace.start, "config", (prefs, "extensions", "theme", "system_theme"), 1)
-    spec = Spec.model_validate({"app": "chrome", "instruction": f'In Chrome Settings › Appearance, switch the theme to "{option}".',
-                                "literals": [{"text": option, "entry": 0}],
+    quoted = re.findall(r'"([^"]+)"', instruction)
+    spec = Spec.model_validate({"app": "chrome", "instruction": instruction,
+                                "literals": [{"text": q, "entry": 0} for q in quoted] if bound else [],
                                 "entries": [{"class": "required", "source": "config", "path": f"{PREFS}.extensions.theme.system_theme", "value": {"target": 0}}]})  # fmt: skip
     if why is None:
         assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0

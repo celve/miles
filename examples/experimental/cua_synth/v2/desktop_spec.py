@@ -89,6 +89,7 @@ _AT_SWITCH = re.compile(
     r"turn\s+(?:on|off)|switch\s+(?:on|off))\s+(?:(?:the|both|option|setting|checkbox)\s+)?$",
     re.IGNORECASE,
 )
+_AT_OPTION = re.compile(r"\b(?:to|as|select|choose|pick|enable|turn\s+on|switch\s+on)\s+(?:the\s+)?$", re.IGNORECASE)
 _LISTED = re.compile(r"\s*(?:,\s*(?:and|or)?|and|or)\s+(?:the\s+)?", re.IGNORECASE)
 _AT_SET = re.compile(r"\bset\s+(?:the\s+)?$", re.IGNORECASE)
 _SET_TO = re.compile(r"\s+to\b", re.IGNORECASE)
@@ -207,6 +208,18 @@ def _check_labels(spec: Spec) -> None:
                 raise SpecError(
                     f"required entry {index} sets {label['label']!r} to {value!r}, which the app shows as "
                     f"{' / '.join(' '.join(w) for w in options.get(str(value), []))!r}: name that option"
+                )
+            chosen = options.get(str(value), [])
+            if others := [
+                " ".join(w)
+                for k, alts in options.items()
+                if k != str(value)
+                for w in alts
+                if w not in chosen and _said([w], tokens)
+            ]:
+                raise SpecError(
+                    f"required entry {index} sets {label['label']!r} to {value!r}, but the instruction also names its "
+                    f"option {others[0]!r}: name only the option the explorer set"
                 )
 
 
@@ -485,8 +498,8 @@ def _replaced_whole(spec: Spec, before: dict) -> set[int]:
 def _setting_names(spec: Spec, literals: list[str]) -> dict[str, set[int]]:
     """The required settings each quoted text names: by the setting's label or a name the app shows for it, whole or
     short of one word ("Start in minimal view" of "Start in minimal view mode"), each time it is quoted right after a
-    verb that acts on a setting (enable, turn on, set ...); or by the option label of a value it admits. Names, not
-    values, so they need no binding."""
+    verb that acts on a setting (enable, turn on, set ...); or by the option label of a value it admits, each time
+    quoted where a value is chosen (to, as, select ...). Names, not values, so they need no binding."""
     labels: dict[str, set[int]] = {}
     out: dict[str, set[int]] = {}
     for index, entry in enumerate(spec.entries):
@@ -501,7 +514,8 @@ def _setting_names(spec: Spec, literals: list[str]) -> dict[str, set[int]]:
             tokens = _tokens(text)
             if any(len(tokens) >= len(name) - 1 and _run(tokens, name) for name in names if tokens):
                 labels.setdefault(_norm(text), set()).add(index)
-            if _norm(text) in options:
+            spans = _quoted_spans(spec.instruction, text)
+            if _norm(text) in options and all(_AT_OPTION.search(spec.instruction[: m.start()]) for m in spans):
                 out.setdefault(_norm(text), set()).add(index)
     at = _label_positions(spec.instruction, labels)
     for text, indexes in labels.items():
