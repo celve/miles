@@ -7,7 +7,10 @@ never decides it. The gate needs no sandbox:
 - each probe, a mutated copy of the explorer's end bundle, scores 0: per required entry a value no match admits, the
   same value on another record, and the entry undone with the rest kept (partial); then one forbidden edit beside the
   change (inside a changed list where there is one), one to each new row's pinned fields and one setting a field it lacks, and one to a field the spec
-  forbids. A probe that does not apply is reported with its reason; one that applies but cannot be built fails;
+  forbids. A wrong string is replaced whole, never suffixed, so it reads as another value rather than the right one
+  with an artifact. The far forbidden edit goes to a field a user sets: never an identity or a field the masks or
+  navigation hide, a settings flag outside the changed container first. A probe that does not apply is reported with its
+  reason; one that applies but cannot be built fails;
 - each malformed copy of the end bundle scores 0 without raising.
 
 What counts as forbidden comes from the spec's own compilation, never from the verifier under test. The static rules
@@ -25,6 +28,7 @@ import dataclasses
 import itertools
 import json
 import math
+import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -33,9 +37,10 @@ from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import
 from examples.experimental.cua_synth.v2 import desktop_spec
 from examples.experimental.cua_synth.v2 import verify as offline
 from examples.experimental.cua_synth.v2.bundle import Bundle, Episode, Trace
-from examples.experimental.cua_synth.v2.diff import Masks, diff, render, taken, trim
+from examples.experimental.cua_synth.v2.diff import Masks, diff, material, render, taken, trim
 from examples.experimental.cua_synth.v2.frames import Frame, shown_on
 from examples.experimental.cua_synth.v2.spec import (
+    BENCH_ID_FIELDS,
     BOOKKEEPING,
     Entry,
     Spec,
@@ -56,6 +61,7 @@ from examples.experimental.cua_synth.v2.spec import (
 from examples.experimental.pillar1.x11 import TURN_CAPS
 
 MAX_TRAJECTORY_SHARE = 0.7
+SETTINGS = re.compile(r"\.(\w*settings?|\w*preferences?|\w*config)\b", re.IGNORECASE)
 NA = "n/a: "
 
 
@@ -89,6 +95,7 @@ class Probe:
     bundle: Bundle | None
     targets: tuple[str, ...] = ()  # the bench_env change paths it mutated, which the incidental step leaves alone
     missing: str = ""
+    values: tuple[tuple[str, Any, Any], ...] = ()  # each mutated path with its end value and the probe's
 
     @property
     def applies(self) -> bool:
@@ -101,6 +108,7 @@ class _Context:
     start: Bundle
     end: Bundle
     forbidden: Callable[[str, Any], bool]
+    masks: Masks = Masks()
 
 
 # ---- the offline gate -----------------------------------------------------------------------------------------
@@ -118,9 +126,16 @@ async def state_score(record: dict, start: Bundle, end: Bundle, *, mobilegym_roo
 
 
 async def offline_gate(
-    spec: Spec, record: dict, start: Bundle, end: Bundle, *, mobilegym_root=None, during: Sequence[Bundle] = ()
+    spec: Spec,
+    record: dict,
+    start: Bundle,
+    end: Bundle,
+    *,
+    mobilegym_root=None,
+    during: Sequence[Bundle] = (),
+    masks: Masks | None = None,
 ) -> GateReport:
-    built = probes(spec, start, end, mobilegym_root=mobilegym_root, during=during)
+    built = probes(spec, start, end, mobilegym_root=mobilegym_root, during=during, masks=masks)
     # a desktop end is scored only as the settle step took it, so nothing done is the start's state on the end's capture
     unchanged = dataclasses.replace(end, sources=start.sources) if end.family == "desktop" else start
     cases = [("start_start", unchanged, 0.0, ""), ("start_end", end, 1.0, "")]
@@ -143,13 +158,20 @@ async def offline_gate(
 
 
 def probes(
-    spec: Spec, start: Bundle, end: Bundle, *, mobilegym_root=None, during: Sequence[Bundle] = ()
+    spec: Spec,
+    start: Bundle,
+    end: Bundle,
+    *,
+    mobilegym_root=None,
+    during: Sequence[Bundle] = (),
+    masks: Masks | None = None,
 ) -> list[Probe]:
-    """Every probe of the spec, built on ``end`` or reported missing; ``during`` as ``compile_spec`` takes it."""
+    """Every probe of the spec, built on ``end`` or reported missing; ``during`` as ``compile_spec`` takes it, and
+    ``masks`` the app's volatile and reset masks, whose fields the far forbidden edit never picks."""
     if end.family == "desktop":
         return [_probe(name, end, mutate) for name, mutate in desktop_spec.probe_mutations(spec, start, end)]
     expected = compile_spec(spec, start, end, during)["expected_changes"]
-    ctx = _Context(spec, start, end, _unexpected_filter(expected, mobilegym_root))
+    ctx = _Context(spec, start, end, _unexpected_filter(expected, mobilegym_root), masks or Masks())
     out = []
     for i, entry in enumerate(spec.required()):
         for kind, mutate in (("wrong_value", _wrong_value), ("wrong_record", _wrong_record), ("partial", _partial)):
@@ -170,9 +192,20 @@ def _probe(name: str, end: Bundle, mutate: Callable[[dict], str | None]) -> Prob
     if missing is not None:
         return Probe(name, None, missing=missing)
     bundle = dataclasses.replace(end, sources=sources, meta={**end.meta, "probe": name})
+    changes = diff(end, bundle)
     if end.family == "desktop":
-        return Probe(name, bundle, tuple(desktop_spec.scope_path(c.source, c.keys) for c in diff(end, bundle)))
-    return Probe(name, bundle, tuple(bench_path(c.source, c.path) for c in diff(end, bundle) if c.resolvable))
+        paths = [desktop_spec.scope_path(c.source, c.keys) for c in changes]
+        return Probe(
+            name,
+            bundle,
+            tuple(paths),
+            values=tuple((p, c.before, c.after) for p, c in zip(paths, changes, strict=True)),
+        )
+    kept = [c for c in changes if c.resolvable]
+    paths = [bench_path(c.source, c.path) for c in kept]
+    return Probe(
+        name, bundle, tuple(paths), values=tuple((p, c.before, c.after) for p, c in zip(paths, kept, strict=True))
+    )
 
 
 def _wrong_value(entry: Entry, ctx: _Context, sources: dict) -> str | None:
@@ -308,7 +341,9 @@ def _unset_field(group: list[Entry], ctx: _Context, sources: dict) -> str | None
 
 
 def _forbidden(ctx: _Context, sources: dict) -> str | None:
-    """A change to the first field of the task's own state that the spec does not allow."""
+    """A change the spec does not allow to a field of the task's own state that a user sets: never an identity or a
+    field the masks or navigation hide; a flag among the app's settings outside the changed container first, then
+    one inside it, then any settings field, before the app's other state (view and playback flags, live data)."""
     entry = ctx.spec.required()[0]
     head = path_steps(entry.path)[0]
     head = head[0] if isinstance(head, tuple) else head
@@ -318,9 +353,30 @@ def _forbidden(ctx: _Context, sources: dict) -> str | None:
     added = {_canonical(c.after) for c in changes if c.kind == "added"}
     added |= {_canonical(row) for c in changes for row in c.added}
     leaves = _leaves(sources[entry.source].get(head), f"{entry.source}.{head}", skip=added)
-    if _mutate_first(leaves, ctx.forbidden):
-        return None
-    return "no field of the task's state is forbidden"
+    allowed = [(path, holder, key) for path, holder, key in leaves if ctx.forbidden(path, holder[key])]
+    if not allowed:
+        return "no field of the task's state is forbidden"
+    near = bench_path(entry.source, entry.path if entry.entity != "field" else _parent_path(entry.path))
+    order = sorted((leaf for leaf in allowed if leaf[2] not in BENCH_ID_FIELDS), key=lambda leaf: _rank(leaf, near))
+    for _, holder, key in order:
+        before = holder[key]
+        holder[key] = _outside([before], before)
+        if material(diff(ctx.end, dataclasses.replace(ctx.end, sources=sources)), ctx.masks):
+            return None
+        holder[key] = before
+    return NA + "every forbidden field of the task's state is an identity or one the masks or navigation hide"
+
+
+def _rank(leaf: tuple[str, Any, Any], near: str) -> int:
+    path, holder, key = leaf
+    flag, setting = isinstance(holder[key], bool), bool(SETTINGS.search(path))
+    if setting:
+        return (0 if not _under_path(path, near) else 1) if flag else 2
+    return 3 if flag else 4
+
+
+def _under_path(path: str, prefix: str) -> bool:
+    return path == prefix or path.startswith((f"{prefix}.", f"{prefix}["))
 
 
 def _mutate_first(leaves: Iterator[tuple[str, Any, Any]], forbidden: Callable[[str, Any], bool]) -> bool:
@@ -571,7 +627,8 @@ def _outside(admitted_values: list, current: Any) -> Any:
     if isinstance(current, (int, float)):
         candidates = (current + n for n in itertools.count(1))
     elif isinstance(current, str):
-        candidates = (f"{current} x{n}" for n in itertools.count())
+        # never ``current`` with a suffix, which reads as the same value with an artifact
+        candidates = (f"other{n or ''}" for n in itertools.count() if f"other{n or ''}" != current)
     elif isinstance(current, list):
         candidates = ([*current, f"x{n}"] for n in itertools.count())
     elif isinstance(current, dict):

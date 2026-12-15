@@ -386,15 +386,18 @@ def test_repair_newly_yielding_zero_of_four_runs_the_solver_after_the_freeze(tmp
 
 def sole_success(tmp_path, first):
     rollouts = [(first, 0.0), (fx.wrong_record, 0.0), (fx.untouched, 0.0), (fx.wrong_record, 0.0)]
-    return make(tmp_path, rollouts, fx.todo_judge(tolerate=(fx.WORD_COUNT,)))
+    return make(tmp_path, rollouts, fx.todo_judge(tolerate=(fx.VIEW_MODE,)))
+
+
+LIST_VIEW = fx.edited(settings={"notesViewMode": "list"})
 
 
 def test_a_sole_positive_that_shaped_the_verifier_needs_a_fresh_confirming_rollout(tmp_path):
-    s5, *_ = sole_success(tmp_path, fx.edited(settings={"showWordCount": False}))
+    s5, *_ = sole_success(tmp_path, LIST_VIEW)
 
     outcome = run(s5)
 
-    assert log(tmp_path)["incidental"] == {"completed": ["0"], "added": ["apps.notes.settings.showWordCount"],
+    assert log(tmp_path)["incidental"] == {"completed": ["0"], "added": ["apps.notes.settings.notesViewMode"],
                                            "contributors": ["0"], "reset_noise": {}}  # fmt: skip
     assert (outcome.status, outcome.needs) == ("pending", ("confirm",))
     confirmed = asyncio.run(s5.resume(confirm=[fx.write_rollout(tmp_path / "more", 4, SUCCESS, record=s5.record)]))
@@ -402,7 +405,7 @@ def test_a_sole_positive_that_shaped_the_verifier_needs_a_fresh_confirming_rollo
 
 
 def test_a_failed_fresh_confirmation_holds_the_candidate(tmp_path):
-    s5, *_ = sole_success(tmp_path, fx.edited(settings={"showWordCount": False}))
+    s5, *_ = sole_success(tmp_path, LIST_VIEW)
     run(s5)
 
     outcome = asyncio.run(s5.resume(confirm=[fx.write_rollout(tmp_path / "more", 4, fx.untouched, record=s5.record)]))
@@ -503,7 +506,7 @@ def test_an_instruction_flag_on_a_state_judged_late_drops_the_candidate(tmp_path
 
 
 def test_a_confirmation_must_be_a_new_episode_on_the_final_verifier(tmp_path):
-    s5, *_ = sole_success(tmp_path, fx.edited(settings={"showWordCount": False}))
+    s5, *_ = sole_success(tmp_path, LIST_VIEW)
     run(s5)
 
     with pytest.raises(ValueError, match="already"):
@@ -567,16 +570,16 @@ def test_held_out_evidence_is_what_repair_sees_not_the_raw_state(tmp_path):
 
 
 def test_a_blind_positive_is_reserved_among_initial_false_negatives(tmp_path):
-    hidden = fx.edited(settings={"showWordCount": False})
-    rollouts = [(hidden, 0.0), (fx.edited(settings={"showWordCount": False}, stamp=9), 0.0), (fx.wrong_record, 0.0),
+    hidden = fx.edited(settings={"notesViewMode": "list"})
+    rollouts = [(hidden, 0.0), (fx.edited(settings={"notesViewMode": "list"}, stamp=9), 0.0), (fx.wrong_record, 0.0),
                 (fx.untouched, 0.0)]  # fmt: skip
-    s5, *_ = make(tmp_path, rollouts, fx.todo_judge(tolerate=(fx.WORD_COUNT,)))
+    s5, *_ = make(tmp_path, rollouts, fx.todo_judge(tolerate=(fx.VIEW_MODE,)))
 
     outcome = run(s5)
 
     record = log(tmp_path)
     assert record["held_out"]["positive"] == "policy:0"
-    assert record["incidental"]["completed"] == ["1"] and f"apps.{fx.WORD_COUNT}" in record["incidental"]["added"]
+    assert record["incidental"]["completed"] == ["1"] and f"apps.{fx.VIEW_MODE}" in record["incidental"]["added"]
     assert (outcome.status, outcome.successes["policy"]) == ("admitted", 2)
 
 
@@ -612,7 +615,7 @@ def test_a_short_solver_batch_holds_the_candidate(tmp_path):
 
 
 def test_a_missing_confirmation_holds_the_candidate(tmp_path):
-    s5, *_ = sole_success(tmp_path, fx.edited(settings={"showWordCount": False}))
+    s5, *_ = sole_success(tmp_path, LIST_VIEW)
     assert run(s5).needs == ("confirm",)
 
     outcome = asyncio.run(s5.resume(confirm=[]))
@@ -696,3 +699,20 @@ def test_s5_shows_the_judge_the_frames_of_its_frozen_frame_set(tmp_path, frame_s
 
     assert shown == frame_paths(rollout.trace, rollout.trace_dir, s5.masks, frame_set)
     assert len(shown) == (2 if frame_set == "key" else 6)
+
+
+def test_a_probe_and_the_negative_it_serves_as_are_one_cant_tell(tmp_path):
+    def answer(body, images):
+        seen = fx.changes(body)
+        if not images and seen.get(fx.OTHER) is True and fx.DONE not in seen:
+            return {"verdict": "cant_tell", "reason": "no title says which to-do changed"}
+        return fx.todo_judge()(body, images)
+
+    s5, *_ = make(tmp_path, [(None, 1.0), (None, 1.0), (fx.untouched, 0.0), (fx.untouched, 0.0)], answer)
+
+    outcome = run(s5)
+
+    unsure = [s for s in log(tmp_path)["states"] if s["judge"]["verdict"] == "cant_tell"]
+    assert [s["id"] for s in unsure] == ["probe:wrong_record:0", "negative:wrong_record:0"]
+    assert len({s["judge"]["digest"] for s in unsure}) == 1
+    assert "can't-tell on probe:wrong_record:0, negative:wrong_record:0" in outcome.reason
