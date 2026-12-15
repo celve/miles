@@ -889,10 +889,10 @@ def _check_copied(group: list[Entry], first: Entry, start: Bundle, end: Bundle) 
     copied = _copied_fields(row, start)
     # an incidental copy is pinned at the explorer's value, so a different value stated for it would not be checked
     if wrong := [e.field for e in group if e.cls == "incidental" and e.field in copied and e.value is not None
-                 and not any(same(v, row[e.field]) for v in admitted(e, start))]:  # fmt: skip
+                 and admitted(e, start) != [row[e.field]]]:  # fmt: skip
         raise SpecError(
             f"{group[0].path}: {wrong} are copied from the item the new row refers to, which holds"
-            f" {[row[f] for f in wrong]}: an incidental copy states that value or none"
+            f" {[row[f] for f in wrong]}: an incidental copy states exactly that value, or none"
         )
     required = [e for e in group if e.cls == "required" and e.field in copied]
     kept = first if first in required else required[0] if required else None

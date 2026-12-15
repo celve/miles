@@ -1226,6 +1226,13 @@ def test_a_second_field_a_new_row_copies_from_its_item_is_refused_as_a_required_
         compiled([swim, entry("todo.items", "gym", "incidental", entity="new_row", field="list")],
                  start=start, end=end, instruction='Add "Swim" from "gym"',
                  literals=[{"text": "Swim", "entry": 0}, {"text": "gym", "entry": 1}])  # fmt: skip
+    # sol's #320 round 3: a spare option holding the item's value leaves the stated one unchecked
+    with pytest.raises(SpecError, match="states exactly that value, or none"):
+        compiled([swim, entry("todo.items", "gym", "incidental", entity="new_row", field="list", match="any_of",
+                              options=["gym", "pool"])],
+                 start=start, end=end, instruction='Add "Swim" from "gym"',
+                 literals=[{"text": "Swim", "entry": 0}, {"text": "gym", "entry": 1}])  # fmt: skip
+    compiled([swim, entry("todo.items", cls="incidental", entity="new_row", field="list")], start=start, end=end)
     compiled([entry("todo.items", "Swim", entity="new_row", field="text"),
               entry("todo.items", "home", entity="new_row", field="list")])  # fmt: skip
     # Codex's #320 case: an uncopied required field first leaves the one copied field allowed
