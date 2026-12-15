@@ -287,13 +287,18 @@ def _check_entry(entry: Entry, spec: Spec, start: Bundle, end: Bundle, where: st
         raise SpecError(f"{where}: more than {MAX_ANY_OF} admitted values")
 
 
+def counterparty_fields(source: str, steps: Sequence) -> frozenset[str]:
+    """The owner-named fields that hold the other party on the list at ``source``/``steps``."""
+    return COUNTERPARTY_FIELDS.get((source, tuple(steps)), frozenset())
+
+
 def owner_fields(entry: Entry) -> tuple[str, ...]:
     """``OWNER_FIELDS`` less the counterparty fields ``entry``'s list keys its rows by."""
     try:
-        steps = tuple(path_steps(entry.path))
+        other = counterparty_fields(entry.source, path_steps(entry.path))
     except ValueError:
         return OWNER_FIELDS
-    return tuple(f for f in OWNER_FIELDS if f not in COUNTERPARTY_FIELDS.get((entry.source, steps), ()))
+    return tuple(f for f in OWNER_FIELDS if f not in other)
 
 
 def _check_key(entry: Entry, start: Bundle, actor: dict, where: str) -> None:
@@ -924,13 +929,15 @@ NAME_FIELDS = ("title", "name", "displayName", "text", "label", "nickname", "use
 _LOOK = re.compile(r"(avatar|cover|icon|color|colour|image|thumb)", re.IGNORECASE)
 
 
-def natural_key(row: dict, rows: list) -> dict | None:
+def natural_key(row: dict, rows: list, counterparty: frozenset[str] = frozenset()) -> dict | None:
     """The fewest readable fields that tell ``row`` from the other rows of its list, never a generated id or an owner
-    field, name-like fields first; None when no one or two fields do."""
-    fields = [k for k, v in row.items() if not _generated(k) and k not in OWNER_FIELDS and k not in BOOKKEEPING
+    field, the list's ``counterparty`` fields first, then name-like ones; None when no one or two fields do."""
+    owners = [f for f in OWNER_FIELDS if f not in counterparty]
+    fields = [k for k, v in row.items() if not _generated(k) and k not in owners and k not in BOOKKEEPING
               and not _LOOK.search(k)
               and isinstance(v, (str, int)) and not isinstance(v, bool) and displays(v)]  # fmt: skip
-    fields.sort(key=lambda k: (NAME_FIELDS.index(k) if k in NAME_FIELDS else len(NAME_FIELDS), k))
+    rank = [*sorted(counterparty), *NAME_FIELDS]
+    fields.sort(key=lambda k: (rank.index(k) if k in rank else len(rank), k))
     others = [r for r in rows if isinstance(r, dict) and r is not row]
     for size in (1, 2):
         for keys in itertools.combinations(fields, size):

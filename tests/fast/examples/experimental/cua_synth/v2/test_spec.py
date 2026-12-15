@@ -125,6 +125,8 @@ def test_an_owner_id_field_constrains_the_row_without_being_its_key():
         ("os", "providers.sms.conversations", [{"sender": "华为云"}, {"sender": "中国电信"}], {"sender": "中国电信"}, {}),
         ("apps", "redbook.chats", [{"userId": "u7", "username": "Ann"}, {"userId": "u9", "username": "Bo"}],
          {"username": "Bo"}, {"userId": "xiaoming"}),
+        ("apps", "redbook.notifications", [{"userId": "u7", "username": "Ann"}, {"userId": "u9", "username": "Bo"}],
+         {"username": "Bo"}, {"userId": "xiaoming"}),
     ],
 )  # fmt: skip
 def test_a_counterparty_field_is_not_the_acting_users_so_the_row_is_found_by_its_key(source, path, rows, key, actor):
