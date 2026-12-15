@@ -19,6 +19,7 @@ from typing import Any
 
 from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import resolve
 from examples.experimental.cua_synth.generator import Generator, InvalidCandidate
+from examples.experimental.cua_synth.v2 import desktop_spec
 from examples.experimental.cua_synth.v2.bundle import Bundle, Trace
 from examples.experimental.cua_synth.v2.diff import Change, Masks, diff, material, render
 from examples.experimental.cua_synth.v2.planner import CellBrief
@@ -90,6 +91,9 @@ Rules:
   paragraph is led by its slide and placeholder ("slide 1 title: Roadmap"): the target keeps that lead, the instruction
   names the place and quotes only the text after it. An office document's {"format"} and {"slide"} items are its
   structure: they come with its paragraphs and are never entries.
+- A setting's "label" is what the app shows for it: an instruction that requires the setting names it by that label,
+  and a setting with options by its option's label, never by its config key or stored value. A setting whose label is
+  null cannot be required.
 - match: "exact", or "any_of" with "options" when the instruction itself names each option.
 - Values are targets, never "discovered".
 Reply with one JSON object only."""
@@ -106,13 +110,21 @@ def author(
 ) -> Spec:
     trace = Trace.load(trace_dir)
     app = app_of(brief.cell_id)
+    if trace.family == "desktop":
+        changes = material(diff(trace.start, trace.last), masks)
+        if changes and len(bad := desktop_spec.inexpressible(changes)) == len(changes):
+            raise desktop_spec.Inexpressible(f"every change is an object no entry can state: {bad}")
     asked = messages(trace, trace_dir, masks, brief)
     context = {"trace": str(trace_dir), "cell_id": brief.cell_id, "try_id": brief.try_id}
     last: list[AuthorReply] = []
 
+    def spec_of(reply: AuthorReply) -> Spec:
+        spec = Spec.from_reply(reply, app, actor)
+        return desktop_spec.as_stored(spec, trace.last) if trace.family == "desktop" else spec
+
     def compiles(reply: AuthorReply) -> AuthorReply:
         last[:] = [reply]
-        spec = Spec.from_reply(reply, app, actor)
+        spec = spec_of(reply)
         task_record(spec, compile_spec(spec, trace.start, trace.last, trace.steps), trace.record)
         return reply
 
@@ -123,7 +135,7 @@ def author(
                 asked, reply_model(trace.family), stage=STAGE, call_id=call_id if attempt == 0 else None,
                 context={**context, "attempt": attempt}, check=compiles,
             )  # fmt: skip
-            return Spec.from_reply(reply, app, actor)
+            return spec_of(reply)
         except (InvalidCandidate, SpecError) as e:
             if attempt == MAX_RETRIES:
                 raise
@@ -157,7 +169,7 @@ def messages(trace: Trace, trace_dir: Path, masks: Masks, brief: CellBrief) -> l
         "cell": {"id": brief.cell_id, "operation": brief.wording},
         "actions": [_action(i + 1, a) for i, a in enumerate(trace.actions)],
         "changes": [
-            {**describe(c), **(_row_key(c, trace.start) if trace.family != "desktop" else {})} for c in changes
+            {**describe(c), **(_label(c) if trace.family == "desktop" else _row_key(c, trace.start))} for c in changes
         ],
         "reply_schema": reply_model(trace.family).model_json_schema(),
     }
@@ -201,6 +213,14 @@ def describe(change: Change) -> dict:
     if change.added or change.removed:
         out |= {"added": _short(list(change.added)), "removed": _short(list(change.removed))}
     return out
+
+
+def _label(change: Change) -> dict:
+    """A desktop setting's label as the app shows it, ``{"label": None}`` for a setting with none."""
+    if change.source == "files":
+        return {}
+    label = desktop_spec.label_of(change.source, change.keys)
+    return {"label": f"{label['label']} ({label['where']})" if label else None}
 
 
 def _row_key(change: Change, start: Bundle) -> dict:

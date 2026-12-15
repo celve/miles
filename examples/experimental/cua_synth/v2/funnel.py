@@ -90,6 +90,8 @@ def author_reason(e: BaseException) -> str:
         return "author:infra"
     if isinstance(e, InvalidCandidate):
         return "author:unparsed"
+    if isinstance(e, desktop_spec.Inexpressible):
+        return "author:inexpressible"
     if isinstance(e, (SpecError, ValueError)):  # a pydantic ValidationError of the spec is a ValueError
         return "author:refused"
     return f"author:error:{type(e).__name__}"
@@ -281,9 +283,7 @@ def main(argv: list[str] | None = None) -> None:
     go.add_argument("--concurrency", type=int, default=4, help="candidates (sandboxes) at once")
     go.add_argument("--run-seed", default="p2-funnel")
     go.add_argument("--inventory", type=Path, default=None, help="default: the MobileGym one; inventory/desktop.json")
-    go.add_argument(
-        "--allow-provisional", action="store_true", help="hand out provisional cells (the desktop stub's)"
-    )
+    go.add_argument("--allow-provisional", action="store_true", help="hand out provisional cells (the desktop stub's)")
     go.add_argument("--mobilegym-root", default=None, help="the offline judge's MobileGym checkout (default: env)")
     show = sub.add_parser("report", help="print the report of a run")
     show.add_argument("out", type=Path)

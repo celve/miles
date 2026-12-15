@@ -16,7 +16,8 @@ author saw it, keyed by file path, config key or gsettings key: ``["/home/user/D
 - ``match``: ``exact`` or ``any_of``; values are matched as the same value of the same kind.
 
 A required document change needs an instruction that says to save, since the settle step closes every app without
-saving. Config and gsettings entries name state the task's app writes (``diff.DESKTOP_CONFIG_OWNERS``,
+saving. A required setting is named in the instruction by the label the app shows for it (``desktop_labels.json``):
+desktop frames carry no text, so this is what keeps an instruction about the setting the verifier checks. Config and gsettings entries name state the task's app writes (``diff.DESKTOP_CONFIG_OWNERS``,
 ``GSETTINGS_OWNERS``). The verifier is ``snapshot_diff``'s source with the checks appended, run untrusted.
 
     verifier = compile(spec, trace.start, trace.last)      # {"kind": "desktop-check", "checks": {...}}
@@ -58,12 +59,16 @@ from examples.experimental.pillar1.records import V2_REWARD
 VERIFIER_KIND = "desktop-check"
 MASKS = Path(__file__).with_name("desktop_masks.json")
 MASKS_SCHEMA = "cua_synth.v2.desktop_masks/1"
+LABELS = Path(__file__).with_name("desktop_labels.json")
+LABELS_SCHEMA = "cua_synth.v2.desktop_labels/1"
 SOURCES = snapshot_diff.DESKTOP_SOURCES
 # a setting's value no one states in words: a switch is asked for as "turn on" or "allow"
 SWITCHES = frozenset({"true", "false", "0", "1"})
 PROBE_FILE = "/home/user/Documents/probe.txt"
 _SAVE = re.compile(r"\bsav(?:e|es|ed|ing)\b", re.IGNORECASE)
 _WORD = re.compile(r"\w+")
+# a GVariant number as gsettings prints it, its type first: "uint32 8"
+_TYPED = re.compile(r"(?:u?int(?:16|32|64)|byte|double) (\S+)")
 
 Mutation = Callable[[dict], "str | None"]
 
@@ -86,6 +91,28 @@ def masks() -> DesktopMasks:
         raise ValueError(f"{MASKS}: schema {body.get('schema')!r} is not {MASKS_SCHEMA!r}")
     rules = tuple(pattern for group in body["groups"] for pattern in group["patterns"])
     return DesktopMasks(rules=rules, template=body["template"], meta={"template": body["template"]})
+
+
+class Inexpressible(SpecError):
+    """A try whose every change is a value no entry can state, refused before any author call."""
+
+
+@functools.cache
+def labels() -> dict[tuple[str, str, str], dict]:
+    """``desktop_labels.json`` by ``(source, file or schema, key)``."""
+    body = json.loads(LABELS.read_text())
+    if body.get("schema") != LABELS_SCHEMA:
+        raise ValueError(f"{LABELS}: schema {body.get('schema')!r} is not {LABELS_SCHEMA!r}")
+    return {(e["source"], e["file"], e["key"]): e for e in body["labels"]}
+
+
+def label_of(source: str, keys) -> dict | None:
+    """The app's label for the setting at ``keys``: a config file by its name then its key path, a gsettings schema
+    then its key."""
+    if source not in ("config", "gsettings") or len(keys) < 2:
+        return None
+    head = keys[0].rsplit("/", 1)[-1] if source == "config" else keys[0]
+    return labels().get((source, head, ".".join(str(k) for k in keys[1:])))
 
 
 def check_template(template: str | None) -> None:
@@ -115,6 +142,90 @@ def check(spec: Spec, start: Bundle, end: Bundle) -> None:
     ):
         raise SpecError("a required document change needs an instruction that says to save: apps close unsaved")
     _check_literals(spec)
+    _check_labels(spec)
+
+
+def _check_labels(spec: Spec) -> None:
+    """Each required setting is named by its label's words, and a setting with options by its value's label."""
+    tokens = _tokens(spec.instruction)
+    for index, entry in enumerate(spec.entries):
+        if entry.cls != "required" or entry.source == "files":
+            continue
+        label = label_of(entry.source, keys_of(entry))
+        if label is None:
+            raise SpecError(
+                f"required entry {index} ({entry.source}:{entry.path}) is a setting with no known label "
+                "(desktop_labels.json), so its instruction cannot be checked: require another change"
+            )
+        if not _said(label["words"], tokens):
+            raise SpecError(
+                f"required entry {index} is the setting {label['where']} shows as {label['label']!r}: "
+                "name it by that label in the instruction"
+            )
+        options = label.get("options") or {}
+        for value in admitted(entry) if options else ():
+            if not _said(options.get(str(value), [[str(value)]]), tokens):
+                raise SpecError(
+                    f"required entry {index} sets {label['label']!r} to {value!r}, which the app shows as "
+                    f"{' / '.join(' '.join(w) for w in options.get(str(value), []))!r}: name that option"
+                )
+
+
+def _option_said(entry: Entry, value: Any, instruction: str) -> bool:
+    """Whether the instruction names ``value`` by its option's label, as a setting with options is asked for."""
+    label = label_of(entry.source, keys_of(entry)) if entry.entity == "field" and entry.source != "files" else None
+    option = ((label or {}).get("options") or {}).get(str(value))
+    return option is not None and _said(option, _tokens(instruction))
+
+
+def _tokens(text: str) -> list[str]:
+    text = re.sub(r"full[\s-]+screen", "fullscreen", text.lower())
+    return _WORD.findall(text)
+
+
+def _said(alternatives: list[list[str]], tokens: list[str]) -> bool:
+    """Whether every word of one alternative begins a token of the instruction."""
+    return any(all(any(t.startswith(w) for t in tokens) for w in words) for words in alternatives)
+
+
+def inexpressible(changes: list[Change]) -> list[str]:
+    """The changes no entry can state as a required value: an object, or a list holding objects, at a setting."""
+
+    def plain(value):
+        return value is None or _scalar(value) or (isinstance(value, list) and all(_scalar(v) for v in value))
+
+    return [
+        f"{c.source}:{c.path}" for c in changes if c.source != "files" and not (plain(c.before) and plain(c.after))
+    ]
+
+
+def as_stored(spec: Spec, end: Bundle) -> Spec:
+    """``spec`` with each setting's target written as the explorer's end stores it when they differ only in form: the
+    quotes gsettings and LibreOffice keep around a string, a GVariant number's type, or the text of a number or a
+    switch."""
+    after = snapshot_diff.state(end.sources)
+    entries = []
+    for entry in spec.entries:
+        if entry.entity == "field" and entry.source != "files" and entry.value is not None:
+            try:
+                stored = snapshot_diff.resolve(after.get(entry.source), keys_of(entry))
+            except SpecError:
+                stored = None
+            target = entry.value.target
+            if _scalar(stored) and _scalar(target) and stored != target and _same_text(target, stored):
+                entry = entry.model_copy(update={"value": entry.value.model_copy(update={"target": stored})})
+        entries.append(entry)
+    return spec.model_copy(update={"entries": entries})
+
+
+def _same_text(target: Any, stored: Any) -> bool:
+    def bare(text: str) -> str:
+        if typed := _TYPED.fullmatch(text):
+            return typed.group(1)
+        return text[1:-1] if len(text) > 1 and text[0] == text[-1] and text[0] in "'\"" else text
+
+    stored_text = bare(stored if isinstance(stored, str) else json.dumps(stored))
+    return bare(target if isinstance(target, str) else json.dumps(target)) == stored_text
 
 
 def _check_entry(entry: Entry, app: str, before: dict, after: dict, where: str) -> None:
@@ -174,7 +285,7 @@ def _check_literals(spec: Spec) -> None:
             raise SpecError(f"literal {b.text!r} is not a quoted text or number of the instruction")
         if not 0 <= b.entry < len(spec.entries) or b.to != "value":
             raise SpecError(f"literal {b.text!r} binds no value of an entry: desktop entries have no keys")
-        shown = [d for v in _bindable(spec.entries[b.entry]) for d in _displays(v)]
+        shown = [d for v in _bindable(spec.entries[b.entry]) for d in value_displays(v)]
         if _norm(b.text) not in {_norm(d) for d in shown}:
             raise SpecError(f"literal {b.text!r} does not state the value of entry {b.entry} (shown as {shown})")
     if unbound := [t for t in literals if _norm(t) not in {_norm(b.text) for b in spec.literals}]:
@@ -185,15 +296,20 @@ def _check_literals(spec: Spec) -> None:
             continue
         said = {_norm(b.text) for b in spec.literals if b.entry == index}
         for value in admitted(entry):
-            shown = {_norm(d) for d in _displays(value)}
+            shown = {_norm(d) for d in value_displays(value)}
             if value is None or isinstance(value, bool) or str(value).strip("'") in SWITCHES:
+                continue
+            if _option_said(entry, value, spec.instruction):
                 continue
             if not (said & shown or (entry.entity == "field" and shown & words)):
                 raise SpecError(f"required entry {index} admits {value!r}, which the instruction never states")
 
 
 def keys_of(entry: Entry, where: str = "") -> tuple[str, ...]:
-    """An entry's location as diff keys: a file path; a config file and its key path; a gsettings schema and key."""
+    """An entry's location as diff keys: a file path; a config file and its key path; a gsettings schema and key. A
+    file path written bare (``/home/user/Documents/list.txt``) is that one key."""
+    if entry.source == "files" and entry.path.startswith("/"):
+        return (entry.path,)
     try:
         steps = path_steps(entry.path)
     except ValueError as e:
@@ -203,7 +319,8 @@ def keys_of(entry: Entry, where: str = "") -> tuple[str, ...]:
     width = {"files": (1, 1), "config": (2, 64), "gsettings": (2, 2)}.get(entry.source, (1, 64))
     if not width[0] <= len(steps) <= width[1]:
         raise SpecError(
-            f"{where or entry.path}: a {entry.source} path has {width[0]}–{width[1]} keys, not {len(steps)}"
+            f"{where or entry.path}: a {entry.source} path has {width[0]}–{width[1]} keys, not {len(steps)}: write "
+            'it as the change shows it, a file as ["/home/user/Documents/list.txt"], a setting as its file then its key'
         )
     return tuple(steps)
 
@@ -228,10 +345,13 @@ def _bindable(entry: Entry) -> list:
     return admitted(entry) if entry.value is not None else []
 
 
-def _displays(value: Any) -> list[str]:
-    """How a desktop value reads in an instruction: as ``spec.displays`` does, and a GVariant string without quotes."""
+def value_displays(value: Any) -> list[str]:
+    """How a desktop value reads in an instruction: as ``spec.displays`` does, a string stored in quotes (GVariant,
+    LibreOffice) without them, and a typed GVariant number as its number."""
     out = displays(value)
-    if isinstance(value, str) and len(value) > 1 and value[0] == value[-1] == "'":
+    if isinstance(value, str) and (typed := _TYPED.fullmatch(value)):
+        out += displays(typed.group(1))
+    if isinstance(value, str) and len(value) > 1 and value[0] == value[-1] and value[0] in "'\"":
         out.append(value[1:-1])
     if isinstance(value, str) and (where := snapshot_diff.LOCATED.match(value)):
         out.append(value[where.end() :])
