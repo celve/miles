@@ -63,7 +63,7 @@ from examples.experimental.browser_page.sandbox import SandboxSpec
 from examples.experimental.cua_synth.calls import CallLog, ModelCall
 from examples.experimental.cua_synth.runtime_catalog import RuntimeTaskRecord
 from examples.experimental.cua_synth.v2 import desktop_parity, desktop_spec, parity, split_policy
-from examples.experimental.cua_synth.v2.bundle import Bundle, BundleError, Episode, Trace, TraceWriter
+from examples.experimental.cua_synth.v2.bundle import Bundle, BundleError, Episode, Trace, TraceWriter, write_atomic
 from examples.experimental.cua_synth.v2.diff import (
     Key,
     Masks,
@@ -588,8 +588,8 @@ class MaskStore:
             masks = Masks(masks.patterns, {**masks.meta, "navigation_candidates": found})
             start = runs[0].start.sources
             stock = {"app": start["apps"].get(cell.app), "os": start["os"], "frame": screen}
-            saved.write_text(json.dumps(stock, ensure_ascii=False))
-            self.path(cell.app).write_text(json.dumps(masks.to_dict(), ensure_ascii=False, indent=1))
+            write_atomic(saved, json.dumps(stock, ensure_ascii=False).encode())
+            write_atomic(self.path(cell.app), json.dumps(masks.to_dict(), ensure_ascii=False, indent=1).encode())
             return masks
 
     async def _noop(self, cell: Cell, task: MobileGymTask, kind: str, screen: dict) -> NoopRun:
@@ -613,7 +613,7 @@ class MaskStore:
             spent = self.setup_s()
             spent[cell.app] = round(spent.get(cell.app, 0.0) + time.monotonic() - started, 1)
             self.dir.mkdir(parents=True, exist_ok=True)
-            (self.dir / "setup_s.json").write_text(json.dumps(spent, sort_keys=True))
+            write_atomic(self.dir / "setup_s.json", json.dumps(spent, sort_keys=True).encode())
         trace = complete(evidence)
         return NoopRun(trace.start, trace.last, opened_app=kind in ("reopen", "browse"))
 

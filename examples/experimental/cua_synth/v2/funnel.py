@@ -115,7 +115,8 @@ class Funnel:
     """Takes each try the explorer runs on through author, gate and static rules."""
 
     def __init__(self, explorer: explore.Explorer, generator: Generator, *, mobilegym_root: str | None = None):
-        offline.load_adapter(mobilegym_root)  # a missing checkout fails here, before any sandbox opens
+        if any(c.substrate == "mobilegym" for c in explorer.planner.cells()):
+            offline.load_adapter(mobilegym_root)  # a missing checkout fails here, before any sandbox opens
         self.explorer, self.generator, self.mobilegym_root = explorer, generator, mobilegym_root
 
     async def candidate(self) -> dict | None:
@@ -139,11 +140,7 @@ class Funnel:
         trace_dir = home / "trace"
         trace = Trace.load(trace_dir)
         app = app_of(row["cell_id"])
-        masks = (
-            desktop_spec.masks()  # the explorer saves no masks for a desktop app (explore.MaskStore.get)
-            if trace.family == "desktop"
-            else Masks.from_dict(json.loads(self.explorer.masks.path(app).read_text()))
-        )
+        masks = self.masks(app, trace.family)
         brief = self.explorer.planner.brief(row["try_id"])
         out |= {"depth": row["depth"], "changes": row["changes"], "actor": actor(app, trace.start)}
         try:
@@ -174,6 +171,13 @@ class Funnel:
         """A candidate through all four stages: P2 accepts it in the planner; the end-to-end driver goes on to S4."""
         self.explorer.planner.accept(row["try_id"], signature(trace, masks), spec.instruction)
         return self._write(home, {**out, "stage": ADMITTED, "reason": None, "detail": None})
+
+    def masks(self, app: str, family: str) -> Masks:
+        """The app's no-op masks the explorer learned; a desktop app's are the template's, which the explorer never
+        saves (``explore.MaskStore.get``)."""
+        if family == "desktop":
+            return desktop_spec.masks()
+        return Masks.from_dict(json.loads(self.explorer.masks.path(app).read_text()))
 
     def _lose(self, home: Path, out: dict, stage: str, reason: str, detail: Any) -> dict:
         self.explorer.planner.fail(out["try_id"], reason)

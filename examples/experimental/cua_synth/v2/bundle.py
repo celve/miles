@@ -130,7 +130,7 @@ class Bundle:
 
     def save(self, path: Path) -> None:
         data = json.dumps(self.to_dict(), ensure_ascii=False, allow_nan=False, sort_keys=True).encode()
-        _write_atomic(Path(path), gzip.compress(data, mtime=0))
+        write_atomic(Path(path), gzip.compress(data, mtime=0))
 
     @classmethod
     def load(cls, path: Path) -> Bundle:
@@ -171,7 +171,7 @@ class TraceWriter:
 
     def _write(self) -> None:
         text = json.dumps(self.body, ensure_ascii=False, indent=1, sort_keys=True)
-        _write_atomic(self.path / "trace.json", text.encode())
+        write_atomic(self.path / "trace.json", text.encode())
 
 
 @dataclass(frozen=True)
@@ -218,7 +218,8 @@ class Trace:
         )
 
 
-def _write_atomic(path: Path, data: bytes) -> None:
+def write_atomic(path: Path, data: bytes) -> None:
+    """Write ``data`` by temp file and rename, so a reader never sees it half-written."""
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_bytes(data)
     os.replace(tmp, path)
