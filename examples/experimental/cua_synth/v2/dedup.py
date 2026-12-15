@@ -41,6 +41,8 @@ SCHEMA = "cua_synth.v2.dedup/1"
 MAX_INSTANCES = SATURATED_AT
 Verdict = Literal["duplicate", "instance_cap"]
 UNCLASSIFIED = "unclassified"
+# Bumped whenever the same task keys differently; a run opened later re-keys what it holds (``pipeline._held``).
+KEY_VERSION = 2
 ANY = "*"
 # a desktop entry's location is the compiler's keys (``desktop_spec.keys_of``): a bare file path is one key
 DESKTOP_SOURCES = ("files", "config", "gsettings")
@@ -305,7 +307,7 @@ def key(spec: Spec, cell: Cell, reset: dict | None, start: Bundle, end: Bundle) 
                  "entries": sorted(workflow, key=_canonical)}  # fmt: skip
     documents = snapshot_diff.state(end.sources) if any(e.source == FILES for e in required) else {}
     concrete = [[e.source, rows, _row(e, step, rows, start, spec.actor), field, change_kind(e, start),
-                 value_of(e, start), _sequence(e, rows, documents)] for e, rows, step, field in places]  # fmt: skip
+                 value_of(e, start), *_sequence(e, rows, documents)] for e, rows, step, field in places]  # fmt: skip
     instance = {"signature": signature, "entries": sorted(concrete, key=_canonical), "reset": reset or {}}
     return Key(ChangeSignature(_digest(signature)), _digest(instance), operation, {"signature": signature,
                "instance": instance})  # fmt: skip
@@ -318,11 +320,11 @@ def _role(entry: Entry, rows: list) -> tuple[str, ...]:
     return _wildcard(rows)
 
 
-def _sequence(entry: Entry, rows: list, documents: dict) -> Any:
+def _sequence(entry: Entry, rows: list, documents: dict) -> list:
     """A document's end sequence, which the desktop verifier checks whole (``desktop_spec.compile``)."""
     if entry.source != FILES or entry.entity != "member":
-        return None
-    return snapshot_diff.resolve(documents.get(FILES), rows)
+        return []
+    return [snapshot_diff.resolve(documents.get(FILES), rows)]
 
 
 def _row(entry: Entry, step: Any, rows: list, start: Bundle, actor: dict) -> str | None:

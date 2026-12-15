@@ -292,6 +292,14 @@ class Planner:
             raise PlannerError("an accepted try needs its change signature")
         return self._close(try_id, status="accepted", signature=signature, summary=summary)
 
+    def resign(self, try_id: str, signature: ChangeSignature) -> None:
+        """An accepted try's signature as a later key version computes it, so saturation counts it with new tries."""
+        with self._lock:
+            i, t = self._try(try_id)
+            if t.status == "accepted" and t.signature != signature:
+                self.state.tries[i] = t.model_copy(update={"signature": signature})
+                self._save()
+
     def fail(self, try_id: str, reason: str) -> Try:
         return self._close(try_id, status="failed", reason=reason)
 

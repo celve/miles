@@ -45,6 +45,7 @@ import os
 import re
 import shutil
 from collections import Counter
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -57,6 +58,7 @@ from examples.experimental.cua_synth.v2 import admit, calibrate, dedup, explore,
 from examples.experimental.cua_synth.v2.bundle import Trace, write_atomic
 from examples.experimental.cua_synth.v2.diff import Masks
 from examples.experimental.cua_synth.v2.export_manifest import manifest_path, record_digest, write_manifest
+from examples.experimental.cua_synth.v2.inventory import Cell
 from examples.experimental.cua_synth.v2.judge import Judge, prompt_digest
 from examples.experimental.cua_synth.v2.planner import Planner, PlannerState
 from examples.experimental.cua_synth.v2.repair import Repairer
@@ -106,7 +108,7 @@ class Pipeline(funnel.Funnel):
         self.judge_prompt, self.frame_set = judge_prompt, frame_set
         self.ledger = ledger or CostLedger()
         self.out = explorer.out
-        self.index = dedup.Index(_held(self.out))
+        self.index = dedup.Index(_held(self.out, self.explorer.cell, self.planner))
 
     @property
     def planner(self):
@@ -645,20 +647,41 @@ def candidate_id(slug: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "-", slug)
 
 
-def _held(out: Path) -> list[dedup.Held]:
-    """The dedup index as the candidates' directories leave it: claimed and not failed, or emitted."""
+def _held(out: Path, cell_of: Callable[[str], Cell], planner: Planner) -> list[dedup.Held]:
+    """The dedup index as the candidates' directories leave it: claimed and not failed, or emitted. A key an earlier
+    ``dedup.KEY_VERSION`` saved is re-keyed from the candidate's spec and trace, in its directory and the planner."""
     held = []
     for path in sorted((Path(out) / "candidates").glob("*/pipeline.json")):
         state, result = json.loads(path.read_text()), _read(path.parent / "result.json")
         if result is not None and result["status"] != EMITTED:
             continue
+        if state["key"].get("version") != dedup.KEY_VERSION:
+            state = _rekey(path, state, cell_of(state["cell_id"]))
+            if result is not None:
+                planner.resign(state["try_id"], state["key"]["signature"])
         status = "accepted" if result is not None else "pending"
         held.append(dedup.Held(path.parent.name, state["key"]["signature"], state["key"]["instance"], status))
     return held
 
 
+def _rekey(path: Path, state: dict, cell: Cell) -> dict:
+    """An emitted record keeps the id its old key gave it; only the claim moves to the current key."""
+    cand = Candidate.model_validate(state["candidate"])
+    trace = Trace.load(Path(cand.explorer))
+    k = dedup.key(Spec.model_validate(cand.spec), cell, cand.record.reset, trace.start, trace.last)
+    state = {**state, "key": _key(k), "key_was": state["key"]}
+    _write_json(path, state)
+    return state
+
+
 def _key(k: dedup.Key) -> dict:
-    return {"signature": k.signature, "instance": k.instance, "operation": k.operation, "body": k.body}
+    return {
+        "version": dedup.KEY_VERSION,
+        "signature": k.signature,
+        "instance": k.instance,
+        "operation": k.operation,
+        "body": k.body,
+    }
 
 
 def _holders(index: dedup.Index, cid: str, k: dedup.Key) -> list[str]:
