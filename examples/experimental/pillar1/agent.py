@@ -20,8 +20,7 @@ verifier's verdict on the end state alone (None when not judged); and ``pillar1.
 counts: ``done`` called within the cap, a valid format, no refusal and, on a desktop, no typed code.
 
 A verdict with ``error`` set, and every sandbox, transport or verifier infra failure, raise ``InfraAbort``: the sample
-is discarded, except that a chat request losing its connection is first sent again, up to ``CHAT_RETRIES`` times. No
-``bash`` and no Pillar 2 tool exist here, and nothing on this path runs Playwright.
+is discarded. No ``bash`` and no Pillar 2 tool exist here, and nothing on this path runs Playwright.
 
 Env vars, read where the agent runs:
   PILLAR1_SCALECUA_DIR, PILLAR1_SCALECUA_DATA    a SCALE-CUA checkout and ScaleCUA's HF snapshot (osworld-evaluator)
@@ -88,9 +87,9 @@ DEFAULT_MAX_SANDBOXES = 64
 GATE = "typed shell or code text"
 _TERMINAL_KEYS = ({"ctrl", "alt", "t"}, {"alt", "F2"})
 _DETAILS_CHARS = 4000
-# a connection error before any reply: the server or the path dropped the request, so it is sent again
+# a connection lost before a reply; the server may still have run the request, so only a stateless endpoint resends
 TRANSIENT = (httpx.ConnectError, httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError)
-CHAT_RETRIES, CHAT_BACKOFF_S = 3, 0.5
+CHAT_BACKOFF_S = 0.5
 # below uvicorn's 5 s keep-alive (SGLang's server): at httpx's own 5 s a reused connection races the server's close
 KEEPALIVE_S = 2.0
 
@@ -158,6 +157,7 @@ async def run(
     request_timeout_s: float | None = None,
     on_call: Callable[["ChatCall"], None] | None = None,
     coordinates: Coordinates | None = None,
+    chat_retries: int = 0,
     **kwargs,
 ) -> dict:
     """One episode; ``prompt`` is the record's instruction, which the episode shows as its family resets it.
@@ -165,7 +165,9 @@ async def run(
     cua_synth S4 alone passes the rest (training never does): ``evidence``, a directory for the session's bundle trace
     and each screenshot the model was shown, as ``frames/<n>.png``; ``request_timeout_s``, the wall-clock deadline of each
     chat request, past which it fails as ``ModelCallFailed``; ``on_call``, told of each chat request as it ends;
-    ``coordinates``, the space of the model's points, in place of ``PILLAR1_COORDINATES``."""
+    ``coordinates``, the space of the model's points, in place of ``PILLAR1_COORDINATES``; ``chat_retries``, how often a
+    request that loses its connection is sent again, with doubling backoff, within its deadline. Training keeps 0: its
+    session server may still commit the lost request, and its reward would then follow a reply the agent never used."""
     config = Config.from_env()
     if coordinates is not None and coordinates not in COORDINATES:
         raise ValueError(f"coordinates={coordinates!r}; one of {COORDINATES}")
@@ -199,7 +201,7 @@ async def run(
                     # the whole request, a response that keeps trickling and every retry included
                     async with asyncio.timeout(request_timeout_s):
                         return await _retrying(
-                            lambda: _chat(policy, messages, request_kwargs or {}, first=first), retried
+                            lambda: _chat(policy, messages, request_kwargs or {}, first=first), chat_retries, retried
                         )
                 except TimeoutError as e:
                     raise InfraAbort("ModelCallFailed", f"chat request: no reply within {request_timeout_s} s") from e
@@ -216,18 +218,21 @@ async def run(
             )
 
 
-async def _retrying(call: Callable[[], Awaitable[dict | None]], retried: list[str]) -> dict | None:
-    """``call``, sent again up to ``CHAT_RETRIES`` times with doubling backoff while it fails on a ``TRANSIENT``
-    connection error; each such failure is logged and appended to ``retried``."""
-    for attempt in range(CHAT_RETRIES + 1):
+async def _retrying(call: Callable[[], Awaitable[dict | None]], retries: int, retried: list[str]) -> dict | None:
+    """``call``, sent again up to ``retries`` times with doubling backoff while it fails on a ``TRANSIENT`` connection
+    error; each resend, once it goes out, is logged and the error it follows appended to ``retried``."""
+    lost = ""
+    for attempt in range(retries + 1):
+        if attempt:
+            await asyncio.sleep(CHAT_BACKOFF_S * 2 ** (attempt - 1))
+            retried.append(lost)
+            logger.warning(f"chat request resent ({attempt}/{retries}) after {lost}")
         try:
             return await call()
         except InfraAbort as e:
-            if attempt == CHAT_RETRIES or not isinstance(e.__cause__, TRANSIENT):
+            if attempt == retries or not isinstance(e.__cause__, TRANSIENT):
                 raise
-            retried.append(repr(e.__cause__))
-            logger.warning(f"chat request retry {attempt + 1}/{CHAT_RETRIES} after {e.__cause__!r}")
-            await asyncio.sleep(CHAT_BACKOFF_S * 2**attempt)
+            lost = repr(e.__cause__)
 
 
 @dataclass(frozen=True)

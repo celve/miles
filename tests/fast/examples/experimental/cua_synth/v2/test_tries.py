@@ -300,7 +300,13 @@ async def test_the_actors_request_options_deadline_and_coordinates_reach_the_age
     t = Tries(tmp_path, Actor("policy", POLICY, "ck", {"temperature": 1.0}, timeout_s=42.0))
     await t.rollouts(candidate(), "policy", 1)
     assert run.kwargs.pop("on_call") is not None
-    assert run.kwargs == {"request_kwargs": {"temperature": 1.0}, "request_timeout_s": 42.0, "coordinates": "pixel"}
+    want = {
+        "request_kwargs": {"temperature": 1.0},
+        "request_timeout_s": 42.0,
+        "coordinates": "pixel",
+        "chat_retries": 3,
+    }
+    assert run.kwargs == want
 
 
 def test_an_actor_waits_120_s_per_request_and_points_as_training_does_unless_told():
@@ -537,11 +543,28 @@ async def test_a_connection_that_keeps_dropping_is_retried_a_bounded_number_of_t
         rows = await Tries(tmp_path, Actor("policy", endpoint.base_url, "ck")).rollouts(
             candidate(), "policy", 1, tries.Budget(1)
         )
-    assert rows == [] and endpoint.requests == 2 * (agent.CHAT_RETRIES + 1)
+    assert rows == [] and endpoint.requests == 2 * (tries.CHAT_RETRIES + 1)
     rows = tries.load_rollouts(tmp_path / "candidates" / "c1")
     assert [r["infra_error"].split("(")[0] for r in rows] == ["ModelCallFailed: chat request: ReadError"] * 2
     calls = read_calls(tmp_path / "candidates" / "c1" / tries.CALLS)
-    assert [len(c.context["retries"]) for c in calls] == [agent.CHAT_RETRIES] * 2
+    assert [len(c.context["retries"]) for c in calls] == [tries.CHAT_RETRIES] * 2
+
+
+async def test_a_resend_is_logged_only_once_sent_so_a_deadline_inside_the_backoff_logs_none(traced_sandbox, tmp_path):
+    with DroppingEndpoint("close", drop=None) as endpoint:
+        policy = Actor("policy", endpoint.base_url, "ck", timeout_s=0.2)
+        await Tries(tmp_path, policy).rollouts(candidate(), "policy", 1, tries.Budget(0))
+    calls = read_calls(tmp_path / "candidates" / "c1" / tries.CALLS)
+    assert endpoint.requests == 1 and [c.context["retries"] for c in calls] == [[]]
+    assert calls[0].error == "ModelCallFailed: chat request: no reply within 0.2 s"
+
+
+async def test_training_never_resends_a_lost_request_its_session_server_may_still_commit(fake_sandbox):
+    row = records.prompt_row(candidate().record)
+    with DroppingEndpoint("reset", drop=None) as endpoint:
+        with pytest.raises(InfraAbort, match="ReadError"):
+            await agent.run(endpoint.base_url, row["prompt"], {}, row["metadata"])
+    assert endpoint.requests == 1
 
 
 async def test_the_episodes_client_lets_an_idle_connection_go_before_the_servers_5_s_keep_alive_closes_it(
