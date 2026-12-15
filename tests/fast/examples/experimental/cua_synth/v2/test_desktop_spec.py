@@ -940,6 +940,7 @@ def test_a_removed_line_is_stated_by_a_word_changed_in_it_or_by_replacing_all_th
         ("qt-continue", "2", 'In VLC, set "Continue playback?" to "Always".', None),
         ("qt-continue", "0", 'In VLC, set "Continue playback?" to "Never".', None),
         ("qt-continue", "0", 'In VLC, set "Continue playback?" to Never.', None),
+        ("qt-continue", "2", "In VLC, set Continue playback? to Always.", None),
         ("qt-continue", "0", 'Never set "Continue playback?" to "Never".', "the instruction says 'Never'"),
         ("qt-notification", "2", "In VLC, turn off the Always show media change popup setting.", "name that option"),
         ("qt-continue", "2", 'In VLC, set "Continue playback?" to "Ask".', "literal 'Ask' does not state the value"),
@@ -970,13 +971,13 @@ def test_a_quoted_label_names_its_setting_and_a_switch_turns_the_way_the_instruc
         ("Choose the Chrome theme from QT or Classic.", False, "also names its option 'qt'|name that option as the one to choose"),
         ("In Google Chrome, open the Appearance settings and switch the theme from Classic to the system option.", False, "name that option"),
         ('In Google Chrome, open the Appearance settings and switch the theme from "Classic" to the system option.', True, "name that option"),
-        ("In Google Chrome, open the Appearance settings and switch the theme from Classic back to the system option.", False, "the instruction says 'back'"),
-        ('In Google Chrome, open the Appearance settings and switch the theme from "Classic" back to the system option.', True, "the instruction says 'back'"),
+        ("In Google Chrome, open the Appearance settings and switch the theme from Classic back to the system option.", False, "name that option"),
+        ('In Google Chrome, open the Appearance settings and switch the theme from "Classic" back to the system option.', True, "name that option"),
         ("Switch the theme from the Classic theme to the system option.", False, "name that option"),
         ('In Google Chrome, switch the theme to the "Classic" theme.', False, None),
-        ("In Google Chrome, change the theme currently set to Classic back to the system option.", False, "the instruction says 'back'"),
-        ('In Google Chrome, change the theme currently set to "Classic" back to the system option.', True, "the instruction says 'back'"),
-        ("With the Chrome theme on Classic, switch it back to the system option.", False, "the instruction says 'back'"),
+        ("In Google Chrome, change the theme currently set to Classic back to the system option.", False, "name that option"),
+        ('In Google Chrome, change the theme currently set to "Classic" back to the system option.', True, "name that option"),
+        ("With the Chrome theme on Classic, switch it back to the system option.", False, "name that option"),
     ],
 )  # fmt: skip
 def test_chromes_theme_is_named_by_the_button_that_sets_it_and_no_other(instruction, bound, why):
@@ -1063,9 +1064,13 @@ def test_a_choice_between_options_names_each_of_them():
         ("In Chrome, set Theme to Classic, then enable Show home button.", True, None),
         ("In Chrome, enable Show home button, then set Theme to Classic.", True, None),
         ("In Chrome, set Theme to Classic and return to the New Tab page.", False, None),
-        ("In Chrome, set Theme to Classic back to the system option.", False, "the instruction says 'back'"),
+        ("In Chrome, set Theme to Classic back to the system option.", False, "name that option"),
         ("With the Chrome theme on Classic, enable Show home button.", True, "name that option"),
-        ("In Chrome, set Theme to Classic, then switch it back to the system option.", True, "the instruction says 'back'"),
+        ("In Chrome, set Theme to Classic, then switch it back to the system option.", False, "name that option"),
+        ("In Chrome, set Theme to Classic, then change the theme to the system option.", False, "name that option"),
+        ("In Chrome, set Theme to Classic, then switch it to the system option.", False, "name that option"),
+        ("In Chrome, set Theme to QT, then change the theme to Classic.", False, None),
+        ("In Chrome, set Theme to Classic and go back to Settings.", False, None),
     ],
 )  # fmt: skip
 def test_an_option_is_chosen_in_its_own_command_whatever_the_other_commands_say(instruction, home, why):
@@ -1091,6 +1096,7 @@ def test_an_option_is_chosen_in_its_own_command_whatever_the_other_commands_say(
         ('Set "Continue playback?" to "Ask" and set Show media change popup to "Always".', "1", "2", None),
         ('Set "Continue playback?" to "Always" and turn off the media change popup.', "2", "2", "name that option"),
         ('Set "Continue playback?" to "Always" and set Show media change popup to "Always".', "2", "2", None),
+        ('Set Continue playback? to "Ask" and set Show media change popup to "Always".', "1", "2", None),
     ],
 )  # fmt: skip
 def test_each_settings_option_is_read_in_the_command_that_names_it(instruction, continued, popup, why):
@@ -1100,9 +1106,8 @@ def test_each_settings_option_is_read_in_the_command_that_names_it(instruction, 
     end = with_setting(
         with_setting(end, "config", (VLC, "qt-continue"), continued), "config", (VLC, "qt-notification"), popup
     )
-    literals = [
-        {"text": q, "entry": 0 if i == 1 else 1} for i, q in enumerate(re.findall(r'"([^"]+)"', instruction)) if i
-    ]
+    values = [q for q in re.findall(r'"([^"]+)"', instruction) if q != "Continue playback?"]
+    literals = [{"text": q, "entry": i} for i, q in enumerate(values)]
     spec = Spec.model_validate({"app": "vlc", "instruction": instruction, "literals": literals, "entries": [
         {"class": "required", "source": "config", "path": f'["{VLC}"].qt-continue', "value": {"target": continued}},
         {"class": "required", "source": "config", "path": f'["{VLC}"].qt-notification', "value": {"target": popup}}]})  # fmt: skip

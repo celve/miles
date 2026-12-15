@@ -99,7 +99,7 @@ _DOUBLE_QUOTED = re.compile(r'"[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』|
 _CHOOSE = frozenset({"to", "into", "as", "select", "choose", "pick", "use", "enable", "on", "show", "display"})
 _SET_VERBS = frozenset({"show", "shows", "ask", "asks", "display", "displays", "play", "plays", "start", "starts"})
 _STATE = frozenset({"currently", "already", "still", "now", "is", "was", "are", "been"})
-_REVERSED = re.compile(r"\b(?:back|again|revert\w*|undo\w*|restor\w*)\b", re.IGNORECASE)
+_PRONOUNS = frozenset({"it", "this", "that", "them"})
 _CLAUSES = re.compile(r"[,;:.!?]|\b(?:and|then|but)\b", re.IGNORECASE)
 _SUBORDINATE = frozenset({"with", "while", "if", "when", "since", "because", "once", "after", "before", "given"})
 _LISTED = re.compile(r"\s*(?:,\s*(?:and|or)?|and|or)\s+(?:the\s+)?", re.IGNORECASE)
@@ -215,10 +215,10 @@ def _check_labels(spec: Spec) -> None:
                 f"{wrong[1]}: say the change the explorer made"
             )
         options = label.get("options") or {}
-        commands = ". ".join(c for c in _clauses(spec.instruction) if _said(label["words"], _tokens(c)))
+        commands = _assignment(spec, label)
         for value in admitted(entry) if options else ():
             allowed = [w for v in admitted(entry) for w in options.get(str(v), [])]
-            if not any(_chosen(w, commands, allowed) for w in options.get(str(value), [[str(value)]])):
+            if not any(_chosen(w, commands, allowed, _names(spec)) for w in options.get(str(value), [[str(value)]])):
                 raise SpecError(
                     f"required entry {index} sets {label['label']!r} to {value!r}, which the app shows as "
                     f"{' / '.join(' '.join(w) for w in options.get(str(value), []))!r}: name that option as "
@@ -243,7 +243,28 @@ def _said_not_from(words: list[str], tokens: list[str]) -> bool:
     return any(tokens[i : i + len(words)] == words and _before(tokens, i) != "from" for i in range(len(tokens)))
 
 
-def _chosen(words: list[str], instruction: str, allowed: list[list[str]]) -> bool:
+def _assignment(spec: Spec, label: dict) -> str:
+    """The clause that sets this setting last: the last command clause that names it or refers to it ("it") and has a
+    destination; or, with none, the clauses that name it. A setting set twice is read at its final assignment."""
+    clauses = _clauses(spec.instruction, _names(spec))
+    naming = [c for c in clauses if _said(label["words"], _tokens(c))]
+    assigning = [
+        c for c in clauses if (c in naming or set(_tokens(c)) & _PRONOUNS) and set(_tokens(c)) & (_CHOOSE | {"back"})
+    ]
+    return assigning[-1] if assigning else ". ".join(naming)
+
+
+def _names(spec: Spec) -> list[str]:
+    """The labels and names of the spec's required settings, which the clause split keeps whole ("Continue
+    playback?")."""
+    out = []
+    for entry in spec.required():
+        if entry.source != "files" and (label := label_of(entry.source, keys_of(entry))):
+            out += [label["label"], *label.get("names", [])]
+    return out
+
+
+def _chosen(words: list[str], instruction: str, allowed: list[list[str]], keep: list[str] = ()) -> bool:
     """Whether ``words`` are the destination of a setting command, not merely named. Within one command clause (split
     at punctuation, and, then, but; a clause opening with with/while/if/when/... states a condition, not a command):
     right after to/as/select/use/turn on ... ("switch the theme to [the] Classic"), or listed with "or" after another
@@ -252,7 +273,7 @@ def _chosen(words: list[str], instruction: str, allowed: list[list[str]]) -> boo
     opening = rf"(?:^|[,;:.!?])\s*{r'\s+'.join(map(re.escape, words))}\s+(?:{'|'.join(_SET_VERBS)})\b"
     if re.search(opening, instruction, re.I):
         return True
-    for clause in _clauses(instruction):
+    for clause in _clauses(instruction, keep):
         tokens = _tokens(clause)
         for i in range(len(tokens)):
             if tokens[i : i + len(words)] != words:
@@ -271,10 +292,12 @@ def _chosen(words: list[str], instruction: str, allowed: list[list[str]]) -> boo
     return False
 
 
-def _clauses(instruction: str) -> list[str]:
-    """The instruction's clauses, split at punctuation and at and/then/but outside its quoted texts; a clause opening
-    with with/while/if/when/... states a condition, not a command, and is left out."""
+def _clauses(instruction: str, keep: list[str] = ()) -> list[str]:
+    """The instruction's clauses, split at punctuation and at and/then/but outside its quoted texts and the labels in
+    ``keep``; a clause opening with with/while/if/when/... states a condition, not a command, and is left out."""
     masked = _DOUBLE_QUOTED.sub(lambda m: "x" * len(m.group(0)), instruction)
+    for text in keep:
+        masked = re.sub(re.escape(text), lambda m: "x" * len(m.group(0)), masked, flags=re.IGNORECASE)
     cuts = [0, *(p for m in _CLAUSES.finditer(masked) for p in (m.start(), m.end())), len(instruction)]
     pieces = [instruction[a:b] for a, b in zip(cuts[::2], cuts[1::2], strict=True)]
     return [c for c in pieces if (t := _tokens(c)) and t[0] not in _SUBORDINATE]
@@ -307,11 +330,6 @@ def _check_affirmative(spec: Spec) -> None:
     if said := _NEGATED.search(text):
         raise SpecError(
             f"the instruction says {said.group(0)!r}: state only the changes the task makes, with nothing negated"
-        )
-    if said := _REVERSED.search(text):
-        raise SpecError(
-            f"the instruction says {said.group(0)!r}: state each change once, as the value it ends with, never one "
-            "that is made and then undone"
         )
 
 
