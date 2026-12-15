@@ -3,19 +3,24 @@ call log."""
 
 import hashlib
 import json
+import logging
 import os
 import re
 import threading
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import TypeVar
 
 import httpx
 from examples.experimental.cua_synth.calls import CallLog, ModelCall, new_call_id
 from examples.experimental.cua_synth.record import Candidate
+from examples.experimental.pillar1 import transport
 from pydantic import BaseModel, ValidationError
 
 T = TypeVar("T", bound=BaseModel)
+
+logger = logging.getLogger(__name__)
 
 
 class Completion(BaseModel):
@@ -313,10 +318,18 @@ def _members_after(text: str, end: int) -> str:
 
 
 class Generator:
-    """Books every call in `ledger` and, with a `log`, writes its full prompt and raw reply there."""
+    """Books every call in `ledger` and, with a `log`, writes its full prompt and raw reply there. A call that loses its
+    connection is sent again up to `resends` times, 0 unless the caller knows its endpoint keeps no state (v2 does;
+    a paid API may bill the lost attempt); each lost attempt is booked as failed and logged as its own row."""
 
-    def __init__(self, client: ChatClient, ledger: CostLedger, log: CallLog | None = None):
-        self.client, self.ledger, self.log = client, ledger, log
+    def __init__(
+        self,
+        client: ChatClient,
+        ledger: CostLedger,
+        log: CallLog | None = None,
+        resends: int = 0,
+    ):
+        self.client, self.ledger, self.log, self.resends = client, ledger, log, resends
 
     @property
     def model(self) -> str:
@@ -343,21 +356,39 @@ class Generator:
             context=context or {},
         )  # fmt: skip
         key = None if stage is None else f"{self.client.model} {stage}"
-        start = time.monotonic()
-        try:
-            completion = self.client.complete(messages)
-        except Exception as e:
-            wall_s = time.monotonic() - start
-            received = {}
-            if isinstance(e, ReplyError):
-                received = {"response": e.raw, "status": e.status, "prompt_tokens": e.prompt_tokens,
-                            "completion_tokens": e.completion_tokens}  # fmt: skip
-            self.ledger.add_failed(
-                self.client.model, wall_s, reached=_reached(e), key=key, start=start,
-                prompt_tokens=received.get("prompt_tokens", 0), completion_tokens=received.get("completion_tokens", 0),
-            )  # fmt: skip
-            self._write(call.model_copy(update={"wall_s": wall_s, "error": _cause(e), **received}))
-            raise
+        resent: list[transport.Lost] = []
+        while True:
+            start = time.monotonic()
+            try:
+                completion = self.client.complete(messages)
+                break
+            except Exception as e:
+                wall_s = time.monotonic() - start
+                if isinstance(e, transport.TRANSIENT) and len(resent) < self.resends:
+                    self.ledger.add_failed(self.client.model, wall_s, reached=_reached(e), key=key, start=start)
+                    time.sleep(transport.backoff(len(resent) + 1))
+                    resent.append(lost := transport.Lost.of(e, call.started_at, wall_s))
+                    logger.warning(f"{call.stage} call {call.call_id} resent ({len(resent)}) after {lost.error}")
+                    # the lost attempt's own row, stamped at its start as this generator's rows are
+                    lost_context = {**call.context, **lost.context(), "resent_as": call.call_id}
+                    self._write(call.model_copy(update={"call_id": new_call_id(), "wall_s": lost.wall_s,
+                                                        "error": _cause(e), "context": lost_context}))  # fmt: skip
+                    retries = {**call.context, "retries": [a.error for a in resent]}
+                    call = call.model_copy(update={"started_at": datetime.now(UTC).isoformat(), "context": retries})
+                    continue
+                received = {}
+                if isinstance(e, ReplyError):
+                    received = {"response": e.raw, "status": e.status, "prompt_tokens": e.prompt_tokens,
+                                "completion_tokens": e.completion_tokens}  # fmt: skip
+                self.ledger.add_failed(
+                    self.client.model, wall_s, reached=_reached(e), key=key, start=start,
+                    prompt_tokens=received.get("prompt_tokens", 0),
+                    completion_tokens=received.get("completion_tokens", 0),
+                )  # fmt: skip
+                failed = {**call.context, "reached": _reached(e)}
+                self._write(call.model_copy(update={"wall_s": wall_s, "error": _cause(e), "context": failed,
+                                                    **received}))  # fmt: skip
+                raise
         wall_s = time.monotonic() - start
         self.ledger.add(self.client.model, completion, wall_s, key=key, start=start)
         call = call.model_copy(

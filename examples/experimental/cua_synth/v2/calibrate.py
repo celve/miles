@@ -35,6 +35,7 @@ from examples.experimental.cua_synth.generator import ChatClient, CostLedger, Ge
 from examples.experimental.cua_synth.v2.bundle import Trace
 from examples.experimental.cua_synth.v2.diff import Masks
 from examples.experimental.cua_synth.v2.judge import FRAME_SETS, PROMPTS, Evidence, Judge, frame_paths, prompt_digest
+from examples.experimental.pillar1 import transport
 
 LABELS = ("completed", "failed")
 DEV_SHARE = 0.5
@@ -101,7 +102,9 @@ class Setup:
             raise ValueError(f"{self}: prompt one of {PROMPTS}, frame_set one of {FRAME_SETS}")
 
 
-def judge_identity(model: str, base_url: str, masks: str, max_tokens: int = MAX_TOKENS, setup: Setup = Setup()) -> dict:
+def judge_identity(
+    model: str, base_url: str, masks: str, max_tokens: int = MAX_TOKENS, setup: Setup = Setup()
+) -> dict:
     return {"prompt": prompt_digest(), "model": model, "base_url": base_url.rstrip("/"), "masks": masks,
             "max_tokens": max_tokens, "dev_share": DEV_SHARE, "judge_prompt": setup.prompt,
             "frame_set": setup.frame_set}  # fmt: skip
@@ -289,6 +292,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             base_url=args.base_url, model=args.model, temperature=TEMPERATURE, max_tokens=args.max_tokens
         ),
         CostLedger(),
+        resends=transport.STATELESS_RESENDS,
     )
     with bound_log([generator], args.out / "calls.jsonl"):
         judge = Judge(generator, family=args.family, author_family=args.author_family, prompt=args.prompt,

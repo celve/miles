@@ -64,7 +64,9 @@ Rules:
   row, never one the explorer made, since the verifier must pass its run. Any change you do not list is forbidden. A new row's unlisted references, kind and lists keep the explorer's values
   and its other fields are free, so require each one the instruction states, a date or time said in words included. List
   each field once: entries never overlap, and an incidental field is a single value or a record added or removed whole.
-  A field you forbid on a new row is one the row holds; a new row always has a required field.
+  A field you forbid on a new row is one the row holds; a new row always has a required field. A new row that copies an
+  existing item (a liked song from its track) requires one field naming it; its other copied fields stay pinned with
+  it. Never require a time the app shows relative to now ("刚刚", "3分钟前", "just now").
 - entity "field": the path is the field itself, with no row selector. "row": an existing row of the list at path,
   chosen by "key", its natural key fields (a name, a title, a time, or one level deep, as a chat's "user.name", when the
   row's own fields tell it from no other), never a generated id or an owner field (the
