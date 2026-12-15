@@ -1159,7 +1159,13 @@ def _forbidden(ctx: _Context, sources: dict) -> str | None:
 
 def _shared(key: str, near: str) -> int:
     """How many leading ``/`` segments two setting names share, so a registry key's own group comes first."""
-    return sum(1 for _ in itertools.takewhile(lambda ab: ab[0] == ab[1], zip(key.split("/"), near.split("/")))) - 1
+    return (
+        sum(
+            1
+            for _ in itertools.takewhile(lambda ab: ab[0] == ab[1], zip(key.split("/"), near.split("/"), strict=False))
+        )
+        - 1
+    )
 
 
 def _other(admitted_values: list, current: Any) -> Any:
@@ -1168,15 +1174,17 @@ def _other(admitted_values: list, current: Any) -> Any:
         return next((c for c in (not current, current) if c not in admitted_values), None)
     if isinstance(current, (int, float)):
         candidates = (current + n for n in itertools.count(1))
-    elif current in SWITCHES:
+    elif isinstance(current, str) and current in SWITCHES:
         flipped = {"true": "false", "false": "true", "0": "1", "1": "0"}[current]
         return None if flipped in admitted_values else flipped
     elif isinstance(current, str) and re.fullmatch(r"-?\d+", current):
         candidates = (str(int(current) + n) for n in itertools.count(1))
     elif isinstance(current, str):
         # never ``current`` with a suffix, which the judge reads as the same value with an artifact
-        quote = "'" if len(current) > 1 and current[0] == current[-1] == "'" else ""
-        candidates = (f"{quote}other{n or ''}{quote}" for n in itertools.count())
+        where = snapshot_diff.LOCATED.match(current)
+        place, text = (current[: where.end()], current[where.end() :]) if where else ("", current)
+        quote = "'" if len(text) > 1 and text[0] == text[-1] == "'" else ""
+        candidates = (f"{place}{quote}other{n or ''}{quote}" for n in itertools.count())
     else:
         candidates = (f"x{n}" for n in itertools.count())
     return next(c for c in candidates if c not in admitted_values and c != current)

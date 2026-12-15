@@ -225,6 +225,22 @@ def test_a_wrong_value_is_another_value_never_the_target_with_a_suffix():
     trace, spec = loaded("vlc-one-instance")
     assert probe_values(spec, trace.start, trace.last)["wrong_value:0"][0][2] == "0"
     assert desktop_spec._other(["1", "0"], "1") is None and desktop_spec._other(["5"], "5") == "6"
+    trace, spec = loaded("impress-title-pptx")
+    assert probe_values(spec, trace.start, trace.last)["wrong_value:0"][0][2][-1] == "slide 1 title: other"
+
+
+def test_a_forbidden_document_field_gets_its_probe_and_the_gate_runs():
+    trace, _ = loaded("writer-append-docx")
+    doc = trace.start.sources["files"][f"{D}/report.docx"]
+    start, end = with_file(trace.start, f"{D}/keep.docx", doc), with_file(trace.last, f"{D}/keep.docx", doc)
+    forbidden = {"class": "forbidden", "source": "files", "path": f'["{D}/keep.docx"]', "entity": "field",
+                 "value": {"target": None}}  # fmt: skip
+    spec = Spec.model_validate(
+        {**SPECS["writer-append-docx"], "entries": [*SPECS["writer-append-docx"]["entries"], forbidden]}
+    )
+    record = task_record(spec, compile_spec(spec, start, end), dict(trace.record))
+    report = asyncio.run(gate.offline_gate(spec, record, start, end))
+    assert report.passed and "probe:forbidden" in {c.name for c in report.checks}
 
 
 def test_the_collateral_probe_adds_a_plain_paragraph_or_edits_the_nearest_setting():
