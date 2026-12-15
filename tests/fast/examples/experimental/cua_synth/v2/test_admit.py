@@ -121,17 +121,22 @@ def test_a_new_rows_unlisted_field_stays_a_control_the_judge_is_never_asked_abou
     fields = set(next(r for r in explorer if r["title"] == "Groceries"))
 
     def judge(body, images):
-        [row] = [c["after"] for c in body["changes"]] if len(body["changes"]) == 1 else [None]
+        rows = [c["after"] for c in body["changes"] if c["path"] != fx.VIEW_MODE]
+        [row] = rows if len(rows) == 1 else [None]
         done = isinstance(row, dict) and set(row) == fields and (row["title"], row["content"]) == ("Groceries", "milk")
         return {"verdict": "completed" if done else "failed", "reason": "the app fills the new note's other fields"}
 
     spec = Spec.from_reply(cases.CASES["notes.create"][1], "notes")
-    s5, _, _ = make(tmp_path, [(None, 1.0)] * 4, judge, spec=spec, trace_id="notes.create", rounds=0)
+    # a completed rollout that also switches the view makes S5 accept it as incidental and build the probes again
+    card, listed = (fx.edited(settings={"notesViewMode": v}) for v in ("card", "list"))
+    rollouts = [(card, 1.0), (listed, 1.0), (None, 1.0), (None, 1.0)]
+    s5, _, _ = make(tmp_path, rollouts, judge, spec=spec, trace_id="notes.create", rounds=0)
 
     outcome = run(s5)
 
     assert outcome.status != "dropped", outcome.reason
     record = log(tmp_path)
+    assert record["incidental"]["added"]
     assert [s["id"] for s in record["unjudged"]] == ["probe:collateral_new_row:0"]
     assert not any("collateral_new_row" in s["id"] for s in record["states"])
     assert "probe:collateral_new_row:0" in [c.id for c in s5.controls]

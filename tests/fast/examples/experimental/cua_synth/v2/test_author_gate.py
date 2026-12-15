@@ -359,6 +359,15 @@ def test_the_collateral_probe_flips_another_rows_flag_never_its_identity(tmp_pat
     assert probed["collateral"].values == (("apps.wechat.chats[id=wxid_blank_001].isAlert", False, True),)
 
 
+def test_the_collateral_probe_passes_over_a_masked_setting(tmp_path):
+    trace, spec, _ = candidate("notes.list_view", tmp_path)
+    body = cases.masks("notes").to_dict()
+    body["patterns"].append(["apps", ["notes", "settings", "showWordCount"]])
+    probed = {p.name: p for p in gate.probes(spec, trace.start, trace.last, mobilegym_root=ROOT,
+                                             masks=Masks.from_dict(body))}  # fmt: skip
+    assert probed["collateral"].missing == "n/a: no forbidden field beside the change"
+
+
 # ---- round 1 regressions: each builds its candidate from a real trace ----------------------------------------
 
 

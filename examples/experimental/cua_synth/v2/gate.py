@@ -316,30 +316,60 @@ def _collateral(ctx: _Context, sources: dict) -> str | None:
         if entry.entity == "member" and isinstance(container, list):
             container.append(_outside(container, container[0] if container else "collateral"))
             return None
+        keys = _diff_keys(sources[entry.source], path)
         if entry.entity in ("row", "new_row", "removed_row") and table(container) is not None:
             holder, _ = _slot(entry, ctx, sources)
             base = bench_path(entry.source, path)
             rows = [r for r in table(container) if isinstance(r, dict) and r is not holder and identity(r) is not None]
-            # bench_env names a list's row by a selector, and a map's by its key
-            step = (
-                (lambda r: f".{identity(r).split('=', 1)[1]}")
-                if isinstance(container, dict)
-                else (lambda r: f"[{identity(r)}]")
-            )
-            leaves = (leaf for r in rows for leaf in _leaves(r, base + step(r)))
+            # bench_env names a list's row by a selector and a map's by its key, as diff keys them
+            mapped = isinstance(container, dict)
+            leaves = (
+                leaf
+                for r in rows
+                for name, value in [identity(r).split("=", 1)]
+                for leaf in _leaves(
+                    r, base + (f".{value}" if mapped else f"[{name}={value}]"),
+                    keys=(*keys, value if mapped else (name, value)),
+                )
+            )  # fmt: skip
         elif entry.entity == "field" and isinstance(container, dict):
-            leaves = _leaves(container, bench_path(entry.source, path))
+            leaves = _leaves(container, bench_path(entry.source, path), keys=keys)
         else:
             continue
-        shown = (
+        shown = [
             leaf
             for leaf in leaves
             if leaf[2] not in BENCH_ID_FIELDS
+            and ctx.forbidden(leaf[0], leaf[1][leaf[2]])
             and not any(m.covers(Change(entry.source, leaf[3], "changed")) for m in (ctx.masks, NAVIGATION))
-        )
-        if _mutate_first(iter(sorted(shown, key=lambda leaf: _rank(leaf, ""))), ctx.forbidden):
-            return None
+        ]
+        # masked or navigation fields are passed over by path; the chosen edit must still show in the diff
+        for _, holder, key, _ in sorted(shown, key=lambda leaf: _rank(leaf, "")):
+            before = holder[key]
+            holder[key] = _outside([before], before)
+            if material(diff(ctx.end, dataclasses.replace(ctx.end, sources=sources)), ctx.masks):
+                return None
+            holder[key] = before
     return NA + "no forbidden field beside the change"
+
+
+def _diff_keys(root: Any, path: str) -> tuple:
+    """``path``'s ``diff`` keys from its source's root: a list's row by its identity, a map's by its key."""
+    keys, current = [], root
+    for step in path_steps(path):
+        if not isinstance(step, tuple):
+            keys.append(str(step))
+            current = current.get(step) if isinstance(current, dict) else None
+            continue
+        field, key, value = step
+        rows = current.get(field) if isinstance(current, dict) else None
+        current = next((r for r in table(rows) or [] if isinstance(r, dict) and str(r.get(key)) == str(value)), None)
+        ident = identity(current) if current is not None else None
+        if ident is None:
+            return (*keys, field)
+        name, row_id = ident.split("=", 1)
+        keys += [field, row_id if isinstance(rows, dict) else (name, row_id)]
+    return tuple(keys)
 
 
 def _new_row_field(group: list[Entry], ctx: _Context, sources: dict) -> str | None:
@@ -414,14 +444,6 @@ def _rank(leaf: tuple[str, Any, Any, tuple], near: str) -> int:
 
 def _under_path(path: str, prefix: str) -> bool:
     return path == prefix or path.startswith((f"{prefix}.", f"{prefix}["))
-
-
-def _mutate_first(leaves: Iterator[tuple[str, Any, Any, tuple]], forbidden: Callable[[str, Any], bool]) -> bool:
-    for path, holder, key, _ in leaves:
-        if forbidden(path, holder[key]):
-            holder[key] = _outside([holder[key]], holder[key])
-            return True
-    return False
 
 
 # ---- malformed end bundles -----------------------------------------------------------------------------------

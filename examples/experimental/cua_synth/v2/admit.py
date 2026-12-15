@@ -417,7 +417,7 @@ class S5:
     async def _incidental(self) -> None:
         completed = {s.rollout.rollout_id: (s.start, s.end) for s in self.states
                      if s.kind == "rollout" and s.verdict == "completed" and not self._withheld(s)}  # fmt: skip
-        protected = [t for s in self.states if s.kind in ("probe", "negative") for t in s.targets]
+        protected = [t for s in [*self.states, *self.unjudged] if s.kind in ("probe", "negative") for t in s.targets]
         args = dict(held_out=(), masks=self.masks, protected=protected, during=self.explorer.steps)
         spec, added, noise = incidental_step(self.spec, self.start, self.explorer_end, completed, **args)
         contributors = sorted(
@@ -504,7 +504,8 @@ class S5:
 
     async def _add_probes(self, spec: Spec) -> None:
         """Each probe of ``spec`` whose states no probe already holds, judged; scoring is the caller's."""
-        seen = {_raw(s) for s in self.states if s.kind in ("probe", "negative")}
+        seen = {_raw(s) for s in [*self.states, *self.unjudged] if s.kind in ("probe", "negative")}
+        taken = {s.id for s in [*self.states, *self.unjudged]}
         new = []
         for probe in gate.probes(
             spec,
@@ -522,12 +523,11 @@ class S5:
             if _raw(state) in seen:
                 continue
             seen.add(_raw(state))
-            if probe.name.split(":")[0] in UNJUDGED:
-                self.unjudged.append(state)
-                continue
-            if any(s.id == state.id for s in self.states):
-                state.id = f"{state.id}@{len(self.log['repairs'])}"
-            new.append(state)
+            base, n = state.id, len(self.log["repairs"])
+            while state.id in taken:
+                state.id, n = f"{base}@{n}", n + 1
+            taken.add(state.id)
+            (self.unjudged if probe.name.split(":")[0] in UNJUDGED else new).append(state)
         self.states += new
         await self._judge(new)
 
