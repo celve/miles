@@ -11,16 +11,17 @@ import pytest
 from examples.experimental.browser_page.sandbox import SandboxSpec
 from examples.experimental.cua_synth.calls import CallLog, read_calls
 from examples.experimental.cua_synth.generator import Completion, CostLedger, Generator
-from examples.experimental.cua_synth.v2 import explore, pipeline
+from examples.experimental.cua_synth.v2 import desktop_spec, explore, pipeline
 from examples.experimental.cua_synth.v2.bundle import Bundle, Trace
 from examples.experimental.cua_synth.v2.explore import _slug
 from examples.experimental.cua_synth.v2.inventory import Cell, Evidence, Inventory
 from examples.experimental.cua_synth.v2.planner import Planner
 from examples.experimental.cua_synth.v2.spec import Spec, compile_spec, task_record
-from examples.experimental.cua_synth.v2.tries import Actor, Tries
+from examples.experimental.cua_synth.v2.tries import Actor, Candidate, Tries
 from examples.experimental.pillar1 import records
 from tests.fast.examples.experimental.cua_synth.v2 import author_cases as cases
 from tests.fast.examples.experimental.cua_synth.v2 import s5_cases as fx
+from tests.fast.examples.experimental.cua_synth.v2.desktop_fixtures import FIXTURES
 
 ROOT = os.environ.get("MOBILEGYM_ROOT", "")
 pytestmark = pytest.mark.skipif(not (Path(ROOT) / "bench_env").is_dir(), reason="needs a MobileGym checkout")
@@ -489,3 +490,14 @@ def test_an_emitted_reserve_task_goes_to_a_file_training_import_refuses(tmp_path
     assert records.load_cua_synth([tmp_path / "emit" / "train.jsonl"]) == []
     with pytest.raises(records.RecordError, match="only trainable"):
         records.load_cua_synth([tmp_path / "emit" / "reserve.jsonl"])
+
+
+def test_s5_reads_a_desktop_candidates_masks_from_the_template(tmp_path):
+    trace_dir = FIXTURES / "gedit-append-save"
+    trace = Trace.load(trace_dir)
+    spec = Spec.model_validate({"app": "text_editor", "instruction": 'Add "milk" and save it.', "entries": [
+        {"class": "required", "source": "files", "path": '["/home/user/Documents/list.txt"]', "entity": "member",
+         "value": {"target": "milk"}}], "literals": [{"text": "milk", "entry": 0}]})  # fmt: skip
+    cand = Candidate.from_authored("desk", spec, compile_spec(spec, trace.start, trace.last), trace_dir)
+
+    assert make(tmp_path, [], {}).masks_of(cand) == desktop_spec.masks()

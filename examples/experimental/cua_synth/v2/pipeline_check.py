@@ -322,7 +322,7 @@ def line_reply(word: str) -> str:
 
 
 def line_judge_answer(body: dict) -> str | None:
-    """Completed when the only change is the request's quoted word added to the shopping list, nothing removed."""
+    """Completed when the only change is the request's quoted word added as the shopping list's new last line."""
     user = body["messages"][-1]["content"]
     shown = json.loads(user[0]["text"] if isinstance(user, list) else user)
     if "request" not in shown:
@@ -332,7 +332,7 @@ def line_judge_answer(body: dict) -> str | None:
     done = (
         len(changes) == 1
         and changes[0]["path"] == DESKTOP_LIST
-        and (changes[0].get("added"), changes[0].get("removed")) == ([word], [])
+        and changes[0]["after"] == [*changes[0]["before"], word]
     )
     return json.dumps({"verdict": "completed" if done else "failed", "reason": "fixture", "instruction": "clear"})
 
