@@ -968,3 +968,16 @@ def test_required_changes_inside_two_selected_rows_name_each(monkeypatch):
 
     with pytest.raises(SpecError, match=r"never names \['todo.items\[id=t1\]'\]"):
         compile_spec(s, bundle(with_items(rows)), bundle(with_items(added)))
+
+
+@pytest.mark.parametrize("cls", ["incidental", "forbidden", "required"])
+def test_a_discovered_value_from_a_row_only_the_end_holds_is_refused(cls):
+    # LIN-3995's round 3: an incidental new-row field read from the added row passed compile, then visibility raised
+    swim = entry("todo.items", "Swim", entity="new_row", field="text")
+    read = {"class": cls, "path": "todo.items", "entity": "new_row", "field": "list",
+            "value": {"discovered": "apps:todo.items[id=n1].list"}}  # fmt: skip
+
+    with pytest.raises(
+        SpecError, match=r"holds nothing in the start state: .*is a \{'target': \.\.\.\} or is left out"
+    ):
+        compiled([swim, read], instruction='Add "Swim"', literals=[{"text": "Swim", "entry": 0}])

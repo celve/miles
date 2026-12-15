@@ -300,6 +300,8 @@ def _check_entry(entry: Entry, spec: Spec, start: Bundle, end: Bundle, where: st
         return
     if entry.cls == "incidental" and entry.entity == "field" and _container_both(entry, start, end):
         raise SpecError(f"{where}: an incidental field is a leaf or a subtree added or removed whole, not a container")
+    if entry.value is not None and entry.value.discovered:
+        value_of(entry, start)  # every class: visibility reads each discovered value from the start
     if entry.cls != "required":
         return
     if entry.value is None:
@@ -656,7 +658,11 @@ def value_of(entry: Entry, start: Bundle) -> Any:
     except ValueError as e:
         raise SpecError(f"discovered source {value.discovered!r}: {e}") from e
     if found is None:
-        raise SpecError(f"discovered source {value.discovered!r} holds nothing in the start state")
+        raise SpecError(
+            f"discovered source {value.discovered!r} holds nothing in the start state: a discovered value is read from"
+            " a path the start holds; a value the episode itself writes, such as a field of a row it adds, is a"
+            " {'target': ...} or is left out"
+        )
     return found
 
 
