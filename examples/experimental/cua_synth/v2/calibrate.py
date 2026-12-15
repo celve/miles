@@ -40,6 +40,7 @@ LABELS = ("completed", "failed")
 DEV_SHARE = 0.5
 ARMS = ("frames", "diff_only")
 MAX_TOKENS = 4096
+TEMPERATURE = 0.0  # every calibration call; a frozen judge is used at this temperature only
 BAR = {"accuracy": 0.90, "false_completed_rate": 0.05}
 
 
@@ -142,6 +143,16 @@ def check_frozen(
         raise ValueError(f"workflows {shared} were in the development half")
 
 
+def frozen_judge(path: Path) -> dict:
+    """A frozen judge's identity for a caller outside calibration (S5): refused when the code that builds the judge's
+    input changed since it was frozen."""
+    frozen = json.loads(Path(path).read_text())
+    if frozen.get("prompt") != prompt_digest():
+        raise ValueError(f"{path}: the judge's prompt digest {frozen.get('prompt')} is now {prompt_digest()}")
+    Setup(frozen["judge_prompt"], frame_set=frozen["frame_set"])
+    return frozen
+
+
 def judge_items(
     judge: Judge, items: Sequence[Item], masks_for: Callable[[Trace], Masks], *, frames: bool, frame_set: str = "key"
 ) -> list[dict]:
@@ -198,10 +209,9 @@ def complete(item: Item, masks_for: Callable[[Trace], Masks], frame_set: str = "
     return trace.end is not None and bool(frame_paths(trace, item.trace_dir, masks_for(trace), frame_set))
 
 
-def calibrate(
-    judge: Judge, items: Sequence[Item], masks_for: Callable[[Trace], Masks], frame_set: str = "key"
-) -> tuple[dict, dict]:
+def calibrate(judge: Judge, items: Sequence[Item], masks_for: Callable[[Trace], Masks]) -> tuple[dict, dict]:
     """The report over the complete ``items`` in both arms, the incomplete ones apart, and the judged rows."""
+    frame_set = judge.frame_set
     paired = [i for i in items if complete(i, masks_for, frame_set)]
     rows = {arm: judge_items(judge, paired, masks_for, frames=arm == "frames", frame_set=frame_set) for arm in ARMS}
     result = report(rows) | {"incomplete": [i.rollout for i in items if i not in paired]}
@@ -275,12 +285,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         check_frozen(args.freeze, args.model, args.base_url, masks_digest(args.masks), items, args.max_tokens, setup)
     args.out.mkdir(parents=True, exist_ok=True)
     generator = Generator(
-        ChatClient.from_env(base_url=args.base_url, model=args.model, temperature=0.0, max_tokens=args.max_tokens),
+        ChatClient.from_env(
+            base_url=args.base_url, model=args.model, temperature=TEMPERATURE, max_tokens=args.max_tokens
+        ),
         CostLedger(),
     )
     with bound_log([generator], args.out / "calls.jsonl"):
-        judge = Judge(generator, family=args.family, author_family=args.author_family, prompt=args.prompt)
-        result, rows = calibrate(judge, items, masks_from(args.masks), args.frame_set)
+        judge = Judge(generator, family=args.family, author_family=args.author_family, prompt=args.prompt,
+                      frame_set=args.frame_set)  # fmt: skip
+        result, rows = calibrate(judge, items, masks_from(args.masks))
     if args.split == "dev":
         freeze(args.freeze, args.model, args.base_url, masks_digest(args.masks), items, args.max_tokens, setup)
     body = {"split": args.split, "prompt": prompt_digest(), "model": args.model, "setup": asdict(setup), "report": result,
