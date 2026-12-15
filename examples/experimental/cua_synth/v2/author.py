@@ -81,8 +81,9 @@ config files and gsettings. State the user request this change fulfils, and a sp
 into the task's checker.
 
 Rules:
-- The instruction asks for the change as a user would. When it changes a document it says to save it: every app is
-  closed without saving once the task ends. Put every text the task types or a document must hold in double quotes, and
+- The instruction asks for the change as a user would, stated positively: one target for each change, with no
+  negation (not, don't, never, avoid, keep, leave) and no alternatives (A or B) unless the entry lists them as options.
+  When it changes a document it says to save it: every app is closed without saving once the task ends. Put every text the task types or a document must hold in double quotes, and
   bind each quoted text and each number in "literals" to the entry whose value it states ("to": "value"). A setting
   turned on or off needs no stated value, but say which; a word value (grid, dark) appears as that word.
 - A removed paragraph is stated by quoting it, by quoting a word changed inside it (change the word "Draft" to
