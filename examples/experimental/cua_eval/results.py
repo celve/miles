@@ -5,8 +5,9 @@
         --task-list evaluation_examples/test_nogdrive.json --model qwen3.8-27b --thinking off > rows.jsonl
     python results.py report rows.jsonl [more.jsonl ...]
 
-A row is scored when the suite produced a verdict; an agent timeout or a model-side length or format error is
-scored as a failure, while an infra, setup or grader failure, or an attempt with no output, is excluded and named.
+A row is scored when the suite produced a verdict it counts itself: an agent timeout or a model-side length or
+format error then flags a scored attempt, while an infra, setup or grader failure, or an attempt with no output, is
+excluded and named. Only the final attempt each harness keeps on disk is read; retries it archived are not.
 Another suite adds a converter that yields `Attempt`s; the report does not change.
 """
 
@@ -18,7 +19,7 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
-FAILURES = ("infra", "setup", "grader", "format", "timeout", "missing")
+FAILURES = ("infra", "setup", "grader", "format", "length", "timeout", "missing")
 EXCLUDING = {"infra", "setup", "grader", "missing"}
 
 
@@ -44,8 +45,8 @@ class Attempt:
     def __post_init__(self):
         if self.failure is not None and self.failure not in FAILURES:
             raise ValueError(f"unknown failure {self.failure!r}")
-        if self.failure in EXCLUDING and self.success is not None:
-            raise ValueError(f"{self.task_id}: an excluded attempt has no verdict")
+        if (self.failure in EXCLUDING) != (self.success is None):
+            raise ValueError(f"{self.task_id}: an attempt has a verdict exactly when it is not excluded")
 
     @property
     def excluded(self) -> bool:
@@ -54,13 +55,15 @@ class Attempt:
 
 # ---- Harbor ----
 
-_HARBOR_SCORED_FAILURES = {
+# Model-side causes Harbor still grades (its error policy keeps their reward valid).
+_HARBOR_SCORED_FLAGS = {
     "AgentTimeoutError": "timeout",
-    "ContextLengthExceededError": "format",
-    "OutputLengthExceededError": "format",
-    "MaxSeqLenExceededError": "format",
-    "SingleTurnMaxSeqLenExceededError": "format",
+    "ContextLengthExceededError": "length",
+    "ContextWindowExceededError": "length",
+    "OutputLengthExceededError": "length",
+    "OutputTokenExceededError": "length",
 }
+_HARBOR_SETUP_FAILURES = {"AgentSetupTimeoutError"}
 _HARBOR_GRADER_FAILURES = {
     "VerifierTimeoutError",
     "VerifierOutputParseError",
@@ -77,24 +80,26 @@ def _seconds(start: str | None, end: str | None) -> float | None:
     return round((datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds(), 1)
 
 
-def harbor_attempt(trial: dict, *, benchmark: str, release: str, mode: str, thinking: str, source: str) -> Attempt:
+def harbor_attempt(
+    trial: dict, *, model: str, benchmark: str, release: str, mode: str, thinking: str, source: str
+) -> Attempt:
     rewards = (trial.get("verifier_result") or {}).get("rewards") or {}
     reward = rewards.get("reward")
     exception = trial.get("exception_info") or {}
     exception_type = exception.get("exception_type")
     detail = f"{exception_type}: {exception.get('exception_message', '')[:300]}" if exception_type else None
 
-    if reward is not None:
-        # A verdict stands even when the agent raised first; Harbor grades after an agent timeout.
-        failure = _HARBOR_SCORED_FAILURES.get(exception_type) if exception_type else None
-    elif exception_type in _HARBOR_SCORED_FAILURES:
-        failure, reward = _HARBOR_SCORED_FAILURES[exception_type], 0.0
-    elif exception_type in _HARBOR_GRADER_FAILURES or not exception_type:
-        failure, detail = "grader", detail or "no reward"
-    elif exception_type == "AgentSetupTimeoutError":
-        failure = "setup"
+    # Harbor's own `reward_valid` decides whether a reward counts, as its job stats do.
+    if reward is not None and trial.get("reward_valid", True):
+        failure = _HARBOR_SCORED_FLAGS.get(exception_type)
     else:
-        failure = "infra"
+        reward = None
+        if exception_type in _HARBOR_SETUP_FAILURES:
+            failure = "setup"
+        elif exception_type in _HARBOR_GRADER_FAILURES or not exception_type:
+            failure, detail = "grader", detail or "no valid reward"
+        else:
+            failure = "infra"
 
     agent = trial.get("agent_result") or {}
     metadata = agent.get("metadata") or {}
@@ -103,7 +108,7 @@ def harbor_attempt(trial: dict, *, benchmark: str, release: str, mode: str, thin
         benchmark=benchmark,
         release=release,
         mode=mode,
-        model=((trial.get("agent_info") or {}).get("model_info") or {}).get("name") or "",
+        model=model,
         thinking=thinking,
         attempt=trial["trial_name"],
         success=None if reward is None else float(reward) >= 1.0,
@@ -119,38 +124,72 @@ def harbor_attempt(trial: dict, *, benchmark: str, release: str, mode: str, thin
 
 
 def convert_harbor(job_dir: Path, **labels) -> list[Attempt]:
-    trials = sorted(p for p in job_dir.glob("*/result.json"))
-    if not trials:
-        raise SystemExit(f"no <trial>/result.json under {job_dir}")
-    return [harbor_attempt(json.loads(p.read_text()), source=str(p.parent), **labels) for p in trials]
+    job_result = job_dir / "result.json"
+    if not job_result.exists():
+        raise SystemExit(f"{job_result} is missing; not a Harbor job directory")
+    n_total = json.loads(job_result.read_text())["n_total_trials"]
+    (agent,) = json.loads((job_dir / "config.json").read_text())["agents"]
+    model = agent["model_name"].split("/", 1)[-1]
+    attempts = []
+    for trial_dir in sorted(p for p in job_dir.iterdir() if p.is_dir()):
+        result = trial_dir / "result.json"
+        if result.exists():
+            trial = json.loads(result.read_text())
+            attempts.append(harbor_attempt(trial, model=model, source=str(trial_dir), **labels))
+        else:
+            task = trial_dir.name.split("__")[0]
+            attempts.append(_missing(task, trial_dir.name, "trial left no result.json", model, labels))
+    # A job interrupted before every trial started keeps no directory for the rest; its declared total still counts.
+    attempts += [
+        _missing("<not started>", f"not-started-{i}", f"job declared {n_total} trials", model, labels)
+        for i in range(n_total - len(attempts))
+    ]
+    return attempts
+
+
+def _missing(task_id: str, attempt: str, detail: str, model: str, labels: dict) -> Attempt:
+    return Attempt(
+        task_id=task_id,
+        model=model,
+        attempt=attempt,
+        success=None,
+        score=None,
+        failure="missing",
+        failure_detail=detail,
+        **labels,
+    )
 
 
 # ---- OSWorld ----
 
 
-def _osworld_steps(traj: Path) -> tuple[int | None, float | None]:
+def _osworld_traj(traj: Path) -> tuple[int | None, float | None, str | None]:
+    """Steps, first-to-last action seconds, and the last `Error` entry a runner appended."""
     if not traj.exists():
-        return None, None
-    steps, stamps = set(), []
+        return None, None, None
+    steps, stamps, error = set(), [], None
     for line in traj.read_text().splitlines():
         record = json.loads(line)
         if "step_num" in record:
             steps.add(record["step_num"])
             stamps.append(datetime.strptime(record["action_timestamp"], "%Y%m%d@%H%M%S%f"))
+        if "Error" in record:
+            error = record["Error"]
     # The trajectory records action times only, so this spans first to last action, not reset or grading.
     span = round((max(stamps) - min(stamps)).total_seconds(), 1) if stamps else None
-    return len(steps), span
+    return len(steps), span, error
 
 
 def osworld_attempt(task_dir: Path, task_id: str, *, model: str, **labels) -> Attempt:
     result, error = task_dir / "result.txt", task_dir / "error.json"
-    steps, wall = _osworld_steps(task_dir / "traj.jsonl")
+    steps, wall, traj_error = _osworld_traj(task_dir / "traj.jsonl")
     common = dict(task_id=task_id, model=model, attempt=task_id, steps=steps, wall_seconds=wall, source=str(task_dir))
     if result.exists():
         score = float(result.read_text().strip())
         return Attempt(success=score >= 1.0, score=score, **common, **labels)
-    if error.exists():
-        detail = json.loads(error.read_text()).get("error")
+    # lib_run_errors.py writes error.json; run_multienv_qwen.py only appends an Error entry to traj.jsonl.
+    if error.exists() or traj_error:
+        detail = json.loads(error.read_text()).get("error") if error.exists() else traj_error
         return Attempt(success=None, score=None, failure="infra", failure_detail=detail, **common, **labels)
     return Attempt(
         success=None, score=None, failure="missing", failure_detail="no result.txt or error.json", **common, **labels
@@ -181,13 +220,16 @@ def report(rows: list[dict]) -> str:
         groups[(attempt.benchmark, attempt.release, attempt.mode, attempt.model, attempt.thinking)].append(attempt)
 
     lines = [
-        "| benchmark | release | mode | model | thinking | denominator | scored | excluded | success / scored | success / denominator | mean score | timeouts | format |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| benchmark | release | mode | model | thinking | denominator | scored | excluded | success / scored"
+        " | success / denominator | mean score | timeouts | length | format |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     exclusions = []
     for key, attempts in sorted(groups.items()):
         scored = [a for a in attempts if not a.excluded]
-        wins = sum(bool(a.success) for a in scored)
+        wins = sum(a.success for a in scored)
+        # Partial credit is optional per suite, so the mean covers the scored rows that carry a native score.
+        scores = [a.score for a in scored if a.score is not None]
         cells = [
             *key,
             len(attempts),
@@ -195,9 +237,8 @@ def report(rows: list[dict]) -> str:
             len(attempts) - len(scored),
             f"{wins}/{len(scored)} = {wins / len(scored):.3f}" if scored else "-",
             f"{wins / len(attempts):.3f}",
-            f"{sum(a.score for a in scored) / len(scored):.3f}" if scored else "-",
-            sum(a.failure == "timeout" for a in scored),
-            sum(a.failure == "format" for a in scored),
+            f"{sum(scores) / len(scores):.3f} ({len(scores)})" if scores else "-",
+            *(sum(a.failure == flag for a in scored) for flag in ("timeout", "length", "format")),
         ]
         lines.append("| " + " | ".join(str(c) for c in cells) + " |")
         exclusions += [

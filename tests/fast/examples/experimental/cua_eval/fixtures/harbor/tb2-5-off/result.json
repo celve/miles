@@ -1,0 +1,44 @@
+{
+    "schema_version": 1,
+    "id": "f77294c4-536f-4074-911b-63f25e81344d",
+    "started_at": "2026-12-15T10:26:29.005807",
+    "updated_at": "2026-12-15T10:34:28.986126",
+    "finished_at": "2026-12-15T10:34:28.986126",
+    "n_total_trials": 5,
+    "stats": {
+        "n_completed_trials": 5,
+        "n_errored_trials": 0,
+        "n_running_trials": 0,
+        "n_pending_trials": 0,
+        "n_cancelled_trials": 0,
+        "n_retries": 0,
+        "evals": {
+            "terminus-2__qwen3.8-27b__terminal-bench": {
+                "n_trials": 5,
+                "n_errors": 0,
+                "metrics": [
+                    {
+                        "mean": 1.0
+                    }
+                ],
+                "pass_at_k": {},
+                "reward_stats": {
+                    "reward": {
+                        "1.0": [
+                            "fix-git__20261215-102629__SGXBD4r",
+                            "git-leak-recovery__20261215-102629__FbFedr8",
+                            "log-summary-date-ranges__20261215-102629__yWyW6RL",
+                            "openssl-selfsigned-cert__20261215-102629__XiQ3WKd",
+                            "regex-log__20261215-102629__MoBJzB9"
+                        ]
+                    }
+                },
+                "exception_stats": {}
+            }
+        },
+        "n_input_tokens": 1051966,
+        "n_cache_tokens": 0,
+        "n_output_tokens": 38300,
+        "cost_usd": null
+    }
+}
