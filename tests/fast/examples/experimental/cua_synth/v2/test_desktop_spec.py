@@ -872,3 +872,250 @@ def test_a_required_field_the_explorer_never_changed_is_refused_at_the_check():
                         [("/org.openoffice.Office.Common/Misc/ShowTipOfTheDay", "false")])  # fmt: skip
     with pytest.raises(SpecError, match="never changed it, so no task can require it"):
         compile_spec(spec, trace.start, trace.last)
+
+
+def lines_edited(start_text, end_text, instruction, removed, added, literals):
+    trace, _ = loaded("gedit-append-save")
+    start, end = (with_file(b, f"{D}/list.txt", t) for b, t in ((trace.start, start_text), (trace.last, end_text)))
+    spec = Spec.model_validate({"app": "text_editor", "instruction": instruction,
+                                "literals": [{"text": t, "entry": e} for t, e in literals],
+                                "entries": [*(member(f"{D}/list.txt", r, "removed") for r in removed),
+                                            *(member(f"{D}/list.txt", a) for a in added)]})  # fmt: skip
+    return trace, spec, start, end
+
+
+@pytest.mark.parametrize(
+    "start_text,end_text,instruction,removed,added,literals,why",
+    [
+        ("eggs\n", "eg\nLisbon\n", 'Change "eggs" so list.txt holds "eg" and "Lisbon", and save it.', ["eggs"], ["eg", "Lisbon"], [("eggs", 0), ("eg", 1), ("Lisbon", 2)], "'eg', a piece of the removed 'eggs'"),
+        ("Draft report.\n", "report.\n", 'Delete "Draft report." so list.txt reads "report.", and save it.', ["Draft report."], ["report."], [("Draft report.", 0), ("report.", 1)], "a piece of the removed 'Draft report.'"),
+        ("Draft report.\n", "- Team offsiteDraft report .\n", 'Turn "Draft report." into "- Team offsiteDraft report ." and save it.', ["Draft report."], ["- Team offsiteDraft report ."], [("Draft report.", 0), ("- Team offsiteDraft report .", 1)], "runs text into 'Draft'"),
+        ("eggs\n", "Lisbon\n", 'Replace "eggs" with "Lisbon" in list.txt and save it.', ["eggs"], ["Lisbon"], [("eggs", 0), ("Lisbon", 1)], None),
+        ("Draft report.\n", "Draft report. Approved.\n", 'Change "Draft report." to "Draft report. Approved." and save it.', ["Draft report."], ["Draft report. Approved."], [("Draft report.", 0), ("Draft report. Approved.", 1)], None),
+    ],
+)  # fmt: skip
+def test_a_line_the_explorer_left_half_edited_is_a_slip_no_task_requires(start_text, end_text, instruction, removed, added, literals, why):  # fmt: skip
+    trace, spec, start, end = lines_edited(start_text, end_text, instruction, removed, added, literals)
+    if why is None:
+        assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
+    else:
+        with pytest.raises(SpecError, match=re.escape(why)):
+            compile_spec(spec, start, end)
+
+
+@pytest.mark.parametrize(
+    "start_text,end_text,instruction,literals,why",
+    [
+        ("Draft report.\n", "Final report.\n", 'Change the word "Draft" to "Final" in list.txt and save it.', [], None),
+        ("eggs\n", "apples\n", 'Replace the existing line in list.txt with "apples" and save it.', [("apples", 1)], None),
+        ("eggs\nmilk\n", "apples\nmilk\n", 'Replace the existing line in list.txt with "apples" and save it.', [("apples", 1)], "admits 'eggs', which the instruction never states"),
+        ("eggs\n", "apples\n", 'Add "apples" to list.txt and save it.', [("apples", 1)], "admits 'eggs', which the instruction never states"),
+        ("Draft report.\n", "Final report.\n", 'Change the word "Draft" to "Last" in list.txt and save it.', [], "are bound to no entry"),
+        ("Draft report.\n", "Final report.\n", 'Change the word "Final" to "Draft" in list.txt and save it.', [], "are bound to no entry"),
+        ("Drafting Draft.\n", "Finaling Draft.\n", 'Replace the word "Draft" with "Final" in list.txt and save it.', [], "are bound to no entry"),
+        ("Draft report.\n", "Quarterly report.\n", 'Change the line to begin with "Quarterly" instead of "Draft" and save list.txt.', [], None),
+        ("Draft report.\n", "Final report.\n", 'Keep the word "Draft"; add a new line with "Final" and save list.txt.', [], "with nothing negated"),
+        ("Draft report.\n", "Final report.\n", 'Do not change the word "Draft" to "Final", and save list.txt.', [], "with nothing negated"),
+        ("Draft report.\n", "Final report.\n", 'Edit list.txt to contain "Draft" along with "Final" and save it.', [], "are bound to no entry"),
+        ("Draft report.\n", "Final report.\n", 'Change the word "Draft" in the report. Do not change it to "Final", and save list.txt.', [], "with nothing negated"),
+        ("Draft report.\n", "Final report.\n", 'Change the word "Draft" in list.txt but never change it to "Final", and save it.', [], "with nothing negated"),
+    ],
+)  # fmt: skip
+def test_a_removed_line_is_stated_by_a_word_changed_in_it_or_by_replacing_all_the_text(start_text, end_text, instruction, literals, why):  # fmt: skip
+    old, new = start_text.splitlines()[0], end_text.splitlines()[0]
+    trace, spec, start, end = lines_edited(start_text, end_text, instruction, [old], [new], literals)
+    if why is None:
+        assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
+    else:
+        with pytest.raises(SpecError, match=why):
+            compile_spec(spec, start, end)
+
+
+@pytest.mark.parametrize(
+    "key,value,instruction,why",
+    [
+        ("qt-minimal-view", "1", 'In VLC, turn on "Start in minimal view" in the preferences.', None),
+        ("qt-minimal-view", "0", 'In VLC, turn on "Start in minimal view mode" in the preferences.', "turns 'Minimal Interface' off, but the instruction asks to turn it on"),
+        ("qt-recentplay", "0", 'In VLC, clear the "recently played" list.', "literal 'recently played' does not state"),
+        ("qt-continue", "2", 'In VLC, set "Continue playback?" to "Always".', None),
+        ("qt-continue", "0", 'In VLC, set "Continue playback?" to "Never".', None),
+        ("qt-continue", "0", 'In VLC, set "Continue playback?" to Never.', None),
+        ("qt-continue", "2", "In VLC, set Continue playback? to Always.", None),
+        ("qt-continue", "0", 'Never set "Continue playback?" to "Never".', "the instruction says 'Never'"),
+        ("qt-notification", "2", "In VLC, turn off the Always show media change popup setting.", "name that option"),
+        ("qt-continue", "2", 'In VLC, set "Continue playback?" to "Ask".', "literal 'Ask' does not state the value"),
+    ],
+)  # fmt: skip
+def test_a_quoted_label_names_its_setting_and_a_switch_turns_the_way_the_instruction_says(
+    key, value, instruction, why
+):
+    test_a_required_setting_is_named_by_the_label_the_app_shows_for_it(key, value, instruction, why)
+
+
+@pytest.mark.parametrize(
+    "instruction,bound,why",
+    [
+        ('In Chrome Settings › Appearance, switch the theme to "Classic".', False, None),
+        ('In Chrome Settings › Appearance, switch the theme to "Classic".', True, None),
+        ('In Chrome Settings › Appearance, switch the theme to "GTK".', True, r"literal 'GTK' does not state the value of entry 0 \(shown as \['0', 'classic'\]\)"),
+        ('Use QT instead of "Classic" for the Chrome theme.', False, r"literals \['Classic'\] are bound to no entry"),
+        ('Use QT instead of "Classic" for the Chrome theme.', True, "also names its option 'qt'|name that option as the one to choose"),
+        ('Switch the Chrome theme to QT and create a New Tab shortcut named "Classic".', False, r"literals \['Classic'\] are bound to no entry"),
+        ('Switch the Chrome theme to QT and create a New Tab shortcut named "Classic".', True, "also names its option 'qt'|name that option as the one to choose"),
+        ('Do not switch the Chrome theme to "Classic".', False, "the instruction says 'not'"),
+        ('Keep the Chrome theme unchanged; do not switch it to "Classic".', True, "the instruction says 'Keep'"),
+        ("Don't switch the Chrome theme to 'Classic'.", False, "the instruction says \"n't\""),
+        ('Switch the Chrome theme from GTK to "Classic".', False, None),
+        ('Don’t switch the Chrome theme to "Classic".', False, "the instruction says 'n’t'"),
+        ('Avoid switching the Chrome theme to "Classic".', False, "the instruction says 'Avoid'"),
+        ("Choose the Chrome theme from QT or Classic.", False, "also names its option 'qt'|name that option as the one to choose"),
+        ("In Google Chrome, open the Appearance settings and switch the theme from Classic to the system option.", False, "name that option"),
+        ('In Google Chrome, open the Appearance settings and switch the theme from "Classic" to the system option.', True, "name that option"),
+        ("In Google Chrome, open the Appearance settings and switch the theme from Classic back to the system option.", False, "name that option"),
+        ('In Google Chrome, open the Appearance settings and switch the theme from "Classic" back to the system option.', True, "name that option"),
+        ("Switch the theme from the Classic theme to the system option.", False, "name that option"),
+        ('In Google Chrome, switch the theme to the "Classic" theme.', False, None),
+        ("In Google Chrome, change the theme currently set to Classic back to the system option.", False, "name that option"),
+        ('In Google Chrome, change the theme currently set to "Classic" back to the system option.', True, "name that option"),
+        ("With the Chrome theme on Classic, switch it back to the system option.", False, "name that option"),
+    ],
+)  # fmt: skip
+def test_chromes_theme_is_named_by_the_button_that_sets_it_and_no_other(instruction, bound, why):
+    trace = Trace.load(FIXTURES / "chrome-home-button")
+    prefs = json.loads(PREFS)[0]
+    end = with_setting(trace.last, "config", (prefs, "browser", "show_home_button"), ...)
+    end = with_setting(end, "config", (prefs, "extensions", "theme", "system_theme"), 0)
+    start = with_setting(trace.start, "config", (prefs, "extensions", "theme", "system_theme"), 1)
+    quoted = re.findall(r'"([^"]+)"', instruction)
+    spec = Spec.model_validate({"app": "chrome", "instruction": instruction,
+                                "literals": [{"text": q, "entry": 0} for q in quoted] if bound else [],
+                                "entries": [{"class": "required", "source": "config", "path": f"{PREFS}.extensions.theme.system_theme", "value": {"target": 0}}]})  # fmt: skip
+    if why is None:
+        assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
+    else:
+        with pytest.raises(SpecError, match=why):
+            compile_spec(spec, start, end)
+
+
+def test_the_autorecovery_interval_is_stated_in_minutes_and_required_when_stated():
+    trace = Trace.load(FIXTURES / "impress-autorecovery-interval")
+    hours = autorecovery("In LibreOffice Impress, save AutoRecovery information every 2 hours.",
+                         [(f"{AUTOSAVE}/AutoSaveTimeIntervall", "2"), (f"{AUTOSAVE}/AutoSave", "true")],
+                         [{"text": "2", "entry": 0}])  # fmt: skip
+    with pytest.raises(SpecError, match="say the value with its unit"):
+        compile_spec(hours, trace.start, trace.last)
+    checkbox = autorecovery("In LibreOffice Impress, save AutoRecovery information every 2 minutes.",
+                            [(f"{AUTOSAVE}/AutoSaveTimeIntervall", "2"), (f"{AUTOSAVE}/AutoSave", "true")],
+                            [{"text": "2", "entry": 0}])  # fmt: skip
+    checkbox.entries[0].cls = "incidental"
+    with pytest.raises(SpecError, match="states the value of incidental entry 0"):
+        compile_spec(checkbox, trace.start, trace.last)
+
+
+def test_replacing_all_the_text_never_stands_for_repeated_lines():
+    trace, spec, start, end = lines_edited("eggs\neggs\n", "apples\n", 'Replace the text in list.txt with "apples" and save it.',
+                                           ["eggs", "eggs"], ["apples"], [("apples", 2)])  # fmt: skip
+    with pytest.raises(SpecError, match="admits 'eggs', which the instruction never states"):
+        compile_spec(spec, start, end)
+
+
+@pytest.mark.parametrize("instruction", ['Set the City to "Company" and set Company to "Lisbon".',
+                                         'Set the City to "Company" and set "Company" to "Lisbon".',
+                                         'Set the City to the text "Company" and set "Company" to "Lisbon".',
+                                         'Enter "Company" in the City field and set Company to "Lisbon".',
+                                         'Set the City to the literal text "Company" and set Company to "Lisbon".',
+                                         'Set Company to "Lisbon" and "Company" as the City.',
+                                         'Set "Company" to "Lisbon" and "Company" as the City.'])  # fmt: skip
+@pytest.mark.parametrize(
+    "literals,why",
+    [
+        ([("Lisbon", 0)], r"the instruction's literals \['Company'\] are bound to no entry"),
+        ([("Lisbon", 0), ("Company", 0)], "literal 'Company' does not state the value of entry 0"),
+        ([("Lisbon", 0), ("Company", 99)], "literal 'Company' binds no value of an entry"),
+    ],
+)
+def test_a_label_quoted_as_a_value_is_a_value_and_a_binding_is_checked(instruction, literals, why):
+    recorded = Trace.load(FIXTURES / "writer-append-docx")
+    company = "/org.openoffice.UserProfile/Data/o"
+    end = with_setting(recorded.last, "config", (XCU, company), "Lisbon")
+    spec = Spec.model_validate({"app": "writer", "instruction": instruction,
+                                "literals": [{"text": t, "entry": e} for t, e in literals],
+                                "entries": [{"class": "required", "source": "config", "path": f'["{XCU}"]["{company}"]',
+                                             "value": {"target": "Lisbon"}}]})  # fmt: skip
+    with pytest.raises(SpecError, match=why):
+        compile_spec(spec, recorded.start, end)
+
+
+def test_a_choice_between_options_names_each_of_them():
+    trace = Trace.load(FIXTURES / "chrome-home-button")
+    prefs = json.loads(PREFS)[0]
+    end = with_setting(trace.last, "config", (prefs, "browser", "show_home_button"), ...)
+    end = with_setting(end, "config", (prefs, "extensions", "theme", "system_theme"), 0)
+    start = with_setting(trace.start, "config", (prefs, "extensions", "theme", "system_theme"), 1)
+    spec = Spec.model_validate({"app": "chrome", "instruction": "Switch the Chrome theme to Classic or QT.",
+                                "entries": [{"class": "required", "source": "config", "path": f"{PREFS}.extensions.theme.system_theme",
+                                             "value": {"target": 0}, "match": "any_of", "options": [0, 2]}]})  # fmt: skip
+    assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
+
+
+@pytest.mark.parametrize(
+    "instruction,home,why",
+    [
+        ("In Chrome, set Theme to Classic, then enable Show home button.", True, None),
+        ("In Chrome, set Theme to Classic and enable Show home button, then click it to open the home page.", True, None),
+        ("In Chrome, enable Show home button, then set Theme to Classic.", True, None),
+        ("In Chrome, set Theme to Classic and return to the New Tab page.", False, None),
+        ("In Chrome, set Theme to Classic back to the system option.", False, "name that option"),
+        ("With the Chrome theme on Classic, enable Show home button.", True, "name that option"),
+        ("In Chrome, set Theme to Classic, then switch it back to the system option.", False, "name that option"),
+        ("In Chrome, set Theme to Classic, then change the theme to the system option.", False, "name that option"),
+        ("In Chrome, set Theme to Classic, then switch it to the system option.", False, "name that option"),
+        ("In Chrome, set Theme to QT, then change the theme to Classic.", False, None),
+        ("In Chrome, set Theme to Classic and go back to Settings.", False, None),
+    ],
+)  # fmt: skip
+def test_an_option_is_chosen_in_its_own_command_whatever_the_other_commands_say(instruction, home, why):
+    trace = Trace.load(FIXTURES / "chrome-home-button")
+    prefs = json.loads(PREFS)[0]
+    end = trace.last if home else with_setting(trace.last, "config", (prefs, "browser", "show_home_button"), ...)
+    end = with_setting(end, "config", (prefs, "extensions", "theme", "system_theme"), 0)
+    start = with_setting(trace.start, "config", (prefs, "extensions", "theme", "system_theme"), 1)
+    entries = [{"class": "required", "source": "config", "path": f"{PREFS}.extensions.theme.system_theme", "value": {"target": 0}}]  # fmt: skip
+    if home:
+        entries.append(SPECS["chrome-home-button"]["entries"][0])
+    spec = Spec.model_validate({"app": "chrome", "instruction": instruction, "entries": entries})
+    if why is None:
+        assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
+    else:
+        with pytest.raises(SpecError, match=why):
+            compile_spec(spec, start, end)
+
+
+@pytest.mark.parametrize(
+    "instruction,continued,popup,why",
+    [
+        ('Set "Continue playback?" to "Ask" and set Show media change popup to "Always".', "1", "2", None),
+        ('Set "Continue playback?" to "Always" and turn off the media change popup.', "2", "2", "name that option"),
+        ('Set "Continue playback?" to "Always" and set Show media change popup to "Always".', "2", "2", None),
+        ('Set Continue playback? to "Ask" and set Show media change popup to "Always".', "1", "2", None),
+        ('In VLC, set Continue playback? to "Ask". For Show media change popup, set it to "Always".', "1", "2", None),
+        ('In VLC, set Continue playback? to "Ask". For Show media change popup, set it to "Always".', "2", "2", "does not state the value|name that option"),
+    ],
+)  # fmt: skip
+def test_each_settings_option_is_read_in_the_command_that_names_it(instruction, continued, popup, why):
+    trace = Trace.load(FIXTURES / "vlc-one-instance")
+    start = with_setting(trace.start, "config", (VLC, "one-instance"), "0")
+    end = with_setting(trace.last, "config", (VLC, "one-instance"), "0")
+    end = with_setting(
+        with_setting(end, "config", (VLC, "qt-continue"), continued), "config", (VLC, "qt-notification"), popup
+    )
+    values = [q for q in re.findall(r'"([^"]+)"', instruction) if q != "Continue playback?"]
+    literals = [{"text": q, "entry": i} for i, q in enumerate(values)]
+    spec = Spec.model_validate({"app": "vlc", "instruction": instruction, "literals": literals, "entries": [
+        {"class": "required", "source": "config", "path": f'["{VLC}"].qt-continue', "value": {"target": continued}},
+        {"class": "required", "source": "config", "path": f'["{VLC}"].qt-notification', "value": {"target": popup}}]})  # fmt: skip
+    if why is None:
+        assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
+    else:
+        with pytest.raises(SpecError, match=why):
+            compile_spec(spec, start, end)
