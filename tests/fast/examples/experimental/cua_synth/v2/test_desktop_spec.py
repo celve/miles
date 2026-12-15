@@ -1008,7 +1008,7 @@ def test_the_autorecovery_interval_is_stated_in_minutes_and_required_when_stated
                             [(f"{AUTOSAVE}/AutoSaveTimeIntervall", "2"), (f"{AUTOSAVE}/AutoSave", "true")],
                             [{"text": "2", "entry": 0}])  # fmt: skip
     checkbox.entries[0].cls = "incidental"
-    with pytest.raises(SpecError, match="states the value of incidental entry 0"):
+    with pytest.raises(SpecError, match="incidental entry 0 .* not one the app writes itself: make it required"):
         compile_spec(checkbox, trace.start, trace.last)
 
 
@@ -1215,4 +1215,91 @@ def test_a_whole_text_replacement_covers_only_the_document_it_names(texts, instr
         assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
     else:
         with pytest.raises(SpecError, match=why):
+            compile_spec(spec, start, end)
+
+
+@pytest.mark.parametrize(
+    "keys,start_value,end_value,theme,why",
+    [
+        (("homepage",), ..., "https://www.bbc.co.uk/", False, "has no known label, so no instruction can ask for it"),
+        (("browser", "clear_data", "cache_basic"), True, False, False, "make it required, with the instruction asking to set 'Cached images and files'"),
+        (("extensions", "theme", "id"), "custom", "", False, "not one the app writes itself"),
+        (("extensions", "theme", "id"), "custom", "", True, None),
+        (("profile", "safety_hub_menu_notifications", "passwords", "result", "timestamp"), ..., "13400000000000000", False, None),
+    ],
+)  # fmt: skip
+def test_a_setting_the_explorer_changed_is_incidental_only_when_the_app_writes_it(keys, start_value, end_value, theme, why):  # fmt: skip
+    trace = Trace.load(FIXTURES / "chrome-home-button")
+    prefs = json.loads(PREFS)[0]
+    start, end = (
+        with_setting(b, "config", (prefs, *keys), v) for b, v in ((trace.start, start_value), (trace.last, end_value))
+    )
+    required = {"class": "required", "source": "config", "path": f"{PREFS}.browser.show_home_button", "value": {"target": True}}  # fmt: skip
+    instruction = "Show the home button in Chrome's toolbar."
+    if theme:
+        end = with_setting(end, "config", (prefs, "browser", "show_home_button"), ...)
+        start = with_setting(start, "config", (prefs, "extensions", "theme", "system_theme"), 1)
+        end = with_setting(end, "config", (prefs, "extensions", "theme", "system_theme"), 0)
+        required = {"class": "required", "source": "config", "path": f"{PREFS}.extensions.theme.system_theme", "value": {"target": 0}}  # fmt: skip
+        instruction = "In Chrome, set Theme to Classic."
+    incidental = {"class": "incidental", "source": "config", "path": PREFS + "".join(f".{k}" for k in keys), "value": {"target": end_value}}  # fmt: skip
+    spec = Spec.model_validate({"app": "chrome", "instruction": instruction, "entries": [required, incidental]})
+    if why is None:
+        assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
+    else:
+        with pytest.raises(SpecError, match=re.escape(why)):
+            compile_spec(spec, start, end)
+
+
+@pytest.mark.parametrize(
+    "instruction,value,why",
+    [
+        ("In Chrome, delete the browsing history.", False, "turns 'Browsing history' off, but the instruction never says to turn it off"),
+        ("In Chrome, clear the browsing history.", True, "never says to turn it on"),
+        ("In Chrome's Delete browsing data dialog, uncheck Browsing history.", False, None),
+        ("In Chrome's Delete browsing data dialog, turn off Browsing history.", False, None),
+        ("In Chrome's Delete browsing data dialog, tick Browsing history.", True, None),
+    ],
+)  # fmt: skip
+def test_a_switch_is_turned_in_words_never_by_an_action_on_what_it_names(instruction, value, why):
+    trace = Trace.load(FIXTURES / "chrome-home-button")
+    keys = (json.loads(PREFS)[0], "browser", "clear_data", "browsing_history_basic")
+    start = with_setting(trace.start, "config", keys, not value)
+    end = with_setting(
+        with_setting(trace.last, "config", keys[:2] + ("show_home_button",), ...), "config", keys, value
+    )
+    spec = Spec.model_validate({"app": "chrome", "instruction": instruction, "entries": [
+        {"class": "required", "source": "config", "path": f"{PREFS}.browser.clear_data.browsing_history_basic", "value": {"target": value}}]})  # fmt: skip
+    if why is None:
+        assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
+    else:
+        with pytest.raises(SpecError, match=re.escape(why)):
+            compile_spec(spec, start, end)
+
+
+def test_an_absolute_file_name_is_that_path_alone():
+    nested = f"{D}/archive{D}/list.txt"
+    assert desktop_spec._the_file(f"{D}/list.txt", {nested}) is None
+    assert desktop_spec._the_file("list.txt", {nested}) == nested
+
+
+@pytest.mark.parametrize(
+    "instruction,why",
+    [
+        ("In VLC media player, switch the interface to the minimal view.", None),
+        ("In VLC, open the preferences (show all settings) and set it to start in the minimal view.", None),
+        ("In VLC, close the minimal view.", "never says to turn it on"),
+    ],
+)  # fmt: skip
+def test_a_switch_is_turned_on_by_choosing_its_state_or_by_the_verb_its_name_opens_with(instruction, why):
+    trace = Trace.load(FIXTURES / "vlc-one-instance")
+    vlcrc = json.loads(VLCRC)[0]
+    end = with_setting(with_setting(trace.last, "config", (vlcrc, "one-instance"), ...), "config", (vlcrc, "qt-minimal-view"), "1")  # fmt: skip
+    start = with_setting(trace.start, "config", (vlcrc, "one-instance"), ...)
+    spec = Spec.model_validate({"app": "vlc", "instruction": instruction, "entries": [
+        {"class": "required", "source": "config", "path": f"{VLCRC}.qt-minimal-view", "value": {"target": "1"}}]})  # fmt: skip
+    if why is None:
+        assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
+    else:
+        with pytest.raises(SpecError, match=re.escape(why)):
             compile_spec(spec, start, end)
