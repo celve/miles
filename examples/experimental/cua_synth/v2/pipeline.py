@@ -272,7 +272,7 @@ class Pipeline(funnel.Funnel):
         self.index.accept(candidate_id(slug))
         rebuild(self.out)
         if t.status == "pending":
-            self.planner.accept(t.id, result["signature"], result["record"]["instruction"])
+            self.planner.accept(t.id, state["key"]["signature"], result["record"]["instruction"])
         return self._write(home, {**out, "stage": EMITTED, "reason": None, "detail": None, "candidate": candidate_id(slug),
                                   "label": result["label"], "id": result["record"]["id"]})  # fmt: skip
 
@@ -649,7 +649,8 @@ def candidate_id(slug: str) -> str:
 
 def _held(out: Path, cell_of: Callable[[str], Cell], planner: Planner) -> list[dedup.Held]:
     """The dedup index as the candidates' directories leave it: claimed and not failed, or emitted. A key an earlier
-    ``dedup.KEY_VERSION`` saved is re-keyed from the candidate's spec and trace, in its directory and the planner."""
+    ``dedup.KEY_VERSION`` saved is re-keyed from the candidate's spec and trace; an accepted try's planner signature
+    is always the current key's."""
     held = []
     for path in sorted((Path(out) / "candidates").glob("*/pipeline.json")):
         state, result = json.loads(path.read_text()), _read(path.parent / "result.json")
@@ -657,8 +658,8 @@ def _held(out: Path, cell_of: Callable[[str], Cell], planner: Planner) -> list[d
             continue
         if state["key"].get("version") != dedup.KEY_VERSION:
             state = _rekey(path, state, cell_of(state["cell_id"]))
-            if result is not None:
-                planner.resign(state["try_id"], state["key"]["signature"])
+        if result is not None:  # every open, so a migration stopped before this line is finished here
+            planner.resign(state["try_id"], state["key"]["signature"])
         status = "accepted" if result is not None else "pending"
         held.append(dedup.Held(path.parent.name, state["key"]["signature"], state["key"]["instance"], status))
     return held

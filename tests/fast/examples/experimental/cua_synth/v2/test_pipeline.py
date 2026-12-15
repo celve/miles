@@ -324,17 +324,26 @@ def killed_in_s5(tmp_path, plans):
     return tmp_path / "candidates" / cid(make(tmp_path, [], plans).planner.state.tries[0].id)
 
 
-def saved_by_an_earlier_key_version(out: Path, home: Path) -> None:
-    """The key as #286's driver saved it: no version, and other hashes for the same task, in the planner too."""
+def saved_by_an_earlier_key_version(out: Path, home: Path, *, key: bool = True) -> None:
+    """The key as #286's driver saved it: no version, and other hashes for the same task, in its result and the
+    planner too; ``key=False`` leaves the candidate's key migrated, as a migration stopped before the planner."""
     state = json.loads((home / "pipeline.json").read_text())
     old = {k: v for k, v in state["key"].items() if k != "version"} | {"signature": "sha256:" + "a" * 64,
                                                                         "instance": "sha256:" + "b" * 64}  # fmt: skip
-    (home / "pipeline.json").write_text(json.dumps({**state, "key": old}))
+    if key:
+        (home / "pipeline.json").write_text(json.dumps({**state, "key": old}))
+    if (home / "result.json").exists():
+        result = json.loads((home / "result.json").read_text())
+        (home / "result.json").write_text(json.dumps({**result, "signature": old["signature"]}))
     planner = json.loads((out / "planner.json").read_text())
     for t in planner["tries"]:
         if t["signature"] == state["key"]["signature"]:
             t["signature"] = old["signature"]
     (out / "planner.json").write_text(json.dumps(planner))
+
+
+def current_signature(home: Path) -> str:
+    return json.loads((home / "pipeline.json").read_text())["key"]["signature"]
 
 
 def test_a_run_an_earlier_key_version_saved_resumes_its_pending_task_and_still_catches_duplicates(tmp_path):
@@ -352,8 +361,40 @@ def test_a_run_an_earlier_key_version_saved_resumes_its_pending_task_and_still_c
     rows = go(again, 1)
 
     assert (rows[-1]["stage"], rows[-1]["reason"]) == ("dedup", "dedup:duplicate")
-    assert again.planner.state.tries[0].signature == json.loads((home / "result.json").read_text())["signature"]
+    assert again.planner.state.tries[0].signature == current_signature(home) != "sha256:" + "a" * 64
     assert [r.id for r in records.load_cua_synth([tmp_path / "emit" / "train.jsonl"])] == [row["id"]]
+
+
+def test_a_key_migration_stopped_before_the_planner_is_finished_on_the_next_open(tmp_path):
+    plans = plan_of(notes__todo_done=ADMITTED)
+    go(make(tmp_path, ["notes.todo_done"], plans), 1)
+    home = tmp_path / "candidates" / cid(make(tmp_path, [], plans).planner.state.tries[0].id)
+    saved_by_an_earlier_key_version(tmp_path, home, key=False)
+
+    again = make(tmp_path, [], plans)
+
+    assert again.planner.state.tries[0].signature == current_signature(home) != "sha256:" + "a" * 64
+
+
+def test_a_result_an_earlier_key_version_wrote_before_the_planner_booked_it_is_booked_on_the_current_key(tmp_path):
+    plans = plan_of(notes__todo_done=ADMITTED)
+    killed = make(tmp_path, ["notes.todo_done"], plans)
+
+    def die(*args, **kwargs):
+        raise Killed
+
+    killed.planner.accept = die
+    with pytest.raises(Killed):
+        go(killed, 1)
+    home = tmp_path / "candidates" / cid(killed.planner.state.tries[0].id)
+    assert killed.planner.state.tries[0].status == "pending" and (home / "result.json").exists()
+    saved_by_an_earlier_key_version(tmp_path, home)
+
+    again = make(tmp_path, [], plans)
+    go(again, 0)
+
+    assert again.planner.state.tries[0].status == "accepted"
+    assert again.planner.state.tries[0].signature == current_signature(home) != "sha256:" + "a" * 64
 
 
 def test_a_half_written_s4_summary_reruns_s4(tmp_path):
