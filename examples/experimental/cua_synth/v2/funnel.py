@@ -19,7 +19,9 @@ S4 and S5 decide what is trainable.
     python -m examples.experimental.cua_synth.v2.funnel report <out>
 
 Needs what ``explore`` needs (AgentENV, the MobileGym template, ``MOBILEGYM_ROOT``); the author is served at
-``--author-base-url``, by default the explorer's endpoint.
+``--author-base-url``, by default the explorer's endpoint. Desktop cells take
+``--inventory examples/experimental/cua_synth/v2/inventory/desktop.json``, and its provisional cells also
+``--allow-provisional``; their masks are the template's, from ``desktop_spec.masks()``.
 """
 
 from __future__ import annotations
@@ -38,7 +40,7 @@ import httpx
 from examples.experimental.browser_page.sandbox import SandboxSpec
 from examples.experimental.cua_synth.calls import read_calls
 from examples.experimental.cua_synth.generator import ChatClient, CostLedger, Generator, InvalidCandidate, ReplyError
-from examples.experimental.cua_synth.v2 import explore
+from examples.experimental.cua_synth.v2 import desktop_spec, explore
 from examples.experimental.cua_synth.v2 import verify as offline
 from examples.experimental.cua_synth.v2.author import app_of, author
 from examples.experimental.cua_synth.v2.bundle import Bundle, Trace
@@ -135,7 +137,11 @@ class Funnel:
         trace_dir = home / "trace"
         trace = Trace.load(trace_dir)
         app = app_of(row["cell_id"])
-        masks = Masks.from_dict(json.loads(self.explorer.masks.path(app).read_text()))
+        masks = (
+            desktop_spec.masks()  # the explorer saves no masks for a desktop app (explore.MaskStore.get)
+            if trace.family == "desktop"
+            else Masks.from_dict(json.loads(self.explorer.masks.path(app).read_text()))
+        )
         brief = self.explorer.planner.brief(row["try_id"])
         out |= {"depth": row["depth"], "changes": row["changes"], "actor": actor(app, trace.start)}
         try:
@@ -156,6 +162,12 @@ class Funnel:
         rules = static_rules(spec, trace, load_frames(trace_dir), masks=masks)
         if failed := [c for c in rules if not c.ok]:
             return self._lose(home, out, "static", failed[0].name, [f"{c.name}: {c.detail}" for c in failed])
+        return await self.passed(home, out, row, spec=spec, record=record, trace=trace, masks=masks)
+
+    async def passed(
+        self, home: Path, out: dict, row: dict, *, spec, record: dict, trace: Trace, masks: Masks
+    ) -> dict:
+        """A candidate through all four stages: P2 accepts it in the planner; the end-to-end driver goes on to S4."""
         self.explorer.planner.accept(row["try_id"], signature(trace, masks), spec.instruction)
         return self._write(home, {**out, "stage": ADMITTED, "reason": None, "detail": None})
 
@@ -266,7 +278,10 @@ def main(argv: list[str] | None = None) -> None:
     go.add_argument("--candidates", type=int, default=50)
     go.add_argument("--concurrency", type=int, default=4, help="candidates (sandboxes) at once")
     go.add_argument("--run-seed", default="p2-funnel")
-    go.add_argument("--inventory", type=Path, default=None)
+    go.add_argument("--inventory", type=Path, default=None, help="default: the MobileGym one; inventory/desktop.json")
+    go.add_argument(
+        "--allow-provisional", action="store_true", help="hand out provisional cells (the desktop stub's)"
+    )
     go.add_argument("--mobilegym-root", default=None, help="the offline judge's MobileGym checkout (default: env)")
     show = sub.add_parser("report", help="print the report of a run")
     show.add_argument("out", type=Path)
@@ -278,7 +293,9 @@ def main(argv: list[str] | None = None) -> None:
         kwargs = {"model": args.model, "temperature": args.temperature, "max_tokens": args.max_tokens}
         explorer = explore.Explorer(
             args.out,
-            explore.open_planner(args.out, run_seed=args.run_seed, inventory=args.inventory),
+            explore.open_planner(
+                args.out, run_seed=args.run_seed, inventory=args.inventory, allow_provisional=args.allow_provisional
+            ),
             base_url=args.base_url,
             request_kwargs={k: v for k, v in kwargs.items() if v is not None},
             spec=SandboxSpec(
