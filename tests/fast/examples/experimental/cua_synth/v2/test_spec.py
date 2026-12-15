@@ -154,18 +154,15 @@ def test_a_rows_identity_selects_it_and_its_clock_stamp_is_allowed():
     assert "apps.todo.items[id=t3].updatedAt" in verifier["expected_changes"]
 
 
-def test_a_new_row_matches_exactly_once_with_its_other_fields_pinned_or_unset_and_a_counted_addition():
-    entries = [
-        entry("todo.items", "Swim", entity="new_row", field="text"),
-        entry("todo.items", "me", entity="new_row", field="owner"),
-    ]
+def test_a_new_row_matches_exactly_once_with_its_references_and_lists_pinned_or_unset_and_a_counted_addition():
+    entries = [entry("todo.items", "Swim", entity="new_row", field="text")]
 
     verifier = compiled(entries)
 
     once = [a for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once"]
-    assert [a["expected"] for a in once] == [{"list": "home", "text": "Swim", "owner": "me"}]
+    assert [a["expected"] for a in once] == [{"owner": "me", "text": "Swim"}]
     absent = {a["path"] for a in verifier["assertions"] if a["op"] == "absent"}
-    assert absent == {f"todo.items[text=Swim].{f}" for f in ("color", "done", "ownerId", "tags")}
+    assert absent == {f"todo.items[text=Swim].{f}" for f in ("ownerId", "tags")}
     assert verifier["expected_changes"] == ["apps.todo.items[+1]"]
 
 
@@ -190,11 +187,19 @@ def test_a_boolean_is_never_an_any_of_option_by_way_of_one():
         )
 
 
+@pytest.fixture
+def color_a_kind(monkeypatch):
+    """``color`` declared as an enum, so a new row's unstated color stays pinned unless it is a clock stamp."""
+    items = {**TODO_FIELDS["todo"]["items"][0], "color": '"red"|"blue"'}
+    monkeypatch.setattr(spec_module, "_app_fields", lambda: {"todo": {"items": [items]}})
+
+
 @pytest.mark.parametrize(
     "value, pinned",
     [(1_000_030_000, False), (1_000_030, False), (1_000_000_000 - 120_000, True), (1_000_200_000, True), (7, True)],
     ids=["stamp in ms", "stamp in s", "before the episode", "after it", "a count"],
 )
+@pytest.mark.usefixtures("color_a_kind")
 def test_a_declared_stamp_is_left_unpinned_only_when_it_is_the_episodes_clock(value, pinned, monkeypatch):
     monkeypatch.setattr(
         spec_module, "CLOCK_STAMPS", {("apps.todo.items", "color"): {ClockStamp("ms"), ClockStamp("s")}}
@@ -208,7 +213,12 @@ def test_a_declared_stamp_is_left_unpinned_only_when_it_is_the_episodes_clock(va
         {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": rows}}}, 1_000_060_000
     )
 
-    s = spec([entry("todo.items", "Swim", entity="new_row", field="text")], actor=ME)
+    s = spec(
+        [
+            entry("todo.items", "Swim", entity="new_row", field="text"),
+        ],
+        actor=ME,
+    )
     verifier = compile_spec(s, bundle(clocked(START, 1_000_000_000)), bundle(end))
 
     (row,) = [a["expected"] for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once"]
@@ -324,12 +334,18 @@ def clocked_items(rows, ms):
 
 
 @pytest.mark.parametrize("kind, pinned", [("clock", False), ("text", True)])
+@pytest.mark.usefixtures("color_a_kind")
 def test_a_stamp_declared_for_some_rows_is_unpinned_only_on_them(kind, pinned, monkeypatch):
     stamp = ClockStamp("time", when=(("kind", "clock"),))
     monkeypatch.setattr(spec_module, "CLOCK_STAMPS", {("apps.todo.items", "color"): {stamp}})
     new = {"id": "n1", "text": "Swim", "list": "home", "kind": kind, "color": "20:09"}
 
-    s = spec([entry("todo.items", "Swim", entity="new_row", field="text")], actor=ME)
+    s = spec(
+        [
+            entry("todo.items", "Swim", entity="new_row", field="text"),
+        ],
+        actor=ME,
+    )
     verifier = compile_spec(s, clocked_items([], T0), clocked_items([new], T0 + 60_000))
 
     (row,) = [a["expected"] for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once"]
@@ -369,7 +385,7 @@ def test_a_new_row_no_required_value_tells_apart_is_refused():
         compiled([entry("todo.items", "Gym", entity="new_row", field="text")], end=end)
 
 
-def test_an_undeclared_field_on_the_clock_stays_pinned():
+def test_an_unstated_undeclared_field_on_the_clock_is_free():
     rows = ROWS + [{"id": "n1", "text": "Swim", "list": "home", "color": 1_000_030_000}]
     end = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": rows}}}
     end = {**end, "os": {**end["os"], "time": {"timestamp": 1_000_060_000}}}
@@ -379,7 +395,7 @@ def test_an_undeclared_field_on_the_clock_stays_pinned():
                             bundle(start), bundle(end))  # fmt: skip
 
     (row,) = [a["expected"] for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once"]
-    assert row["color"] == 1_000_030_000
+    assert "color" not in row
 
 
 def test_a_required_clock_value_stays_pinned():
@@ -577,7 +593,7 @@ def test_a_quoted_label_no_state_value_holds_stands_and_must_be_shown(instructio
         ('Open "Gym" and set the theme to "dark"', [{"text": "dark", "entry": 0}], r"\['Gym'\] are bound to no entry"),
         ('Open "12" and set the theme to "dark"', [{"text": "dark", "entry": 0}], r"\['12'\] are bound to no entry"),
         ('Open "Gym" and set the theme to "dark"', [{"text": "dark", "entry": 0}, {"text": "Gym", "entry": 0, "to": "label"}],
-         "is a value of the app's state"),
+         r"is held in the app's state at apps:todo\.items\[0\]\.text"),
     ],
     ids=["a state value", "a number", "a state value bound as a label"],
 )  # fmt: skip
@@ -594,12 +610,25 @@ def test_every_any_of_option_is_stated():
     compiled(options, instruction="Use the dark or black theme", literals=[])
 
 
-def test_a_new_rows_list_or_object_field_is_declined():
-    end = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"],
-                                                      "items": ROWS + [{"id": "n1", "text": "Swim", "tags": []}]}}}  # fmt: skip
+def test_a_new_rows_list_is_pinned_whole_through_its_anchor_and_an_object_is_free():
+    new = {"id": "n1", "text": "Swim", "tags": [], "style": {"bold": True}}
+    end = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": ROWS + [new]}}}
 
-    with pytest.raises(SpecError, match=r"\['tags'\] hold lists or objects"):
-        compiled([entry("todo.items", "Swim", entity="new_row", field="text")], end=end)
+    verifier = compiled([entry("todo.items", "Swim", entity="new_row", field="text")], end=end)
+
+    tagged = {
+        **end,
+        "apps": {**end["apps"], "todo": {**end["apps"]["todo"], "items": ROWS + [{**new, "tags": ["x"]}]}},
+    }
+    restyled = {
+        **end,
+        "apps": {**end["apps"], "todo": {**end["apps"]["todo"], "items": ROWS + [{**new, "style": {}}]}},
+    }
+    assert {"source": "apps", "path": "todo.items[text=Swim].tags", "op": "eq", "expected": []} in verifier[
+        "assertions"
+    ]
+    assert passes(verifier, START, end) and passes(verifier, START, restyled)
+    assert not passes(verifier, START, tagged)
 
 
 @pytest.mark.parametrize(
@@ -760,8 +789,182 @@ def test_fuzzed_row_and_new_row_matchers_follow_the_selected_row_only(seed):
             rows[other]["text"] = "Swim"
         end = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": rows + added}}}
         want_row = rows[0]["done"] == True and rows[0]["text"] == "Gym"  # noqa: E712  MobileGym matches by ==
-        # an old row renamed Swim is the full verifier's side-effect failure; here it shadows the new row's selector
+        # an old row renamed Swim is the full verifier's side-effect failure and can shadow the new row's selector
         renamed = any(r["text"] == "Swim" for r in rows)
-        want_new = sum(r["text"] == "Swim" and r["list"] == "home" for r in added) == 1 and not renamed
+        want_new = sum(r["text"] == "Swim" for r in added) == 1
         assert passes(row, START, end) is want_row, (rows, added)
-        assert passes(new, START, end) is want_new, (rows, added)
+        if not renamed:
+            assert passes(new, START, end) is want_new, (rows, added)
+
+
+def with_items(rows, state=START, **apps):
+    return {**state, "apps": {**state["apps"], **apps, "todo": {**state["apps"]["todo"], "items": rows}}}
+
+
+@pytest.fixture
+def timed_fields(monkeypatch):
+    items = {**TODO_FIELDS["todo"]["items"][0], "dueTs": "number"}
+    monkeypatch.setattr(spec_module, "_app_fields", lambda: {"todo": {"items": [items]}})
+
+
+@pytest.mark.usefixtures("timed_fields")
+@pytest.mark.parametrize(
+    "said, refused",
+    [("today", True), ("今天", True), ("明天下午", True), ("周五", True), ("三点", True), ("tonight", True),
+     ("下个月", True), ("next month", True), ("三天后", True), ("in two days", True), ("月底", True), ("周末", True),
+     ("", False), ("写一点", False)],
+)  # fmt: skip
+def test_a_new_rows_time_said_in_words_needs_a_required_time_entry(said, refused):
+    end = with_items(ROWS + [{"id": "n1", "text": "Swim", "dueTs": 1_000_000}])
+    swim = [entry("todo.items", "Swim", entity="new_row", field="text")]
+    instruction = f'Add "Swim" {said}'
+
+    if refused:
+        with pytest.raises(SpecError, match=r"says when .* no required entry checks the new row's time \['dueTs'\]"):
+            compiled(swim, end=end, instruction=instruction, literals=[{"text": "Swim", "entry": 0}])
+    else:
+        compiled(swim, end=end, instruction=instruction, literals=[{"text": "Swim", "entry": 0}])
+    due = swim + [entry("todo.items", 1_000_000, entity="new_row", field="dueTs")]
+    compiled(due, end=end, instruction=f'Add "Swim" due "1000000" {said}',
+             literals=[{"text": "Swim", "entry": 0}, {"text": "1000000", "entry": 1}])  # fmt: skip
+
+
+@pytest.mark.usefixtures("timed_fields")
+def test_a_time_word_inside_a_bound_text_is_still_read_as_a_time():
+    # sol's #305 round 4: 'for "tomorrow"' bound to the title would mask the date, so a time-named title is refused
+    end = with_items(ROWS + [{"id": "n1", "text": "Tomorrow", "dueTs": 1_000_000}])
+
+    with pytest.raises(SpecError, match="says when"):
+        compiled([entry("todo.items", "Tomorrow", entity="new_row", field="text")], end=end,
+                 instruction='Add "Tomorrow"', literals=[{"text": "Tomorrow", "entry": 0}])  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "held, where",
+    [({"other": {"tabs": ["Display"]}}, r"apps:other\.tabs\[0\]"), ({"os": {"installedApps": [{"name": "Display"}]}},
+     r"os:installedApps\[0\]\.name")],
+    ids=["another app", "the os"],
+)  # fmt: skip
+def test_a_label_any_state_holds_is_refused_naming_where_it_is_held(held, where):
+    def holding(state):
+        return {**state, "apps": {**state["apps"], **({"other": held["other"]} if "other" in held else {})},
+                "os": {**state["os"], **held.get("os", {})}}  # fmt: skip
+
+    literals = [{"text": "dark", "entry": 0}, {"text": "Display", "entry": 0, "to": "label"}]
+    s = spec(THEME, instruction='Open "Display" and set the theme to "dark"', literals=literals)
+
+    with pytest.raises(SpecError, match=rf"held in the app's state at {where}.*write it unquoted"):
+        compile_spec(s, bundle(holding(START)), bundle(holding(END)))
+
+
+NESTED = {"todo": {"items": [{**TODO_FIELDS["todo"]["items"][0], "steps": [{"id": "string", "text": "string"}]}]}}
+
+
+@pytest.mark.parametrize("selected, key, ok", [("t3", "Read", True), ("t1", "Gym", False), ("t3", "Gym", False)])
+def test_a_key_text_names_the_row_an_entrys_path_selects_only_when_it_shows_that_row_alone(
+    selected, key, ok, monkeypatch
+):
+    monkeypatch.setattr(spec_module, "_app_fields", lambda: NESTED)
+    rows = [{**r, "steps": []} for r in ROWS]
+    added = [{**r, "steps": [{"id": "s1", "text": "Stretch"}]} if r["id"] == selected else r for r in rows]
+    entries = [entry(f"todo.items[id={selected}].steps", "Stretch", entity="new_row", field="text")]
+    literals = [{"text": key, "entry": 0, "to": "key"}, {"text": "Stretch", "entry": 0}]
+    s = spec(entries, instruction=f'In "{key}" add the step "Stretch"', literals=literals)
+
+    if ok:
+        verifier = compile_spec(s, bundle(with_items(rows)), bundle(with_items(added)))
+        assert verifier["assertions"][0]["path"] == "todo.items[id=t3].steps"
+    else:
+        with pytest.raises(SpecError, match=f"literal '{key}' does not state the key of entry 0"):
+            compile_spec(s, bundle(with_items(rows)), bundle(with_items(added)))
+
+
+def test_a_new_row_in_a_map_keyed_by_its_rows_ids_is_refused_as_uncheckable():
+    start = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "byId": {}}}}
+    end = {
+        **START,
+        "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "byId": {"n1": {"id": "n1", "text": "Swim"}}}},
+    }
+
+    with pytest.raises(SpecError, match="a map keyed by its rows' ids, not a list"):
+        compiled([entry("todo.byId", "Swim", entity="new_row", field="text")], start=start, end=end)
+
+
+@pytest.mark.parametrize(
+    "e, error",
+    [
+        (entry("todo.items", True, entity="row", key={"text": "Swim"}, field="done"),
+         r"selects 0 rows at the start, not 1; its rows' readable fields are \['owner', 'text'\], and a row the episode adds is a new_row entry"),
+        (entry("providers.media.favorites", "/a.jpg", entity="member"),
+         "providers.media.favorites is os state, so its source is 'os'"),
+    ],
+)  # fmt: skip
+def test_a_refusal_says_how_the_reply_can_be_mended(e, error):
+    with pytest.raises(SpecError, match=error):
+        compiled([e])
+
+
+def test_a_key_text_on_an_entry_that_changes_nothing_in_the_selected_row_names_no_row(monkeypatch):
+    # sol's #305 round-1 case: a recipient named through an unrelated incidental entry while the send goes elsewhere
+    monkeypatch.setattr(spec_module, "_app_fields", lambda: NESTED)
+    rows = [{**r, "steps": []} for r in ROWS]
+    added = [{**r, "steps": [{"id": "s1", "text": "Stretch"}]} if r["id"] == "t1" else r for r in rows]
+    entries = [entry("todo.items[id=t1].steps", "Stretch", entity="new_row", field="text"),
+               entry("todo.items[id=t3].done", cls="incidental")]  # fmt: skip
+    literals = [{"text": "Read", "entry": 1, "to": "key"}, {"text": "Stretch", "entry": 0}]
+    s = spec(entries, instruction='In "Read" add the step "Stretch"', literals=literals)
+
+    with pytest.raises(SpecError, match="'Read'"):
+        compile_spec(s, bundle(with_items(rows)), bundle(with_items(added)))
+
+
+def test_a_key_text_never_names_a_row_two_selectors_deep():
+    rows = [{**r, "steps": [{"id": f"s{r['id']}", "text": f"Step {r['id']}", "notes": []}]} for r in ROWS]
+    s = spec([entry("todo.items[id=t3].steps[id=st3].notes", "x", entity="new_row", field="text")], instruction="x")
+
+    assert spec_module._selected_displays(s.entries[0], bundle(with_items(rows))) == []
+
+
+def test_a_forbidden_object_on_a_new_row_is_pinned_whole():
+    # Codex's #305 review: new_contains reads an object as a subset, so an added key would pass
+    new = {"id": "n1", "text": "Swim", "style": {"bold": True}}
+    end = with_items(ROWS + [new])
+    forbid = entry("todo.items", cls="forbidden", entity="new_row", field="style")
+
+    verifier = compiled([entry("todo.items", "Swim", entity="new_row", field="text"), forbid], end=end)
+
+    assert passes(verifier, START, end)
+    assert not passes(verifier, START, with_items(ROWS + [{**new, "style": {"bold": True, "italic": True}}]))
+
+
+def test_a_new_rows_fields_copied_from_the_item_it_refers_to_stay_pinned():
+    # LIN-3993's S5 rerun: a liked 搁浅 by another artist passed, since the instruction names only the title
+    catalog = [{"id": "c9", "text": "Swim", "list": "pool", "color": "blue"}]
+    start = with_items(ROWS, other={"catalog": catalog})
+    liked = {"id": "c9", "text": "Swim", "list": "pool", "color": "blue", "done": False}
+    end = with_items(ROWS + [liked], start)
+
+    verifier = compiled([entry("todo.items", "Swim", entity="new_row", field="text")], start=start, end=end)
+
+    (expected,) = [a["expected"] for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once"]
+    assert expected == {"id": "c9", "text": "Swim", "list": "pool", "color": "blue"}
+    assert not passes(verifier, start, with_items(ROWS + [{**liked, "list": "other"}], start))
+    assert passes(verifier, start, with_items(ROWS + [{**liked, "done": True}], start))
+
+
+def test_required_changes_inside_two_selected_rows_name_each(monkeypatch):
+    # sol's #305 round-2 case: a send named to 王芳 that also went to 张伟
+    monkeypatch.setattr(spec_module, "_app_fields", lambda: NESTED)
+    rows = [{**r, "steps": []} for r in ROWS]
+    added = [{**r, "steps": [{"id": "s1", "text": "Stretch"}]} if r["id"] in ("t1", "t3") else r for r in rows]
+    entries = [entry("todo.items[id=t3].steps", "Stretch", entity="new_row", field="text"),
+               entry("todo.items[id=t1].steps", "Stretch", entity="new_row", field="text")]  # fmt: skip
+    literals = [
+        {"text": "Read", "entry": 0, "to": "key"},
+        {"text": "Stretch", "entry": 0},
+        {"text": "Stretch", "entry": 1},
+    ]
+    s = spec(entries, instruction='In "Read" add the step "Stretch"', literals=literals)
+
+    with pytest.raises(SpecError, match=r"never names \['todo.items\[id=t1\]'\]"):
+        compile_spec(s, bundle(with_items(rows)), bundle(with_items(added)))
