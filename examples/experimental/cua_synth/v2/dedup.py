@@ -14,7 +14,7 @@ Against the candidates still pending and those accepted, a new candidate is a ``
 already held, and over the ``instance_cap`` when its signature already holds ``MAX_INSTANCES`` instances.
 
 The operation is what the spec alone shows (``operation_of``), never the goal the planner handed out: every required
-change under an app's ``settings``, or every one ``OPERATIONS`` maps by its list, change kind (added, set, cleared, a
+change under an app's ``settings``, or every one ``OPERATIONS`` maps by its list, change kind (added, set, cleared, a row removed, a
 member added or removed) and field, names one operation, or a set ``COMBINED`` names; anything else is
 ``unclassified``. Each row cites the inventory cell's evidence, so a write the evidence does not name, such as clearing
 ``trashedAt`` (Restore), classifies nothing; the cells without a row are ``WITHOUT_ROWS``, with why.
@@ -61,11 +61,13 @@ def _wildcard(steps: list) -> tuple[str, ...]:
 
 def change_kind(entry: Entry, start: Bundle) -> str:
     """``added`` (a new row, or a field outside any row whose key the start lacks, as a new entry of an id-keyed map),
-    ``set``, ``cleared`` (to no value), or a member ``added`` or ``removed``."""
+    ``set``, ``cleared`` (to no value), a member ``added`` or ``removed``, or a row ``removed``."""
     if entry.entity == "new_row":
         return "added"
     if entry.entity == "member":
         return entry.change
+    if entry.entity == "removed_row":
+        return "removed"
     if value_of(entry, start) is None:
         return "cleared"
     rows, step, _ = _place(entry)
@@ -232,7 +234,7 @@ COMBINED: dict[tuple[str, frozenset[str]], Operation] = {
 # adds or removes a value of a flat list), and a settings cell is the settings rule's
 WITHOUT_ROWS: dict[str, str] = {
     **{
-        f"mobilegym/{a}/{a}/delete": "removes a row from a list, which no spec entity expresses"
+        f"mobilegym/{a}/{a}/delete": "removes a row from a list; its rows come in a change after #300's removed_row"
         for a in ("calendar", "clock", "file_manager", "gallery", "wechat")
     },
 }
@@ -326,7 +328,7 @@ def _sequence(entry: Entry, rows: list, documents: dict) -> Any:
 def _row(entry: Entry, step: Any, rows: list, start: Bundle, actor: dict) -> str | None:
     """The identity of the row a change lands on, as the compiler finds it (its id, else its position), however the
     spec names the row: by a row entry's key, or by a selector or index in a field's path."""
-    if entry.entity == "row":
+    if entry.entity in ("row", "removed_row"):
         found, listed = row_of(entry, start, actor)
     elif step is None:
         return None

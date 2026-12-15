@@ -176,6 +176,8 @@ def _probe(name: str, end: Bundle, mutate: Callable[[dict], str | None]) -> Prob
 
 
 def _wrong_value(entry: Entry, ctx: _Context, sources: dict) -> str | None:
+    if entry.entity == "removed_row":
+        return NA + "a removed row has no value to get wrong"
     values = admitted(entry, ctx.start)
     if entry.entity == "member":
         if entry.change == "removed":
@@ -196,7 +198,16 @@ def _wrong_value(entry: Entry, ctx: _Context, sources: dict) -> str | None:
 
 
 def _wrong_record(entry: Entry, ctx: _Context, sources: dict) -> str | None:
-    """The entry's value written to another row of the same list, its own row as it started (or never added)."""
+    """The entry's value written to another row of the same list, its own row as it started (or never added); for a
+    removed row, the row kept and another row of the list removed instead."""
+    if entry.entity == "removed_row":
+        rows = resolve(sources[entry.source], entry.path)
+        others = [r for r in rows if isinstance(r, dict) and identity(r) is not None] if isinstance(rows, list) else []
+        if not others:
+            return NA + "the list holds no other record"
+        _put_back(entry, ctx, rows)
+        rows.remove(others[0])
+        return None
     if entry.entity not in ("row", "new_row"):
         return NA + "a field or member names no record"
     rows = resolve(sources[entry.source], entry.path)
@@ -227,6 +238,12 @@ def _partial(entry: Entry, ctx: _Context, sources: dict) -> str | None:
         else:
             members.append(value)
         return None
+    if entry.entity == "removed_row":
+        rows = resolve(sources[entry.source], entry.path)
+        if not isinstance(rows, list):
+            return "the end lacks the list"
+        _put_back(entry, ctx, rows)
+        return None
     holder, key = _slot(entry, ctx, sources)
     if holder is None:
         return "the end lacks the entry's record"
@@ -249,7 +266,7 @@ def _collateral(ctx: _Context, sources: dict) -> str | None:
         if entry.entity == "member" and isinstance(container, list):
             container.append(_outside(container, container[0] if container else "collateral"))
             return None
-        if entry.entity in ("row", "new_row") and isinstance(container, list):
+        if entry.entity in ("row", "new_row", "removed_row") and isinstance(container, list):
             holder, _ = _slot(entry, ctx, sources)
             base = bench_path(entry.source, path)
             rows = [r for r in container if isinstance(r, dict) and r is not holder and identity(r) is not None]
@@ -468,12 +485,20 @@ def _slot(entry: Entry, ctx: _Context, sources: dict) -> tuple[Any, Any]:
     rows = resolve(root, entry.path)
     if not isinstance(rows, list):
         return None, None
+    if entry.entity == "removed_row":
+        return None, None
     if entry.entity == "row":
         want = identity(row_of(entry, ctx.start, ctx.spec.actor)[0])
         hit = [r for r in rows if isinstance(r, dict) and identity(r) == want]
     else:
         hit = new_rows_in(group_of(ctx.spec, entry), ctx.start, rows)
     return (hit[0], entry.field) if len(hit) == 1 else (None, None)
+
+
+def _put_back(entry: Entry, ctx: _Context, rows: list) -> None:
+    """The removed row back in ``rows`` where it stood at the start."""
+    row, before = row_of(entry, ctx.start, ctx.spec.actor)
+    rows.insert(min(before.index(row), len(rows)), copy.deepcopy(row))
 
 
 def _restore(holder: dict, key: str, original: dict) -> None:

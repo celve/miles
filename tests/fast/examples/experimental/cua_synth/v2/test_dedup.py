@@ -99,6 +99,14 @@ def test_a_field_reached_through_a_row_selector_is_the_row_entry_naming_that_row
     assert (by_key.signature, by_key.instance) == (by_selector.signature, by_selector.instance)
 
 
+def test_a_removed_row_keys_as_a_removal_of_that_row(start):
+    removed = {"class": "required", "path": "notes.notes", "entity": "removed_row", "key": SHOPPING}
+    a, b = key(spec(removed), start), key(spec(row("title", "Groceries")), start)
+
+    assert a.body["signature"]["entries"] == [["apps", ("notes", "notes"), (), "removed"]]
+    assert a.body["instance"]["entries"][0][2] == b.body["instance"]["entries"][0][2] == "id=xn_1"
+
+
 def test_another_reset_is_another_instance(start):
     a = key(spec(row("title", "Groceries")), start)
     b = key(spec(row("title", "Groceries")), start, reset={"apps": ["notes"], "patches": [{"op": "x"}]})
