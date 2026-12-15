@@ -343,6 +343,50 @@ def test_an_incidental_field_lets_the_success_that_differs_pass_and_the_probes_s
     assert run_gate(new, record, trace.start, trace.last).passed
 
 
+def test_the_collateral_probe_flips_another_rows_flag_never_its_identity(tmp_path):
+    trace = cases.load("wechat.moment_a", tmp_path, (), cases.WECHAT)
+    sources = copy.deepcopy(dict(trace.start.sources))
+    next(c for c in sources["apps"]["wechat"]["chats"] if c["user"]["name"] == "Boss")["isSticky"] = False
+    spec = Spec.model_validate({
+        "app": "wechat", "instruction": 'In WeChat, open the chat with "Boss" and turn off the "置顶聊天" option.',
+        "entries": [{"class": "required", "path": "wechat.chats", "entity": "row", "key": {"user.name": "Boss"},
+                     "field": "isSticky", "value": {"target": False}}],
+        "literals": [{"text": "Boss", "entry": 0, "to": "key"}, {"text": "置顶聊天", "entry": 0, "to": "label"}],
+        "actor": {"senderId": "xiaoming001"},
+    })  # fmt: skip
+    end = dataclasses.replace(trace.start, sources=sources)
+    probed = {p.name: p for p in gate.probes(spec, trace.start, end, mobilegym_root=ROOT)}
+    assert probed["collateral"].values == (("apps.wechat.chats[id=wxid_blank_001].isAlert", False, True),)
+
+
+def test_the_collateral_probe_passes_over_a_masked_setting(tmp_path):
+    trace, spec, _ = candidate("notes.list_view", tmp_path)
+    body = cases.masks("notes").to_dict()
+    body["patterns"].append(["apps", ["notes", "settings", "showWordCount"]])
+    probed = {p.name: p for p in gate.probes(spec, trace.start, trace.last, mobilegym_root=ROOT,
+                                             masks=Masks.from_dict(body))}  # fmt: skip
+    assert probed["collateral"].missing == "n/a: no forbidden field beside the change"
+
+
+def test_the_collateral_probe_never_adds_a_member_the_masks_hide(tmp_path):
+    trace, spec, _ = candidate("gallery.favorite", tmp_path)
+    body = cases.masks("gallery").to_dict()
+    body["patterns"].append(["os", ["providers", "media", "favorites"]])
+    probed = {p.name: p for p in gate.probes(spec, trace.start, trace.last, mobilegym_root=ROOT,
+                                             masks=Masks.from_dict(body))}  # fmt: skip
+    assert probed["collateral"].missing == "n/a: no forbidden field beside the change"
+
+
+def test_partial_leaves_a_new_rows_field_empty_never_missing(tmp_path):
+    trace, spec, _ = candidate("notes.create", tmp_path)
+    probed = {p.name: p for p in gate.probes(spec, trace.start, trace.last, mobilegym_root=ROOT)}
+    assert probed["partial:0"].values[0][1:] == ("Groceries", "")
+    assert gate._emptied(True, [], "f") is False and gate._emptied(3, [], "f") == 0
+    assert all(gate._emptied(v, [], "f") is gate._NONE for v in ("", 0, 0.0, False, None))
+    assert type(gate._emptied(2.5, [], "f")) is float
+    assert gate._emptied(["a"], [{"f": ["b"]}], "f") is gate._NONE and gate._emptied(["a"], [{"f": []}], "f") == []
+
+
 # ---- round 1 regressions: each builds its candidate from a real trace ----------------------------------------
 
 
@@ -750,6 +794,21 @@ def test_a_new_row_on_a_list_that_starts_empty_passes_the_gate_and_rejects_a_wra
 
     assert run_gate(spec, record, trace.start, trace.last).passed
     assert score(record, trace, dataclasses.replace(trace.last, sources=sources)) == 0.0
+
+
+def test_partial_is_na_when_the_required_entry_admits_the_empty_value(tmp_path):
+    trace = cases.load("calendar.create", tmp_path, fixture=cases.CALENDAR)
+    reminder = {**calendar_event("reminderMinutesBefore", 15, "required"), "match": "any_of", "options": [15, 0]}
+    reply = cases.reply("在日历里新建一个日程，标题写“读书笔记”，提前15分钟或0分钟提醒。",
+                        [calendar_event("title", "读书笔记", "required"), reminder],
+                        [{"text": "读书笔记", "entry": 0}, {"text": "15", "entry": 1}, {"text": "0", "entry": 1}])  # fmt: skip
+    spec = Spec.from_reply(reply, "calendar")
+    record = task_record(spec, compile_spec(spec, trace.start, trace.last), trace.record)
+
+    report = run_gate(spec, record, trace.start, trace.last)
+
+    assert report.passed, report.failed()
+    assert {c.name: c.detail for c in report.checks}["probe:partial:1"].startswith("n/a")
 
 
 def edited_event(trace, **fields):

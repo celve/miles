@@ -5,7 +5,8 @@ For one candidate, a frozen spec from S3, its explorer trace and its S4 rollouts
 the layout agreed with S4):
 
 1. The judge labels the explorer's end, every valid rollout's end (with key frames) and every compiled probe (diff
-   only). An instruction it calls ambiguous or not visible drops the candidate; it is never rewritten.
+   only) but ``collateral_new_row``, whose unlisted field of a new row the judge reads as a default the app wrote: it
+   stays a control the verifier must score 0 and is never the held-out negative. An instruction it calls ambiguous or not visible drops the candidate; it is never rewritten.
    Any judgement, however late, that flags the instruction drops it.
 2. Held-out evidence, reserved before any verifier score: with two or more decided, eligible, judge-completed S4
    rollouts, the first whose evidence is not the explorer's is the blind positive; the negative, a wrong record with
@@ -59,7 +60,8 @@ from examples.experimental.cua_synth.v2.tries import ROLLOUT_SCHEMA, SOLVER_TRIE
 SCHEMA = "cua_synth.v2.s5/1"
 REPAIR_ROUNDS = 2
 SCORED_EXITS = ("done", "max_turns")  # exits the training reward takes from the verifier (pillar1/agent.py)
-NEGATIVE_KINDS = ("wrong_record", "collateral", "collateral_new_row", "forbidden")
+NEGATIVE_KINDS = ("wrong_record", "collateral", "forbidden")
+UNJUDGED = ("collateral_new_row",)
 Label = Callable[[int, int | None], str]
 
 
@@ -210,6 +212,7 @@ class S5:
         self.states: list[State] = []
         self.held: list[State] = []
         self.controls: list[State] = []
+        self.unjudged: list[State] = []
         self.shaped: set[str] = set()
         self.asked: tuple[str, ...] = ()
         self.log: dict[str, Any] = {"schema": SCHEMA, "candidate": candidate, "rounds_cap": rounds, "repairs": []}
@@ -239,7 +242,7 @@ class S5:
         self.held = [s for s in (positive, negative) if s is not None]
         self.states.append(negative)
         await self._judge([negative])
-        self.controls = [s for s in self.states if s.kind == "probe" and not self._withheld(s)]
+        self.controls = [*(s for s in self.states if s.kind == "probe" and not self._withheld(s)), *self.unjudged]
 
         await self._incidental()
         await self._score(self._visible())
@@ -414,7 +417,7 @@ class S5:
     async def _incidental(self) -> None:
         completed = {s.rollout.rollout_id: (s.start, s.end) for s in self.states
                      if s.kind == "rollout" and s.verdict == "completed" and not self._withheld(s)}  # fmt: skip
-        protected = [t for s in self.states if s.kind in ("probe", "negative") for t in s.targets]
+        protected = [t for s in [*self.states, *self.unjudged] if s.kind in ("probe", "negative") for t in s.targets]
         args = dict(held_out=(), masks=self.masks, protected=protected, during=self.explorer.steps)
         spec, added, noise = incidental_step(self.spec, self.start, self.explorer_end, completed, **args)
         contributors = sorted(
@@ -501,7 +504,8 @@ class S5:
 
     async def _add_probes(self, spec: Spec) -> None:
         """Each probe of ``spec`` whose states no probe already holds, judged; scoring is the caller's."""
-        seen = {_raw(s) for s in self.states if s.kind in ("probe", "negative")}
+        seen = {_raw(s) for s in [*self.states, *self.unjudged] if s.kind in ("probe", "negative")}
+        taken = {s.id for s in [*self.states, *self.unjudged]}
         new = []
         for probe in gate.probes(
             spec,
@@ -519,9 +523,11 @@ class S5:
             if _raw(state) in seen:
                 continue
             seen.add(_raw(state))
-            if any(s.id == state.id for s in self.states):
-                state.id = f"{state.id}@{len(self.log['repairs'])}"
-            new.append(state)
+            base, n = state.id, len(self.log["repairs"])
+            while state.id in taken:
+                state.id, n = f"{base}@{n}", n + 1
+            taken.add(state.id)
+            (self.unjudged if probe.name.split(":")[0] in UNJUDGED else new).append(state)
         self.states += new
         await self._judge(new)
 
@@ -559,6 +565,7 @@ class S5:
             "outcome": outcome.to_dict(),
             "shaped": sorted(self.shaped),
             "states": [s.to_dict() for s in self.states],
+            "unjudged": [s.to_dict() for s in self.unjudged],
         }
         if self.out is not None:
             self.out.mkdir(parents=True, exist_ok=True)
