@@ -338,11 +338,16 @@ def _check_literals(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bun
         bound = [b for b in spec.literals if b.entry == index and b.text not in labels]
         if entry.entity in ("row", "removed_row") and not any(b.to == "key" for b in bound):
             raise SpecError(f"required entry {index} names a row the instruction never names by its key")
-        unstated = _unstated_key(entry, [b for b in bound if b.to == "key"]) if entry.entity == "removed_row" else []
-        if unstated:
-            raise SpecError(
-                f"required entry {index} removes a row whose key fields {unstated} the instruction never states"
-            )
+        if entry.entity == "removed_row":
+            keys = [b for b in bound if b.to == "key"]
+            if unstated := _unstated_key(entry, keys):
+                raise SpecError(
+                    f"required entry {index} removes a row whose key fields {unstated} the instruction never states"
+                )
+            if (named := _named_rows(entry, keys, start, spec.actor)) != 1:
+                raise SpecError(
+                    f"required entry {index}: the instruction's key texts name {named} rows of the list, not 1"
+                )
         if entry.value is None or (entry.match != "any_of" and not _stated(entry, start)):
             continue
         said = {_norm(b.text) for b in bound if b.to == "value"}
@@ -360,6 +365,22 @@ def _unstated_key(entry: Entry, bindings: list[Binding]) -> list[str]:
     if said & clock:
         stated |= {"hour", "minute"}
     return sorted(k for k in entry.key if k not in stated)
+
+
+def _named_rows(entry: Entry, bindings: list[Binding], start: Bundle, actor: dict) -> int:
+    """How many of the acting user's rows show every key text, read as each row's own key fields show (``H:MM`` too)."""
+    owned = {k: v for k, v in row_match(entry, start, actor).items() if k in OWNER_FIELDS}
+    rows = resolve(start.sources.get(entry.source), entry.path)
+    said = {_norm(b.text) for b in bindings}
+    named = 0
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or any(row.get(k) != v for k, v in owned.items()):
+            continue
+        own = entry.model_copy(update={"key": {k: row.get(k) for k in entry.key}})
+        named += said <= {_norm(d) for k in entry.key for d in displays(row.get(k))} | {
+            _norm(d) for d in key_displays(own)
+        }
+    return named
 
 
 def label_texts(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle] = ()) -> list[str]:

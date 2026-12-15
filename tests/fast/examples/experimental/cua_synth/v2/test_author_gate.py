@@ -922,3 +922,22 @@ def test_a_removed_row_states_every_field_of_its_key(instruction, text, ok, tmp_
     else:
         with pytest.raises(SpecError, match=r"key fields \['minute'\]"):
             compile_spec(spec, trace.start, end)
+
+
+@pytest.mark.parametrize("text, ok", [("/sdcard/Android/data/com.tencent.mm/cache", True), ("cache", False)])
+def test_a_removed_rows_key_texts_name_it_alone_among_its_lists_rows(text, ok, tmp_path):
+    trace = cases.load("gallery.delete", tmp_path, fixture=cases.GALLERY_DELETE)
+    path = "/sdcard/Android/data/com.tencent.mm/cache"
+    sources = copy.deepcopy(dict(trace.start.sources))
+    rows = resolve(sources["os"], "fileSystem.nodes")
+    rows.remove(next(r for r in rows if r.get("path") == path))
+    spec = Spec.from_reply(cases.reply(f'Delete the file "{text}"', [{"class": "required", "source": "os", "path":
+                           "fileSystem.nodes", "entity": "removed_row", "key": {"path": path}}],
+                           [{"text": text, "entry": 0, "to": "key"}]), "file_manager")  # fmt: skip
+    end = dataclasses.replace(trace.last, sources=sources)
+
+    if ok:
+        assert compile_spec(spec, trace.start, end)
+    else:
+        with pytest.raises(SpecError, match="name 3 rows"):
+            compile_spec(spec, trace.start, end)
