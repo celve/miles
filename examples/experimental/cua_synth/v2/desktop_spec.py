@@ -90,6 +90,8 @@ _AT_SWITCH = re.compile(
     re.IGNORECASE,
 )
 _AT_OPTION = re.compile(r"\b(?:to|as|select|choose|pick|enable|turn\s+on|switch\s+on)\s+(?:the\s+)?$", re.IGNORECASE)
+# a single quote is left alone: it is also the apostrophe of "don't"
+_DOUBLE_QUOTED = re.compile(r'"[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』|《[^》]*》')
 _LISTED = re.compile(r"\s*(?:,\s*(?:and|or)?|and|or)\s+(?:the\s+)?", re.IGNORECASE)
 _AT_SET = re.compile(r"\bset\s+(?:the\s+)?$", re.IGNORECASE)
 _SET_TO = re.compile(r"\s+to\b", re.IGNORECASE)
@@ -168,6 +170,7 @@ def check(spec: Spec, start: Bundle, end: Bundle) -> None:
         spec.instruction
     ):
         raise SpecError("a required document change needs an instruction that says to save: apps close unsaved")
+    _check_affirmative(spec)
     _check_literals(spec, before)
     _check_labels(spec)
 
@@ -209,18 +212,38 @@ def _check_labels(spec: Spec) -> None:
                     f"required entry {index} sets {label['label']!r} to {value!r}, which the app shows as "
                     f"{' / '.join(' '.join(w) for w in options.get(str(value), []))!r}: name that option"
                 )
-            chosen = options.get(str(value), [])
+            chosen = [w for v in admitted(entry) for w in options.get(str(v), [])]
             if others := [
                 " ".join(w)
                 for k, alts in options.items()
-                if k != str(value)
                 for w in alts
-                if w not in chosen and _said([w], tokens)
+                if w not in chosen and _said_not_from(w, tokens)
             ]:
                 raise SpecError(
                     f"required entry {index} sets {label['label']!r} to {value!r}, but the instruction also names its "
                     f"option {others[0]!r}: name only the option the explorer set"
                 )
+
+
+def _said_not_from(words: list[str], tokens: list[str]) -> bool:
+    """Whether ``words`` occur in ``tokens`` other than as a setting's starting value ("from GTK to Classic")."""
+    n = len(words)
+    return any(tokens[i : i + n] == words and "from" not in tokens[max(0, i - 2) : i] for i in range(len(tokens)))
+
+
+def _check_affirmative(spec: Spec) -> None:
+    """Refuse an instruction that negates anything ("do not switch it to ..."): a desktop spec states only the changes
+    the explorer made. Quoted texts and the option labels of the values set ("Never") are not read as negations."""
+    text = _DOUBLE_QUOTED.sub(" ", spec.instruction)
+    for entry in spec.required():
+        for value in admitted(entry):
+            for words in _options(entry, value):
+                phrase = r"\s+".join(map(re.escape, words))
+                text = re.sub(rf"\b{phrase}\b", " ", text, flags=re.IGNORECASE)
+    if said := _NEGATED.search(text):
+        raise SpecError(
+            f"the instruction says {said.group(0)!r}: state only the changes the task makes, with nothing negated"
+        )
 
 
 def _with_unit(value: Any, source: str, unit: list[list[str]], instruction: str) -> bool:
@@ -460,12 +483,10 @@ def _quoted_spans(instruction: str, text: str) -> list[re.Match]:
 
 
 def _directed(instruction: str, old: str, new: str) -> bool:
-    """Whether the instruction substitutes the quoted ``new`` for ``old`` in one phrase, and negates nothing anywhere:
+    """Whether the instruction substitutes the quoted ``new`` for ``old`` in one phrase:
     change/replace [the word] ``old`` [in ...] to/with/into ``new``, or change ... ``new`` instead of ``old``."""
     for a in _quoted_spans(instruction, old):
         for b in _quoted_spans(instruction, new):
-            if _NEGATED.search(instruction):
-                return False
             if a.end() <= b.start():
                 lead, gap = instruction[: a.start()], instruction[a.end() : b.start()]
                 said = _SUBSTITUTE.search(lead) and _SUBSTITUTE_TO.fullmatch(gap) and not _CLAUSE.search(gap)

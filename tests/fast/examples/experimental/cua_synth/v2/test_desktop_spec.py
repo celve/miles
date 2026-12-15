@@ -914,11 +914,11 @@ def test_a_line_the_explorer_left_half_edited_is_a_slip_no_task_requires(start_t
         ("Draft report.\n", "Final report.\n", 'Change the word "Final" to "Draft" in list.txt and save it.', [], "are bound to no entry"),
         ("Drafting Draft.\n", "Finaling Draft.\n", 'Replace the word "Draft" with "Final" in list.txt and save it.', [], "are bound to no entry"),
         ("Draft report.\n", "Quarterly report.\n", 'Change the line to begin with "Quarterly" instead of "Draft" and save list.txt.', [], None),
-        ("Draft report.\n", "Final report.\n", 'Keep the word "Draft"; add a new line with "Final" and save list.txt.', [], "are bound to no entry"),
-        ("Draft report.\n", "Final report.\n", 'Do not change the word "Draft" to "Final", and save list.txt.', [], "are bound to no entry"),
+        ("Draft report.\n", "Final report.\n", 'Keep the word "Draft"; add a new line with "Final" and save list.txt.', [], "with nothing negated"),
+        ("Draft report.\n", "Final report.\n", 'Do not change the word "Draft" to "Final", and save list.txt.', [], "with nothing negated"),
         ("Draft report.\n", "Final report.\n", 'Edit list.txt to contain "Draft" along with "Final" and save it.', [], "are bound to no entry"),
-        ("Draft report.\n", "Final report.\n", 'Change the word "Draft" in the report. Do not change it to "Final", and save list.txt.', [], "are bound to no entry"),
-        ("Draft report.\n", "Final report.\n", 'Change the word "Draft" in list.txt but never change it to "Final", and save it.', [], "are bound to no entry"),
+        ("Draft report.\n", "Final report.\n", 'Change the word "Draft" in the report. Do not change it to "Final", and save list.txt.', [], "with nothing negated"),
+        ("Draft report.\n", "Final report.\n", 'Change the word "Draft" in list.txt but never change it to "Final", and save it.', [], "with nothing negated"),
     ],
 )  # fmt: skip
 def test_a_removed_line_is_stated_by_a_word_changed_in_it_or_by_replacing_all_the_text(start_text, end_text, instruction, literals, why):  # fmt: skip
@@ -938,6 +938,7 @@ def test_a_removed_line_is_stated_by_a_word_changed_in_it_or_by_replacing_all_th
         ("qt-minimal-view", "0", 'In VLC, turn on "Start in minimal view mode" in the preferences.', "turns 'Minimal Interface' off, but the instruction asks to turn it on"),
         ("qt-recentplay", "0", 'In VLC, clear the "recently played" list.', "literal 'recently played' does not state"),
         ("qt-continue", "2", 'In VLC, set "Continue playback?" to "Always".', None),
+        ("qt-continue", "0", 'In VLC, set "Continue playback?" to "Never".', None),
         ("qt-continue", "2", 'In VLC, set "Continue playback?" to "Ask".', "literal 'Ask' does not state the value"),
     ],
 )  # fmt: skip
@@ -957,6 +958,10 @@ def test_a_quoted_label_names_its_setting_and_a_switch_turns_the_way_the_instruc
         ('Use QT instead of "Classic" for the Chrome theme.', True, "also names its option 'qt'"),
         ('Switch the Chrome theme to QT and create a New Tab shortcut named "Classic".', False, r"literals \['Classic'\] are bound to no entry"),
         ('Switch the Chrome theme to QT and create a New Tab shortcut named "Classic".', True, "also names its option 'qt'"),
+        ('Do not switch the Chrome theme to "Classic".', False, "the instruction says 'not'"),
+        ('Keep the Chrome theme unchanged; do not switch it to "Classic".', True, "the instruction says 'Keep'"),
+        ("Don't switch the Chrome theme to 'Classic'.", False, "the instruction says \"Don't\""),
+        ('Switch the Chrome theme from GTK to "Classic".', False, None),
     ],
 )  # fmt: skip
 def test_chromes_theme_is_named_by_the_button_that_sets_it_and_no_other(instruction, bound, why):
@@ -1023,3 +1028,15 @@ def test_a_label_quoted_as_a_value_is_a_value_and_a_binding_is_checked(instructi
                                              "value": {"target": "Lisbon"}}]})  # fmt: skip
     with pytest.raises(SpecError, match=why):
         compile_spec(spec, recorded.start, end)
+
+
+def test_a_choice_between_options_names_each_of_them():
+    trace = Trace.load(FIXTURES / "chrome-home-button")
+    prefs = json.loads(PREFS)[0]
+    end = with_setting(trace.last, "config", (prefs, "browser", "show_home_button"), ...)
+    end = with_setting(end, "config", (prefs, "extensions", "theme", "system_theme"), 0)
+    start = with_setting(trace.start, "config", (prefs, "extensions", "theme", "system_theme"), 1)
+    spec = Spec.model_validate({"app": "chrome", "instruction": "Switch the Chrome theme to Classic or QT.",
+                                "entries": [{"class": "required", "source": "config", "path": f"{PREFS}.extensions.theme.system_theme",
+                                             "value": {"target": 0}, "match": "any_of", "options": [0, 2]}]})  # fmt: skip
+    assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
