@@ -160,7 +160,10 @@ class Funnel:
             failed = [c.name for c in report.failed()]
             detail = [f"{c.name}: {c.detail}" for c in report.failed()]
             return self._lose(home, out, "gate", "gate:" + first_failed(failed), detail)
-        rules = static_rules(spec, trace, load_frames(trace_dir), masks=masks)
+        try:
+            rules = static_rules(spec, trace, load_frames(trace_dir), masks=masks)
+        except SpecError as e:  # a discovered value read from a row the start lacks passes compile (LIN-3995 round 3)
+            return self._lose(home, out, "static", "rule:spec_error", f"{type(e).__name__}: {e}"[:2000])
         if failed := [c for c in rules if not c.ok]:
             return self._lose(home, out, "static", failed[0].name, [f"{c.name}: {c.detail}" for c in failed])
         return await self.passed(home, out, row, spec=spec, record=record, trace=trace, masks=masks)
