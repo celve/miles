@@ -366,7 +366,7 @@ def run_desktop(out: Path) -> list[dict]:
         checks.append(_check("desktop/planner/booked", statuses == [("accepted", None), ("failed", "dedup:duplicate"),
                                                                     ("failed", "s5:held")], statuses=statuses))  # fmt: skip
         keys = [json.loads(p.read_text())["key"] for p in sorted((out / "candidates").glob("*/pipeline.json"))]
-        checks.append(_check("desktop/dedup/operation", [k["operation"] for k in keys] == ["edit"] * 3,
+        checks.append(_check("desktop/dedup/operation", [k["operation"] for k in keys] == ["edit"] * 2,
                              operations=[k["operation"] for k in keys]))  # fmt: skip
         try:
             (loaded,) = records.load_cua_synth([out / "emit" / "train.jsonl"])
