@@ -1018,10 +1018,14 @@ def test_the_autorecovery_interval_is_stated_in_minutes_and_required_when_stated
         ('Replace the word "eggs" with "apples" in list.txt and save it.', "admits 'eggs'|admits 'milk'"),
         ('Replace the line in list.txt with "apples" and save it.', "admits 'eggs'|admits 'milk'"),
         ('Replace the text in list.txt with "apples" and save it.', None),
+        ('Replace the text "eggs" with "apples" in list.txt and save it.', "admits 'milk'|bound to no entry"),
+        ('Replace all text in list.txt with "Final word" and save it.', None),
     ],
 )
 def test_only_a_whole_text_replacement_stands_for_every_removed_line(instruction, why):
-    trace, spec, start, end = lines_edited("eggs\nmilk\n", "apples\n", instruction, ["eggs", "milk"], ["apples"], [("apples", 2)])  # fmt: skip
+    added = "Final word" if "Final word" in instruction else "apples"
+    literals = [(added, 2)] + ([("eggs", 0)] if '"eggs"' in instruction else [])
+    trace, spec, start, end = lines_edited("eggs\nmilk\n", f"{added}\n", instruction, ["eggs", "milk"], [added], literals)  # fmt: skip
     if why is None:
         assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
     else:
