@@ -35,6 +35,7 @@ Env vars, read where the agent runs:
 import argparse
 import asyncio
 import json
+import logging
 import os
 import tempfile
 import time
@@ -86,6 +87,13 @@ DEFAULT_MAX_SANDBOXES = 64
 GATE = "typed shell or code text"
 _TERMINAL_KEYS = ({"ctrl", "alt", "t"}, {"alt", "F2"})
 _DETAILS_CHARS = 4000
+# a connection lost before a reply; the server may still have run the request, so only a stateless endpoint resends
+TRANSIENT = (httpx.ConnectError, httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError)
+CHAT_BACKOFF_S = 0.5
+# below uvicorn's 5 s keep-alive (SGLang's server): at httpx's own 5 s a reused connection races the server's close
+KEEPALIVE_S = 2.0
+
+logger = logging.getLogger(__name__)
 
 Chat = Callable[[list[dict], bool], Awaitable[dict | None]]
 
@@ -149,6 +157,7 @@ async def run(
     request_timeout_s: float | None = None,
     on_call: Callable[["ChatCall"], None] | None = None,
     coordinates: Coordinates | None = None,
+    chat_retries: int = 0,
     **kwargs,
 ) -> dict:
     """One episode; ``prompt`` is the record's instruction, which the episode shows as its family resets it.
@@ -156,7 +165,9 @@ async def run(
     cua_synth S4 alone passes the rest (training never does): ``evidence``, a directory for the session's bundle trace
     and each screenshot the model was shown, as ``frames/<n>.png``; ``request_timeout_s``, the wall-clock deadline of each
     chat request, past which it fails as ``ModelCallFailed``; ``on_call``, told of each chat request as it ends;
-    ``coordinates``, the space of the model's points, in place of ``PILLAR1_COORDINATES``."""
+    ``coordinates``, the space of the model's points, in place of ``PILLAR1_COORDINATES``; ``chat_retries``, how often a
+    request that loses its connection is sent again, with doubling backoff, within its deadline. Training keeps 0: its
+    session server may still commit the lost request, and its reward would then follow a reply the agent never used."""
     config = Config.from_env()
     if coordinates is not None and coordinates not in COORDINATES:
         raise ValueError(f"coordinates={coordinates!r}; one of {COORDINATES}")
@@ -175,21 +186,28 @@ async def run(
         async with (
             # only an S4 call names evidence, so a screen opener that takes none still serves training
             open_screen(task, spec, **({} if evidence is None else {"evidence": evidence})) as screen,
-            httpx.AsyncClient(base_url=base_url, timeout=None) as policy,
+            httpx.AsyncClient(
+                base_url=base_url, timeout=None, limits=httpx.Limits(keepalive_expiry=KEEPALIVE_S)
+            ) as policy,
         ):
             if evidence is not None:
                 screen = FramedScreen(screen, Path(evidence) / "frames")
 
+            retried: list[str] = []
+
             async def chat(messages: list[dict], first: bool) -> dict | None:
+                retried.clear()
                 try:
-                    # the whole request, a response that keeps trickling included
+                    # the whole request, a response that keeps trickling and every retry included
                     async with asyncio.timeout(request_timeout_s):
-                        return await _chat(policy, messages, request_kwargs or {}, first=first)
+                        return await _retrying(
+                            lambda: _chat(policy, messages, request_kwargs or {}, first=first), chat_retries, retried
+                        )
                 except TimeoutError as e:
                     raise InfraAbort("ModelCallFailed", f"chat request: no reply within {request_timeout_s} s") from e
 
             if on_call is not None:
-                chat = _told(chat, policy, on_call)
+                chat = _told(chat, policy, on_call, retried)
             return await run_episode(
                 screen,
                 record,
@@ -200,10 +218,28 @@ async def run(
             )
 
 
+async def _retrying(call: Callable[[], Awaitable[dict | None]], retries: int, retried: list[str]) -> dict | None:
+    """``call``, sent again up to ``retries`` times with doubling backoff while it fails on a ``TRANSIENT`` connection
+    error; each resend, once it goes out, is logged and the error it follows appended to ``retried``."""
+    lost = ""
+    for attempt in range(retries + 1):
+        if attempt:
+            await asyncio.sleep(CHAT_BACKOFF_S * 2 ** (attempt - 1))
+            retried.append(lost)
+            logger.warning(f"chat request resent ({attempt}/{retries}) after {lost}")
+        try:
+            return await call()
+        except InfraAbort as e:
+            if attempt == retries or not isinstance(e.__cause__, TRANSIENT):
+                raise
+            lost = repr(e.__cause__)
+
+
 @dataclass(frozen=True)
 class ChatCall:
     """One chat request as it ended: the messages sent, the reply message (None when refused or failed), the HTTP
-    status and body the server sent (None when nothing came back), and ``error``, why there is no reply."""
+    status and body the server sent (None when nothing came back), ``error``, why there is no reply, and ``retries``,
+    the transient connection errors it was sent again after."""
 
     messages: list[dict]
     reply: dict | None
@@ -211,9 +247,10 @@ class ChatCall:
     response: str | None
     error: str | None
     wall_s: float
+    retries: tuple[str, ...] = ()
 
 
-def _told(chat: Chat, client: httpx.AsyncClient, on_call: Callable[[ChatCall], None]) -> Chat:
+def _told(chat: Chat, client: httpx.AsyncClient, on_call: Callable[[ChatCall], None], retried: list[str]) -> Chat:
     """``chat``, telling ``on_call`` of each request however it ends; a reply whose content is not text fails as
     ``ModelCallFailed`` first."""
     answered: dict = {}
@@ -239,7 +276,9 @@ def _told(chat: Chat, client: httpx.AsyncClient, on_call: Callable[[ChatCall], N
             raise
         finally:
             wall_s = round(time.monotonic() - asked, 3)
-            on_call(ChatCall(messages, reply, answered.get("status"), answered.get("body"), error, wall_s))
+            on_call(
+                ChatCall(messages, reply, answered.get("status"), answered.get("body"), error, wall_s, tuple(retried))
+            )
 
     return told
 
