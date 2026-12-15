@@ -508,3 +508,40 @@ def test_s5_judges_with_the_frozen_prompt_and_frame_set(tmp_path):
 
     systems = {r["messages"][0]["content"] for r in p.judge.requests if "verdict" in json.dumps(r["messages"])}
     assert systems == {judge_mod.SYSTEM + judge_mod.RULES}
+
+
+def run_args(out, *extra):
+    return ["run", str(out), "--base-url", "http://x", "--policy-url", "http://p", "--policy-checkpoint", "p",
+            "--solver-url", "http://s", "--solver-checkpoint", "s", "--judge-url", "http://j", "--judge-family", "glm",
+            "--author-family", "qwen", *extra]  # fmt: skip
+
+
+def frozen_judge_file(tmp_path):
+    from examples.experimental.cua_synth.v2 import calibrate
+
+    path = tmp_path / "frozen.json"
+    calibrate.freeze(path, "default", "http://j/v1", "none", [], 16384, calibrate.Setup("v2", "context"))
+    return path
+
+
+@pytest.mark.parametrize(
+    "flag", [["--judge-temperature", "0.8"], ["--judge-max-tokens", "2048"], ["--judge-model", "m"]]
+)
+def test_a_frozen_judge_refuses_any_other_sampling_or_budget_or_model(tmp_path, flag):
+    with pytest.raises(SystemExit):
+        pipeline.main(run_args(tmp_path / "out", "--judge-frozen", str(frozen_judge_file(tmp_path)), *flag))
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_run_is_never_resumed_under_another_judge(tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    setup = {"prompt": "v1", "frame_set": "key", "model": "default", "max_tokens": 2048, "temperature": 0.0,
+             "digest": pipeline.prompt_digest()}  # fmt: skip
+    (out / "pipeline.json").write_text(json.dumps({"judge": setup}))
+
+    with pytest.raises(SystemExit):
+        pipeline.main(run_args(out, "--judge-frozen", str(frozen_judge_file(tmp_path))))
+    assert json.loads((out / "pipeline.json").read_text()) == {"judge": setup}
+    assert pipeline.resumed_judge(out, {**setup, "base_url": "http://elsewhere"}) is None
+    assert pipeline.resumed_judge(tmp_path / "new", setup) is None

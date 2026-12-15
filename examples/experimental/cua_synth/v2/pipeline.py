@@ -56,7 +56,7 @@ from examples.experimental.cua_synth.v2 import admit, calibrate, dedup, explore,
 from examples.experimental.cua_synth.v2.bundle import Trace
 from examples.experimental.cua_synth.v2.diff import Masks
 from examples.experimental.cua_synth.v2.export_manifest import manifest_path, record_digest, write_manifest
-from examples.experimental.cua_synth.v2.judge import Judge
+from examples.experimental.cua_synth.v2.judge import Judge, prompt_digest
 from examples.experimental.cua_synth.v2.planner import Planner, PlannerState
 from examples.experimental.cua_synth.v2.repair import Repairer
 from examples.experimental.cua_synth.v2.spec import Spec, compile_spec
@@ -709,6 +709,20 @@ def _gpus(pairs: list[str]) -> dict[str, float]:
     return out
 
 
+JUDGE_IDENTITY = ("prompt", "frame_set", "model", "max_tokens", "temperature", "digest")
+
+
+def resumed_judge(out: Path, setup: dict) -> str | None:
+    """Why ``out`` cannot be resumed under ``setup``: its recorded judge differs, so its admissions would be read as
+    this judge's. None for a new run, or one recorded before the judge was."""
+    path = Path(out) / "pipeline.json"
+    before = json.loads(path.read_text()).get("judge") if path.exists() else None
+    if not before:
+        return None
+    changed = {k: (before.get(k), setup[k]) for k in JUDGE_IDENTITY if before.get(k) != setup[k]}
+    return f"{out} ran another judge ({changed}): use a new out directory" if changed else None
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="mode", required=True)
@@ -726,7 +740,7 @@ def main(argv: list[str] | None = None) -> None:
     actor_args(go, "solver")
     go.add_argument("--judge-url", required=True, help="the judge's and repair's server")
     go.add_argument("--judge-model", default=None, help="default: the frozen judge's, else default")
-    go.add_argument("--judge-temperature", type=float, default=0.0)
+    go.add_argument("--judge-temperature", type=float, default=None, help="default 0.0; a frozen judge allows only 0.0")
     go.add_argument("--judge-max-tokens", type=int, default=None, help="default: the frozen judge's, else 2048")
     go.add_argument(
         "--judge-frozen", type=Path, default=None, help="calibrate's frozen judge: its prompt, frames, budget"
@@ -753,15 +767,24 @@ def main(argv: list[str] | None = None) -> None:
         if args.concurrency < 1 or args.candidates < 0 or args.episodes < 1:
             parser.error("--concurrency and --episodes must be at least 1, --candidates at least 0")
         frozen = calibrate.frozen_judge(args.judge_frozen) if args.judge_frozen else {}
-        for flag, key in (("judge_model", "model"), ("judge_max_tokens", "max_tokens")):
-            if frozen and getattr(args, flag) not in (None, frozen[key]):
-                parser.error(
-                    f"--{flag.replace('_', '-')} {getattr(args, flag)} differs from the frozen judge's {frozen[key]}"
-                )
-        args.out.mkdir(parents=True, exist_ok=True)
+        frozen_temperature = {"temperature": calibrate.TEMPERATURE} if frozen else {}
+        for flag, key in (
+            ("judge_model", "model"),
+            ("judge_max_tokens", "max_tokens"),
+            ("judge_temperature", "temperature"),
+        ):
+            want = {**frozen, **frozen_temperature}.get(key)
+            if frozen and getattr(args, flag) not in (None, want):
+                parser.error(f"--{flag.replace('_', '-')} {getattr(args, flag)} differs from the frozen judge's {want}")
         judge_setup = {"prompt": frozen.get("judge_prompt", "v1"), "frame_set": frozen.get("frame_set", "key"),
-                       "frozen": str(args.judge_frozen) if frozen else None, "frozen_base_url": frozen.get("base_url"),
-                       "base_url": args.judge_url}  # fmt: skip
+                       "model": args.judge_model or frozen.get("model", "default"),
+                       "max_tokens": args.judge_max_tokens or frozen.get("max_tokens", 2048),
+                       "temperature": 0.0 if args.judge_temperature is None else args.judge_temperature,
+                       "digest": prompt_digest(), "frozen": str(args.judge_frozen) if frozen else None,
+                       "frozen_base_url": frozen.get("base_url"), "base_url": args.judge_url}  # fmt: skip
+        if problem := resumed_judge(args.out, judge_setup):
+            parser.error(problem)
+        args.out.mkdir(parents=True, exist_ok=True)
         config = {"schema": SCHEMA, "gpus": _gpus(args.gpus), "judge_family": args.judge_family,
                   "author_family": args.author_family, "run_seed": args.run_seed, "judge": judge_setup}  # fmt: skip
         _write_json(args.out / "pipeline.json", config)
@@ -784,9 +807,9 @@ def main(argv: list[str] | None = None) -> None:
         )
         judge = ChatClient(
             base_url=args.judge_url.rstrip("/") + "/v1",
-            model=args.judge_model or frozen.get("model", "default"),
-            temperature=args.judge_temperature,
-            max_tokens=args.judge_max_tokens or frozen.get("max_tokens", 2048),
+            model=judge_setup["model"],
+            temperature=judge_setup["temperature"],
+            max_tokens=judge_setup["max_tokens"],
         )
         tries = Tries(args.out, actor_from(args, "policy"), actor_from(args, "solver"), concurrency=args.episodes)
         pipeline = Pipeline(

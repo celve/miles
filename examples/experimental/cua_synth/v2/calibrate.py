@@ -40,6 +40,7 @@ LABELS = ("completed", "failed")
 DEV_SHARE = 0.5
 ARMS = ("frames", "diff_only")
 MAX_TOKENS = 4096
+TEMPERATURE = 0.0  # every calibration call; a frozen judge is used at this temperature only
 BAR = {"accuracy": 0.90, "false_completed_rate": 0.05}
 
 
@@ -284,7 +285,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         check_frozen(args.freeze, args.model, args.base_url, masks_digest(args.masks), items, args.max_tokens, setup)
     args.out.mkdir(parents=True, exist_ok=True)
     generator = Generator(
-        ChatClient.from_env(base_url=args.base_url, model=args.model, temperature=0.0, max_tokens=args.max_tokens),
+        ChatClient.from_env(
+            base_url=args.base_url, model=args.model, temperature=TEMPERATURE, max_tokens=args.max_tokens
+        ),
         CostLedger(),
     )
     with bound_log([generator], args.out / "calls.jsonl"):
