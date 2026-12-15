@@ -51,6 +51,8 @@ log=/var/log/osworld-agentenv
 mkdir -p "$log"
 hostname {HOSTNAME}
 grep -q '{HOSTNAME}' /etc/hosts || echo '127.0.1.1 {HOSTNAME}' >>/etc/hosts
+# The image's ENV sets en_US for every program; the VM's sessions take /etc/default/locale (en_HK).
+set -a; . /etc/default/locale; set +a
 /opt/cua/bin/entrypoint.sh >"$log/entrypoint.log" 2>&1 &
 for port in {" ".join(map(str, GUEST_PORTS))}; do
   runuser -u user -- env PYTHONPATH={ROOT}/websockify python3 -m websockify "$((port + {BRIDGE_PORT_OFFSET}))" "localhost:$port" \\

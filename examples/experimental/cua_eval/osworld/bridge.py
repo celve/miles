@@ -22,6 +22,8 @@ import aiohttp
 from .template import BRIDGE_PORT_OFFSET, GUEST_PORTS
 
 TOKEN_HEADER = "e2b-traffic-access-token"
+UPGRADE_ATTEMPTS = 3
+UPGRADE_TIMEOUT_S = 10
 _CHUNK = 1 << 16
 
 
@@ -91,11 +93,22 @@ class SandboxBridge:
             self._servers.append(server)
             self.local_ports[guest_port] = server.sockets[0].getsockname()[1]
 
+    async def _connect(self, url: str) -> aiohttp.ClientWebSocketResponse:
+        # The gateway now and then never answers an upgrade; nothing has reached the guest yet, so retrying is safe.
+        for attempt in range(UPGRADE_ATTEMPTS):
+            try:
+                return await asyncio.wait_for(
+                    self._session.ws_connect(url, headers=self._headers, protocols=("binary",), max_msg_size=0),
+                    UPGRADE_TIMEOUT_S,
+                )
+            except (TimeoutError, aiohttp.ClientError, OSError):
+                if attempt == UPGRADE_ATTEMPTS - 1:
+                    raise
+                await asyncio.sleep(1)
+
     async def _serve(self, url: str, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
-            async with self._session.ws_connect(
-                url, headers=self._headers, protocols=("binary",), max_msg_size=0
-            ) as ws:
+            async with await self._connect(url) as ws:
                 await asyncio.gather(_pump_tcp_to_ws(reader, ws), _pump_ws_to_tcp(ws, writer))
         except (TimeoutError, aiohttp.ClientError, OSError):
             pass  # the caller sees a reset connection, as it would from the guest port itself

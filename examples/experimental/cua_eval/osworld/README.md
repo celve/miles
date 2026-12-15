@@ -22,6 +22,8 @@ What differs from upstream's docker provider and runners:
 
 - The guest has no systemd. trycua's supervisord starts the desktop, and upstream's recording updater, which installs through `systemd-run`, is turned off (`OSWORLD_RECORDING_UPDATE=off`). The one task that needs systemd (`b6781586`, `timedatectl`) cannot run here.
 - The image's guest server predates upstream's X connection leak fix ([xlang-ai/OSWorld#500](https://github.com/xlang-ai/OSWorld/pull/500), `8253399d`): each `/screenshot` leaks one X client until Xorg refuses new ones at about 230 screenshots, the server dies with a 500 and supervisord restarts it, and the runner gets no screenshot. The template installs upstream's fixed `pyxcursor.py` ([`guest/pyxcursor.py`](guest/pyxcursor.py), byte-identical to OSWorld `824274da`) over the image's; `main.py` is unchanged.
+- trycua's image sets `LANG=en_US.UTF-8` for every program, while the official VM's sessions take its `/etc/default/locale`, `en_HK.UTF-8`. The start script loads that file before trycua's entrypoint, so units, paper size and LibreOffice's defaults match the VM.
+- `bridge.py` retries a WebSocket upgrade the gateway never answers (3 tries of 10 s); no byte has reached the guest by then.
 - `revert_to_snapshot` replaces the sandbox rather than reverting a VM, so every task starts from the template's boot snapshot.
 - The desktop is 4 vCPU and 8 GiB, against the docker provider's 4 vCPU and 4 GiB. VNC (8006) is not bridged.
 - Egress is the sandbox's own. Upstream's proxy for the tasks marked `proxy: true` is a paid service; runs here pass `--no-enable_proxy`.
