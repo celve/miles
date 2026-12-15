@@ -1158,3 +1158,25 @@ def test_a_whole_text_command_inside_a_quoted_text_is_no_command():
                                            ["eggs", "milk"], ["Replace the text with apples"], [("Replace the text with apples", 2)])  # fmt: skip
     with pytest.raises(SpecError, match="admits 'eggs'|admits 'milk'"):
         compile_spec(spec, start, end)
+
+
+@pytest.mark.parametrize(
+    "start_text,end_text,instruction,why",
+    [
+        ("Draft report.\n", "Final\n", 'Replace the text after the first word in list.txt with "Final" and save it.', "admits 'Draft report.'"),
+        ("eggs\nmilk\nbread\n", "apples\n", 'Replace the text in the first two lines of list.txt with "apples" and save it.', "admits"),
+        ("Draft report.\n", "Final\n", 'Replace the first line of list.txt with "Final" and save it.', None),
+        ("Draft report.\n", "Final\n", 'Replace the first line with "Final" and save list.txt.', None),
+        ("eggs\nmilk\n", "Final\n", 'Replace the text in list.txt with "Final" and save it.', None),
+    ],
+)  # fmt: skip
+def test_a_whole_text_replacement_has_the_whole_text_as_its_object(start_text, end_text, instruction, why):
+    removed, added = start_text.splitlines(), end_text.splitlines()
+    trace, spec, start, end = lines_edited(
+        start_text, end_text, instruction, removed, added, [(added[0], len(removed))]
+    )
+    if why is None:
+        assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
+    else:
+        with pytest.raises(SpecError, match=why):
+            compile_spec(spec, start, end)
