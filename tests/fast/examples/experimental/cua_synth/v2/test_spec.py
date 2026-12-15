@@ -1033,6 +1033,24 @@ def test_a_row_is_keyed_by_a_field_one_level_deep_when_no_top_level_field_tells_
         )
 
 
+def test_a_row_key_field_the_instruction_never_states_is_refused():
+    twins = [
+        {**CHATS[0], "isAlert": True},
+        {**CHATS[1], "user": {**CHATS[1]["user"], "name": "张伟"}, "isAlert": False},
+    ]
+    gyms = [*ROWS, {"id": "t4", "text": "Gym", "owner": "me", "done": False, "color": "red"}]
+    start = with_todo(chats=twins, items=gyms)
+    cases = [
+        ("todo.chats", {"user.name": "张伟", "isAlert": True}, "isMuted", "张伟"),
+        ("todo.items", {"text": "Gym", "color": "red"}, "done", "Gym"),
+    ]
+
+    for path, key, field, text in cases:
+        with pytest.raises(SpecError, match="selects a row by key fields .* the instruction never states"):
+            compiled([entry(path, True, entity="row", key=key, field=field)], start=start, end=start,
+                     instruction=f"Do it for “{text}”", literals=[{"text": text, "entry": 0, "to": "key"}])  # fmt: skip
+
+
 def test_a_key_bound_on_one_entry_of_a_row_names_that_row_only():
     end = with_todo(chats=[{**CHATS[0], "isMuted": True}, {**CHATS[1], "isSticky": True}])
     rows = [
@@ -1082,7 +1100,12 @@ def test_the_start_value_of_a_required_change_may_be_said_unbound():
         instruction="Move the size from level 2 to level 3",
         literals=[{"text": "3", "entry": 0}],
     )
-    for said, unbound in (("把字号从 4 调到 3", "4"), ("把字号从 3 调到 2", "2"), ("把字号调到 3，不是 2", "2")):
+    for said, unbound in (
+        ("把字号从 4 调到 3", "4"),
+        ("把字号从 3 调到 2", "2"),
+        ("把字号调到 3，不是 2", "2"),
+        ("把字号从 2 调到 3，再调回 2", "2"),
+    ):
         with pytest.raises(SpecError, match=rf"literals \['{unbound}'\] are bound to no entry"):
             compiled(size, start=start, end=end, instruction=said, literals=[{"text": "3", "entry": 0}])
 

@@ -436,11 +436,11 @@ def _check_literals(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bun
         ]
         if entry.entity in ("row", "removed_row") and not any(b.to == "key" for b in [*bound, *keyed]):
             raise SpecError(f"required entry {index} names a row the instruction never names by its key")
-        if entry.entity == "removed_row":
-            keys = [b for b in bound if b.to == "key"]
+        if entry.entity in ("row", "removed_row"):
+            keys = [b for b in [*bound, *keyed] if b.to == "key"]
             if unstated := _unstated_key(entry, keys):
                 raise SpecError(
-                    f"required entry {index} removes a row whose key fields {unstated} the instruction never states"
+                    f"required entry {index} selects a row by key fields {unstated} the instruction never states"
                 )
             if (named := _named_rows(entry, keys, start, spec.actor)) != 1:
                 raise SpecError(
@@ -463,9 +463,15 @@ def _same_row(a: Entry, b: Entry) -> bool:
 _FROM = re.compile(r"(?:\bfrom|从|由)[^\d\0]{0,12}\0(?!\d)", re.IGNORECASE)
 
 
+def _said_from(text: str, instruction: str) -> bool:
+    """Whether ``instruction`` says ``text`` once, right after a "from" word; a second mention may be a target."""
+    marked, count = re.subn(rf"(?<!\d){re.escape(text)}(?!\d)", "\0", instruction)
+    return count == 1 and _FROM.search(marked) is not None
+
+
 def _from_values(spec: Spec, start: Bundle) -> list[str]:
-    """The start values of the fields the spec requires to change, as the instruction says them after "from" (从, 由),
-    which need no binding ("from level 2 to level 3"): the verifier checks only the target."""
+    """The start values of the fields the spec requires to change, as the instruction says them once, after "from" (从,
+    由), which need no binding ("from level 2 to level 3"): the verifier checks only the target."""
     out = []
     for e in spec.entries:
         if e.cls != "required" or e.value is None or e.entity not in ("field", "row"):
@@ -476,7 +482,7 @@ def _from_values(spec: Spec, start: Bundle) -> list[str]:
             else resolve(start.sources.get(e.source), e.path)
         )
         if not any(same(before, v) for v in admitted(e, start)):
-            out += [d for d in displays(before) if _FROM.search(spec.instruction.replace(d, "\0"))]
+            out += [d for d in displays(before) if _said_from(d, spec.instruction)]
     return out
 
 
