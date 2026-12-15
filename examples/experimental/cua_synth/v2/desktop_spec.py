@@ -146,18 +146,20 @@ def check(spec: Spec, start: Bundle, end: Bundle) -> None:
 
 
 def _check_labels(spec: Spec) -> None:
-    """Each required setting is named by its label's words, and a setting with options by its value's label."""
+    """Each required setting is named by its label's words outside the values the instruction states, and a setting
+    with options by its value's label."""
     tokens = _tokens(spec.instruction)
     for index, entry in enumerate(spec.entries):
         if entry.cls != "required" or entry.source == "files":
             continue
+        named = _naming_tokens(spec, entry)
         label = label_of(entry.source, keys_of(entry))
         if label is None:
             raise SpecError(
                 f"required entry {index} ({entry.source}:{entry.path}) is a setting with no known label "
                 "(desktop_labels.json), so its instruction cannot be checked: require another change"
             )
-        if not _said(label["words"], tokens):
+        if not _said(label["words"], named):
             raise SpecError(
                 f"required entry {index} is the setting {label['where']} shows as {label['label']!r}: "
                 "name it by that label in the instruction"
@@ -171,11 +173,24 @@ def _check_labels(spec: Spec) -> None:
                 )
 
 
+def _naming_tokens(spec: Spec, entry: Entry) -> list[str]:
+    """The instruction's words less its quoted texts and the entry's own values, which state a value, not a setting."""
+    text = spec.instruction
+    for quoted in instruction_literals(spec.instruction):
+        text = text.replace(quoted, " ")
+    stated = {t for v in admitted(entry) for d in value_displays(v, entry.source) for t in _tokens(d)}
+    return [t for t in _tokens(text) if t not in stated]
+
+
+def _options(entry: Entry, value: Any) -> list[list[str]]:
+    """The label words of the option ``value`` is, for a setting with options; empty for any other."""
+    label = label_of(entry.source, keys_of(entry)) if entry.entity == "field" and entry.source != "files" else None
+    return ((label or {}).get("options") or {}).get(str(value), [])
+
+
 def _option_said(entry: Entry, value: Any, instruction: str) -> bool:
     """Whether the instruction names ``value`` by its option's label, as a setting with options is asked for."""
-    label = label_of(entry.source, keys_of(entry)) if entry.entity == "field" and entry.source != "files" else None
-    option = ((label or {}).get("options") or {}).get(str(value))
-    return option is not None and _said(option, _tokens(instruction))
+    return _said(_options(entry, value), _tokens(instruction))
 
 
 def _tokens(text: str) -> list[str]:
@@ -184,8 +199,8 @@ def _tokens(text: str) -> list[str]:
 
 
 def _said(alternatives: list[list[str]], tokens: list[str]) -> bool:
-    """Whether every word of one alternative begins a token of the instruction."""
-    return any(all(any(t.startswith(w) for t in tokens) for w in words) for words in alternatives)
+    """Whether every word of one alternative is a word of the instruction."""
+    return any(all(w in tokens for w in words) for words in alternatives)
 
 
 def inexpressible(changes: list[Change]) -> list[str]:
@@ -200,9 +215,13 @@ def inexpressible(changes: list[Change]) -> list[str]:
 
 
 def as_stored(spec: Spec, end: Bundle) -> Spec:
-    """``spec`` with each setting's target written as the explorer's end stores it when they differ only in form: the
-    quotes gsettings and LibreOffice keep around a string, a GVariant number's type, or the text of a number or a
-    switch."""
+    """``spec`` with each setting's target written as the explorer's end stores it when they differ only in form: a
+    gsettings value's GVariant text (quotes, a number's type) around the content the author wrote and the instruction
+    states, or a config number or switch the author wrote as text. A stored string's content is never changed: a
+    config string holds what the user typed, quotes included."""
+    said = {_norm(t) for t in instruction_literals(spec.instruction)} | {
+        _norm(w) for w in _WORD.findall(spec.instruction)
+    }
     after = snapshot_diff.state(end.sources)
     entries = []
     for entry in spec.entries:
@@ -211,21 +230,28 @@ def as_stored(spec: Spec, end: Bundle) -> Spec:
                 stored = snapshot_diff.resolve(after.get(entry.source), keys_of(entry))
             except SpecError:
                 stored = None
-            target = entry.value.target
-            if _scalar(stored) and _scalar(target) and stored != target and _same_text(target, stored):
+            if _stored_form(entry.source, entry.value.target, stored, said):
                 entry = entry.model_copy(update={"value": entry.value.model_copy(update={"target": stored})})
         entries.append(entry)
     return spec.model_copy(update={"entries": entries})
 
 
-def _same_text(target: Any, stored: Any) -> bool:
-    def bare(text: str) -> str:
-        if typed := _TYPED.fullmatch(text):
-            return typed.group(1)
-        return text[1:-1] if len(text) > 1 and text[0] == text[-1] and text[0] in "'\"" else text
+def _stored_form(source: str, target: Any, stored: Any, said: set[str]) -> bool:
+    if not (_scalar(stored) and _scalar(target)) or stored == target:
+        return False
+    if source == "gsettings" and isinstance(stored, str) and isinstance(target, str):
+        content = _gvariant(stored)
+        return content is not None and (_gvariant(target) or target) == content and _norm(content) in said
+    if isinstance(stored, str):
+        return isinstance(target, (int, float)) and not isinstance(target, bool) and json.dumps(target) == stored
+    return isinstance(target, str) and json.dumps(stored) == target
 
-    stored_text = bare(stored if isinstance(stored, str) else json.dumps(stored))
-    return bare(target if isinstance(target, str) else json.dumps(target)) == stored_text
+
+def _gvariant(text: str) -> str | None:
+    """A GVariant value's content as gsettings prints it: a typed number's digits, a quoted string's text."""
+    if typed := _TYPED.fullmatch(text):
+        return typed.group(1)
+    return text[1:-1] if len(text) > 1 and text[0] == text[-1] and text[0] in "'\"" else None
 
 
 def _check_entry(entry: Entry, app: str, before: dict, after: dict, where: str) -> None:
@@ -285,7 +311,9 @@ def _check_literals(spec: Spec) -> None:
             raise SpecError(f"literal {b.text!r} is not a quoted text or number of the instruction")
         if not 0 <= b.entry < len(spec.entries) or b.to != "value":
             raise SpecError(f"literal {b.text!r} binds no value of an entry: desktop entries have no keys")
-        shown = [d for v in _bindable(spec.entries[b.entry]) for d in value_displays(v)]
+        entry = spec.entries[b.entry]
+        shown = [d for v in _bindable(entry) for d in value_displays(v, entry.source)]
+        shown += [" ".join(w) for v in _bindable(entry) for w in _options(entry, v)]
         if _norm(b.text) not in {_norm(d) for d in shown}:
             raise SpecError(f"literal {b.text!r} does not state the value of entry {b.entry} (shown as {shown})")
     if unbound := [t for t in literals if _norm(t) not in {_norm(b.text) for b in spec.literals}]:
@@ -296,7 +324,7 @@ def _check_literals(spec: Spec) -> None:
             continue
         said = {_norm(b.text) for b in spec.literals if b.entry == index}
         for value in admitted(entry):
-            shown = {_norm(d) for d in value_displays(value)}
+            shown = {_norm(d) for d in value_displays(value, entry.source)}
             if value is None or isinstance(value, bool) or str(value).strip("'") in SWITCHES:
                 continue
             if _option_said(entry, value, spec.instruction):
@@ -345,15 +373,13 @@ def _bindable(entry: Entry) -> list:
     return admitted(entry) if entry.value is not None else []
 
 
-def value_displays(value: Any) -> list[str]:
-    """How a desktop value reads in an instruction: as ``spec.displays`` does, a string stored in quotes (GVariant,
-    LibreOffice) without them, and a typed GVariant number as its number."""
+def value_displays(value: Any, source: str) -> list[str]:
+    """How a desktop value of ``source`` reads in an instruction: as ``spec.displays`` does, a gsettings value as its
+    GVariant content, and a presentation paragraph without its slide and placeholder lead."""
     out = displays(value)
-    if isinstance(value, str) and (typed := _TYPED.fullmatch(value)):
-        out += displays(typed.group(1))
-    if isinstance(value, str) and len(value) > 1 and value[0] == value[-1] and value[0] in "'\"":
-        out.append(value[1:-1])
-    if isinstance(value, str) and (where := snapshot_diff.LOCATED.match(value)):
+    if isinstance(value, str) and source == "gsettings" and (content := _gvariant(value)) is not None:
+        out += displays(content)
+    if isinstance(value, str) and source == "files" and (where := snapshot_diff.LOCATED.match(value)):
         out.append(value[where.end() :])
     return out
 

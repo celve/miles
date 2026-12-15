@@ -9,6 +9,7 @@ import copy
 import dataclasses
 import io
 import json
+import re
 import subprocess
 import sys
 import zipfile
@@ -727,6 +728,7 @@ VLC = "/home/user/.config/vlc/vlcrc"
         ("playlist-tree", "1", "In VLC, create a new playlist.", "shows as 'Display playlist tree'"),
         ("qt-notification", "2", "In VLC, always show the media change popup.", None),
         ("qt-notification", "2", 'In VLC, set the notification setting to "2".', "which the app shows as 'always'"),
+        ("qt-notification", "2", 'In VLC, set the media change popup to "Always".', None),
         ("audio-filter", "equalizer", "In VLC, turn on the equalizer.", "no known label"),
     ],
 )
@@ -735,7 +737,7 @@ def test_a_required_setting_is_named_by_the_label_the_app_shows_for_it(key, valu
     end = with_setting(trace.last, "config", (VLC, key), value)
     end = with_setting(end, "config", (VLC, "one-instance"), value if key == "one-instance" else "0")
     start = with_setting(trace.start, "config", (VLC, "one-instance"), "0")
-    literals = [{"text": "2", "entry": 0}] if '"2"' in instruction else []
+    literals = [{"text": q, "entry": 0} for q in re.findall(r'"([^"]+)"', instruction)]
     spec = Spec.model_validate({"app": "vlc", "instruction": instruction, "literals": literals, "entries": [
         {"class": "required", "source": "config", "path": f'["{VLC}"].{key}', "value": {"target": value}}]})  # fmt: skip
     if why is None:
@@ -788,3 +790,54 @@ def test_the_author_sees_each_desktop_settings_label():
     author(Generator(client, CostLedger()), FIXTURES / "vlc-one-instance", desktop_spec.masks(), brief)
     (change,) = json.loads(client.seen[0][1]["content"][0]["text"])["changes"]
     assert change["label"].startswith("Allow only one instance (VLC Tools › Preferences")
+
+
+XCU = "/home/user/.config/libreoffice/4/user/registrymodifications.xcu"
+CITY = "/org.openoffice.UserProfile/Data/l"
+
+
+def authored(tmp_path, recorded, end, reply, cell):
+    from examples.experimental.cua_synth.v2.bundle import TraceWriter
+
+    writer = TraceWriter(tmp_path / "trace", family="desktop", record=recorded.record, template=recorded.template)
+    writer.add(recorded.start)
+    writer.add(end)
+    brief = CellBrief(try_id="t", cell_id=cell, wording="change a setting", memory=(), value_seeds=(), depth_target=4)
+    spec = author(
+        Generator(FixtureClient(json.dumps(reply)), CostLedger()), tmp_path / "trace", desktop_spec.masks(), brief
+    )
+    return spec, task_record(spec, compile_spec(spec, recorded.start, end), dict(recorded.record))
+
+
+def test_a_config_string_keeps_what_the_user_typed_quotes_included(tmp_path):
+    recorded = Trace.load(FIXTURES / "writer-append-docx")
+    unedited = dataclasses.replace(
+        recorded.last, sources={**recorded.last.sources, "files": recorded.start.sources["files"]}
+    )
+    typed = with_setting(unedited, "config", (XCU, CITY), '"Lisbon"')
+    plain = with_setting(unedited, "config", (XCU, CITY), "Lisbon")
+    reply = {"instruction": 'In LibreOffice, set the City in your user data to "Lisbon".', "literals": [{"text": "Lisbon", "entry": 0}],
+             "entries": [{"class": "required", "source": "config", "path": f'["{XCU}"]["{CITY}"]', "value": {"target": "Lisbon"}}]}  # fmt: skip
+    spec, record = authored(tmp_path, recorded, typed, reply, "desktop/writer/writer/settings")
+    assert spec.entries[0].value.target == "Lisbon"
+    assert (scored(record, recorded.start, typed), scored(record, recorded.start, plain)) == (0.0, 1.0)
+
+
+def test_a_documents_text_is_never_read_as_a_gvariant_number():
+    trace, _ = loaded("gedit-append-save")
+    end = with_file(trace.last, f"{D}/list.txt", "eggs\nuint32 8\n")
+    spec = Spec.model_validate({**SPECS["gedit-append-save"], "instruction": 'Add "8" at the end of the list and save it.',
+                                "entries": [member(f"{D}/list.txt", "uint32 8")], "literals": [{"text": "8", "entry": 0}]})  # fmt: skip
+    with pytest.raises(SpecError, match="does not state the value"):
+        compile_spec(spec, trace.start, end)
+
+
+def test_a_setting_is_named_outside_the_value_the_instruction_states():
+    recorded = Trace.load(FIXTURES / "writer-append-docx")
+    end = with_setting(recorded.last, "config", (XCU, CITY), "City of Lisbon")
+    spec = Spec.model_validate({"app": "writer", "instruction": 'Set the First name to "City of Lisbon".',
+                                "literals": [{"text": "City of Lisbon", "entry": 0}],
+                                "entries": [{"class": "required", "source": "config", "path": f'["{XCU}"]["{CITY}"]',
+                                             "value": {"target": "City of Lisbon"}}]})  # fmt: skip
+    with pytest.raises(SpecError, match="shows as 'City'"):
+        compile_spec(spec, recorded.start, end)
