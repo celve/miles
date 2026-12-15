@@ -256,13 +256,12 @@ def manifest_rows(
 ) -> tuple[list[dict], list[dict]]:
     """The calibration manifest (independent label where given and decided, else the verifier's) and its label
     table: every rollout's verifier label, independent label and the one used (None when excluded: ``cant_tell``, or
-    no label at all). A rollout in a half named by ``require`` without an independent label is refused, never filled
-    from the verifier."""
-    if missing := [
-        r["dir"] for r in rows if calibrate.half(r["task"]) in require and packet_id(r["dir"]) not in labels
-    ]:
+    no label at all). A rollout in a half named by ``require``, or of a held-out task (``--split test``, a fresh
+    evaluation set), without an independent label is refused, never filled from the verifier."""
+    needs = [r for r in rows if calibrate.half(r["task"]) in require or r["record"].split == "held_out"]
+    if missing := [r["dir"] for r in needs if packet_id(r["dir"]) not in labels]:
         raise ValueError(
-            f"{len(missing)} rollouts of the {sorted(require)} half have no independent label: {missing[:5]}"
+            f"{len(missing)} rollouts of the {sorted(require)} half or held out have no independent label: {missing[:5]}"
         )
     manifest, table = [], []
     for row in rows:

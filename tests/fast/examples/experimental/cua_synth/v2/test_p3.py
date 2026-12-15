@@ -129,6 +129,16 @@ def test_a_half_that_needs_independent_labels_refuses_a_rollout_without_one(tmp_
     assert [m["rollout"] for m in manifest] == [str(unlabelled.trace_dir.parent)]
 
 
+def test_a_held_out_rollout_needs_an_independent_label_whichever_half_it_hashes_to(tmp_path):
+    test_tasks = [c for c in p3.candidates(split="test")]
+    task = next(c for c in test_tasks if calibrate.half(c.id) == "dev")
+    task.save(tmp_path / "candidates" / task.id)
+    rollout(tmp_path, 0, task=task.id, reward=1.0)
+
+    with pytest.raises(ValueError, match="held out have no independent label"):
+        p3.manifest_rows(p3.rollouts(tmp_path), {}, "policy")
+
+
 def test_a_rollout_with_no_logged_first_turn_is_refused_not_given_the_catalog_prompt(tmp_path):
     candidate(tmp_path)
     rollout(tmp_path, 0, shown=None)

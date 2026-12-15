@@ -157,12 +157,16 @@ def frame_paths(trace: Trace, trace_dir: Path, masks: Masks, frame_set: str = "k
 
 def context_frames(trace: Trace, masks: Masks, on_disk: Sequence[int]) -> list[int]:
     """Frame 0, each frame where the material change moved and the frame before it (the screen its action was taken
-    on), and the last ``CONTEXT_LAST`` frames on disk; past ``MAX_CONTEXT_FRAMES``, the earliest changes are dropped."""
-    tail = sorted(on_disk)[-CONTEXT_LAST:]
-    pairs = [f for n in change_frames(trace, masks)[1:] for f in (n - 1, n) if f not in tail and f > 0]
-    pairs = list(dict.fromkeys(pairs))
-    room = MAX_CONTEXT_FRAMES - 1 - len(tail)
-    return sorted({0, *tail, *(pairs[-room:] if room > 0 else ())} & set(on_disk))
+    on), and the last ``CONTEXT_LAST`` frames on disk; past ``MAX_CONTEXT_FRAMES``, the earliest changes are dropped,
+    each with its frame before."""
+    disk = set(on_disk)
+    chosen = {0, *sorted(disk)[-CONTEXT_LAST:]} & disk
+    for n in reversed(change_frames(trace, masks)[1:]):
+        pair = {n - 1, n} & disk
+        if len(chosen | pair) > MAX_CONTEXT_FRAMES:
+            break
+        chosen |= pair
+    return sorted(chosen)
 
 
 def messages(evidence: Evidence, masks: Masks, prompt: str = "v1") -> list[dict]:

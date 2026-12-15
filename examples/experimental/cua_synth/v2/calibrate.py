@@ -192,17 +192,17 @@ def report(rows_by_arm: dict[str, list[dict]]) -> dict:
     return out
 
 
-def complete(item: Item, masks_for: Callable[[Trace], Masks]) -> bool:
-    """Whether a rollout can be judged in both arms: an end bundle, and key frames on disk."""
+def complete(item: Item, masks_for: Callable[[Trace], Masks], frame_set: str = "key") -> bool:
+    """Whether a rollout can be judged in both arms: an end bundle, and frames of ``frame_set`` on disk."""
     trace = Trace.load(item.trace_dir)
-    return trace.end is not None and bool(frame_paths(trace, item.trace_dir, masks_for(trace)))
+    return trace.end is not None and bool(frame_paths(trace, item.trace_dir, masks_for(trace), frame_set))
 
 
 def calibrate(
     judge: Judge, items: Sequence[Item], masks_for: Callable[[Trace], Masks], frame_set: str = "key"
 ) -> tuple[dict, dict]:
     """The report over the complete ``items`` in both arms, the incomplete ones apart, and the judged rows."""
-    paired = [i for i in items if complete(i, masks_for)]
+    paired = [i for i in items if complete(i, masks_for, frame_set)]
     rows = {arm: judge_items(judge, paired, masks_for, frames=arm == "frames", frame_set=frame_set) for arm in ARMS}
     result = report(rows) | {"incomplete": [i.rollout for i in items if i not in paired]}
     result["invalid_replies"] = {arm: [r["rollout"] for r in rows[arm] if r["call_id"] is None] for arm in ARMS}

@@ -68,7 +68,17 @@ def test_context_frames_add_the_screen_before_each_change_and_the_last_frames(tm
 
     assert context_frames(trace, MASKS, range(12)) == [0, 1, 2, 9, 10, 11]
     monkeypatch.setattr(judge_mod, "MAX_CONTEXT_FRAMES", 5)
-    assert context_frames(trace, MASKS, range(12)) == [0, 2, 9, 10, 11]
+    assert context_frames(trace, MASKS, range(12)) == [0, 9, 10, 11]
+
+
+def test_the_context_cap_keeps_each_change_with_the_screen_before_it(tmp_path, monkeypatch):
+    trace = Trace.load(rollout(tmp_path, 0).trace_dir)
+    monkeypatch.setattr(judge_mod, "change_frames", lambda trace, masks: [0, 2, 4, 6, 8, 10, 12, 14, 28])
+
+    shown = context_frames(trace, MASKS, range(31))
+
+    assert len(shown) <= judge_mod.MAX_CONTEXT_FRAMES
+    assert shown == [0, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 27, 28, 29, 30]
 
 
 def test_context_evidence_shows_more_frames_than_key_evidence(tmp_path):
