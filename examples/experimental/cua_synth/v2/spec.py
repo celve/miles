@@ -924,11 +924,8 @@ def _check_time(group: list[Entry], spec: Spec, start: Bundle, end: Bundle) -> N
     if not said:
         return
     target = _stamp_target(group, end)
-    row = explorer_new_row(group, start, end)
-    # a time the app shows relative to now (X's "刚刚") is derived from its stamp, so no policy sets it
-    fields = sorted(f for f in {*row_fields(group), *row}
-                    if _TIME_FIELD.search(f) and f not in BOOKKEEPING and not declared_stamps(target, f)
-                    and not (isinstance(row.get(f), str) and _RELATIVE_TIME.fullmatch(row[f])))  # fmt: skip
+    fields = sorted(f for f in {*row_fields(group), *explorer_new_row(group, start, end)}
+                    if _TIME_FIELD.search(f) and f not in BOOKKEEPING and not declared_stamps(target, f))  # fmt: skip
     if fields and not any(e.cls == "required" and e.field in fields for e in group):
         raise SpecError(
             f"{group[0].path}: the instruction says when ({said}) but no required entry checks the new row's time"

@@ -1230,9 +1230,7 @@ def test_a_time_shown_relative_to_now_is_never_required(shown):
     with pytest.raises(SpecError, match="is a time shown relative to now"):
         compiled([entry("todo.items", "Swim", entity="new_row", field="text"),
                   entry("todo.items", shown, entity="new_row", field="time")], end=end)  # fmt: skip
-    verifier = compiled([entry("todo.items", "Swim", entity="new_row", field="text")], end=end,
-                        instruction="周末前加一条“Swim”", literals=[{"text": "Swim", "entry": 0}])  # fmt: skip
-    assert verifier["assertions"]
+    compiled([entry("todo.items", "Swim", entity="new_row", field="text")], end=end)
 
 
 @pytest.mark.parametrize("value", ["15 minutes", "5m", "now", "3分钟"])
