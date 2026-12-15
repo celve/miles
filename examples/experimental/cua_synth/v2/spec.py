@@ -251,6 +251,13 @@ def check_spec(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle] 
             if browser_page_fields.reads_draft(fields, _field_steps(entry)):
                 raise SpecError(f"{where}: a draft (state the UI writes while typing) is never required")
     _check_overlaps(spec, start)
+    for i, entry in enumerate(spec.entries):
+        if entry.cls == "forbidden" and (done := _done_at_end(entry, start, end, spec.actor)):
+            raise SpecError(
+                f"entry {i} ({entry.source}:{entry.path}): the explorer's end holds the change this entry forbids"
+                f" ({done}), so the verifier would fail the explorer's own run: a change the explorer made is required,"
+                " with the instruction asking for it, or incidental"
+            )
     for group in new_row_groups(spec):
         if not any(e.cls == "required" for e in group):
             raise SpecError(f"{group[0].path}: a new row the spec allows is one it requires; name its required field")
@@ -305,7 +312,12 @@ def _check_entry(entry: Entry, spec: Spec, start: Bundle, end: Bundle, where: st
     if entry.cls != "required":
         return
     if entry.value is None:
-        raise SpecError(f"{where}: a required entry states its value")
+        member = (
+            f": a member is the value, {{'target': {entry.field!r}}}, with no field, and its text binds 'to': 'value'"
+            if entry.entity == "member" and entry.field
+            else ""
+        )
+        raise SpecError(f"{where}: a required entry states its value{member}")
     value = value_of(entry, start)
     if entry.match == "normalized":
         raise SpecError(f"{where}: normalized is refused: mobilegym-assert has no case-insensitive match")
@@ -335,8 +347,34 @@ def owner_fields(entry: Entry) -> tuple[str, ...]:
     return tuple(f for f in OWNER_FIELDS if f not in other)
 
 
+def _done_at_end(entry: Entry, start: Bundle, end: Bundle, actor: dict) -> str | None:
+    """The change a forbidden field, row field or member names, when the explorer's end holds it."""
+    if entry.entity == "member" and entry.value is not None:
+        value = value_of(entry, start)
+        held = [_has(resolve(b.sources.get(entry.source), entry.path), value) for b in (start, end)]
+        return None if held[0] == held[1] else f"{value!r} {'removed' if held[0] else 'added'}"
+    if entry.entity == "field":
+        before, after = (resolve(b.sources.get(entry.source), entry.path) for b in (start, end))
+    elif entry.entity == "row":
+        row, _ = row_of(entry, start, actor)
+        rows = resolve(end.sources.get(entry.source), entry.path)
+        kept = (
+            [r for r in rows if isinstance(r, dict) and identity(r) == identity(row)] if isinstance(rows, list) else []
+        )
+        if identity(row) is None or not kept:
+            return None
+        before, after = row.get(entry.field), kept[0].get(entry.field)
+    else:
+        return None
+    return None if _canonical(before) == _canonical(after) else f"{before!r} -> {after!r}"
+
+
+def _has(values: Any, value: Any) -> bool:
+    return isinstance(values, list) and any(same(v, value) for v in values)
+
+
 def _check_key(entry: Entry, start: Bundle, actor: dict, where: str) -> None:
-    generated = [k for k in entry.key if _generated(k) or k in owner_fields(entry)]
+    generated = [k for k in entry.key if _generated(k.rsplit(".", 1)[-1]) or k in owner_fields(entry)]
     if generated:
         raise SpecError(f"{where}: a row's key is its natural key, not the generated or owner fields {generated}")
     row_of(entry, start, actor)
@@ -379,7 +417,7 @@ def _check_literals(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bun
         if not _states(b, spec.entries[b.entry], start):
             shown = _shown(b, spec.entries[b.entry], start)
             raise SpecError(f"literal {b.text!r} does not state the {b.to} of entry {b.entry} (shown as {shown})")
-    bound = {_norm(t) for t in [*(b.text for b in spec.literals), *labels]}
+    bound = {_norm(t) for t in [*(b.text for b in spec.literals), *labels, *_from_values(spec, start)]}
     unbound = [t for t in literals if _norm(t) not in bound]
     if unbound:
         why = "; ".join(f"{t!r} {_not_label(t, spec, start, end, during)}" for t in unbound)
@@ -390,13 +428,19 @@ def _check_literals(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bun
         if entry.cls != "required":
             continue
         bound = [b for b in spec.literals if b.entry == index and b.text not in labels]
-        if entry.entity in ("row", "removed_row") and not any(b.to == "key" for b in bound):
+        # a key bound on another entry of the same row names this one too
+        keyed = [
+            b
+            for b in spec.literals
+            if b.to == "key" and b.text not in labels and _same_row(spec.entries[b.entry], entry)
+        ]
+        if entry.entity in ("row", "removed_row") and not any(b.to == "key" for b in [*bound, *keyed]):
             raise SpecError(f"required entry {index} names a row the instruction never names by its key")
-        if entry.entity == "removed_row":
-            keys = [b for b in bound if b.to == "key"]
+        if entry.entity in ("row", "removed_row"):
+            keys = [b for b in [*bound, *keyed] if b.to == "key"]
             if unstated := _unstated_key(entry, keys):
                 raise SpecError(
-                    f"required entry {index} removes a row whose key fields {unstated} the instruction never states"
+                    f"required entry {index} selects a row by key fields {unstated} the instruction never states"
                 )
             if (named := _named_rows(entry, keys, start, spec.actor)) != 1:
                 raise SpecError(
@@ -409,6 +453,38 @@ def _check_literals(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bun
             word = entry.entity == "field" and _norm(str(value)) in words
             if not word and not said & {_norm(d) for d in displays(value)}:
                 raise SpecError(f"required entry {index} admits {value!r}, which the instruction never states")
+
+
+def _same_row(a: Entry, b: Entry) -> bool:
+    return a.entity == b.entity == "row" and (a.source, a.path, a.key) == (b.source, b.path, b.key)
+
+
+# "from" and at most a few words before a value, marked \0
+_FROM = re.compile(r"(?:\bfrom|从|由)[^\d\0]{0,12}\0(?!\d)", re.IGNORECASE)
+
+
+def _said_from(text: str, instruction: str) -> bool:
+    """Whether ``instruction`` says ``text`` once, right after a "from" word, read in NFKC as the literals are (a
+    fullwidth ２ is a 2); a second mention may be a target."""
+    marked, count = re.subn(rf"(?<!\d){re.escape(_norm(text))}(?!\d)", "\0", _norm(instruction))
+    return count == 1 and _FROM.search(marked) is not None
+
+
+def _from_values(spec: Spec, start: Bundle) -> list[str]:
+    """The start values of the fields the spec requires to change, as the instruction says them once, after "from" (从,
+    由), which need no binding ("from level 2 to level 3"): the verifier checks only the target."""
+    out = []
+    for e in spec.entries:
+        if e.cls != "required" or e.value is None or e.entity not in ("field", "row"):
+            continue
+        before = (
+            row_of(e, start, spec.actor)[0].get(e.field)
+            if e.entity == "row"
+            else resolve(start.sources.get(e.source), e.path)
+        )
+        if not any(same(before, v) for v in admitted(e, start)):
+            out += [d for d in displays(before) if _said_from(d, spec.instruction)]
+    return out
 
 
 def _check_destinations(spec: Spec, labels: list[str]) -> None:
@@ -448,8 +524,8 @@ def _named_rows(entry: Entry, bindings: list[Binding], start: Bundle, actor: dic
     for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, dict) or any(row.get(k) != v for k, v in owned.items()):
             continue
-        own = entry.model_copy(update={"key": {k: row.get(k) for k in entry.key}})
-        named += said <= {_norm(d) for k in entry.key for d in displays(row.get(k))} | {
+        own = entry.model_copy(update={"key": {k: key_field(row, k) for k in entry.key}})
+        named += said <= {_norm(d) for k in entry.key for d in displays(key_field(row, k))} | {
             _norm(d) for d in key_displays(own)
         }
     return named
@@ -674,13 +750,11 @@ def row_of(entry: Entry, start: Bundle, actor: dict) -> tuple[dict, list]:
     if not entry.key:
         raise SpecError(f"{entry.source}:{entry.path}: a row entry selects its row by a natural key")
     match = row_match(entry, start, actor)
-    hits = [r for r in rows if isinstance(r, dict) and all(k in r and r[k] == v for k, v in match.items())]
+    hits = [r for r in rows if isinstance(r, dict) and all(key_field(r, k) == v for k, v in match.items())]
     if len(hits) != 1:
         hint = ""
         if not hits:
-            fields = sorted({k for r in rows if isinstance(r, dict) for k, v in r.items()
-                             if isinstance(v, (str, int)) and not isinstance(v, bool) and not _generated(k)
-                             and k not in BOOKKEEPING})  # fmt: skip
+            fields = sorted({k for r in rows if isinstance(r, dict) for k in _key_fields(r, owner_fields(entry))})
             hint = f"; its rows' readable fields are {fields}, and a row the episode adds is a new_row entry"
         raise SpecError(f"{entry.source}:{entry.path}: {match} selects {len(hits)} rows at the start, not 1{hint}")
     return hits[0], rows
@@ -1159,19 +1233,52 @@ _LOOK = re.compile(r"(avatar|cover|icon|color|colour|image|thumb)", re.IGNORECAS
 
 def natural_key(row: dict, rows: list, counterparty: frozenset[str] = frozenset()) -> dict | None:
     """The fewest readable fields that tell ``row`` from the other rows of its list, never a generated id or an owner
-    field, the list's ``counterparty`` fields first, then name-like ones; None when no one or two fields do."""
+    field, the list's ``counterparty`` fields first, then name-like ones, then those one level of nesting deep (a
+    chat's ``user.name``); None when no one or two fields do."""
     owners = [f for f in OWNER_FIELDS if f not in counterparty]
-    fields = [k for k, v in row.items() if not _generated(k) and k not in owners and k not in BOOKKEEPING
-              and not _LOOK.search(k)
-              and isinstance(v, (str, int)) and not isinstance(v, bool) and displays(v)]  # fmt: skip
     rank = [*sorted(counterparty), *NAME_FIELDS]
-    fields.sort(key=lambda k: (rank.index(k) if k in rank else len(rank), k))
     others = [r for r in rows if isinstance(r, dict) and r is not row]
-    for size in (1, 2):
-        for keys in itertools.combinations(fields, size):
-            if not any(all(same(r.get(k), row[k]) for k in keys) for r in others):
-                return {k: row[k] for k in keys}
+    fields = _key_fields(row, owners, nested=False)
+    for candidates in (fields, fields + [k for k in _key_fields(row, owners) if k not in fields]):
+        candidates.sort(
+            key=lambda k: (
+                "." in k,
+                rank.index(k.rsplit(".", 1)[-1]) if k.rsplit(".", 1)[-1] in rank else len(rank),
+                k,
+            )
+        )
+        for size in (1, 2):
+            for keys in itertools.combinations(candidates, size):
+                if not any(all(same(key_field(r, k), key_field(row, k)) for k in keys) for r in others):
+                    return {k: key_field(row, k) for k in keys}
     return None
+
+
+def key_field(row: dict, name: str) -> Any:
+    """A row's field ``name``, or ``a.b`` one level of nesting deep; ``_ABSENT`` when the row holds none."""
+    if name in row:
+        return row[name]
+    head, _, leaf = name.partition(".")
+    inner = row.get(head)
+    return inner[leaf] if leaf and isinstance(inner, dict) and leaf in inner else _ABSENT
+
+
+def _key_fields(row: dict, owners: Sequence[str] = OWNER_FIELDS, nested: bool = True) -> list[str]:
+    """The fields that may key ``row``: readable, never a generated id, an owner, bookkeeping or a look field."""
+    pairs = [(k, v) for k, v in row.items() if not isinstance(v, dict)]
+    if nested:
+        pairs += [(f"{k}.{n}", x) for k, v in row.items() if isinstance(v, dict) for n, x in v.items()]
+    return [k for k, v in pairs if not _generated(leaf := k.rsplit(".", 1)[-1]) and k not in owners
+            and leaf not in BOOKKEEPING and not _LOOK.search(leaf)
+            and isinstance(v, (str, int)) and not isinstance(v, bool) and displays(v)]  # fmt: skip
+
+
+class _Absent:
+    def __repr__(self) -> str:
+        return "<absent>"
+
+
+_ABSENT = _Absent()
 
 
 def _reference(field: str) -> bool:
