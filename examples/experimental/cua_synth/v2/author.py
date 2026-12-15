@@ -32,6 +32,7 @@ from examples.experimental.cua_synth.v2.spec import (
     compile_spec,
     counterparty_fields,
     natural_key,
+    table,
     task_record,
 )
 
@@ -230,16 +231,21 @@ def _label(change: Change) -> dict:
 
 
 def _row_key(change: Change, start: Bundle) -> dict:
-    """The natural key of the innermost row the change's path selects by a generated id, as ``{"row_key": ...}``."""
+    """The natural key of the innermost row the change's path selects by a generated id, or by its key in a map keyed
+    by its rows' ids, as ``{"row_key": ...}``."""
     for i in reversed(range(1, len(change.keys))):
         step = change.keys[i]
+        container = resolve(start.sources.get(change.source), render(change.keys[:i]))
         if isinstance(step, tuple) and _generated(step[0]):
-            rows = resolve(start.sources.get(change.source), render(change.keys[:i]))
-            row = next((r for r in rows if isinstance(r, dict) and str(r.get(step[0])) == str(step[1])), None) \
-                if isinstance(rows, list) else None  # fmt: skip
-            other = counterparty_fields(change.source, change.keys[:i])
-            key = natural_key(row, rows, other) if row is not None else None
-            return {"row_key": key} if key else {}
+            rows = table(container)
+            row = next((r for r in rows or [] if isinstance(r, dict) and str(r.get(step[0])) == str(step[1])), None)
+        elif isinstance(step, str) and isinstance(container, dict) and table(container) is not None:
+            rows, row = table(container), container.get(step)
+        else:
+            continue
+        other = counterparty_fields(change.source, change.keys[:i])
+        key = natural_key(row, rows, other) if row is not None else None
+        return {"row_key": key} if key else {}
     return {}
 
 

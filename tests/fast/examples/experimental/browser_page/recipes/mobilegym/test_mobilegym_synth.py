@@ -249,6 +249,23 @@ def test_each_row_is_judged_by_its_own_identity_in_a_mixed_list():
     assert mobilegym_synth.assertion_check(assertion, judge_input(init, final), ["notes"])["passed"]
 
 
+def test_a_row_selector_selects_inside_a_map_keyed_by_its_rows_ids_as_in_a_list():
+    init = {"apps": {"redbook": {"notes": {"n1": {"id": "n1", "title": "Old", "tags": []}}}}, "os": {}}
+    final = copy.deepcopy(init)
+    final["apps"]["redbook"]["notes"]["n2"] = {"id": "n2", "title": "New", "tags": ["a"]}
+    del final["apps"]["redbook"]["notes"]["n1"]
+    checks = [
+        ({"path": "redbook.notes", "op": "new_contains_exactly_once", "expected": {"title": "New"}}, True),
+        ({"path": "redbook.notes[title=New].tags", "op": "eq", "expected": ["a"]}, True),
+        ({"path": "redbook.notes[title=New].pinned", "op": "absent"}, True),
+        ({"path": "redbook.notes[id=n1]", "op": "absent"}, True),
+        ({"path": "redbook.notes[id=n1]", "op": "changed"}, True),
+        ({"path": "redbook.notes[title=New].tags", "op": "eq", "expected": []}, False),
+    ]
+    for assertion, passed in checks:
+        assert mobilegym_synth.assertion_check(assertion, judge_input(init, final), ["redbook"])["passed"] is passed
+
+
 def test_rows_without_an_identity_are_new_only_beyond_the_rows_already_there():
     init = {"apps": {"notes": {"tags": [{"name": "a"}]}}, "os": {}}
     final = {"apps": {"notes": {"tags": [{"name": "a"}, {"name": "a"}]}}, "os": {}}
