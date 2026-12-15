@@ -82,14 +82,14 @@ _INSTEAD = re.compile(r"\s+instead\s+of\s+", re.IGNORECASE)
 _CLAUSE = re.compile(r"[;:!?]|\.(?:\s|$)|\b(?:and|but|then|while|also)\b", re.IGNORECASE)
 _CHANGE = re.compile(r"\b(?:change|replace)\b", re.IGNORECASE)
 _NEGATED = re.compile(r"\b(?:not|don't|never|keep|leave|without|except)\b|n't\b", re.IGNORECASE)
-# where a quoted label names a setting: right after a verb that switches one, or listed after such a quote; or in
-# set "<label>" to ...
+# where a quoted label names a setting: right after a verb that switches one, or in set "<label>" to ...; or listed
+# right after a label quoted there
 _AT_SWITCH = re.compile(
-    r"(?:\b(?:enable|disable|activate|deactivate|check|uncheck|tick|untick|toggle|"
-    r"turn\s+(?:on|off)|switch\s+(?:on|off))\s+(?:(?:the|both|option|setting|checkbox)\s+)?"
-    r"|[\"”]\s*(?:,|and|or)\s+)$",
+    r"\b(?:enable|disable|activate|deactivate|check|uncheck|tick|untick|toggle|"
+    r"turn\s+(?:on|off)|switch\s+(?:on|off))\s+(?:(?:the|both|option|setting|checkbox)\s+)?$",
     re.IGNORECASE,
 )
+_LISTED = re.compile(r"\s*(?:,\s*(?:and|or)?|and|or)\s+(?:the\s+)?", re.IGNORECASE)
 _AT_SET = re.compile(r"\bset\s+(?:the\s+)?$", re.IGNORECASE)
 _SET_TO = re.compile(r"\s+to\b", re.IGNORECASE)
 # a GVariant number as gsettings prints it, its type first: "uint32 8"
@@ -447,13 +447,15 @@ def _quoted_spans(instruction: str, text: str) -> list[re.Match]:
 
 
 def _directed(instruction: str, old: str, new: str) -> bool:
-    """Whether the instruction substitutes the quoted ``new`` for ``old`` in one affirmative phrase: change/replace
-    [the word] ``old`` [in ...] to/with/into ``new``, or change ... ``new`` instead of ``old``."""
+    """Whether the instruction substitutes the quoted ``new`` for ``old`` in one phrase, and negates nothing anywhere:
+    change/replace [the word] ``old`` [in ...] to/with/into ``new``, or change ... ``new`` instead of ``old``."""
     for a in _quoted_spans(instruction, old):
         for b in _quoted_spans(instruction, new):
+            if _NEGATED.search(instruction):
+                return False
             if a.end() <= b.start():
-                lead = instruction[: a.start()]
-                said = _SUBSTITUTE.search(lead) and _SUBSTITUTE_TO.fullmatch(instruction[a.end() : b.start()])
+                lead, gap = instruction[: a.start()], instruction[a.end() : b.start()]
+                said = _SUBSTITUTE.search(lead) and _SUBSTITUTE_TO.fullmatch(gap) and not _CLAUSE.search(gap)
             elif b.end() <= a.start() and _INSTEAD.fullmatch(instruction[b.end() : a.start()]):
                 lead = instruction[: b.start()]
                 said = _CHANGE.search(lead[max((m.end() for m in _CLAUSE.finditer(lead)), default=0) :])
@@ -485,6 +487,7 @@ def _setting_names(spec: Spec, literals: list[str]) -> dict[str, set[int]]:
     short of one word ("Start in minimal view" of "Start in minimal view mode"), each time it is quoted right after a
     verb that acts on a setting (enable, turn on, set ...); or by the option label of a value it admits. Names, not
     values, so they need no binding."""
+    labels: dict[str, set[int]] = {}
     out: dict[str, set[int]] = {}
     for index, entry in enumerate(spec.entries):
         if entry.cls != "required" or entry.source == "files":
@@ -496,16 +499,34 @@ def _setting_names(spec: Spec, literals: list[str]) -> dict[str, set[int]]:
         options = {" ".join(w) for v in admitted(entry) for w in _options(entry, v)}
         for text in literals:
             tokens = _tokens(text)
-            is_name = any(len(tokens) >= len(name) - 1 and _run(tokens, name) for name in names if tokens)
-            at_name = all(_at_setting(spec.instruction, m) for m in _quoted_spans(spec.instruction, text))
-            if _norm(text) in options or (is_name and at_name):
+            if any(len(tokens) >= len(name) - 1 and _run(tokens, name) for name in names if tokens):
+                labels.setdefault(_norm(text), set()).add(index)
+            if _norm(text) in options:
                 out.setdefault(_norm(text), set()).add(index)
+    at = _label_positions(spec.instruction, labels)
+    for text, indexes in labels.items():
+        if all(m.start() in at for m in _quoted_spans(spec.instruction, text)):
+            out.setdefault(text, set()).update(indexes)
     return out
 
 
-def _at_setting(instruction: str, quoted: re.Match) -> bool:
-    lead, rest = instruction[: quoted.start()], instruction[quoted.end() :]
-    return bool(_AT_SWITCH.search(lead) or (_AT_SET.search(lead) and _SET_TO.match(rest)))
+def _label_positions(instruction: str, labels: dict[str, set[int]]) -> set[int]:
+    """The starts of the quotes at a setting's place: a label quoted right after a verb that switches a setting or in
+    set "<label>" to ..., and a label listed right after one of those ("turn on "A", "B" and "C")."""
+    at: set[int] = set()
+    previous = None
+    for m in _QUOTED.finditer(instruction):
+        text = _norm(next(g for g in m.groups() if g))
+        lead, rest = instruction[: m.start()], instruction[m.end() :]
+        listed = (
+            previous is not None
+            and previous.start() in at
+            and _LISTED.fullmatch(instruction[previous.end() : m.start()])
+        )
+        if text in labels and (_AT_SWITCH.search(lead) or (_AT_SET.search(lead) and _SET_TO.match(rest)) or listed):
+            at.add(m.start())
+        previous = m
+    return at
 
 
 def _run(words: list[str], name: list[str]) -> bool:
