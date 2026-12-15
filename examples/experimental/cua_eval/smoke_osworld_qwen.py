@@ -3,8 +3,9 @@
 No VM: each task's recorded screenshots (from an OSWorld result directory) are fed in step order to
 `mm_agents.qwen.QwenAgent.predict`, which builds its upstream prompt, calls the endpoint and parses the reply.
 The screenshots come from another agent's trajectory, so this checks prompt, transport and parsing, not task success.
-Each reply is `tool_call` when upstream's parser found a tool call it turned into actions, `fallback` when it found
-none and upstream substituted WAIT or FAIL, and `invalid` when an action it produced does not compile.
+Each reply is `tool_call` when upstream's parser turned a tool call into actions that compile, `fallback` when it
+dispatched nothing (no call, an unknown action, or one missing its arguments) and substituted WAIT or FAIL, and
+`invalid` when it returned no action or one that does not compile.
 
     python smoke_osworld_qwen.py run --osworld-root OSWorld --result-dir results/pyautogui/screenshot/MiniMax-M3 \
         --task chrome/121ba48f-9e17-48ce-9bc6-a4fb17a7ebba --steps 8 --thinking off \
@@ -31,11 +32,15 @@ def recorded_screenshots(task_dir: Path) -> list[Path]:
     return sorted(task_dir.glob("step_*.png"), key=_step_number)
 
 
+# Upstream actions whose dispatch itself emits a terminal token, so that token is not the empty-dispatch fallback.
+TERMINAL_EMITTING = {"wait", "screenshot", "terminate", "call_user"}
+
+
 def classify_reply(response: str, actions: list[str]) -> str:
     from mm_agents.qwen.parser import iter_tool_call_params
 
-    if not any(params.get("action") for params in iter_tool_call_params(response)):
-        return "fallback"
+    if not actions:
+        return "invalid"
     for action in actions:
         if action in TERMINAL_ACTIONS:
             continue
@@ -43,6 +48,10 @@ def classify_reply(response: str, actions: list[str]) -> str:
             compile(action, "<action>", "exec")
         except SyntaxError:
             return "invalid"
+    if all(action in TERMINAL_ACTIONS for action in actions):
+        called = {params.get("action") for params in iter_tool_call_params(response)}
+        if not called & TERMINAL_EMITTING:
+            return "fallback"
     return "tool_call"
 
 

@@ -97,6 +97,52 @@ def test_harbor_interrupted_job_keeps_its_declared_denominator(tmp_path):
     assert {a.model for a in attempts} == {"qwen3.8-27b"}
 
 
+def test_harbor_regrade_source_cache_is_not_a_trial(tmp_path):
+    job = tmp_path / "job"
+    shutil.copytree(HARBOR_JOB, job)
+    (job / ".sources" / "1b2c").mkdir(parents=True)
+
+    attempts = results.convert_harbor(job, **HARBOR_LABELS)
+
+    assert len(attempts) == 5 and not any(a.failure for a in attempts)
+
+
+def test_harbor_job_with_more_trials_than_declared_is_refused(tmp_path):
+    job = tmp_path / "job"
+    shutil.copytree(HARBOR_JOB, job)
+    job_result = json.loads((job / "result.json").read_text())
+    job_result["n_total_trials"] = 4
+    (job / "result.json").write_text(json.dumps(job_result))
+
+    with pytest.raises(SystemExit):
+        results.convert_harbor(job, **HARBOR_LABELS)
+
+
+def test_harbor_truncated_turn_keeps_its_verdict_with_a_length_flag():
+    trial = copy.deepcopy(_harbor_trial("fix-git"))
+    trial["verifier_result"] = {"rewards": {"reward": 0.0}}
+    trial["exception_info"] = {"exception_type": "SingleTurnMaxSeqLenExceededError", "exception_message": "x"}
+
+    attempt = _convert_one(trial)
+
+    assert (attempt.success, attempt.failure) == (False, "length")
+
+
+def test_osworld_second_resolution_timestamps_parse_exactly(tmp_path):
+    task_dir = tmp_path / "os" / "t1"
+    task_dir.mkdir(parents=True)
+    (task_dir / "result.txt").write_text("1.0\n")
+    steps = [
+        {"step_num": 1, "action_timestamp": "20260609@103005"},
+        {"step_num": 2, "action_timestamp": "20260609@103050"},
+    ]
+    (task_dir / "traj.jsonl").write_text("".join(json.dumps(step) + "\n" for step in steps))
+
+    (attempt,) = results.convert_osworld(tmp_path, task_list=None, model="m", **OSWORLD_LABELS)
+
+    assert attempt.wall_seconds == 45.0
+
+
 def test_osworld_run_scores_results_and_names_the_rest():
     attempts = results.convert_osworld(
         OSWORLD_RUN, task_list=OSWORLD_RUN / "test_list.json", model="MiniMax-M3", **OSWORLD_LABELS

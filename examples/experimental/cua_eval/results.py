@@ -62,6 +62,8 @@ _HARBOR_SCORED_FLAGS = {
     "ContextWindowExceededError": "length",
     "OutputLengthExceededError": "length",
     "OutputTokenExceededError": "length",
+    "MaxSeqLenExceededError": "length",
+    "SingleTurnMaxSeqLenExceededError": "length",
 }
 _HARBOR_SETUP_FAILURES = {"AgentSetupTimeoutError"}
 _HARBOR_GRADER_FAILURES = {
@@ -130,8 +132,12 @@ def convert_harbor(job_dir: Path, **labels) -> list[Attempt]:
     n_total = json.loads(job_result.read_text())["n_total_trials"]
     (agent,) = json.loads((job_dir / "config.json").read_text())["agents"]
     model = agent["model_name"].split("/", 1)[-1]
+    # Trial.create writes a trial's config.json first; other children, such as a regrade's .sources/, are not trials.
+    trial_dirs = sorted(p for p in job_dir.iterdir() if (p / "config.json").is_file())
+    if len(trial_dirs) > n_total:
+        raise SystemExit(f"{job_dir} holds {len(trial_dirs)} trials but declares {n_total}")
     attempts = []
-    for trial_dir in sorted(p for p in job_dir.iterdir() if p.is_dir()):
+    for trial_dir in trial_dirs:
         result = trial_dir / "result.json"
         if result.exists():
             trial = json.loads(result.read_text())
@@ -163,6 +169,11 @@ def _missing(task_id: str, attempt: str, detail: str, model: str, labels: dict) 
 # ---- OSWorld ----
 
 
+def _osworld_time(stamp: str) -> datetime:
+    # lib_run_single.py writes seconds in some runners and microseconds in others; %S%f would misread the former.
+    return datetime.strptime(stamp, "%Y%m%d@%H%M%S%f" if len(stamp) > len("YYYYmmdd@HHMMSS") else "%Y%m%d@%H%M%S")
+
+
 def _osworld_traj(traj: Path) -> tuple[int | None, float | None, str | None]:
     """Steps, first-to-last action seconds, and the last `Error` entry a runner appended."""
     if not traj.exists():
@@ -172,7 +183,7 @@ def _osworld_traj(traj: Path) -> tuple[int | None, float | None, str | None]:
         record = json.loads(line)
         if "step_num" in record:
             steps.add(record["step_num"])
-            stamps.append(datetime.strptime(record["action_timestamp"], "%Y%m%d@%H%M%S%f"))
+            stamps.append(_osworld_time(record["action_timestamp"]))
         if "Error" in record:
             error = record["Error"]
     # The trajectory records action times only, so this spans first to last action, not reset or grading.

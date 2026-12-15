@@ -8,7 +8,7 @@ that the upstream agent calls, and turns the harness's result files into one tab
 |---|---|
 | `serve.py` | One TP1 SGLang engine per GPU behind sgl-router, at `http://<host>:<port>/v1` |
 | `results.py` | The per-attempt row, converters for Harbor jobs and OSWorld result directories, and the report |
-| `smoke_osworld_qwen.py` | Replays recorded OSWorld screenshots through OSWorld's `mm_agents.qwen.QwenAgent` and checks its parser |
+| `smoke_osworld_qwen.py` | `run` replays recorded OSWorld screenshots through OSWorld's `mm_agents.qwen.QwenAgent` and classifies each reply with upstream's parser; `rescore` reclassifies stored replies |
 | `bench_throughput.py` | Seconds and output tokens per turn for growing multi-image chats, swept over concurrency |
 
 ## Serve
@@ -45,9 +45,10 @@ Terminal-Bench 2.0 with Harbor's `terminus-2` on AgentENV, tested with celve/har
 (`7e8a352f`, installed with its `e2b` extra) from a Linux host on the tailnet:
 
 ```bash
-export E2B_API_KEY=<key> E2B_API_URL=<AgentENV control plane> E2B_SANDBOX_URL=<sandbox URL> OPENAI_API_KEY=EMPTY
+# E2B_API_KEY, E2B_API_URL and E2B_SANDBOX_URL point at AgentENV; SERVE_HOST is where serve.py runs.
+export OPENAI_API_KEY=EMPTY
 harbor run -y -d terminal-bench@2.0 -i fix-git -a terminus-2 -m openai/qwen3.8-27b \
-  --ak api_base=http://<host>:24100/v1 \
+  --ak "api_base=http://$SERVE_HOST:24100/v1" \
   --ak 'model_info={"max_input_tokens":131072,"max_output_tokens":32768,"input_cost_per_token":0,"output_cost_per_token":0}' \
   --ak 'llm_call_kwargs={"extra_body":{"chat_template_kwargs":{"enable_thinking":false}}}' \
   -e e2b -n 5 -o jobs --job-name tb2-off
