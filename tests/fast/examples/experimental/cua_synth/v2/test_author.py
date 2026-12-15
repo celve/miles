@@ -7,7 +7,9 @@ import json
 import pytest
 from examples.experimental.cua_synth.calls import CallLog, read_calls
 from examples.experimental.cua_synth.generator import Completion, CostLedger, Generator
-from examples.experimental.cua_synth.v2.author import app_of, author, key_frames, messages
+from examples.experimental.cua_synth.v2.author import _row_key, app_of, author, key_frames, messages
+from examples.experimental.cua_synth.v2.bundle import Bundle
+from examples.experimental.cua_synth.v2.diff import diff
 from examples.experimental.cua_synth.v2.planner import CellBrief
 from examples.experimental.cua_synth.v2.spec import SpecError
 
@@ -165,6 +167,19 @@ def test_a_change_to_a_row_named_by_its_generated_id_gives_the_rows_natural_key(
         ("notes.todos[id=xt_1].completed", {"text": "明天去车站"}),
         ("notes.todos[id=xt_1].updatedAt", {"text": "明天去车站"}),
     ]
+
+
+def test_an_sms_thread_is_hinted_by_its_sender_the_name_on_screen_not_its_phone_number():
+    rows = [{"id": "huawei-cloud", "sender": "华为云", "phoneNumber": "95533", "isUnread": True},
+            {"id": "china-telecom", "sender": "中国电信", "phoneNumber": "10000", "isUnread": True}]  # fmt: skip
+    start, end = (
+        Bundle("mobilegym", kind, {"apps": {}, "os": {"providers": {"sms": {"conversations": r}}}, "route": {}}, step)
+        for kind, r, step in (("start", rows, 0), ("end", [{**rows[0], "isUnread": False}, rows[1]], 1))
+    )
+
+    (change,) = diff(start, end)
+
+    assert _row_key(change, start) == {"row_key": {"sender": "华为云"}}
 
 
 def test_a_removed_row_gives_its_natural_key_and_the_prompt_says_how_to_remove_it(tmp_path):
