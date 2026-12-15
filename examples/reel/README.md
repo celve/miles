@@ -85,12 +85,13 @@ Held-out reward is the window reward on 16 held-out 4-shot windows that no run t
 |---|---|---|---|---|
 | Single-shot GRPO | SFT → step 250 | 0.751 → 0.870, +0.119 [+0.055, +0.188] (64 single shots) | 59 → 62 of 64 | −0.38 [−0.75, −0.03] |
 | Multi-shot GRPO, ms1 | single-shot step 250 → step 100 | 0.462 → 0.594, +0.133 [+0.051, +0.213] (16 × 16) | 0.586 → 0.734 | −0.005 [−0.099, +0.082] |
-| Multi-shot GRPO, ms2 | ms1 step 100 → step 150 | +0.054 [−0.013, +0.122] (16 × 4 against 16 × 16) | | +0.106 [−0.01, +0.24] |
+| Multi-shot GRPO, ms2 | ms1 step 100 → step 200 | 0.608 → 0.646, +0.037 [−0.022, +0.089] (16 × 16) | 0.754 → 0.789 | +0.065 [−0.024, +0.152] |
+| Multi-shot, ms1 + ms2 | single-shot step 250 → step 200 | 0.462 → 0.646, +0.184 [+0.101, +0.272] (16 × 16) | 0.586 → 0.789 | +0.072 [−0.053, +0.198] |
 | REEL's released checkpoints | `singleshotgrpo` → `multishotgrpo` | +0.009 [−0.036, +0.057] (16 × 16) | | +0.03 |
 
 - Single-shot GRPO raised the judge's score but HPSv3 fell, so part of that gain is what this judge rewards rather than better clips.
 - Multi-shot GRPO gained at every shot position (+0.131 to +0.134) without losing HPSv3. Most of the gain is more windows finishing: a window with an unfinished shot scores 0. Shot failures fell from 118 to 72 of 1,024.
-- ms2 continued ms1 with H3's first frame fixed to the image the plan binds. The fix alone changes held-out reward by +0.014 [−0.023, +0.049] at ms1's step 100.
+- ms2 continued ms1 for 100 more steps with H3's first frame fixed to the image the plan binds. Its reward gain is inside the eval's noise, though each judge term rose by 0.006 to 0.013 with intervals above 0. The fix alone changes held-out reward by +0.014 [−0.023, +0.049] at ms1's step 100. Step 0 was evaluated before the fix and step 200 after it.
 - On our harness and judge, REEL's own multi-shot checkpoint scores no higher than its single-shot one. REEL's paper trained 400 + 600 updates, not the released step 100 and 50.
 
 ## Tests
