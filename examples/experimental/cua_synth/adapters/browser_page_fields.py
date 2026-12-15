@@ -225,7 +225,11 @@ def _assertion_unknown(assertion: dict, fields: dict) -> list[list[str]]:
         and expected
         and assertion.get("op") != "length_at_least"
     ):
-        base = path + ["[]"] if isinstance(node, list) and isinstance(expected, dict) else path
+        # a new_* op reads rows, of a list or of a map keyed by their ids (a "*" node)
+        rows = isinstance(node, list) or (
+            assertion.get("op", "").startswith("new_") and isinstance(node, dict) and "*" in node
+        )
+        base = path + ["[]"] if rows and isinstance(expected, dict) else path
         matched = list(leaf_paths(expected, base))
     read = [path] + matched
     draft = next((p for p in read if reads_draft(fields, p)), None)

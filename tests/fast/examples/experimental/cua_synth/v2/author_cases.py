@@ -26,6 +26,8 @@ WECHAT = Path(__file__).parent / "fixtures" / "wechat_moments.json.gz"
 CALENDAR = Path(__file__).parent / "fixtures" / "calendar_create.json.gz"
 SMS30 = Path(__file__).parent / "fixtures" / "sms30.json.gz"
 GALLERY_DELETE = Path(__file__).parent / "fixtures" / "gallery_delete.json.gz"
+# LIN-3995's round-2 try x/communicate@0 (template mobilegym-x11-57da304ea4): a reply added to the id-keyed map x.posts
+X_REPLY = Path(__file__).parent / "fixtures" / "x_reply.json.gz"
 VIEWPORT = (576, 1280)
 
 

@@ -1049,6 +1049,54 @@ def test_hidden_fields_are_passed_over_without_a_whole_state_diff_each(tmp_path,
     assert len(calls) <= len(built) + 1
 
 
+# LIN-3995's round-2 author reply on x/communicate@0, attempt 2, verbatim
+X_REPLY = cases.reply(
+    'Reply to the post by "金融汪" with the message "项目周报进展顺利".',
+    [{"class": "required", "path": "x.posts", "entity": "new_row", "row": "the reply to 金融汪's post", "field": "content",
+      "value": {"target": "项目周报进展顺利"}},
+     {"class": "incidental", "path": "x.user.likedPostIds", "entity": "member", "value": {"target": "p_1879539450872778943"}},
+     {"class": "incidental", "path": "x.user.replyIds", "entity": "member", "value": {"target": "reply_1797296256448"}}],
+    [{"text": "金融汪", "entry": 0, "to": "label"}, {"text": "项目周报进展顺利", "entry": 0}],
+)  # fmt: skip
+
+
+def test_a_reply_added_to_a_map_keyed_by_its_rows_ids_passes_the_gate_and_only_under_its_own_thread(tmp_path):
+    trace = cases.load("x.reply", tmp_path, fixture=cases.X_REPLY)
+    spec = Spec.from_reply(X_REPLY, "x")
+    record = task_record(spec, compile_spec(spec, trace.start, trace.last, trace.steps), trace.record)
+    sources = copy.deepcopy(dict(trace.last.sources))
+    sources["apps"]["x"]["posts"]["reply_1797296256448"]["threadId"] = "p_1879539450872778944"
+
+    assert run_gate(spec, record, trace.start, trace.last).passed
+    assert score(record, trace, dataclasses.replace(trace.last, sources=sources)) == 0.0
+
+
+def test_a_row_removed_from_a_map_keyed_by_its_rows_ids_passes_the_gate_with_its_removal_probes_at_zero(tmp_path):
+    trace = cases.load("x.reply", tmp_path, fixture=cases.X_REPLY)
+    rows = {f"p_old{i}": {"id": f"p_old{i}", "authorId": "xiaoming_dev", "content": f"旧回复{i}", "threadId": "p_1"}
+            for i in (1, 2)}  # fmt: skip
+    start = copy.deepcopy(dict(trace.start.sources))
+    start["apps"]["x"]["posts"] = rows
+    end = copy.deepcopy(start)
+    del end["apps"]["x"]["posts"]["p_old1"]
+    start, end = (dataclasses.replace(trace.start, sources=s) for s in (start, end))
+    reply = cases.reply('Delete my reply "旧回复1"', [{"class": "required", "path": "x.posts", "entity": "removed_row",
+                                                    "key": {"content": "旧回复1"}}], [{"text": "旧回复1", "entry": 0, "to": "key"}])  # fmt: skip
+    spec = Spec.from_reply(reply, "x", actor={"authorId": "xiaoming_dev"})
+    verifier = compile_spec(spec, start, end)
+    report = run_gate(spec, task_record(spec, verifier, trace.record), start, end)
+
+    assert verifier["expected_changes"] == ["apps.x.posts.p_old1"]
+    assert report.passed, report.failed()
+    assert {c.name for c in report.checks} >= {"probe:wrong_record:0", "probe:partial:0", "probe:key_kept:0"}
+    # sol's #309 round-1 case: the key left in place, under another id or holding a list
+    for kept in ({**rows["p_old1"], "id": "replacement_id"}, [rows["p_old1"]]):
+        sources = copy.deepcopy(dict(end.sources))
+        sources["apps"]["x"]["posts"]["p_old1"] = kept
+        assert asyncio.run(gate.state_score(task_record(spec, verifier, trace.record), start,
+                                            dataclasses.replace(end, sources=sources), mobilegym_root=ROOT)) == 0.0  # fmt: skip
+
+
 @pytest.mark.parametrize(
     "source, error",
     [("apps:notes.notes[id=nope].folderId", "holds nothing in the start state"), ("apps:", "is not <apps|os>:<path>"),

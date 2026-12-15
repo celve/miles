@@ -52,10 +52,12 @@ from examples.experimental.cua_synth.v2.spec import (
     frozen_fields,
     group_of,
     identity,
+    keyed_map,
     new_row_groups,
     new_rows_in,
     row_fields,
     row_of,
+    table,
     unset_fields,
     value_of,
 )
@@ -177,6 +179,8 @@ def probes(
     for i, entry in enumerate(spec.required()):
         for kind, mutate in (("wrong_value", _wrong_value), ("wrong_record", _wrong_record), ("partial", _partial)):
             out.append(_probe(f"{kind}:{i}", end, lambda s, e=entry, m=mutate: m(e, ctx, s)))
+        if entry.entity == "removed_row" and keyed_map(start.sources.get(entry.source), entry.path):
+            out.append(_probe(f"key_kept:{i}", end, lambda s, e=entry: _key_kept(e, ctx, s)))
     collateral = _probe("collateral", end, lambda s: _collateral(ctx, s))
     out.append(collateral)
     for i, group in enumerate(new_row_groups(spec)):
@@ -237,24 +241,24 @@ def _wrong_record(entry: Entry, ctx: _Context, sources: dict) -> str | None:
     removed row, the row kept and another row of the list removed instead."""
     if entry.entity == "removed_row":
         rows = resolve(sources[entry.source], entry.path)
-        others = [r for r in rows if isinstance(r, dict) and identity(r) is not None] if isinstance(rows, list) else []
+        others = [r for r in table(rows) or [] if isinstance(r, dict) and identity(r) is not None]
         if not others:
             return NA + "the list holds no other record"
         _put_back(entry, ctx, rows)
-        rows.remove(others[0])
+        _drop(rows, others[0])
         return None
     if entry.entity not in ("row", "new_row"):
         return NA + "a field or member names no record"
     rows = resolve(sources[entry.source], entry.path)
     holder, key = _slot(entry, ctx, sources)
-    if holder is None or not isinstance(rows, list):
+    if holder is None or table(rows) is None:
         return "the end lacks the entry's record"
-    others = [r for r in rows if isinstance(r, dict) and r is not holder and identity(r) is not None]
+    others = [r for r in table(rows) if isinstance(r, dict) and r is not holder and identity(r) is not None]
     if not others:
         return NA + "the list holds no other record"
     value = copy.deepcopy(holder.get(key))
     if entry.entity == "new_row":
-        rows.remove(holder)
+        _drop(rows, holder)
     else:
         _restore(holder, key, row_of(entry, ctx.start, ctx.spec.actor)[0])
     others[0][key] = value
@@ -275,7 +279,7 @@ def _partial(entry: Entry, ctx: _Context, sources: dict) -> str | None:
         return None
     if entry.entity == "removed_row":
         rows = resolve(sources[entry.source], entry.path)
-        if not isinstance(rows, list):
+        if table(rows) is None:
             return "the end lacks the list"
         _put_back(entry, ctx, rows)
         return None
@@ -292,6 +296,17 @@ def _partial(entry: Entry, ctx: _Context, sources: dict) -> str | None:
     return None
 
 
+def _key_kept(entry: Entry, ctx: _Context, sources: dict) -> str | None:
+    """The removed row's key still held, by the row under another id: a map names its row by key, so nothing was removed."""
+    rows = resolve(sources[entry.source], entry.path)
+    if not isinstance(rows, dict):
+        return "the end lacks the map"
+    row, _ = row_of(entry, ctx.start, ctx.spec.actor)
+    field = next(f for f in BENCH_ID_FIELDS if f in row)
+    rows[str(row[field])] = {**copy.deepcopy(row), field: _outside([row[field]], row[field])}
+    return None
+
+
 def _collateral(ctx: _Context, sources: dict) -> str | None:
     """One forbidden edit beside the change: another member, a field of another row of a changed list, or a sibling
     field."""
@@ -301,11 +316,17 @@ def _collateral(ctx: _Context, sources: dict) -> str | None:
         if entry.entity == "member" and isinstance(container, list):
             container.append(_outside(container, container[0] if container else "collateral"))
             return None
-        if entry.entity in ("row", "new_row", "removed_row") and isinstance(container, list):
+        if entry.entity in ("row", "new_row", "removed_row") and table(container) is not None:
             holder, _ = _slot(entry, ctx, sources)
             base = bench_path(entry.source, path)
-            rows = [r for r in container if isinstance(r, dict) and r is not holder and identity(r) is not None]
-            leaves = (leaf for r in rows for leaf in _leaves(r, f"{base}[{identity(r)}]"))
+            rows = [r for r in table(container) if isinstance(r, dict) and r is not holder and identity(r) is not None]
+            # bench_env names a list's row by a selector, and a map's by its key
+            step = (
+                (lambda r: f".{identity(r).split('=', 1)[1]}")
+                if isinstance(container, dict)
+                else (lambda r: f"[{identity(r)}]")
+            )
+            leaves = (leaf for r in rows for leaf in _leaves(r, base + step(r)))
         elif entry.entity == "field" and isinstance(container, dict):
             leaves = _leaves(container, bench_path(entry.source, path))
         else:
@@ -442,9 +463,11 @@ def _wrap_added(spec: Spec, start: Bundle, sources: dict) -> str | None:
     groups = new_row_groups(spec)
     for group in groups:
         rows = resolve(sources[group[0].source], group[0].path)
+        found = new_rows_in(group, start, rows)
         if isinstance(rows, list):
-            found = new_rows_in(group, start, rows)
             rows[:] = [[r] if any(r is f for f in found) else r for r in rows]
+        elif isinstance(rows, dict):
+            rows.update({k: [r] for k, r in rows.items() if any(r is f for f in found)})
     return None if groups else "no new row"
 
 
@@ -552,8 +575,8 @@ def _slot(entry: Entry, ctx: _Context, sources: dict) -> tuple[Any, Any]:
     if entry.entity == "field":
         parent, last = resolve(root, _parent_path(entry.path)), path_steps(entry.path)[-1]
         return (parent, last) if isinstance(parent, dict) and isinstance(last, str) else (None, None)
-    rows = resolve(root, entry.path)
-    if not isinstance(rows, list):
+    rows = table(resolve(root, entry.path))
+    if rows is None:
         return None, None
     if entry.entity == "removed_row":
         return None, None
@@ -565,10 +588,20 @@ def _slot(entry: Entry, ctx: _Context, sources: dict) -> tuple[Any, Any]:
     return (hit[0], entry.field) if len(hit) == 1 else (None, None)
 
 
-def _put_back(entry: Entry, ctx: _Context, rows: list) -> None:
-    """The removed row back in ``rows`` where it stood at the start."""
+def _put_back(entry: Entry, ctx: _Context, rows: list | dict) -> None:
+    """The removed row back in ``rows`` where it stood at the start, or under its key in a map."""
     row, before = row_of(entry, ctx.start, ctx.spec.actor)
-    rows.insert(min(before.index(row), len(rows)), copy.deepcopy(row))
+    if isinstance(rows, dict):
+        rows[identity(row).split("=", 1)[1]] = copy.deepcopy(row)
+    else:
+        rows.insert(min(before.index(row), len(rows)), copy.deepcopy(row))
+
+
+def _drop(rows: list | dict, row: dict) -> None:
+    if isinstance(rows, dict):
+        del rows[next(k for k, r in rows.items() if r is row)]
+    else:
+        rows.remove(row)
 
 
 def _restore(holder: dict, key: str, original: dict) -> None:
@@ -606,7 +639,7 @@ def _leaves(
     if isinstance(value, dict):
         for key in sorted(value, key=str):
             child = value[key]
-            if str(key).startswith("_"):
+            if str(key).startswith("_") or (isinstance(child, dict) and _canonical(child) in skip):
                 continue
             if _is_scalar(child):
                 yield f"{path}.{key}", value, key, (*keys, str(key))

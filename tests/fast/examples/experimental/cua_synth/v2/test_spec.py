@@ -2,6 +2,7 @@
 against MobileGym's own assertion code."""
 
 import copy
+import dataclasses
 import random
 import re
 import types
@@ -881,15 +882,87 @@ def test_a_key_text_names_the_row_an_entrys_path_selects_only_when_it_shows_that
             compile_spec(s, bundle(with_items(rows)), bundle(with_items(added)))
 
 
-def test_a_new_row_in_a_map_keyed_by_its_rows_ids_is_refused_as_uncheckable():
-    start = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "byId": {}}}}
-    end = {
-        **START,
-        "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "byId": {"n1": {"id": "n1", "text": "Swim"}}}},
-    }
+BY_ID = {r["id"]: r for r in ROWS}
+MAP_START = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "byId": BY_ID}}}
+SWIM = {"id": "n1", "text": "Swim", "owner": "me", "tags": []}
 
-    with pytest.raises(SpecError, match="a map keyed by its rows' ids, not a list"):
-        compiled([entry("todo.byId", "Swim", entity="new_row", field="text")], start=start, end=end)
+
+def with_map(rows: dict) -> dict:
+    return {**MAP_START, "apps": {**MAP_START["apps"], "todo": {**MAP_START["apps"]["todo"], "byId": rows}}}
+
+
+@pytest.fixture
+def map_fields(monkeypatch):
+    monkeypatch.setattr(spec_module, "_app_fields", lambda: {"todo": {"byId": {"*": TODO_FIELDS["todo"]["items"][0]}}})
+
+
+@pytest.mark.usefixtures("map_fields")
+def test_a_new_row_in_a_map_keyed_by_its_rows_ids_is_checked_as_a_list_row_is():
+    end = with_map({**BY_ID, "n1": SWIM})
+
+    verifier = compile_spec(spec([entry("todo.byId", "Swim", entity="new_row", field="text")], actor=ME),
+                            bundle(MAP_START), bundle(end))  # fmt: skip
+
+    assert {"source": "apps", "path": "todo.byId[text=Swim].tags", "op": "eq", "expected": []} in verifier[
+        "assertions"
+    ]
+    assert verifier["expected_changes"] == ["apps.todo.byId[+1]"]
+    assert passes(verifier, MAP_START, end)
+    for wrong in ({**SWIM, "tags": ["x"]}, {**SWIM, "ownerId": "u1"}, {**SWIM, "owner": "ann"}):
+        assert not passes(verifier, MAP_START, with_map({**BY_ID, "n1": wrong})), wrong
+    assert not passes(verifier, MAP_START, MAP_START)
+
+
+@pytest.mark.usefixtures("map_fields")
+def test_a_row_and_a_removed_row_in_a_map_are_read_by_identity_and_allowed_at_their_key():
+    done = with_map({**BY_ID, "t1": {**BY_ID["t1"], "done": True}})
+    gone = with_map({k: r for k, r in BY_ID.items() if k != "t3"})
+    tick = [entry("todo.byId", True, entity="row", key={"text": "Gym"}, field="done")]
+    drop = [entry("todo.byId", entity="removed_row", key={"text": "Read"})]
+
+    ticked = compile_spec(spec(tick, actor=ME), bundle(MAP_START), bundle(done))
+    removed = compile_spec(spec(drop, actor=ME), bundle(MAP_START), bundle(gone))
+
+    assert ticked["assertions"] == [{"source": "apps", "path": "todo.byId.t1.done", "op": "eq", "expected": True}]
+    assert [a["path"] for a in removed["assertions"]] == ["todo.byId.t3", "todo.byId.t3"]
+    assert ticked["expected_changes"] == ["apps.todo.byId.t1.done"]
+    assert removed["expected_changes"] == ["apps.todo.byId.t3"]
+    assert passes(ticked, MAP_START, done) and not passes(ticked, MAP_START, MAP_START)
+    assert passes(removed, MAP_START, gone) and not passes(removed, MAP_START, MAP_START)
+    # sol's #309 round-1 case: the key still held, by the row under another id or by a list
+    for kept in ({**BY_ID["t3"], "id": "other"}, [BY_ID["t3"]]):
+        assert not passes(removed, MAP_START, with_map({**BY_ID, "t3": kept})), kept
+
+
+@pytest.mark.usefixtures("map_fields")
+def test_a_selector_inside_a_map_is_refused_for_the_key_bench_env_names_its_row_by():
+    done = with_map({**BY_ID, "t1": {**BY_ID["t1"], "done": True}})
+    with pytest.raises(SpecError, match="write the row's key"):
+        compile_spec(spec([entry("todo.byId[id=t1].done", True)], actor=ME), bundle(MAP_START), bundle(done))
+
+
+@pytest.mark.usefixtures("map_fields")
+@pytest.mark.parametrize("rows", [{"k1": {**SWIM}}, {"n1": [SWIM]}], ids=["key is not the row's id", "a map of lists"])
+def test_a_map_whose_values_are_not_rows_keyed_by_their_ids_is_refused(rows):
+    with pytest.raises(SpecError, match="not rows keyed by their own ids"):
+        compile_spec(spec([entry("todo.byId", "Swim", entity="new_row", field="text")], actor=ME),
+                     bundle(with_map({})), bundle(with_map(rows)))  # fmt: skip
+
+
+def test_a_reference_into_data_no_state_holds_stays_pinned_unless_it_carries_the_episodes_clock():
+    start = at_clock(1_797_296_000_000, "08:00")
+    end = at_clock(1_797_296_060_000, "08:01")
+    entries = [entry("todo.items", "Swim", entity="new_row", field="text")]
+    # sol's #309 round-1 case: a parent the app minted in the reset's last seconds, held at the start
+    parent_row = {"id": "x1", "text": "Parent", "owner": "me", "ref": "p_1797295995000"}
+    started = dataclasses.replace(start, sources={**start.sources, "apps": with_items(ROWS + [parent_row])["apps"]})
+    cases = (("p_1879539450872778943", True), ("p_1797296030000", False), ("p_1797295995000", True))
+    for parent, pinned in cases:
+        row = {"id": "n1", "text": "Swim", "owner": "me", "parentId": parent}
+        ended = dataclasses.replace(end, sources={**end.sources, "apps": with_items(ROWS + [parent_row, row])["apps"]})
+        verifier = compile_spec(spec(entries, actor=ME), started, ended)
+        once = next(a for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once")
+        assert ("parentId" in once["expected"]) is pinned, parent
 
 
 @pytest.mark.parametrize(
