@@ -184,6 +184,10 @@ def install() -> None:
             _creating.agentenv = False
         self.provider_name = PROVIDER_NAME
 
+    # Upstream's docker provider gives up after 10 s waiting for its create lock, which 32 concurrent starts exceed.
+    import desktop_env.providers.docker.provider as docker_provider
+
+    docker_provider.LOCK_TIMEOUT = max(docker_provider.LOCK_TIMEOUT, 600)
     providers.create_vm_manager_and_provider = factory
     de.create_vm_manager_and_provider = factory
     de.DesktopEnv.__init__ = init

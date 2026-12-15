@@ -41,8 +41,8 @@ def _pin_thinking() -> None:
     QwenAgent._build_payload = build_payload
 
 
-def _record_usage() -> None:
-    import lib_run_single
+def record_usage(lib_run_single) -> None:
+    """Append each completion's usage to ``usage.jsonl`` in the result directory of the task the runner is on."""
     from openai.resources.chat.completions import Completions
 
     original_run = lib_run_single.run_single_example
@@ -105,9 +105,11 @@ def main() -> None:
 
     from .provider import install
 
+    import lib_run_single
+
     install()
     _pin_thinking()
-    _record_usage()
+    record_usage(lib_run_single)
     _allow_agentenv_choice()
     sys.argv = [str(runner), *sys.argv[1:]]
     runpy.run_path(str(runner), run_name="__main__")

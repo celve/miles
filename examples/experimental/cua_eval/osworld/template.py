@@ -10,9 +10,12 @@ place of systemd. AgentENV runs ``/bin/sh`` as PID 1 and has no KVM, so this lay
   (the gateway rewrites Host, needs a traffic token, and drops responses whose headers take over 30 s);
 - a start command that runs trycua's entrypoint and the bridges, ready once the guest server serves a screenshot.
 
-The alias's digest covers the pinned image, the wheel and this file's layer, so an unchanged tree reuses it.
+``--mcp-dir <OSWorld-MCP checkout>/mcp`` adds OSWorld-MCP's in-guest tool stack (``osworld-mcp-<digest>``): its server
+and client under ``/home/user``, fastmcp for the guest's Python 3.10, node v22.18.0 under nvm and uv, the paths its
+client hardcodes. The alias's digest covers the pinned image, the wheel, the MCP files and this file's layers, so an
+unchanged tree reuses it.
 
-    python -m examples.experimental.cua_eval.osworld.template          # from the repo root; prints the alias
+    python -m examples.experimental.cua_eval.osworld.template [--mcp-dir ...]   # from the repo root; prints the alias
 
 Endpoint and key: E2B_API_URL and E2B_SANDBOX_URL (read by the SDK), and E2B_API_KEY or E2B_API_KEY_FILE.
 """
@@ -20,7 +23,9 @@ Endpoint and key: E2B_API_URL and E2B_SANDBOX_URL (read by the SDK), and E2B_API
 import argparse
 import base64
 import hashlib
+import io
 import os
+import tarfile
 import sys
 import time
 from pathlib import Path
@@ -89,9 +94,49 @@ def layer() -> list[str]:
     ]
 
 
-def template_alias(cpu_count: int = DEFAULT_CPU_COUNT, memory_mb: int = DEFAULT_MEMORY_MB) -> str:
-    h = hashlib.sha256("\n".join([IMAGE, *layer(), f"cpu={cpu_count} memory_mb={memory_mb}"]).encode())
-    return f"osworld-verified-{h.hexdigest()[:10]}"
+# fastmcp 3.x needs Python 3.11; 2.12.5 is the release before OSWorld-MCP's paper (2025-10-28).
+FASTMCP = "fastmcp==2.12.5"
+NODE = "v22.18.0"
+NVM_INSTALL = "https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh"
+UV_INSTALL = "https://astral.sh/uv/0.9.5/install.sh"
+
+
+def _tar_b64(src: Path, names: list[str]) -> str:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.GNU_FORMAT) as tar:
+        for name in names:
+            for path in sorted([src / name, *(src / name).rglob("*")]):
+                info = tar.gettarinfo(str(path), str(path.relative_to(src)))
+                info.uid = info.gid = 1000
+                info.uname = info.gname = "user"
+                info.mtime = 0
+                info.mode = 0o755 if path.is_dir() or path.suffix == ".sh" else 0o644
+                tar.addfile(info, path.open("rb") if path.is_file() else None)
+    return base64.b64encode(_gzip_strip(buf.getvalue())).decode()
+
+
+def _gzip_strip(data: bytes) -> bytes:
+    """Zero gzip's header mtime so the alias does not change with the build time."""
+    return data[:4] + b"\0\0\0\0" + data[8:]
+
+
+def mcp_layer(mcp_dir: Path) -> list[str]:
+    as_user = "sudo -u user -H bash -lc"
+    return [
+        f"echo {_tar_b64(mcp_dir, ['mcp_server', 'osworld_mcp_client.py'])} | base64 -d | tar xz -C /home/user",
+        f"{as_user} 'python3 -m pip install -q --user {FASTMCP} playwright'",
+        f"{as_user} 'curl -fsSL {NVM_INSTALL} | bash && . ~/.nvm/nvm.sh && nvm install {NODE} >/dev/null'",
+        f"{as_user} 'curl -LsSf {UV_INSTALL} | sh >/dev/null'",
+        # Warm the caches the client's npx and uvx servers start from; each serves stdio, so EOF ends it.
+        f"{as_user} 'export PATH=~/.nvm/versions/node/{NODE}/bin:~/.local/bin:$PATH;"
+        " npx -y @modelcontextprotocol/server-filesystem /home/user </dev/null; uvx mcp-server-git </dev/null; true'",
+    ]
+
+
+def template_alias(cpu_count: int = DEFAULT_CPU_COUNT, memory_mb: int = DEFAULT_MEMORY_MB, mcp_dir: Path | None = None) -> str:
+    extra = mcp_layer(mcp_dir) if mcp_dir else []
+    h = hashlib.sha256("\n".join([IMAGE, *layer(), *extra, f"cpu={cpu_count} memory_mb={memory_mb}"]).encode())
+    return f"osworld-{'mcp' if mcp_dir else 'verified'}-{h.hexdigest()[:10]}"
 
 
 def api_opts() -> dict:
@@ -101,14 +146,16 @@ def api_opts() -> dict:
     return {"api_key": key}
 
 
-def ensure_template(cpu_count: int = DEFAULT_CPU_COUNT, memory_mb: int = DEFAULT_MEMORY_MB) -> str:
+def ensure_template(
+    cpu_count: int = DEFAULT_CPU_COUNT, memory_mb: int = DEFAULT_MEMORY_MB, mcp_dir: Path | None = None
+) -> str:
     from e2b import Template
 
-    alias = template_alias(cpu_count, memory_mb)
+    alias = template_alias(cpu_count, memory_mb, mcp_dir)
     if Template.alias_exists(alias, **api_opts()):
         return alias
     t = Template().from_image(IMAGE)
-    for cmd in layer():
+    for cmd in [*layer(), *(mcp_layer(mcp_dir) if mcp_dir else [])]:
         t = t.run_cmd(cmd, user="root")
     t = t.set_user("root").set_start_cmd(f"{ROOT}/start.sh", f"python3 {ROOT}/ready.py")
     start = time.time()
@@ -127,12 +174,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--cpu-count", type=int, default=DEFAULT_CPU_COUNT)
     parser.add_argument("--memory-mb", type=int, default=DEFAULT_MEMORY_MB)
+    parser.add_argument("--mcp-dir", type=Path, help="OSWorld-MCP's mcp/ directory, for the MCP template")
     parser.add_argument("--print-alias", action="store_true", help="print the alias without building")
     args = parser.parse_args()
     if args.print_alias:
-        print(template_alias(args.cpu_count, args.memory_mb))
+        print(template_alias(args.cpu_count, args.memory_mb, args.mcp_dir))
         return 0
-    print(ensure_template(args.cpu_count, args.memory_mb))
+    print(ensure_template(args.cpu_count, args.memory_mb, args.mcp_dir))
     return 0
 
 

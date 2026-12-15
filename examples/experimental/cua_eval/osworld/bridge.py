@@ -14,6 +14,7 @@ just a slow stream.
 
 import asyncio
 import contextlib
+import os
 import threading
 
 import aiohttp
@@ -55,6 +56,7 @@ class SandboxBridge:
             headers = {TOKEN_HEADER: token} if token else {}
         self._url_for, self._headers, self._guest_ports = url_for, dict(headers), tuple(guest_ports)
         self.local_ports: dict[int, int] = {}
+        self._pid = os.getpid()
         self._servers: list[asyncio.Server] = []
         self._session: aiohttp.ClientSession | None = None
         self._loop = asyncio.new_event_loop()
@@ -101,6 +103,8 @@ class SandboxBridge:
             await self._session.close()
 
     def close(self) -> None:
+        if os.getpid() != self._pid:
+            return  # a forked child holds a copy whose loop thread lives in the parent, which still serves the ports
         if self._loop.is_running():
             with contextlib.suppress(Exception):
                 asyncio.run_coroutine_threadsafe(self._stop(), self._loop).result(timeout=10)

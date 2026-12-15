@@ -21,26 +21,18 @@ import time
 import traceback
 from pathlib import Path
 
-# Scripted solves, run as ``user`` in the guest. trycua's parity oracles (libs/cua-bench/tasks/osworld/oracles.py)
-# and LIN-3727's hand solutions (softlash/LIN-3727 scripts/scalecua_pair/solutions.json).
+# Scripted solves, run as ``user`` in the guest: trycua's parity oracles (libs/cua-bench/tasks/osworld/oracles.py)
+# and LIN-3727's two-tab CDP solution (softlash/LIN-3727 scripts/scalecua_pair/solutions.json).
 SOLUTIONS = {
     "e0df059f-28a6-4169-924f-b9623e7184cc": "mv ~/Desktop/todo_list_Jan_1 ~/Desktop/todo_list_Jan_2",
     "5ced85fc-fa1a-4217-95fd-0fb530545ce2": "printf '1<br/>\\n2<br/>\\n3<br/>\\n' > /home/user/output.txt",
     "4d117223-a354-47fb-8b45-62ab1390a95f": "find /home/user/testDir -type f -exec chmod 644 {} +",
     "6f56bf42-85b8-4fbb-8e06-6c44960184ba": 'cd /home/user && for d in dir1 dir2 dir3; do cp file1 "$d/"; done',
-    "13584542-872b-42d8-b299-866967b5c3ef": "gsettings set org.gnome.desktop.interface clock-format 12h",
-    "a462a795-fdc7-4b23-b689-e8b6df786b78": "(whoami; hostname) > ~/sys_info.txt",
-    "42d25c08-fb87-4927-8b65-93631280a26f": "ls ~/Documents/Novels/'Pass Through'/*.txt | wc -l > ~/chapter_count.txt",
     "c1fa57f3-c3db-4596-8f09-020701085416": (
         "python3 -c \"import json, urllib.request as u; [u.urlopen('http://localhost:1337/json/activate/' + "
         "json.load(u.urlopen(u.Request('http://localhost:1337/json/new?' + x, method='PUT')))['id']) for x in "
         "['https://www.united.com/en/us/fly/baggage/checked-bags.html', "
         "'https://www.united.com/en/us/checked-bag-fee-calculator/any-flights']]\" && sleep 10"
-    ),
-    "7b6c7e24-c58a-49fc-a5bb-d57b80e5b4c3": (
-        "pkill -x chrome; sleep 3; python3 -c \"import json, os; "
-        "p = os.path.expanduser('~/.config/google-chrome/Default/Preferences'); d = json.load(open(p)); "
-        "d['enable_do_not_track'] = True; json.dump(d, open(p, 'w'))\""
     ),
 }
 
