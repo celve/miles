@@ -14,6 +14,7 @@ the alias; OSWORLD_AGENTENV_CREATE_GAP (seconds between creates across processes
 OSWORLD_AGENTENV_LOCK (the pacing lock file).
 """
 
+import atexit
 import contextlib
 import fcntl
 import logging
@@ -34,6 +35,19 @@ SANDBOX_TIMEOUT_S = 4 * 3600
 READY_TIMEOUT_S = 300
 CREATE_ATTEMPTS = 6
 METADATA = {"owner": "osworld-agentenv"}
+
+# Sandbox id -> pid of the process that created it, so whichever process holds a sandbox at exit kills it.
+_live: dict[str, int] = {}
+
+
+@atexit.register
+def _kill_leftovers() -> None:
+    from e2b import Sandbox
+
+    for sandbox_id, pid in list(_live.items()):
+        if pid == os.getpid():
+            with contextlib.suppress(Exception):
+                Sandbox.kill(sandbox_id, **api_opts())
 
 
 def _pace_creates() -> None:
@@ -117,6 +131,7 @@ class AgentEnvProvider:
                 time.sleep(min(60, 5 * 2**attempt))
         else:
             raise RuntimeError(f"AgentENV create failed {CREATE_ATTEMPTS} times") from last_error
+        _live[self.sandbox.sandbox_id] = os.getpid()
         logger.info("sandbox %s from %s", self.sandbox.sandbox_id, path_to_vm)
         try:
             self.bridge = SandboxBridge(self.sandbox)
@@ -143,8 +158,9 @@ class AgentEnvProvider:
         if self.sandbox is not None:
             try:
                 self.sandbox.kill()
+                _live.pop(self.sandbox.sandbox_id, None)
             except Exception as e:
-                logger.warning("kill %s failed (the service times it out): %s", self.sandbox.sandbox_id, e)
+                logger.warning("kill %s failed; retried at exit: %s", self.sandbox.sandbox_id, e)
             self.sandbox = None
 
     @property

@@ -16,6 +16,7 @@ root on PYTHONPATH:
 """
 
 import json
+import logging
 import multiprocessing
 import os
 import sys
@@ -72,8 +73,11 @@ def record_usage(lib_run_single) -> None:
                 "reasoning_tokens": getattr(details, "reasoning_tokens", None) if details else None,
                 "finish_reason": response.choices[0].finish_reason if response.choices else None,
             }
-            with open(os.path.join(_current_result_dir, "usage.jsonl"), "a") as f:
-                f.write(json.dumps(row) + "\n")
+            try:
+                with open(os.path.join(_current_result_dir, "usage.jsonl"), "a") as f:
+                    f.write(json.dumps(row) + "\n")
+            except OSError as e:  # raising would make the runner retry or fail a completion that succeeded
+                logging.getLogger("desktopenv.agentenv.usage").warning("usage.jsonl write failed: %s", e)
         return response
 
     lib_run_single.run_single_example = run_single_example

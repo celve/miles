@@ -17,8 +17,12 @@ Each module's docstring has its invocation and environment variables. In order:
 2. From an upstream OSWorld checkout, with it and the miles root on `PYTHONPATH`, check the tasks with `census.py`, then run the model with `run_qwen.py --provider_name agentenv`.
 3. For OSWorld-MCP, build the template with `--mcp-dir`, run `run_mcp.py prepare`, then `run_mcp.py run` from the merged tree.
 
-What differs from upstream's docker provider and runner:
+What differs from upstream's docker provider and runners:
 
 - The guest has no systemd. trycua's supervisord starts the desktop, and upstream's recording updater, which installs through `systemd-run`, is turned off (`OSWORLD_RECORDING_UPDATE=off`). The one task that needs systemd (`b6781586`, `timedatectl`) cannot run here.
 - `revert_to_snapshot` replaces the sandbox rather than reverting a VM, so every task starts from the template's boot snapshot.
+- The desktop is 4 vCPU and 8 GiB, against the docker provider's 4 vCPU and 4 GiB. VNC (8006) is not bridged.
+- Egress is the sandbox's own. Upstream's proxy for the tasks marked `proxy: true` is a paid service; runs here pass `--no-enable_proxy`.
+- `provider.install()` raises the docker provider's create-lock timeout to 600 s, so a census can start 32 or more KVM VMs at once.
 - Thinking reaches SGLang as `chat_template_kwargs.enable_thinking`. Upstream sends it only to DashScope, and Qwen3.x templates default to thinking on.
+- OSWorld-MCP's client starts its filesystem and git servers with unpinned `npx -y` and `uvx`, as upstream does, so the tool inventory drifts. Its shipped `tool_list.txt`, which its TIR metric counts against, already names 35 tools under names the current server no longer uses. Record the live inventory beside the scores.

@@ -19,8 +19,8 @@ import threading
 
 import aiohttp
 
-GUEST_PORTS = (5000, 9222, 8080)
-BRIDGE_PORT_OFFSET = 10000
+from .template import BRIDGE_PORT_OFFSET, GUEST_PORTS
+
 TOKEN_HEADER = "e2b-traffic-access-token"
 _CHUNK = 1 << 16
 
@@ -58,6 +58,7 @@ class SandboxBridge:
         self.local_ports: dict[int, int] = {}
         self._pid = os.getpid()
         self._servers: list[asyncio.Server] = []
+        self._connections: set[asyncio.Task] = set()
         self._session: aiohttp.ClientSession | None = None
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, name="osworld-bridge", daemon=True)
@@ -79,7 +80,12 @@ class SandboxBridge:
             url = self._url_for(guest_port)
 
             async def handle(reader, writer, url=url):
-                await self._serve(url, reader, writer)
+                task = asyncio.current_task()
+                self._connections.add(task)
+                try:
+                    await self._serve(url, reader, writer)
+                finally:
+                    self._connections.discard(task)
 
             server = await asyncio.start_server(handle, "127.0.0.1", 0)
             self._servers.append(server)
@@ -99,6 +105,9 @@ class SandboxBridge:
     async def _stop(self) -> None:
         for server in self._servers:
             server.close()
+        for task in self._connections:
+            task.cancel()
+        await asyncio.gather(*self._connections, return_exceptions=True)
         if self._session is not None:
             await self._session.close()
 
