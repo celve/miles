@@ -913,7 +913,9 @@ def test_a_line_the_explorer_left_half_edited_is_a_slip_no_task_requires(start_t
         ("Draft report.\n", "Final report.\n", 'Change the word "Draft" to "Last" in list.txt and save it.', [], "are bound to no entry"),
         ("Draft report.\n", "Final report.\n", 'Change the word "Final" to "Draft" in list.txt and save it.', [], "are bound to no entry"),
         ("Drafting Draft.\n", "Finaling Draft.\n", 'Replace the word "Draft" with "Final" in list.txt and save it.', [], "are bound to no entry"),
-        ("Draft report.\n", "Quarterly report.\n", 'Make the line begin with "Quarterly" instead of "Draft" and save list.txt.', [], None),
+        ("Draft report.\n", "Quarterly report.\n", 'Change the line to begin with "Quarterly" instead of "Draft" and save list.txt.', [], None),
+        ("Draft report.\n", "Final report.\n", 'Keep the word "Draft"; add a new line with "Final" and save list.txt.', [], "are bound to no entry"),
+        ("Draft report.\n", "Final report.\n", 'Do not change the word "Draft" to "Final", and save list.txt.', [], "are bound to no entry"),
     ],
 )  # fmt: skip
 def test_a_removed_line_is_stated_by_a_word_changed_in_it_or_by_replacing_all_the_text(start_text, end_text, instruction, literals, why):  # fmt: skip
@@ -984,6 +986,9 @@ def test_replacing_all_the_text_never_stands_for_repeated_lines():
         compile_spec(spec, start, end)
 
 
+@pytest.mark.parametrize("instruction", ['Set the City to "Company" and set Company to "Lisbon".',
+                                         'Set the City to "Company" and set "Company" to "Lisbon".',
+                                         'Set the City to the text "Company" and set "Company" to "Lisbon".'])  # fmt: skip
 @pytest.mark.parametrize(
     "literals,why",
     [
@@ -992,11 +997,11 @@ def test_replacing_all_the_text_never_stands_for_repeated_lines():
         ([("Lisbon", 0), ("Company", 99)], "literal 'Company' binds no value of an entry"),
     ],
 )
-def test_a_label_quoted_as_a_value_is_a_value_and_a_binding_is_checked(literals, why):
+def test_a_label_quoted_as_a_value_is_a_value_and_a_binding_is_checked(instruction, literals, why):
     recorded = Trace.load(FIXTURES / "writer-append-docx")
     company = "/org.openoffice.UserProfile/Data/o"
     end = with_setting(recorded.last, "config", (XCU, company), "Lisbon")
-    spec = Spec.model_validate({"app": "writer", "instruction": 'Set the City to "Company" and set Company to "Lisbon".',
+    spec = Spec.model_validate({"app": "writer", "instruction": instruction,
                                 "literals": [{"text": t, "entry": e} for t, e in literals],
                                 "entries": [{"class": "required", "source": "config", "path": f'["{XCU}"]["{company}"]',
                                              "value": {"target": "Lisbon"}}]})  # fmt: skip

@@ -74,7 +74,10 @@ _REPLACE = re.compile(r"\b(?:replac|chang|overwrit|rewrit|delet|clear|eras|remov
 _GLUE = re.compile(r"(?<=[a-z])[A-Z]\w*")
 _TO = re.compile(r"\b(?:to|with|into|by)\s*$", re.IGNORECASE)
 _INSTEAD = re.compile(r"\binstead\s+of\s*$", re.IGNORECASE)
-_AS_VALUE = re.compile(r"\b(?:to|with|into|as)\s*$", re.IGNORECASE)
+_AS_VALUE = re.compile(r"\b(?:to|with|into|as)\b(?:\s+\w+){0,2}\s*$", re.IGNORECASE)
+_CLAUSE = re.compile(r"[;:!?]|\.(?:\s|$)|\b(?:and|but|then|while|also)\b", re.IGNORECASE)
+_EDIT = re.compile(r"\b(?:change|replace|turn|rename|swap|edit|correct|rewrite|overwrite)\b", re.IGNORECASE)
+_NEGATED = re.compile(r"\b(?:not|don't|never|keep|leave|without|except)\b|n't\b", re.IGNORECASE)
 # a GVariant number as gsettings prints it, its type first: "uint32 8"
 _TYPED = re.compile(r"(?:u?int(?:16|32|64)|byte|double) (\S+)")
 
@@ -430,13 +433,17 @@ def _quoted_spans(instruction: str, text: str) -> list[re.Match]:
 
 
 def _directed(instruction: str, old: str, new: str) -> bool:
-    """Whether the instruction changes the quoted ``old`` into ``new``: ``old`` ... to/with/into/by ``new``, or ``new``
-    instead of ``old``."""
+    """Whether one affirmative clause of the instruction changes the quoted ``old`` into ``new``: change/replace ...
+    ``old`` ... to/with/into/by ``new``, or change/replace ... ``new`` instead of ``old``."""
     for a in _quoted_spans(instruction, old):
         for b in _quoted_spans(instruction, new):
-            if a.end() <= b.start() and _TO.search(instruction[a.end() : b.start()]):
-                return True
-            if b.end() <= a.start() and _INSTEAD.search(instruction[b.end() : a.start()]):
+            first, second, link = (a, b, _TO) if a.end() <= b.start() else (b, a, _INSTEAD)
+            gap = instruction[first.end() : second.start()]
+            if second.start() < first.end() or not link.search(gap) or _CLAUSE.search(gap) or _NEGATED.search(gap):
+                continue
+            lead = instruction[: first.start()]
+            clause = lead[max((m.end() for m in _CLAUSE.finditer(lead)), default=0) :]
+            if _EDIT.search(clause) and not _NEGATED.search(clause):
                 return True
     return False
 
@@ -458,9 +465,9 @@ def _replaced_whole(spec: Spec, before: dict) -> set[int]:
 
 def _setting_names(spec: Spec, literals: list[str]) -> dict[str, set[int]]:
     """The required settings each quoted text names: by the setting's label or a name the app shows for it, whole or
-    short of one word ("Start in minimal view" of "Start in minimal view mode") and quoted where a setting is named,
-    not after "to" or "with"; or by the option label of a value it admits. Names, not values, so they need no
-    binding."""
+    short of one word ("Start in minimal view" of "Start in minimal view mode"), quoted only where a setting is named,
+    never as a value ("to the text ..."); or by the option label of a value it admits. Names, not values, so they need
+    no binding."""
     out: dict[str, set[int]] = {}
     for index, entry in enumerate(spec.entries):
         if entry.cls != "required" or entry.source == "files":
@@ -473,7 +480,7 @@ def _setting_names(spec: Spec, literals: list[str]) -> dict[str, set[int]]:
         for text in literals:
             tokens = _tokens(text)
             is_name = any(len(tokens) >= len(name) - 1 and _run(tokens, name) for name in names if tokens)
-            at_name = any(
+            at_name = all(
                 not _AS_VALUE.search(spec.instruction[: m.start()]) for m in _quoted_spans(spec.instruction, text)
             )
             if _norm(text) in options or (is_name and at_name):
