@@ -253,11 +253,11 @@ def test_a_settings_change_in_an_edit_cell_adds_the_settings_operation_though_s5
 
 
 def test_a_sole_positive_that_needs_confirming_gets_a_fresh_rollout_on_the_final_verifier(tmp_path):
-    sole = {"policy": [(fx.edited(settings={"showWordCount": False}), 0.0), (fx.wrong_record, 0.0),
+    sole = {"policy": [(fx.edited(settings={"notesViewMode": "list"}), 0.0), (fx.wrong_record, 0.0),
                        (fx.untouched, 0.0), (fx.wrong_record, 0.0)], "solver": [(fx.untouched, 0.0)] * 2,
             "confirm": [(SUCCESS, 1.0)]}  # S4 scores the sole win 0 before the incidental step  # fmt: skip
     p = make(tmp_path, ["notes.todo_done"], plan_of(notes__todo_done=sole))
-    p.judge = JudgeChat(fx.todo_judge(tolerate=(fx.WORD_COUNT,)))
+    p.judge = JudgeChat(fx.todo_judge(tolerate=(fx.VIEW_MODE,)))
 
     (row,) = go(p, 1)
 
@@ -411,12 +411,12 @@ def test_a_half_written_s4_summary_reruns_s4(tmp_path):
 
 
 def test_a_half_written_extra_rollout_keeps_its_number_and_the_next_extra_takes_a_new_one(tmp_path):
-    sole = {"policy": [(fx.edited(settings={"showWordCount": False}), 0.0), (fx.wrong_record, 0.0),
+    sole = {"policy": [(fx.edited(settings={"notesViewMode": "list"}), 0.0), (fx.wrong_record, 0.0),
                        (fx.untouched, 0.0), (fx.wrong_record, 0.0)], "solver": [(fx.untouched, 0.0)] * 2,
             "confirm": [(SUCCESS, 1.0)]}  # fmt: skip
     plans = plan_of(notes__todo_done=sole)
     killed = make(tmp_path, ["notes.todo_done"], plans, kill_at=7)  # the confirming episode
-    killed.judge = JudgeChat(fx.todo_judge(tolerate=(fx.WORD_COUNT,)))
+    killed.judge = JudgeChat(fx.todo_judge(tolerate=(fx.VIEW_MODE,)))
     with pytest.raises(Killed):
         go(killed, 1)
     home = tmp_path / "candidates" / cid(killed.planner.state.tries[0].id)
@@ -424,7 +424,7 @@ def test_a_half_written_extra_rollout_keeps_its_number_and_the_next_extra_takes_
     (home / "rollouts" / "6" / "rollout.json").write_text('{"schema"')
 
     again = make(tmp_path, [], plans)
-    again.judge = JudgeChat(fx.todo_judge(tolerate=(fx.WORD_COUNT,)))
+    again.judge = JudgeChat(fx.todo_judge(tolerate=(fx.VIEW_MODE,)))
     (row,) = go(again, 0)
 
     assert (row["stage"], row["label"]) == ("emitted", "trainable")
@@ -509,12 +509,12 @@ def test_a_known_operation_missing_from_the_inventory_is_added_from_the_spec(tmp
 
 
 def test_a_replayed_s5_pass_leaves_no_held_out_evidence_of_the_pass_before(tmp_path):
-    sole = {"policy": [(fx.edited(settings={"showWordCount": False}), 0.0), (fx.wrong_record, 0.0),
+    sole = {"policy": [(fx.edited(settings={"notesViewMode": "list"}), 0.0), (fx.wrong_record, 0.0),
                        (fx.untouched, 0.0), (fx.wrong_record, 0.0)], "solver": [(fx.untouched, 0.0)] * 2,
             "confirm": [(SUCCESS, 1.0)]}  # fmt: skip
     plans = plan_of(notes__todo_done=sole)
     killed = make(tmp_path, ["notes.todo_done"], plans, kill_at=7)  # the confirming episode, after S5's first pass
-    killed.judge = JudgeChat(fx.todo_judge(tolerate=(fx.WORD_COUNT,)))
+    killed.judge = JudgeChat(fx.todo_judge(tolerate=(fx.VIEW_MODE,)))
     with pytest.raises(Killed):
         go(killed, 1)
     home = tmp_path / "candidates" / cid(killed.planner.state.tries[0].id)

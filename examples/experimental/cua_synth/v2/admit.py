@@ -124,6 +124,7 @@ class State:
     frames: tuple[Path, ...] = ()
     rollout: Rollout | None = None
     targets: tuple[str, ...] = ()
+    values: tuple[tuple[str, Any, Any], ...] = ()  # a probe's mutations, as gate.Probe.values
     judgement: Judgement | None = None
     score: float | None = None
     error: str | None = None
@@ -155,6 +156,8 @@ class State:
             r = self.rollout
             reward = None if self.score is None else r.reward_for(self.score)
             out |= {"actor": r.actor, "eligible": r.eligible, "exit_status": r.exit_status, "reward": reward}
+        if self.values:
+            out["mutations"] = [{"path": p, "end": before, "probe": after} for p, before, after in self.values]
         return out | {"judge": None if self.judgement is None else self.judgement.to_dict()}
 
 
@@ -293,12 +296,17 @@ class S5:
         if disagreeing:
             return Outcome("held", f"verifier and judge disagree on {[s.id for s in disagreeing]}")
         unsure = [s for s in self.states if not s.judgement.decided]
-        if len(unsure) > 1:
-            return Outcome("held", f"{len(unsure)} can't-tell states: {[s.id for s in unsure]}")
-        if unsure:
-            either = {v: self._admission({unsure[0].id: v}) for v in ("completed", "failed")}
+        # states the judge was asked the same question about, such as a probe and the negative it serves as, are one
+        questions: dict[str, list[str]] = {}
+        for s in unsure:
+            questions.setdefault(s.judgement.digest, []).append(s.id)
+        if len(questions) > 1:
+            return Outcome("held", f"{len(questions)} can't-tell questions: {[s.id for s in unsure]}")
+        if questions:
+            [ids] = questions.values()
+            either = {v: self._admission(dict.fromkeys(ids, v)) for v in ("completed", "failed")}
             if _comparable(either["completed"]) != _comparable(either["failed"]):
-                return Outcome("held", f"the can't-tell on {unsure[0].id} could change admission or the label")
+                return Outcome("held", f"the can't-tell on {', '.join(ids)} could change admission or the label")
         return self._admission({})
 
     def _admission(self, imputed: dict[str, str]) -> Outcome:
@@ -379,14 +387,23 @@ class S5:
         fallback = None
         for base in [*sorted(accepted, key=lambda s: s is not positive), self.states[0]]:
             try:
-                built = gate.probes(self.frozen, base.start, base.end, mobilegym_root=self.mobilegym_root)
+                built = gate.probes(
+                    self.frozen, base.start, base.end, mobilegym_root=self.mobilegym_root, masks=self.masks
+                )
             except SpecError:
                 continue
             for kind in NEGATIVE_KINDS:
                 for probe in built:
                     if probe.bundle is None or probe.name.split(":")[0] != kind:
                         continue
-                    state = State(f"negative:{probe.name}", "negative", base.start, probe.bundle, targets=probe.targets)
+                    state = State(
+                        f"negative:{probe.name}",
+                        "negative",
+                        base.start,
+                        probe.bundle,
+                        targets=probe.targets,
+                        values=probe.values,
+                    )
                     if self._ev(state) == baseline:
                         continue
                     if self._ev(state) not in visible:
@@ -452,7 +469,13 @@ class S5:
         passes."""
         record = self._record(spec)
         report = await gate.offline_gate(
-            spec, record, self.start, self.explorer_end, mobilegym_root=self.mobilegym_root, during=self.explorer.steps
+            spec,
+            record,
+            self.start,
+            self.explorer_end,
+            mobilegym_root=self.mobilegym_root,
+            during=self.explorer.steps,
+            masks=self.masks,
         )
         if not report.passed:
             return record, {"gate": report.to_dict()}
@@ -481,11 +504,18 @@ class S5:
         seen = {_raw(s) for s in self.states if s.kind in ("probe", "negative")}
         new = []
         for probe in gate.probes(
-            spec, self.start, self.explorer_end, mobilegym_root=self.mobilegym_root, during=self.explorer.steps
+            spec,
+            self.start,
+            self.explorer_end,
+            mobilegym_root=self.mobilegym_root,
+            during=self.explorer.steps,
+            masks=self.masks,
         ):
             if probe.bundle is None:
                 continue
-            state = State(f"probe:{probe.name}", "probe", self.start, probe.bundle, targets=probe.targets)
+            state = State(
+                f"probe:{probe.name}", "probe", self.start, probe.bundle, targets=probe.targets, values=probe.values
+            )
             if _raw(state) in seen:
                 continue
             seen.add(_raw(state))
