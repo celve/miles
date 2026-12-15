@@ -1048,7 +1048,10 @@ def _wrong_value(entry: Entry, ctx: _Context, sources: dict) -> str | None:
         members = _view(sources, entry.source, keys)
         if not isinstance(members, list) or values[0] not in members:
             return "the end lacks the added member"
-        members[members.index(values[0])] = _other(values, values[0])
+        wrong = _other(values, values[0])
+        if wrong is None:
+            return NA + "a switch whose both values are admitted"
+        members[members.index(values[0])] = wrong
         _put(sources, entry.source, keys, members)
         return None
     current = _raw(sources, entry.source, keys)
@@ -1122,12 +1125,13 @@ def _collateral(ctx: _Context, sources: dict) -> str | None:
         if entry.entity == "member":
             members = _view(sources, entry.source, keys)
             members = members if isinstance(members, list) else []
-            _put(sources, entry.source, keys, [*members, _other(members, "collateral")])
+            extra = next(p for n in itertools.count(1) if (p := f"See appendix {n} for the details.") not in members)
+            _put(sources, entry.source, keys, [*members, extra])
             return None
         if entry.source == "files":
             continue
         siblings = _raw(sources, entry.source, keys[:-1]) or {}
-        for k, v in sorted(siblings.items()):
+        for k, v in sorted(siblings.items(), key=lambda kv: (-_shared(kv[0], keys[-1]), kv[0])):
             if k != keys[-1] and _scalar(v) and ctx.forbidden(entry.source, (*keys[:-1], k)):
                 _put(sources, entry.source, (*keys[:-1], k), _other([v], v))
                 return None
@@ -1153,17 +1157,29 @@ def _forbidden(ctx: _Context, sources: dict) -> str | None:
     return None
 
 
+def _shared(key: str, near: str) -> int:
+    """How many leading ``/`` segments two setting names share, so a registry key's own group comes first."""
+    return sum(1 for _ in itertools.takewhile(lambda ab: ab[0] == ab[1], zip(key.split("/"), near.split("/")))) - 1
+
+
 def _other(admitted_values: list, current: Any) -> Any:
-    """A value of ``current``'s kind no admitted value equals; None only for a boolean that admits both."""
+    """A value of ``current``'s kind no admitted value equals; None only for a switch that admits both."""
     if isinstance(current, bool):
         return next((c for c in (not current, current) if c not in admitted_values), None)
     if isinstance(current, (int, float)):
         candidates = (current + n for n in itertools.count(1))
+    elif current in SWITCHES:
+        flipped = {"true": "false", "false": "true", "0": "1", "1": "0"}[current]
+        return None if flipped in admitted_values else flipped
+    elif isinstance(current, str) and re.fullmatch(r"-?\d+", current):
+        candidates = (str(int(current) + n) for n in itertools.count(1))
     elif isinstance(current, str):
-        candidates = (f"{current} x{n}" for n in itertools.count())
+        # never ``current`` with a suffix, which the judge reads as the same value with an artifact
+        quote = "'" if len(current) > 1 and current[0] == current[-1] == "'" else ""
+        candidates = (f"{quote}other{n or ''}{quote}" for n in itertools.count())
     else:
         candidates = (f"x{n}" for n in itertools.count())
-    return next(c for c in candidates if c not in admitted_values)
+    return next(c for c in candidates if c not in admitted_values and c != current)
 
 
 def malformed_mutations(spec: Spec) -> list[tuple[str, Mutation]]:

@@ -215,6 +215,35 @@ def test_the_reordered_probe_swaps_two_unequal_paragraphs():
     assert desktop_spec._reordered(["files", [f"{D}/b.txt"]], {"files": {f"{D}/b.txt": "A\nA\n"}}).startswith("n/a")
 
 
+def probe_values(spec, start, end):
+    return {p.name: p.values for p in gate.probes(spec, start, end)}
+
+
+def test_a_wrong_value_is_another_value_never_the_target_with_a_suffix():
+    trace, spec = loaded("gedit-grid-pref")
+    assert probe_values(spec, trace.start, trace.last)["wrong_value:0"][0][2] == "'other'"
+    trace, spec = loaded("vlc-one-instance")
+    assert probe_values(spec, trace.start, trace.last)["wrong_value:0"][0][2] == "0"
+    assert desktop_spec._other(["1", "0"], "1") is None and desktop_spec._other(["5"], "5") == "6"
+
+
+def test_the_collateral_probe_adds_a_plain_paragraph_or_edits_the_nearest_setting():
+    trace, spec = loaded("writer-append-docx")
+    assert probe_values(spec, trace.start, trace.last)["collateral"][0][2][-1] == "See appendix 1 for the details."
+    trace, spec = loaded("gedit-grid-pref")
+    assert probe_values(spec, trace.start, trace.last)["collateral"][0][1:] == ("true", "false")
+    key = "/org.openoffice.UserProfile/Data/o"
+    spec = Spec.model_validate({
+        "app": "writer", "instruction": 'In LibreOffice Writer, set the Company field in User Data to "Budget 2027".',
+        "entries": [{"class": "required", "source": "config", "path": f'["{XCU}"]["{key}"]', "value": {"target": "Budget 2027"}}],
+        "literals": [{"text": "Budget 2027", "entry": 0}],
+    })  # fmt: skip
+    trace, _ = loaded("writer-append-docx")
+    end = with_setting(trace.start, "config", (XCU, key), "Budget 2027")
+    ((path, _, after),) = probe_values(spec, trace.start, end)["collateral"]
+    assert path.endswith('["/org.openoffice.UserProfile/Data/c"]') and after == "other"
+
+
 def test_removing_a_paragraph_never_licenses_removing_its_slide_or_its_documents_format():
     trace, _ = loaded("writer-append-docx")
     spec = Spec.model_validate({**SPECS["writer-new-docx"], "instruction": 'Remove "Draft report." from the report and save it.',
