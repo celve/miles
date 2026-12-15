@@ -328,6 +328,8 @@ def resolve(root: Any, path: str) -> Any:
         if isinstance(part, tuple):
             field, key, value = part
             rows = current.get(field) if isinstance(current, dict) else None
+            # a map keyed by its rows' ids (Redbook notes) selects among its values, as a list does
+            rows = list(rows.values()) if isinstance(rows, dict) else rows
             if not isinstance(rows, list):
                 return None
             current = next((r for r in rows if isinstance(r, dict) and str(r.get(key)) == value), None)

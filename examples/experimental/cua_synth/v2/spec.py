@@ -292,6 +292,11 @@ def _check_entry(entry: Entry, spec: Spec, start: Bundle, end: Bundle, where: st
             f"{where}: an apps path starts at the task's app {spec.app!r}"
             + (f"; {entry.path} is os state, so its source is 'os'" if os_state else "")
         )
+    if (where_map := _selected_in_map(entry, start, end)) is not None:
+        raise SpecError(
+            f"{where}: {where_map} is a map keyed by its rows' ids, which bench_env names by key: write the row's key"
+            ' as a path step (posts.p0.likes, or posts["p.0"].likes), not a [field=value] selector'
+        )
     # only what the instruction asks for names a record; another entry's selector is a state location
     if entry.entity == "field" and entry.cls == "required" and any(isinstance(s, tuple) for s in steps):
         raise SpecError(f"{where}: a field path selects no row; name a row by a row entry and its natural key")
@@ -382,8 +387,7 @@ def _check_key(entry: Entry, start: Bundle, actor: dict, where: str) -> None:
 
 def row_match(entry: Entry, start: Bundle, actor: dict) -> dict:
     """What selects a row: its natural key and the acting user's value of each owner field the list's rows hold."""
-    rows = resolve(start.sources.get(entry.source), entry.path)
-    rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    rows = [r for r in table(resolve(start.sources.get(entry.source), entry.path)) or [] if isinstance(r, dict)]
     held = [f for f in owner_fields(entry) if any(f in r for r in rows)]
     missing = [f for f in held if f not in actor]
     if missing:
@@ -521,7 +525,7 @@ def _named_rows(entry: Entry, bindings: list[Binding], start: Bundle, actor: dic
     rows = resolve(start.sources.get(entry.source), entry.path)
     said = {_norm(b.text) for b in bindings}
     named = 0
-    for row in rows if isinstance(rows, list) else []:
+    for row in table(rows) or []:
         if not isinstance(row, dict) or any(row.get(k) != v for k, v in owned.items()):
             continue
         own = entry.model_copy(update={"key": {k: key_field(row, k) for k in entry.key}})
@@ -618,10 +622,8 @@ def _selected_displays(entry: Entry, start: Bundle) -> list[str]:
     for step in steps:
         if isinstance(step, tuple):
             field, key, value = step
-            rows = current.get(field) if isinstance(current, dict) else None
-            hits = (
-                [r for r in rows if isinstance(r, dict) and str(r.get(key)) == value] if isinstance(rows, list) else []
-            )
+            rows = table(current.get(field)) if isinstance(current, dict) else None
+            hits = [r for r in rows or [] if isinstance(r, dict) and str(r.get(key)) == value]
             current = hits[0] if len(hits) == 1 else None
         else:
             current = current.get(step) if isinstance(current, dict) else None
@@ -744,9 +746,11 @@ def value_of(entry: Entry, start: Bundle) -> Any:
 
 
 def row_of(entry: Entry, start: Bundle, actor: dict) -> tuple[dict, list]:
-    rows = resolve(start.sources.get(entry.source), entry.path)
-    if not isinstance(rows, list):
-        raise SpecError(f"{entry.source}:{entry.path} is not a list of rows at the start")
+    rows = table(resolve(start.sources.get(entry.source), entry.path))
+    if rows is None:
+        raise SpecError(
+            f"{entry.source}:{entry.path} is not a list of rows, or a map keyed by their ids, at the start"
+        )
     if not entry.key:
         raise SpecError(f"{entry.source}:{entry.path}: a row entry selects its row by a natural key")
     match = row_match(entry, start, actor)
@@ -766,8 +770,8 @@ def _check_removed(entry: Entry, start: Bundle, end: Bundle, actor: dict) -> Non
     field = _id_field(rows)
     if not field or field not in row or not _SELECTOR_VALUE.fullmatch(str(row[field])):
         raise SpecError(f"{entry.source}:{entry.path}: a removed row needs the identity bench_env names rows by")
-    after = resolve(end.sources.get(entry.source), entry.path)
-    if not isinstance(after, list) or identity(row) in identities(after):
+    after = table(resolve(end.sources.get(entry.source), entry.path))
+    if after is None or identity(row) in identities(after):
         raise SpecError(f"{entry.source}:{entry.path}: the explorer's end still holds the row {entry.key} names")
     if _reset_stamped(str(row[field]), start):
         raise SpecError(
@@ -781,9 +785,20 @@ def _reset_stamped(value: str, start: Bundle) -> bool:
     now = _clock(start).get("timestamp")
     if not isinstance(now, (int, float)) or isinstance(now, bool):
         return False
+    return any(now - RESET_SLACK_MS <= t <= now + CLOCK_SLACK_MS for t in _readings(value))
+
+
+def _clock_reading(value: str, start: Bundle, end: Bundle) -> bool:
+    """Whether ``value`` holds a millisecond or second clock reading taken during the episode."""
+    first, last = (_clock(b).get("timestamp") for b in (start, end))
+    if not all(isinstance(t, (int, float)) and not isinstance(t, bool) for t in (first, last)):
+        return False
+    return any(first - CLOCK_SLACK_MS <= t <= last + CLOCK_SLACK_MS for t in _readings(value))
+
+
+def _readings(value: str) -> list[int]:
     readings = [int(d) for d in re.findall(r"(?<!\d)\d{13}(?!\d)", value)]
-    readings += [int(d) * 1000 for d in re.findall(r"(?<!\d)\d{10}(?!\d)", value)]
-    return any(now - RESET_SLACK_MS <= t <= now + CLOCK_SLACK_MS for t in readings)
+    return readings + [int(d) * 1000 for d in re.findall(r"(?<!\d)\d{10}(?!\d)", value)]
 
 
 def new_row_groups(spec: Spec) -> list[list[Entry]]:
@@ -799,8 +814,10 @@ def group_of(spec: Spec, entry: Entry) -> list[Entry]:
 
 
 def new_rows_in(group: list[Entry], start: Bundle, rows: Any) -> list[dict]:
-    """The rows of ``rows`` absent at the start whose required fields hold admitted values."""
-    if not isinstance(rows, list):
+    """The rows of ``rows`` (a list, or a map keyed by their ids) absent at the start whose required fields hold
+    admitted values."""
+    rows = table(rows)
+    if rows is None:
         return []
     before = identities(resolve(start.sources.get(group[0].source), group[0].path))
     required = [e for e in group if e.cls == "required"]
@@ -815,11 +832,10 @@ def new_rows_in(group: list[Entry], start: Bundle, rows: Any) -> list[dict]:
 
 def explorer_new_row(group: list[Entry], start: Bundle, end: Bundle) -> dict:
     rows = resolve(end.sources.get(group[0].source), group[0].path)
-    if isinstance(rows, dict):
-        # mobilegym_synth's resolve selects rows in a list only, so neither the anchor nor an unset field can be read
+    if isinstance(rows, dict) and table(rows) is None:
         raise SpecError(
-            f"{group[0].path}: a map keyed by its rows' ids, not a list, so a new row in it cannot be checked and no"
-            " task can require it"
+            f"{group[0].path}: a map whose values are not rows keyed by their own ids, so a new row in it cannot be"
+            " checked and no task can require it"
         )
     found = new_rows_in(group, start, rows)
     if len(found) != 1:
@@ -840,8 +856,10 @@ def frozen_fields(group: list[Entry], start: Bundle, end: Bundle) -> dict:
     stamped = stamped_fields(group, start, end)
     declared = row_fields(group)
     held = _state_texts(start)
-    # a reference the start holds nowhere is one the app minted for this row, as it mints an id (a meeting's number)
-    minted = {k for k, v in row.items() if _reference(k) and not {_norm(d) for d in displays(v)} & held}
+    # a reference is the app's own new one only when the start lacks it and it carries the episode's clock: one the
+    # start lacks may point into static data (an X reply's threadId), and one it holds names an existing row
+    minted = {k for k, v in row.items() if _reference(k) and _clock_reading(str(v), start, end)
+              and not {_norm(d) for d in displays(v)} & held}  # fmt: skip
     forbidden = {e.field for e in group if e.cls == "forbidden"}
     copied = _copied_fields(row, start)
     return {k: v for k, v in row.items() if k not in listed and k not in stamped
@@ -880,7 +898,7 @@ def _check_time(group: list[Entry], spec: Spec, start: Bundle, end: Bundle) -> N
     said = list(dict.fromkeys(m.group(0) for m in TIME_WORDS.finditer(spec.instruction)))
     if not said:
         return
-    target = bench_path(group[0].source, group[0].path)
+    target = _stamp_target(group, end)
     fields = sorted(f for f in {*row_fields(group), *explorer_new_row(group, start, end)}
                     if _TIME_FIELD.search(f) and f not in BOOKKEEPING and not declared_stamps(target, f))  # fmt: skip
     if fields and not any(e.cls == "required" and e.field in fields for e in group):
@@ -914,7 +932,7 @@ def stamped_fields(group: list[Entry], start: Bundle, end: Bundle) -> dict[str, 
     """
     row = explorer_new_row(group, start, end)
     named = {e.field for e in group}
-    target = bench_path(group[0].source, group[0].path)
+    target = _stamp_target(group, end)
     found = {}
     for field, value in row.items():
         hits = [
@@ -942,6 +960,12 @@ def declared_stamps(target: str, field: str) -> list[clock_audit.ClockStamp]:
         if name == field and _stamp_path(path).fullmatch(target)
         for stamp in stamps
     ]
+
+
+def _stamp_target(group: list[Entry], end: Bundle) -> str:
+    """The bench path ``declared_stamps`` reads a new row's stamps at: its list's, or a row of its id-keyed map's."""
+    target = bench_path(group[0].source, group[0].path)
+    return f"{target}.row" if keyed_map(end.sources.get(group[0].source), group[0].path) else target
 
 
 @functools.cache
@@ -1039,7 +1063,7 @@ def unset_fields(group: list[Entry], start: Bundle, end: Bundle) -> list[str]:
     row = explorer_new_row(group, start, end)
     listed = {e.field for e in group if e.cls != "forbidden"}
     forbidden = {e.field for e in group if e.cls == "forbidden"}
-    target = bench_path(group[0].source, group[0].path)
+    target = _stamp_target(group, end)
     # a stamp a later edit sets (Notes trashedAt) marks another action on the row, so a row created without it stays so
     later = {f for f in row_fields(group) if any(stamp.edit for stamp in declared_stamps(target, f))}
     return sorted(f for f, kind in row_fields(group).items() if f not in row and f not in listed
@@ -1048,8 +1072,7 @@ def unset_fields(group: list[Entry], start: Bundle, end: Bundle) -> list[str]:
 
 def anchor(group: list[Entry], start: Bundle) -> Entry:
     """A required field whose admitted values select the new row alone: no start row holds any of them."""
-    rows = resolve(start.sources.get(group[0].source), group[0].path)
-    rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    rows = [r for r in table(resolve(start.sources.get(group[0].source), group[0].path)) or [] if isinstance(r, dict)]
     for e in group:
         values = admitted(e, start) if e.cls == "required" else []
         if (
@@ -1078,7 +1101,41 @@ def identity(row: dict) -> str | None:
 
 
 def identities(rows: Any) -> set:
-    return {identity(r) for r in rows if isinstance(r, dict)} - {None} if isinstance(rows, list) else set()
+    return {identity(r) for r in table(rows) or [] if isinstance(r, dict)} - {None}
+
+
+def table(container: Any) -> list | None:
+    """A container's rows: a list's, or the values of a map keyed by its rows' ids (Redbook notes), which
+    ``mobilegym_synth.resolve`` selects among as in a list; None for anything else."""
+    if isinstance(container, list):
+        return container
+    if isinstance(container, dict) and all(isinstance(r, dict) and _keyed(k, r) for k, r in container.items()):
+        return list(container.values())
+    return None
+
+
+def _keyed(key: str, row: dict) -> bool:
+    field = next((f for f in BENCH_ID_FIELDS if f in row), None)
+    return field is not None and str(row[field]) == key
+
+
+def _selected_in_map(entry: Entry, start: Bundle, end: Bundle) -> str | None:
+    """The first map keyed by its rows' ids that a ``[field=value]`` step of ``entry.path`` selects in, at the start or
+    the end; None when every selector selects in a list."""
+    steps = path_steps(entry.path)
+    for i, step in enumerate(steps):
+        if isinstance(step, tuple):
+            prefix = [*steps[:i], step[0]]
+            text = ".".join(_step(s) if isinstance(s, str) else f"{_step(s[0])}[{s[1]}={s[2]}]" for s in prefix)
+            if any(keyed_map(b.sources.get(entry.source), text) for b in (start, end)):
+                return text
+    return None
+
+
+def keyed_map(source: Any, path: str) -> bool:
+    """Whether ``path`` holds a map keyed by its rows' ids, whose rows bench_env names by key, not ``[id=…]``."""
+    container = resolve(source, path)
+    return isinstance(container, dict) and table(container) is not None
 
 
 def _eq(source: str, path: str, values: list) -> dict:
@@ -1100,6 +1157,8 @@ def _assertion(entry: Entry, start: Bundle, actor: dict) -> dict:
     # change to a key field (a rename) leaves alone
     row, rows = row_of(entry, start, actor)
     id_field = _id_field(rows)
+    if keyed_map(start.sources.get(entry.source), entry.path):
+        return _eq(entry.source, f"{_key_path(entry.path, row[id_field])}.{_step(entry.field)}", values)
     if id_field and id_field in row and _SELECTOR_VALUE.fullmatch(str(row[id_field])):
         return _eq(entry.source, f"{entry.path}[{id_field}={row[id_field]}].{_step(entry.field)}", values)
     match = row_match(entry, start, actor)
@@ -1114,10 +1173,14 @@ def _removed_assertions(entry: Entry, start: Bundle, actor: dict) -> list[dict]:
     """The row gone, through the identity it had at the start, and there at the start too, so a reset lacking that
     identity scores nothing; the other rows' staying as they were is bench_env's side-effect diff."""
     row, rows = row_of(entry, start, actor)
-    path = ".".join(
-        _step(s) if isinstance(s, str) else f"{_step(s[0])}[{s[1]}={s[2]}]" for s in path_steps(entry.path)
-    )
-    path += f"[{_id_field(rows)}={row[_id_field(rows)]}]"
+    if keyed_map(start.sources.get(entry.source), entry.path):
+        # a map's row is its key: a row left under it with another id, or any other value there, is no removal
+        path = _key_path(entry.path, row[_id_field(rows)])
+    else:
+        path = ".".join(
+            _step(s) if isinstance(s, str) else f"{_step(s[0])}[{s[1]}={s[2]}]" for s in path_steps(entry.path)
+        )
+        path += f"[{_id_field(rows)}={row[_id_field(rows)]}]"
     return [
         {"source": entry.source, "path": path, "op": "absent"},
         {"source": entry.source, "path": path, "op": "changed"},
@@ -1176,7 +1239,8 @@ def allowed_changes(entry: Entry, start: Bundle, actor: dict) -> list[str]:
     row, _ = row_of(entry, start, actor)
     # an edited row may move: apps keep lists sorted by state or by its clock stamp
     fields = [f for f in (entry.field, *sorted(AUTO_STAMPS)) if f == entry.field or f in row]
-    return [f"{_row_path(entry, start, actor)}.{f}" for f in fields] + [f"{base}._relative_order"]
+    order = [] if keyed_map(start.sources.get(entry.source), entry.path) else [f"{base}._relative_order"]
+    return [f"{_row_path(entry, start, actor)}.{f}" for f in fields] + order
 
 
 def entry_scope(entry: Entry, start: Bundle, actor: dict) -> str:
@@ -1196,6 +1260,11 @@ def _id_field(rows: list) -> str | None:
 def _row_path(entry: Entry, start: Bundle, actor: dict) -> str:
     row, rows = row_of(entry, start, actor)
     field = _id_field(rows)
+    if keyed_map(start.sources.get(entry.source), entry.path):
+        # bench_env's StateComparator diffs a map by key, so its row is a path step, not a selector
+        if not _BARE.fullmatch(str(row[field])):
+            raise SpecError(f"{entry.source}:{entry.path}: the row's key {row[field]!r} is no bench_env path step")
+        return f"{bench_path(entry.source, entry.path)}.{row[field]}"
     selector = f"[{field}={row[field]}]" if field and field in row else f"[{rows.index(row)}]"
     return bench_path(entry.source, entry.path) + selector
 
@@ -1315,6 +1384,12 @@ def _norm(text: str) -> str:
 
 def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _key_path(path: str, key: Any) -> str:
+    """``path``'s map entry under ``key``, as resolve's grammar spells a key: bare, or a quoted literal."""
+    step = _step(str(key))
+    return path + step if step.startswith("[") else f"{path}.{step}"
 
 
 def _step(name: str) -> str:
