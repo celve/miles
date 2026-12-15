@@ -3,9 +3,11 @@
 It picks the eligible cell with the fewest accepted distinct workflows, where a workflow is an accepted task's
 `ChangeSignature`, an opaque key the dedup piece computes. Ties go to the app with the fewest tries, so a run spreads
 over apps before it goes deep in one, then to fewer pending tries, then fewer tries, then an order shuffled by the run
-seed. A cell is not eligible when its family is held out by the split policy, its kind is deferred, it is
-provisional outside a probe, it is saturated (one signature holds `SATURATED_AT` accepted tasks), so it stops counting
-as uncovered, or it is `stuck`: `STUCK_AFTER` failures in a row, in the order tries close, with no accept between.
+seed. A cell whose admitted tasks are all `easy` (the policy solved every rollout), `EASY_AFTER` or more of them,
+goes behind every other cell, since it adds no training signal; it is never removed. A cell is not eligible when
+its family is held out by the split policy, its kind is deferred, it is provisional outside a probe, it is
+saturated (one signature holds `SATURATED_AT` accepted tasks), so it stops counting as uncovered, or it is `stuck`:
+`STUCK_AFTER` failures in a row, in the order tries close, with no accept between.
 A stuck cell stays stuck, whatever its pending tries return, until a human releases it.
 
 Every try gets its reset seed when it is handed out, derived from the run seed, cell and attempt and never from a
@@ -18,7 +20,7 @@ import os
 import random
 import threading
 from pathlib import Path
-from typing import Literal, NewType
+from typing import Literal, NewType, get_args
 
 from examples.experimental.cua_synth.v2 import split_policy
 from examples.experimental.cua_synth.v2.inventory import (
@@ -38,6 +40,7 @@ ChangeSignature = NewType("ChangeSignature", str)
 SCHEMA_VERSION = 2  # 2: tries close in order (`closed_seq`); a version-1 state is refused
 STUCK_AFTER = 5
 SATURATED_AT = 5
+EASY_AFTER = 2
 MEMORY_SIZE = 10
 N_VALUE_SEEDS = 3
 DEPTHS = (3, 6, 9, 12)  # GUI steps asked of the explorer, deeper as a cell's distinct workflows grow
@@ -59,6 +62,7 @@ VALUE_SEEDS = {
     "webharbor": ("Maria Chen", "Lisbon", "Blue running shoes", "42", "Weekend trip"),
 }
 
+Label = Literal["trainable", "reserve", "easy"]  # tries.label's outcomes for an admitted task
 Ineligible = Literal["held_out", "deferred", "provisional", "stuck", "saturated"]
 
 
@@ -77,6 +81,7 @@ class Try(BaseModel):
     status: Literal["pending", "accepted", "failed"] = "pending"
     signature: ChangeSignature | None = None
     summary: str | None = None
+    label: Label | None = None  # the admitted task's `tries.label`, when the driver ran S4
     reason: str | None = None
     closed_seq: int | None = None  # the run's event number when the try closed
 
@@ -106,6 +111,11 @@ class PlannerState(BaseModel):
     tries: list[Try] = Field(default_factory=list)
     seq: int = 0  # events so far: closed tries and releases
     released_at: dict[str, int] = Field(default_factory=dict)  # cell -> the event number of its last release
+
+
+def _check_label(label: str | None) -> None:
+    if label is not None and label not in get_args(Label):
+        raise PlannerError(f"an admitted task is labelled one of {get_args(Label)}, not {label!r}")
 
 
 def try_seed(run_seed: str, cell: str, attempt: int) -> int:
@@ -202,6 +212,7 @@ class Planner:
         per_signature: dict[str, int] = {}
         for t in accepted:
             per_signature[t.signature] = per_signature.get(t.signature, 0) + 1
+        labels = {k: sum(t.label == k for t in accepted) for k in ("trainable", "reserve", "easy")}
         return {
             "tries": len(tries),
             "pending": sum(t.status == "pending" for t in tries),
@@ -210,6 +221,8 @@ class Planner:
             "accepted": len(accepted),
             "distinct": len(per_signature),
             "most_instances": max(per_signature.values(), default=0),
+            "labels": labels,
+            "easy_only": labels["easy"] >= EASY_AFTER and labels["trainable"] == labels["reserve"] == 0,
         }
 
     def ineligible(self, cell: Cell) -> Ineligible | None:
@@ -237,7 +250,14 @@ class Planner:
             for c in self.cells():
                 if self.ineligible(c) is None:
                     n = self._counts(c.id)
-                    key = (n["distinct"], app_tries.get(app_of[c.id], 0), n["pending"], n["tries"], self._rank(c.id))
+                    key = (
+                        n["easy_only"],
+                        n["distinct"],
+                        app_tries.get(app_of[c.id], 0),
+                        n["pending"],
+                        n["tries"],
+                        self._rank(c.id),
+                    )
                     ranked.append((key, c))
             if not ranked:
                 return None
@@ -286,11 +306,26 @@ class Planner:
             self._save()
             return done
 
-    def accept(self, try_id: str, signature: ChangeSignature, summary: str) -> Try:
-        """Book an admitted task; `summary` is the concrete change, shown to later tries of the cell."""
+    def accept(self, try_id: str, signature: ChangeSignature, summary: str, label: Label | None = None) -> Try:
+        """Book an admitted task; `summary` is the concrete change, shown to later tries of the cell, and `label` its
+        `tries.label`, which steers later picks away from a cell that yields only easy tasks."""
         if not signature:
             raise PlannerError("an accepted try needs its change signature")
-        return self._close(try_id, status="accepted", signature=signature, summary=summary)
+        _check_label(label)
+        return self._close(try_id, status="accepted", signature=signature, summary=summary, label=label)
+
+    def relabel(self, try_id: str, label: Label) -> None:
+        """The label of a try accepted without one, or under another, as the driver's saved result gives it."""
+        if label is None:
+            raise PlannerError("relabel takes an admitted task's label, not None")
+        _check_label(label)
+        with self._lock:
+            i, t = self._try(try_id)
+            if t.status != "accepted":
+                raise PlannerError(f"{try_id} is {t.status}, not accepted")
+            if t.label != label:
+                self.state.tries[i] = t.model_copy(update={"label": label})
+                self._save()
 
     def resign(self, try_id: str, signature: ChangeSignature) -> None:
         """An accepted try's signature as a later key version computes it, so saturation counts it with new tries."""
@@ -369,6 +404,8 @@ class Planner:
             "accepted": sum(cells[i]["accepted"] > 0 for i in supported),
             "stuck": sorted(i for i in by_status.get("stuck", []) if i in supported),
             "saturated": sorted(by_status.get("saturated", [])),
+            "easy_only": sorted(i for i, v in cells.items() if v["easy_only"]),
+            "labels_by_cell": {i: v["labels"] for i, v in cells.items() if any(v["labels"].values())},
             "provisional": {
                 "cells": len(provisional),
                 "attempted": sum(cells[i]["tries"] > 0 for i in provisional),
