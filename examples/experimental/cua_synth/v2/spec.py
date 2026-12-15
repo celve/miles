@@ -83,7 +83,7 @@ RESET_SLACK_MS = 3_600_000
 CLOCK_STAMPS = clock_audit.stamps(clock_audit.load_audit())
 _SELECTOR_VALUE = re.compile(r"[^\]]+")
 _BARE = re.compile(r'[^.\[\]"=]+')
-_QUOTED = re.compile(r'"([^"]+)"|“([^”]+)”|「([^」]+)」|『([^』]+)』|《([^》]+)》|\'([^\']+)\'')
+_QUOTED = re.compile(r'"([^"]+)"|“([^”]+)”|‘([^’]+)’|「([^」]+)」|『([^』]+)』|《([^》]+)》|\'([^\']+)\'')
 _WORD = re.compile(r"\w+")
 # when a new row's time is said in words: a relative day, a weekday, a date, a clock time or a part of the day
 TIME_WORDS = re.compile(
@@ -735,15 +735,13 @@ _ID_LIST = re.compile(r"(?:Ids|_ids|IDs)$")
 
 
 def quoted_ids(spec: Spec, start: Bundle, end: Bundle) -> list[str]:
-    """The instruction's quoted texts that are an identity in the start or end state: a row's id (``BENCH_ID_FIELDS`` or
-    a generated field), a member of a list of ids, or the key of a map keyed by its rows' ids; a user sees one only where
-    the screen shows it."""
+    """The instruction's quoted texts that are an identity in the start or end state, a row's id (``BENCH_ID_FIELDS`` or
+    a generated field) or a member of a list of ids, unless bound as the value of an entry that is no identity (a font
+    level "3" beside a contact id 3); a user sees one only where the screen shows it."""
     ids: set[str] = set()
 
     def walk(value: Any) -> None:
         if isinstance(value, dict):
-            if table(value) is not None and value:
-                ids.update(_norm(k) for k in value)
             for k, v in value.items():
                 if isinstance(v, (str, int)) and not isinstance(v, bool) and (k in BENCH_ID_FIELDS or _generated(k)):
                     ids.update(_norm(d) for d in displays(v))
@@ -756,8 +754,19 @@ def quoted_ids(spec: Spec, start: Bundle, end: Bundle) -> list[str]:
 
     for bundle in (start, end):
         walk([bundle.sources.get("apps"), bundle.sources.get("os")])
+    plain = {_norm(b.text) for b in spec.literals if b.to == "value" and 0 <= b.entry < len(spec.entries)
+             and not _identity_entry(spec.entries[b.entry])}  # fmt: skip
     quoted = [next(g for g in m.groups() if g) for m in _QUOTED.finditer(spec.instruction)]
-    return [t for t in dict.fromkeys(quoted) if _norm(t) in ids]
+    return [t for t in dict.fromkeys(quoted) if _norm(t) in ids and _norm(t) not in plain]
+
+
+def _identity_entry(entry: Entry) -> bool:
+    """Whether the entry's field holds an identity: an id, a reference, or a list of ids."""
+    try:
+        leaf = entry.field if entry.entity in ("row", "new_row") else _name(path_steps(entry.path)[-1])
+    except ValueError:
+        return False
+    return isinstance(leaf, str) and (leaf in BENCH_ID_FIELDS or _generated(leaf) or bool(_ID_LIST.search(leaf)))
 
 
 def admitted(entry: Entry, start: Bundle) -> list[Any]:

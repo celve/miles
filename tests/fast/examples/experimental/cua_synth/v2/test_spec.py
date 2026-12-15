@@ -1272,10 +1272,26 @@ def test_a_quoted_id_must_be_shown_on_screen():
         ROWS, other={"liked": {"likedPostIds": ["p_77"]}, "cities": {"bj": {"id": "bj", "name": "北京"}}}
     )
     for quoted in ("t3", "p_77", "bj"):
-        end = with_todo(settings={"theme": quoted, "font": "Sans"})
-        end = {**end, "apps": {**start["apps"], "todo": end["apps"]["todo"]}}
-        s = spec([entry("todo.settings.theme", quoted)])
+        end = {**start, "apps": {**start["apps"], "todo": {**start["apps"]["todo"], "cityId": quoted}}}
+        s = spec([entry("todo.cityId", quoted)])
         hidden = visibility(s, bundle(start), bundle(end), [Frame(0, (1, 1), (Text("Read", (0, 0, 1, 1)),))])
         shown = visibility(s, bundle(start), bundle(end), [Frame(0, (1, 1), (Text(quoted, (0, 0, 1, 1)),))])
         assert (hidden.ok, shown.ok) == (False, True), quoted
     assert spec_module.quoted_ids(spec([entry("todo.settings.theme", "dark")]), bundle(start), bundle(START)) == []
+
+
+def test_a_quoted_text_bound_as_a_plain_value_is_no_id():
+    # sol's #321 round 1: a font level "3" beside a contact id 3, and a city id quoted in ‘…’
+    start = with_items(ROWS + [{"id": "3", "text": "Swim"}], other={"weather": {"selectedCityId": "bj"}})
+    level = spec([entry("todo.settings.theme", "3")], instruction='Set the theme to level "3"',
+                 literals=[{"text": "3", "entry": 0}])  # fmt: skip
+    assert spec_module.quoted_ids(level, bundle(start), bundle(start)) == []
+
+
+@pytest.mark.parametrize("quote", ['"{}"', "‘{}’"])
+def test_an_id_bound_to_an_id_field_is_quoted_in_any_quotes(quote):
+    start = with_items(ROWS + [{"id": "3", "text": "Swim"}])
+    city = spec([entry("todo.settings.theme", "dark"), entry("todo.cityId", "t3", "incidental")],
+                instruction=f'Set "dark" for {quote.format("t3")}',
+                literals=[{"text": "dark", "entry": 0}, {"text": "t3", "entry": 1}])  # fmt: skip
+    assert spec_module.quoted_ids(city, bundle(start), bundle(start)) == ["t3"]
