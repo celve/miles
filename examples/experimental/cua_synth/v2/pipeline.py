@@ -127,7 +127,7 @@ class Pipeline(funnel.Funnel):
         cell = self.explorer.cell(row["cell_id"])
         split = self.planner.state.splits[cell.family]
         cand = Candidate.from_authored(
-            cid, spec, compile_spec(spec, trace.start, trace.last), home / "trace", split=split
+            cid, spec, compile_spec(spec, trace.start, trace.last, trace.steps), home / "trace", split=split
         )
         k = dedup.key(spec, cell, cand.record.reset, trace.start)
         self.discover(row["try_id"], cell, k.operation)
@@ -184,7 +184,7 @@ class Pipeline(funnel.Funnel):
                 return outcome
             trace = Trace.load(explorer_dir)
             final = Candidate.from_authored(
-                cand.id, outcome.spec, compile_spec(outcome.spec, trace.start, trace.last), explorer_dir,
+                cand.id, outcome.spec, compile_spec(outcome.spec, trace.start, trace.last, trace.steps), explorer_dir,
                 split=cand.record.split,
             )  # fmt: skip
             final.save(chome / "final")
@@ -227,7 +227,7 @@ class Pipeline(funnel.Funnel):
         if verdict := self.index.check(candidate_id(slug), k, accepted_only=True):
             return self.close(slug, "emit", f"emit:{verdict}", _holders(self.index, candidate_id(slug), k))
         final = Candidate.from_authored(
-            cand.id, outcome.spec, compile_spec(outcome.spec, trace.start, trace.last), Path(cand.explorer),
+            cand.id, outcome.spec, compile_spec(outcome.spec, trace.start, trace.last, trace.steps), Path(cand.explorer),
             split=cand.record.split,
         ).record  # fmt: skip
         sig, inst = k.short

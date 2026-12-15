@@ -24,6 +24,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "parity_r4.json.gz"
 WECHAT = Path(__file__).parent / "fixtures" / "wechat_moments.json.gz"
 # LIN-3995's P2 funnel try calendar/create@0 (template mobilegym-x11-57da304ea4): one event added to an empty list
 CALENDAR = Path(__file__).parent / "fixtures" / "calendar_create.json.gz"
+SMS30 = Path(__file__).parent / "fixtures" / "sms30.json.gz"
 VIEWPORT = (576, 1280)
 
 

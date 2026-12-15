@@ -5,6 +5,7 @@ reaches the author, S4, S5 and the explorer."""
 import ast
 import asyncio
 import base64
+import copy
 import dataclasses
 import io
 import json
@@ -20,13 +21,13 @@ from examples.experimental.cua_synth.v2.author import SYSTEM_DESKTOP, author
 from examples.experimental.cua_synth.v2.bundle import Bundle, Episode, Trace
 from examples.experimental.cua_synth.v2.desktop_evidence import score
 from examples.experimental.cua_synth.v2.diff import diff, material
+from examples.experimental.cua_synth.v2.frames import load_frames
 from examples.experimental.cua_synth.v2.incidental import incidental_step
 from examples.experimental.cua_synth.v2.inventory import INVENTORY_DIR, Inventory
 from examples.experimental.cua_synth.v2.judge import Evidence, messages
 from examples.experimental.cua_synth.v2.planner import CellBrief
 from examples.experimental.cua_synth.v2.spec import Entry, Spec, SpecError, compile_spec, task_record
 from examples.experimental.cua_synth.v2.tries import Candidate
-
 from tests.fast.examples.experimental.cua_synth.v2.desktop_fixtures import FIXTURES
 from tests.fast.examples.experimental.cua_synth.v2.test_author import FixtureClient
 
@@ -574,10 +575,38 @@ def test_a_recorded_desktop_trace_is_kept_with_its_action_count_as_depth(tmp_pat
     assert explore.assess(idle, desktop_spec.masks(), "text_editor", None, tmp_path).drop == "empty"
 
 
+@pytest.mark.parametrize("name", sorted(SPECS))
+def test_each_recorded_desktop_spec_passes_the_static_rules(name):
+    trace, spec = loaded(name)
+
+    rules = gate.static_rules(spec, trace, load_frames(FIXTURES / name), masks=desktop_spec.masks())
+
+    assert [c.name for c in rules if not c.ok] == []
+
+
 def test_a_desktop_episode_end_is_what_the_gate_scores():
     trace, spec, record = compiled("gedit-grid-pref")
     assert trace.last.episode == Episode("COMPLETE", trace.last.episode.steps, "")
     assert scored(record, trace.start, trace.last) == 1.0
+
+
+@pytest.mark.parametrize("text", ["３０", "30"])
+def test_a_desktop_number_binds_in_the_width_the_instruction_writes_it_or_ascii(text):
+    trace = Trace.load(FIXTURES / "gedit-grid-pref")
+    sources = copy.deepcopy(dict(trace.last.sources))
+    editor = sources["gsettings"]["org.gnome.gedit.preferences.editor"]
+    editor["background-pattern"] = trace.start.sources["gsettings"]["org.gnome.gedit.preferences.editor"][
+        "background-pattern"
+    ]
+    editor["max-undo-actions"] = "30"
+    end = dataclasses.replace(trace.last, sources=sources)
+    spec = Spec.model_validate({"app": "text_editor", "instruction": "将 gedit 的最大撤销次数设置为３０", "literals": [{"text": text, "entry": 0}],
+                                "entries": [{"class": "required", "source": "gsettings", "value": {"target": "30"},
+                                             "path": '["org.gnome.gedit.preferences.editor"].max-undo-actions'}]})  # fmt: skip
+
+    record = task_record(spec, compile_spec(spec, trace.start, end), dict(trace.record))
+
+    assert scored(record, trace.start, end) == 1.0
 
 
 def test_a_desktop_try_runs_through_the_explorer_and_keeps_its_trace(tmp_path, monkeypatch):
@@ -633,7 +662,6 @@ def test_s5_admits_a_desktop_candidate_its_judge_and_verifier_agree_on(tmp_path)
     from examples.experimental.cua_synth.v2.judge import Judge
     from examples.experimental.cua_synth.v2.repair import Repairer
     from examples.experimental.cua_synth.v2.tries import ROLLOUT_SCHEMA
-
     from tests.fast.examples.experimental.cua_synth.v2 import s5_cases as fx
 
     shutil.copytree(FIXTURES / "gedit-append-save", tmp_path / "explorer")

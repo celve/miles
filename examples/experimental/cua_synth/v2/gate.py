@@ -14,7 +14,7 @@ What counts as forbidden comes from the spec's own compilation, never from the v
 read the trace and its frame texts: every discovered value is shown whole on a screenshot, every seeded item is shown,
 and the trimmed trajectory takes at most 70% of the family's turn cap.
 
-    report = await offline_gate(spec, record, trace.start, trace.last)
+    report = await offline_gate(spec, record, trace.start, trace.last, during=trace.steps)
     checks = static_rules(spec, trace, load_frames(trace_dir), seeded=texts)
 """
 
@@ -25,7 +25,7 @@ import dataclasses
 import itertools
 import json
 import math
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -117,8 +117,10 @@ async def state_score(record: dict, start: Bundle, end: Bundle, *, mobilegym_roo
     return 1.0 if report["is_correct"] else 0.0
 
 
-async def offline_gate(spec: Spec, record: dict, start: Bundle, end: Bundle, *, mobilegym_root=None) -> GateReport:
-    built = probes(spec, start, end, mobilegym_root=mobilegym_root)
+async def offline_gate(
+    spec: Spec, record: dict, start: Bundle, end: Bundle, *, mobilegym_root=None, during: Sequence[Bundle] = ()
+) -> GateReport:
+    built = probes(spec, start, end, mobilegym_root=mobilegym_root, during=during)
     # a desktop end is scored only as the settle step took it, so nothing done is the start's state on the end's capture
     unchanged = dataclasses.replace(end, sources=start.sources) if end.family == "desktop" else start
     cases = [("start_start", unchanged, 0.0, ""), ("start_end", end, 1.0, "")]
@@ -140,11 +142,13 @@ async def offline_gate(spec: Spec, record: dict, start: Bundle, end: Bundle, *, 
 # ---- probes -------------------------------------------------------------------------------------------------
 
 
-def probes(spec: Spec, start: Bundle, end: Bundle, *, mobilegym_root=None) -> list[Probe]:
-    """Every probe of the spec, built on ``end`` or reported missing."""
+def probes(
+    spec: Spec, start: Bundle, end: Bundle, *, mobilegym_root=None, during: Sequence[Bundle] = ()
+) -> list[Probe]:
+    """Every probe of the spec, built on ``end`` or reported missing; ``during`` as ``compile_spec`` takes it."""
     if end.family == "desktop":
         return [_probe(name, end, mutate) for name, mutate in desktop_spec.probe_mutations(spec, start, end)]
-    expected = compile_spec(spec, start, end)["expected_changes"]
+    expected = compile_spec(spec, start, end, during)["expected_changes"]
     ctx = _Context(spec, start, end, _unexpected_filter(expected, mobilegym_root))
     out = []
     for i, entry in enumerate(spec.required()):
@@ -376,10 +380,28 @@ def _wrap_values(value: Any) -> Any:
 # ---- static rules ---------------------------------------------------------------------------------------------
 
 
-def visibility(spec: Spec, start: Bundle, frames: list[Frame]) -> Check:
-    """Each discovered value, and each literal naming an existing record, is shown whole on some screenshot."""
-    missing = [t for t in discovered_texts(spec, start) if all(shown_on(frames, d) is None for d in t)]
+def visibility(
+    spec: Spec,
+    start: Bundle,
+    end: Bundle,
+    frames: list[Frame],
+    fronts: Mapping[int, str | None] | None = None,
+    during: Sequence[Bundle] = (),
+) -> Check:
+    """Each discovered value, each label and each literal naming an existing record is shown whole on some screenshot;
+    a value discovered in an app's state counts only on a frame where no other app is known to be in front."""
+    fronts = fronts or {}
+    missing = [
+        texts for texts, app in discovered_texts(spec, start, end, during)
+        if all(shown_on([f for f in frames if app is None or fronts.get(f.frame) in (None, app)], d) is None for d in texts)
+    ]  # fmt: skip
     return Check("rule:visibility", not missing, f"not shown on any frame: {missing}" if missing else "")
+
+
+def foreground(trace: Trace) -> dict[int, str | None]:
+    """The app MobileGym had in front at each frame of the trace, as its OS state recorded it."""
+    bundles = [trace.start, *trace.steps, *([trace.end] if trace.end else [])]
+    return {b.frame: (b.sources.get("os") or {}).get("activeAppId") for b in bundles if b.frame is not None}
 
 
 def seeded_shown(texts: list[str], frames: list[Frame]) -> Check:
@@ -395,7 +417,7 @@ def trajectory(steps: int, family: str = "mobilegym") -> Check:
 
 def seed_texts(patches: list) -> list[str]:
     """What a seeded patch must show: each seeded row's first string value of two characters or more, and each
-    seeded string field."""
+    seeded string field or integer."""
     texts = []
     for patch in patches or []:
         for app_state in (patch.get("apps") or {}).values():
@@ -409,7 +431,11 @@ def static_rules(
     steps = trim(trace, masks) if masks is not None else None
     steps = taken(trace) if steps is None else steps
     texts = seed_texts(trace.record.get("patches") or []) if seeded is None else seeded
-    return [visibility(spec, trace.start, frames), seeded_shown(texts, frames), trajectory(steps, trace.family)]
+    return [
+        visibility(spec, trace.start, trace.last, frames, foreground(trace), trace.steps),
+        seeded_shown(texts, frames),
+        trajectory(steps, trace.family),
+    ]
 
 
 def _seed_strings(value: Any) -> list[str]:
@@ -424,6 +450,8 @@ def _seed_strings(value: Any) -> list[str]:
             else:
                 out += _seed_strings(row)
         return out
+    if isinstance(value, int) and not isinstance(value, bool):
+        return [str(value)]
     return [value] if isinstance(value, str) and len(value) >= 2 else []
 
 

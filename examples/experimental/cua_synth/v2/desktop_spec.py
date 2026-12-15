@@ -168,15 +168,16 @@ def _check_literals(spec: Spec) -> None:
     """The MobileGym literal rule on desktop values: every quoted text or number of the instruction states an entry's
     value, and every value a required entry admits is stated, written as a whole word, or a switch."""
     literals = instruction_literals(spec.instruction)
+    said = {_norm(t) for t in literals}
     for b in spec.literals:
-        if b.text not in literals:
+        if _norm(b.text) not in said:
             raise SpecError(f"literal {b.text!r} is not a quoted text or number of the instruction")
         if not 0 <= b.entry < len(spec.entries) or b.to != "value":
             raise SpecError(f"literal {b.text!r} binds no value of an entry: desktop entries have no keys")
         shown = [d for v in _bindable(spec.entries[b.entry]) for d in _displays(v)]
         if _norm(b.text) not in {_norm(d) for d in shown}:
             raise SpecError(f"literal {b.text!r} does not state the value of entry {b.entry} (shown as {shown})")
-    if unbound := [t for t in literals if t not in {b.text for b in spec.literals}]:
+    if unbound := [t for t in literals if _norm(t) not in {_norm(b.text) for b in spec.literals}]:
         raise SpecError(f"the instruction's literals {unbound} are bound to no entry")
     words = {_norm(w) for w in _WORD.findall(spec.instruction)}
     for index, entry in enumerate(spec.entries):

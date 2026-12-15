@@ -332,3 +332,27 @@ async def test_run_saves_the_trace_and_each_screenshot_shown_only_where_evidence
         assert [(p.name, p.read_bytes()) for p in frames] == [("0.png", b"png1"), ("1.png", b"png2")]
     else:
         assert opened == [{}] and not (tmp_path / "trace").exists()
+
+
+@pytest.mark.parametrize("evidence", [False, True])
+async def test_an_s4_run_keeps_an_upstream_verdicts_whole_report_and_training_keeps_its_tail(
+    monkeypatch, tmp_path, evidence
+):
+    checks = [{"field": f"notes[{i}]", "passed": True, "note": "x" * 200} for i in range(40)]
+
+    @contextlib.asynccontextmanager
+    async def screen(task, spec, **kwargs):
+        yield FakeScreen()
+
+    monkeypatch.setattr(agent, "open_screen", screen)
+    verdict = Verdict(score=1.0, success=True, details={"goal_checks": checks})
+    monkeypatch.setattr(agent.Config, "verifier", lambda self, record: FakeVerifier(verdict))
+    row = prompt_row(RECORD)
+    with ScriptedPolicy(["Action: done()"]) as policy:
+        kwargs = {"evidence": tmp_path / "trace"} if evidence else {}
+        result = await agent.run(policy.base_url, row["prompt"], metadata=row["metadata"], **kwargs)
+    details = result["pillar1"]["details"]
+    if evidence:
+        assert json.loads(details)["goal_checks"] == checks
+    else:
+        assert len(details) == agent._DETAILS_CHARS
