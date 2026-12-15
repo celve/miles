@@ -90,13 +90,16 @@ Rules:
   negation (not, don't, never, avoid, keep, leave) and no alternatives (A or B) unless the entry lists them as options.
   When it changes a document it says to save it: every app is closed without saving once the task ends. Put every text the task types or a document must hold in double quotes, and
   bind each quoted text and each number in "literals" to the entry whose value it states ("to": "value"). A setting
-  turned on or off needs no stated value, but say which; a word value (grid, dark) appears as that word.
+  turned on or off needs no stated value, but say which (turn on, enable, turn off, disable, uncheck), never by an
+  action on what it names: "delete the browsing history" does not untick Browsing history. A word value (grid, dark)
+  appears as that word.
 - A removed paragraph is stated by quoting it, by quoting a word changed inside it (change the word "Draft" to
   "Final"), or, when the task replaces or deletes all of a document's text, by saying so (replace the text with "...").
 - One entry per changed path below: "source" is the change's source ("files", "config" or "gsettings") and "path" its
-  path exactly as shown. "required": the instruction asks for it. "incidental": a consequence the instruction does not
-  ask for. "forbidden": the explorer did it but the task must not. Any change you do not list is forbidden. List each
-  path once, except a document's members.
+  path exactly as shown. "required": the instruction asks for it. "incidental": a value the app writes by itself (a
+  timestamp, a field it fills in from another), never a setting the explorer changed, which the instruction asks for
+  as a required entry. "forbidden": the explorer did it but the task must not. Any change you do not list is
+  forbidden. List each path once, except a document's members.
 - A document (a "files" path) is its paragraphs or lines: entity "member", one entry per paragraph the task adds
   ("change": "added") or removes ("removed"), its text as {"target": ...}; a new document's paragraphs are all added. A
   config or gsettings value is entity "field" with {"target": <the new value exactly as shown, quotes included>}. A file
