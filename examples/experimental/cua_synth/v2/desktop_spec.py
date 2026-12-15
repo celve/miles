@@ -99,6 +99,8 @@ _DOUBLE_QUOTED = re.compile(r'"[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』|
 _CHOOSE = frozenset({"to", "into", "as", "select", "choose", "pick", "use", "enable", "on", "show", "display"})
 _SET_VERBS = frozenset({"show", "shows", "ask", "asks", "display", "displays", "play", "plays", "start", "starts"})
 _STATE = frozenset({"currently", "already", "still", "now", "is", "was", "are", "been"})
+_CLAUSES = re.compile(r"[,;:.!?]|\b(?:and|then|but)\b", re.IGNORECASE)
+_SUBORDINATE = frozenset({"with", "while", "if", "when", "since", "because", "once", "after", "before", "given"})
 _LISTED = re.compile(r"\s*(?:,\s*(?:and|or)?|and|or)\s+(?:the\s+)?", re.IGNORECASE)
 _AT_SET = re.compile(r"\bset\s+(?:the\s+)?$", re.IGNORECASE)
 _SET_TO = re.compile(r"\s+to\b", re.IGNORECASE)
@@ -241,28 +243,32 @@ def _said_not_from(words: list[str], tokens: list[str]) -> bool:
 
 
 def _chosen(words: list[str], instruction: str, allowed: list[list[str]]) -> bool:
-    """Whether ``words`` are the destination of the instruction's setting command, not merely named: right after
-    to/as/select/use/turn on ... ("switch the theme to [the] Classic"), or listed with "or" after another allowed
-    option so ("to Classic or QT"), with no destination after it and no state described ("currently set to"); or as an
-    adverb opening a clause before the verb it sets ("In VLC, always show ...")."""
-    tokens = _tokens(instruction)
-    if re.search(
-        rf"(?:^|[,;:.!?])\s*{r'\s+'.join(map(re.escape, words))}\s+(?:{'|'.join(_SET_VERBS)})\b", instruction, re.I
-    ):
+    """Whether ``words`` are the destination of a setting command, not merely named. Within one command clause (split
+    at punctuation, and, then, but; a clause opening with with/while/if/when/... states a condition, not a command):
+    right after to/as/select/use/turn on ... ("switch the theme to [the] Classic"), or listed with "or" after another
+    allowed option so ("to Classic or QT"), with no destination after it and no state described ("currently set to");
+    or as an adverb opening a clause before the verb it sets ("In VLC, always show ...")."""
+    opening = rf"(?:^|[,;:.!?])\s*{r'\s+'.join(map(re.escape, words))}\s+(?:{'|'.join(_SET_VERBS)})\b"
+    if re.search(opening, instruction, re.I):
         return True
-    for i in range(len(tokens)):
-        if tokens[i : i + len(words)] != words:
+    for clause in _CLAUSES.split(instruction):
+        tokens = _tokens(clause)
+        if not tokens or tokens[0] in _SUBORDINATE:
             continue
-        j = i
-        while _before(tokens, j) == "or":
-            k = _cue(tokens, j) - 1
-            if not any(tokens[k - len(w) + 1 : k + 1] == w for w in allowed if w):
-                break
-            j = next(k - len(w) + 1 for w in allowed if w and tokens[k - len(w) + 1 : k + 1] == w)
-        cue = _cue(tokens, j)
-        later = set(tokens[i + len(words) :]) & (_CHOOSE | {"back"})
-        if _before(tokens, j) in _CHOOSE and not later and not set(tokens[max(0, cue - 3) : cue]) & _STATE:
-            return True
+        for i in range(len(tokens)):
+            if tokens[i : i + len(words)] != words:
+                continue
+            j = i
+            while _before(tokens, j) == "or":
+                k = _cue(tokens, j) - 1
+                listed = [w for w in allowed if w and k >= 0 and tokens[k - len(w) + 1 : k + 1] == w]
+                if not listed:
+                    break
+                j = k - len(listed[0]) + 1
+            cue = _cue(tokens, j)
+            later = set(tokens[i + len(words) :]) & (_CHOOSE | {"back"})
+            if _before(tokens, j) in _CHOOSE and not later and not set(tokens[max(0, cue - 3) : cue]) & _STATE:
+                return True
     return False
 
 

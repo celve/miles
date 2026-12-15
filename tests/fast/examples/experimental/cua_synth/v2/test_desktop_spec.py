@@ -1055,3 +1055,30 @@ def test_a_choice_between_options_names_each_of_them():
                                 "entries": [{"class": "required", "source": "config", "path": f"{PREFS}.extensions.theme.system_theme",
                                              "value": {"target": 0}, "match": "any_of", "options": [0, 2]}]})  # fmt: skip
     assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
+
+
+@pytest.mark.parametrize(
+    "instruction,home,why",
+    [
+        ("In Chrome, set Theme to Classic, then enable Show home button.", True, None),
+        ("In Chrome, enable Show home button, then set Theme to Classic.", True, None),
+        ("In Chrome, set Theme to Classic and return to the New Tab page.", False, None),
+        ("In Chrome, set Theme to Classic back to the system option.", False, "name that option"),
+        ("With the Chrome theme on Classic, enable Show home button.", True, "name that option"),
+    ],
+)  # fmt: skip
+def test_an_option_is_chosen_in_its_own_command_whatever_the_other_commands_say(instruction, home, why):
+    trace = Trace.load(FIXTURES / "chrome-home-button")
+    prefs = json.loads(PREFS)[0]
+    end = trace.last if home else with_setting(trace.last, "config", (prefs, "browser", "show_home_button"), ...)
+    end = with_setting(end, "config", (prefs, "extensions", "theme", "system_theme"), 0)
+    start = with_setting(trace.start, "config", (prefs, "extensions", "theme", "system_theme"), 1)
+    entries = [{"class": "required", "source": "config", "path": f"{PREFS}.extensions.theme.system_theme", "value": {"target": 0}}]  # fmt: skip
+    if home:
+        entries.append(SPECS["chrome-home-button"]["entries"][0])
+    spec = Spec.model_validate({"app": "chrome", "instruction": instruction, "entries": entries})
+    if why is None:
+        assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
+    else:
+        with pytest.raises(SpecError, match=why):
+            compile_spec(spec, start, end)
