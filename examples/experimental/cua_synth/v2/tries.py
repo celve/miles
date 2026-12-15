@@ -5,10 +5,10 @@ call), and labelled by how often the policy solves it.
 The **policy** makes 4 rollouts; the **solver** makes 2 only if the policy solved none. Each is an OpenAI-compatible
 endpoint given by URL, each chat request under a deadline, each pointing in its own coordinates (a pixel solver beside
 a ``grid1000`` policy, as it trains); a request that loses its connection is sent again inside the episode
-(``CHAT_RETRIES``; the endpoints are stateless, so a resend costs at most a second generation). An infra failure
-(``InfraAbort``: sandbox, transport, a model request refused or past its deadline, verifier error, or a trace missing
-its end bundle) is rerun until the phase has its valid attempts, at most 3 reruns per candidate over both phases; past
-that the candidate is held, not rejected. A rollout succeeds when it is valid, eligible and rewarded 1
+(``transport.STATELESS_RESENDS``; the endpoints keep no state, so a resend costs at most a second generation). An infra
+failure (``InfraAbort``: sandbox, transport, a model request refused or past its deadline, verifier error, or a trace
+missing its end bundle) is rerun until the phase has its valid attempts, at most 3 reruns per candidate over both
+phases; past that the candidate is held, not rejected. A rollout succeeds when it is valid, eligible and rewarded 1
 (A3); S5 adds judge confirmation and recomputes the label with ``label``.
 
 | label | policy successes of 4 | solver |
@@ -56,7 +56,7 @@ from examples.experimental.cua_synth.runtime_catalog import RuntimeTaskRecord
 from examples.experimental.cua_synth.v2.bundle import BundleError, Trace
 from examples.experimental.cua_synth.v2.export_manifest import record_digest
 from examples.experimental.cua_synth.v2.spec import Spec, task_record
-from examples.experimental.pillar1 import agent, records
+from examples.experimental.pillar1 import agent, records, transport
 from pydantic import BaseModel, ConfigDict, Field
 
 from miles.rollout.agentic.errors import InfraAbort
@@ -66,7 +66,6 @@ ROLLOUT_SCHEMA = "cua_synth.v2.rollout/1"
 CALLS = "calls.jsonl"
 S4_SCHEMA = "cua_synth.v2.s4/1"
 POLICY_TRIES, SOLVER_TRIES, MAX_RERUNS = 4, 2, 3
-CHAT_RETRIES = 3
 REQUEST_TIMEOUT_S = 120.0  # P3 (LIN-3997) measured iter_39 at 22.8 s max per turn, 32 at once
 # the episode owns these keys of a chat request (training's build_chat_request_kwargs reserves them too)
 RESERVED_REQUEST_KEYS = frozenset({"messages"})
@@ -275,7 +274,7 @@ class Tries:
                     request_timeout_s=actor.timeout_s,
                     on_call=_call_log(log, actor, candidate.id, dest),
                     coordinates=coordinates,
-                    chat_retries=CHAT_RETRIES,
+                    chat_retries=transport.STATELESS_RESENDS,
                 )
             except InfraAbort as e:
                 row["infra_error"] = f"{e.exit_status}: {e}"[:2000]
@@ -344,11 +343,30 @@ def _call_log(log: CallLog, actor: Actor, candidate_id: str, dest: Path) -> Call
         nonlocal turns
         turns += 1
         prompt_tokens, completion_tokens = _tokens(call.response)
+        context = {
+            "candidate": candidate_id,
+            "rollout": f"{dest.parent.name}/{dest.name}",
+            "checkpoint": actor.checkpoint,
+        }
+        messages = image_refs(call.messages)
+        # each resent attempt is a row of its own, stamped at its end as the turn's row is
+        for lost in call.lost:
+            log.write(
+                ModelCall(
+                    stage=stage,
+                    model=actor.model,
+                    messages=messages,
+                    wall_s=lost.wall_s,
+                    error=f"ModelCallFailed: chat request: {lost.error}",
+                    started_at=lost.ended_at,
+                    context={**context, "turn": turns, **lost.context()},
+                )
+            )
         log.write(
             ModelCall(
                 stage=stage,
                 model=actor.model,
-                messages=image_refs(call.messages),
+                messages=messages,
                 reply=(call.reply or {}).get("content"),
                 response=call.response,
                 status=call.status,
@@ -356,13 +374,7 @@ def _call_log(log: CallLog, actor: Actor, candidate_id: str, dest: Path) -> Call
                 completion_tokens=completion_tokens,
                 wall_s=call.wall_s,
                 error=call.error,
-                context={
-                    "candidate": candidate_id,
-                    "rollout": f"{dest.parent.name}/{dest.name}",
-                    "checkpoint": actor.checkpoint,
-                    "turn": turns,
-                    "retries": list(call.retries),
-                },
+                context={**context, "turn": turns, "retries": list(call.retries), **call.facts},
             )
         )
 
