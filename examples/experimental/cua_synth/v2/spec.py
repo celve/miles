@@ -342,8 +342,9 @@ def label_texts(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle]
 
     A label is a reference, not an asserted value, so it must be no value any state of the try (start, ``during``, end)
     or an entry holds and no bare number; ``visibility`` requires it on a screen of the try."""
-    show = _shows(start)
-    held = {_norm(d) for e in spec.entries for v in _entry_values(e) for d in show(v)}
+    if start.family == "desktop":  # desktop_spec owns its literal rule, and a desktop trace saves no frame text
+        return []
+    held = {_norm(d) for e in spec.entries for v in _entry_values(e) for d in displays(v)}
     for state in (start, *during, end):
         held |= _state_texts(state)
     bound = {_norm(b.text) for b in spec.literals}
@@ -363,13 +364,7 @@ def _states(binding: Binding, entry: Entry, start: Bundle) -> bool:
 def _shown(binding: Binding, entry: Entry, start: Bundle) -> list[str]:
     if binding.to == "key":
         return key_displays(entry)
-    show = _shows(start)
-    return [d for v in _bindable(entry, start) for d in show(v)]
-
-
-def _shows(start: Bundle):
-    """How a value of this family reads in an instruction: a desktop string stored in quotes reads without them."""
-    return _desktop().value_displays if start.family == "desktop" else displays
+    return [d for v in _bindable(entry, start) for d in displays(v)]
 
 
 def _entry_values(entry: Entry) -> list[Any]:

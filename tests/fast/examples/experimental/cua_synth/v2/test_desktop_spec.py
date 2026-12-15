@@ -21,13 +21,13 @@ from examples.experimental.cua_synth.v2.author import SYSTEM_DESKTOP, author
 from examples.experimental.cua_synth.v2.bundle import Bundle, Episode, Trace
 from examples.experimental.cua_synth.v2.desktop_evidence import score
 from examples.experimental.cua_synth.v2.diff import diff, material
+from examples.experimental.cua_synth.v2.frames import load_frames
 from examples.experimental.cua_synth.v2.incidental import incidental_step
 from examples.experimental.cua_synth.v2.inventory import INVENTORY_DIR, Inventory
 from examples.experimental.cua_synth.v2.judge import Evidence, messages
 from examples.experimental.cua_synth.v2.planner import CellBrief
 from examples.experimental.cua_synth.v2.spec import Entry, Spec, SpecError, compile_spec, task_record
 from examples.experimental.cua_synth.v2.tries import Candidate
-
 from tests.fast.examples.experimental.cua_synth.v2.desktop_fixtures import FIXTURES
 from tests.fast.examples.experimental.cua_synth.v2.test_author import FixtureClient
 
@@ -575,6 +575,15 @@ def test_a_recorded_desktop_trace_is_kept_with_its_action_count_as_depth(tmp_pat
     assert explore.assess(idle, desktop_spec.masks(), "text_editor", None, tmp_path).drop == "empty"
 
 
+@pytest.mark.parametrize("name", sorted(SPECS))
+def test_each_recorded_desktop_spec_passes_the_static_rules(name):
+    trace, spec = loaded(name)
+
+    rules = gate.static_rules(spec, trace, load_frames(FIXTURES / name), masks=desktop_spec.masks())
+
+    assert [c.name for c in rules if not c.ok] == []
+
+
 def test_a_desktop_episode_end_is_what_the_gate_scores():
     trace, spec, record = compiled("gedit-grid-pref")
     assert trace.last.episode == Episode("COMPLETE", trace.last.episode.steps, "")
@@ -653,7 +662,6 @@ def test_s5_admits_a_desktop_candidate_its_judge_and_verifier_agree_on(tmp_path)
     from examples.experimental.cua_synth.v2.judge import Judge
     from examples.experimental.cua_synth.v2.repair import Repairer
     from examples.experimental.cua_synth.v2.tries import ROLLOUT_SCHEMA
-
     from tests.fast.examples.experimental.cua_synth.v2 import s5_cases as fx
 
     shutil.copytree(FIXTURES / "gedit-append-save", tmp_path / "explorer")
