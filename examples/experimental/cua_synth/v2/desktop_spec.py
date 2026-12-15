@@ -211,7 +211,7 @@ def _check_labels(spec: Spec) -> None:
             )
         options = label.get("options") or {}
         for value in admitted(entry) if options else ():
-            if not _said(options.get(str(value), [[str(value)]]), tokens):
+            if not any(_said_not_from(w, tokens) for w in options.get(str(value), [[str(value)]])):
                 raise SpecError(
                     f"required entry {index} sets {label['label']!r} to {value!r}, which the app shows as "
                     f"{' / '.join(' '.join(w) for w in options.get(str(value), []))!r}: name that option"

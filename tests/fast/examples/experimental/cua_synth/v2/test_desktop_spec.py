@@ -967,6 +967,8 @@ def test_a_quoted_label_names_its_setting_and_a_switch_turns_the_way_the_instruc
         ('Don’t switch the Chrome theme to "Classic".', False, "the instruction says 'n’t'"),
         ('Avoid switching the Chrome theme to "Classic".', False, "the instruction says 'Avoid'"),
         ("Choose the Chrome theme from QT or Classic.", False, "also names its option 'qt'"),
+        ("In Google Chrome, open the Appearance settings and switch the theme from Classic to the system option.", False, "name that option"),
+        ('In Google Chrome, open the Appearance settings and switch the theme from "Classic" to the system option.', True, "name that option"),
     ],
 )  # fmt: skip
 def test_chromes_theme_is_named_by_the_button_that_sets_it_and_no_other(instruction, bound, why):
