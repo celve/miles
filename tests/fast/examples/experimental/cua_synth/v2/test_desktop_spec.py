@@ -1062,6 +1062,7 @@ def test_a_choice_between_options_names_each_of_them():
     "instruction,home,why",
     [
         ("In Chrome, set Theme to Classic, then enable Show home button.", True, None),
+        ("In Chrome, set Theme to Classic and enable Show home button, then click it to open the home page.", True, None),
         ("In Chrome, enable Show home button, then set Theme to Classic.", True, None),
         ("In Chrome, set Theme to Classic and return to the New Tab page.", False, None),
         ("In Chrome, set Theme to Classic back to the system option.", False, "name that option"),
@@ -1097,6 +1098,8 @@ def test_an_option_is_chosen_in_its_own_command_whatever_the_other_commands_say(
         ('Set "Continue playback?" to "Always" and turn off the media change popup.', "2", "2", "name that option"),
         ('Set "Continue playback?" to "Always" and set Show media change popup to "Always".', "2", "2", None),
         ('Set Continue playback? to "Ask" and set Show media change popup to "Always".', "1", "2", None),
+        ('In VLC, set Continue playback? to "Ask". For Show media change popup, set it to "Always".', "1", "2", None),
+        ('In VLC, set Continue playback? to "Ask". For Show media change popup, set it to "Always".', "2", "2", "does not state the value|name that option"),
     ],
 )  # fmt: skip
 def test_each_settings_option_is_read_in_the_command_that_names_it(instruction, continued, popup, why):

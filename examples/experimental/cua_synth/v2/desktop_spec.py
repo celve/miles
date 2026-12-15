@@ -100,6 +100,7 @@ _CHOOSE = frozenset({"to", "into", "as", "select", "choose", "pick", "use", "ena
 _SET_VERBS = frozenset({"show", "shows", "ask", "asks", "display", "displays", "play", "plays", "start", "starts"})
 _STATE = frozenset({"currently", "already", "still", "now", "is", "was", "are", "been"})
 _PRONOUNS = frozenset({"it", "this", "that", "them"})
+_ASSIGN = frozenset({"set", "switch", "change", "turn", "select", "choose", "make", "use", "put"})
 _CLAUSES = re.compile(r"[,;:.!?]|\b(?:and|then|but)\b", re.IGNORECASE)
 _SUBORDINATE = frozenset({"with", "while", "if", "when", "since", "because", "once", "after", "before", "given"})
 _LISTED = re.compile(r"\s*(?:,\s*(?:and|or)?|and|or)\s+(?:the\s+)?", re.IGNORECASE)
@@ -244,13 +245,22 @@ def _said_not_from(words: list[str], tokens: list[str]) -> bool:
 
 
 def _assignment(spec: Spec, label: dict) -> str:
-    """The clause that sets this setting last: the last command clause that names it or refers to it ("it") and has a
-    destination; or, with none, the clauses that name it. A setting set twice is read at its final assignment."""
-    clauses = _clauses(spec.instruction, _names(spec))
-    naming = [c for c in clauses if _said(label["words"], _tokens(c))]
-    assigning = [
-        c for c in clauses if (c in naming or set(_tokens(c)) & _PRONOUNS) and set(_tokens(c)) & (_CHOOSE | {"back"})
-    ]
+    """The clause that sets this setting last: the last command clause that names it and has a destination, or one
+    whose assignment verb (set, switch ...) acts on "it" when the nearest clause before it naming a setting names this
+    one alone; or, with none, the clauses that name it. A setting set twice is read at its final assignment."""
+    labels = [lab for e in spec.required() if e.source != "files" and (lab := label_of(e.source, keys_of(e)))]
+    naming, assigning, last = [], [], set()
+    for clause in _clauses(spec.instruction, _names(spec)):
+        tokens = _tokens(clause)
+        named = {lab["label"] for lab in labels if _said(lab["words"], tokens)}
+        cue = set(tokens) & (_CHOOSE | {"back"})
+        if label["label"] in named:
+            naming.append(clause)
+            if cue:
+                assigning.append(clause)
+        elif not named and cue and set(tokens) & _PRONOUNS and set(tokens) & _ASSIGN and last == {label["label"]}:
+            assigning.append(clause)
+        last = named or last
     return assigning[-1] if assigning else ". ".join(naming)
 
 
