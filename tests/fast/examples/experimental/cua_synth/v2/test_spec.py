@@ -1223,6 +1223,9 @@ def test_a_second_field_a_new_row_copies_from_its_item_is_refused_as_a_required_
     )
     compiled([entry("todo.items", "Swim", entity="new_row", field="text"),
               entry("todo.items", "home", entity="new_row", field="list")])  # fmt: skip
+    # Codex's #320 case: an uncopied required field first leaves the one copied field allowed
+    noted = with_items(ROWS + [{"id": "c9", "text": "Swim", "list": "pool", "color": "blue", "note": "n7"}], start)
+    compiled([entry("todo.items", "n7", entity="new_row", field="note"), swim], start=start, end=noted)
 
 
 @pytest.mark.parametrize(

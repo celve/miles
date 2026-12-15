@@ -886,11 +886,12 @@ def _check_copied(group: list[Entry], first: Entry, start: Bundle, end: Bundle) 
     """Refuse a second required field the new row copies from the item it refers to: the copies stay pinned with the
     item, so requiring one apart only asks the judge about a part it reads as the whole (a liked song's artist)."""
     copied = _copied_fields(explorer_new_row(group, start, end), start)
-    extra = [e.field for e in group if e.cls == "required" and e.field in copied and e is not first]
-    if extra:
+    required = [e for e in group if e.cls == "required" and e.field in copied]
+    kept = first if first in required else required[0] if required else None
+    if extra := [e.field for e in required if e is not kept]:
         raise SpecError(
             f"{group[0].path}: {extra} are copied from the item the new row refers to and stay pinned with it, so the"
-            f" row requires that item once, by {first.field!r}: make {extra} incidental, with their text bound there,"
+            f" row requires that item once, by {kept.field!r}: make {extra} incidental, with their text bound there,"
             " or leave them out"
         )
 
