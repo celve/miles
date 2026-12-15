@@ -3,10 +3,12 @@ refuses a held instance and an instance past the per-workflow cap."""
 
 import pytest
 from examples.experimental.cua_synth.v2 import dedup
-from examples.experimental.cua_synth.v2.inventory import Cell, Evidence
+from examples.experimental.cua_synth.v2.bundle import Trace
+from examples.experimental.cua_synth.v2.inventory import INVENTORY_DIR, Cell, Evidence, Inventory
 from examples.experimental.cua_synth.v2.spec import Spec
 
 from tests.fast.examples.experimental.cua_synth.v2 import author_cases as cases
+from tests.fast.examples.experimental.cua_synth.v2.desktop_fixtures import FIXTURES
 
 NOTES = Cell(
     substrate="mobilegym", family="notes", app="notes", app_name="Notes (笔记)", operation="edit",
@@ -160,3 +162,80 @@ def test_a_workflow_takes_at_most_its_cap_of_instances(start):
 
     assert index.check("new", key(spec(row("title", "one more")), start)) == "instance_cap"
     assert index.check("new", key(spec(row("content", "one more")), start)) is None
+
+
+def test_every_inventory_cell_with_evidence_has_a_row_or_a_reason_and_every_row_names_a_cell():
+    cells = [c for name in ("mobilegym.json", "desktop.json") for c in Inventory.load(INVENTORY_DIR / name).cells]
+    known = {(c.app, c.operation) for c in cells}
+    rows = {(r.app, r.operation) for r in dedup.OPERATIONS if r.operation != dedup.EITHER}
+
+    by_rule = {c.id for c in cells if c.substrate == "mobilegym" and c.operation == "settings" and c.app != "settings"}
+    missing = [c.id for c in cells if c.evidence and (c.app, c.operation) not in rows
+               and c.id not in by_rule and c.id not in dedup.WITHOUT_ROWS]  # fmt: skip
+    assert missing == [] and rows <= known and set(dedup.WITHOUT_ROWS) <= {c.id for c in cells}
+
+
+def required(path: str, target=None, source: str = "apps", **kw) -> dict:
+    return {"class": "required", "source": source, "path": path, "value": {"target": target}, **kw}
+
+
+def removed(path: str, value, source: str = "apps") -> dict:
+    return required(path, value, source, entity="member", change="removed")
+
+
+def added(path: str, value=None, source: str = "apps", **kw) -> dict:
+    return required(path, value, source, entity="member", **kw) if value is not None else \
+        required(path, "x", source, entity="new_row", field="name")  # fmt: skip
+
+
+def node(field: str, target) -> dict:
+    return required("fileSystem.nodes", target, "os", entity="row", key={"name": "a.jpg"}, field=field)
+
+
+@pytest.mark.parametrize(
+    "app, entries, operation",
+    [
+        ("x", [required("x.posts.new_1", {"text": "hi"}), added("x.user.postIds", "new_1")], "create"),
+        ("bilibili", [required("bilibili.user.school"), required("bilibili.user.enrollmentYear")], "delete"),
+        ("bilibili", [required("bilibili.user.name", "Ann")], "edit"),
+        ("alipay", [removed("alipay.billSearchHistory", "rent")], "delete"),
+        ("alipay", [added("alipay.transferRecords"), required("alipay.balance.total", 90)], "transact"),
+        ("file_manager", [node("name", "b.jpg"), node("path", "/b.jpg")], "edit"),
+        ("file_manager", [node("parentId", "f2"), node("path", "/f2/a.jpg")], "organize"),
+        ("file_manager", [node("path", "/b.jpg")], None),  # a rename and a move both rewrite it
+        ("sms", [added("providers.sms.conversations", source="os"),
+                 added("providers.sms.messagesByConversationId.new-1", source="os")], "create"),
+        ("sms", [added("providers.sms.messagesByConversationId.abc-bank", source="os")], "communicate"),
+        ("reddit", [required("reddit.posts.p9", {"title": "t"}), added("reddit.user.postIds", "p9"),
+                    required("reddit.user.postVotes.p9", "up")], "create"),
+        ("reddit", [required("reddit.user.postVotes.my_post_1", "up")], "social"),
+        ("tencent_meeting", [required("tencent_meeting.scheduledMeetings", "cancelled", entity="row",
+                                      key={"title": "Weekly"}, field="status")], "delete"),
+        ("settings", [required("preferences.wifi_password__Xiaomi_AX3", "x", "os")], "settings"),
+        ("wechat", [added("wechat.chats[id=c1].messages")], "communicate"),
+        ("wechat", [required("wechat.moments", "x", entity="new_row", field="content")], None),
+    ],
+)  # fmt: skip
+def test_each_operation_is_read_from_the_write_its_evidence_names(app, entries, operation, start):
+    s = Spec.model_validate({"app": app, "instruction": "x", "entries": entries})
+
+    assert dedup.operation_of(s, start) == operation
+
+
+LIST = '["/home/user/Documents/list.txt"]'
+REPORT = '["/home/user/Documents/report.docx"]'
+
+
+@pytest.mark.parametrize(
+    "fixture, app, entry, operation",
+    [
+        ("gedit-append-save", "text_editor", required(LIST, "milk", "files", entity="member"), "edit"),
+        ("gedit-grid-pref", "text_editor",
+         required('["org.gnome.gedit.preferences.editor"].background-pattern', "'grid'", "gsettings"), "settings"),
+        ("writer-append-docx", "writer", required(REPORT, "Draft report. Approved.", "files", entity="member"), None),
+    ],
+)  # fmt: skip
+def test_a_desktop_task_is_classified_only_where_the_desktop_inventory_has_evidence(fixture, app, entry, operation):
+    s = Spec.model_validate({"app": app, "instruction": "x", "entries": [entry]})
+
+    assert dedup.operation_of(s, Trace.load(FIXTURES / fixture).start) == operation
