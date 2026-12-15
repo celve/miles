@@ -751,7 +751,11 @@ def frozen_fields(group: list[Entry], start: Bundle, end: Bundle) -> dict:
 def _check_time(group: list[Entry], spec: Spec, start: Bundle, end: Bundle) -> None:
     """Refuse a new row whose time the instruction says in words while no required entry checks a time field, since
     the row's unstated fields are free and the verifier would accept any time."""
-    said = list(dict.fromkeys(m.group(0) for m in TIME_WORDS.finditer(spec.instruction)))
+    instruction = spec.instruction
+    for b in spec.literals:  # a text bound to an entry is what it states (a note titled "Tomorrow"), not when
+        if b.to != "label":
+            instruction = instruction.replace(b.text, " ")
+    said = list(dict.fromkeys(m.group(0) for m in TIME_WORDS.finditer(instruction)))
     if not said:
         return
     target = bench_path(group[0].source, group[0].path)
@@ -1003,9 +1007,9 @@ def _new_row_assertions(group: list[Entry], start: Bundle, end: Bundle) -> list[
     if len(combos) > MAX_ANY_OF:
         raise SpecError(f"{group[0].path}: a new row's admitted values make more than {MAX_ANY_OF} rows")
     first = group[0]
-    # mobilegym_synth's _matches reads a list as a subset, so a list is pinned whole by eq through the anchor below
-    lists = {k: v for k, v in frozen.items() if isinstance(v, list)}
-    scalars = {k: v for k, v in frozen.items() if k not in lists}
+    # mobilegym_synth's _matches reads a list or object as a subset, so either is pinned whole by eq through the anchor
+    whole = {k: v for k, v in frozen.items() if isinstance(v, (list, dict))}
+    scalars = {k: v for k, v in frozen.items() if k not in whole}
     options = [{"source": first.source, "path": first.path, "op": "new_contains_exactly_once",
                 "expected": {**scalars, **{e.field: v for e, v in zip(required, combo, strict=True)}}}
                for combo in combos]  # fmt: skip
@@ -1018,7 +1022,7 @@ def _new_row_assertions(group: list[Entry], start: Bundle, end: Bundle) -> list[
     held = [{"source": first.source, "path": f"{first.path}[{key.field}={v}].{_step(key.field)}", "op": "eq",
              "expected": v} for v in admitted(key, start)]  # fmt: skip
     out.append(held[0] if len(held) == 1 else {"op": "any_of", "expected": held})
-    for f, value in lists.items():
+    for f, value in whole.items():
         held = [{"source": first.source, "path": f"{first.path}[{key.field}={v}].{_step(f)}", "op": "eq",
                  "expected": value} for v in admitted(key, start)]  # fmt: skip
         out.append(held[0] if len(held) == 1 else {"op": "any_of", "expected": held})

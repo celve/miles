@@ -829,6 +829,15 @@ def test_a_new_rows_time_said_in_words_needs_a_required_time_entry(said, refused
              literals=[{"text": "Swim", "entry": 0}, {"text": "1000000", "entry": 1}])  # fmt: skip
 
 
+@pytest.mark.usefixtures("timed_fields")
+def test_a_time_word_inside_a_bound_text_says_no_time():
+    # Codex's #305 review: a note titled "Tomorrow" asks for no reminder
+    end = with_items(ROWS + [{"id": "n1", "text": "Tomorrow", "dueTs": 1_000_000}])
+
+    assert compiled([entry("todo.items", "Tomorrow", entity="new_row", field="text")], end=end,
+                    instruction='Add "Tomorrow"', literals=[{"text": "Tomorrow", "entry": 0}])  # fmt: skip
+
+
 def test_a_label_another_apps_state_holds_stands_and_one_the_tasks_app_or_os_holds_is_refused():
     other = with_items(ROWS, other={"tabs": ["Display"]})
     os_held = {**START, "os": {**START["os"], "installedApps": [{"name": "Display"}]}}
@@ -907,3 +916,15 @@ def test_a_key_text_never_names_a_row_two_selectors_deep():
     s = spec([entry("todo.items[id=t3].steps[id=st3].notes", "x", entity="new_row", field="text")], instruction="x")
 
     assert spec_module._selected_displays(s.entries[0], bundle(with_items(rows))) == []
+
+
+def test_a_forbidden_object_on_a_new_row_is_pinned_whole():
+    # Codex's #305 review: new_contains reads an object as a subset, so an added key would pass
+    new = {"id": "n1", "text": "Swim", "style": {"bold": True}}
+    end = with_items(ROWS + [new])
+    forbid = entry("todo.items", cls="forbidden", entity="new_row", field="style")
+
+    verifier = compiled([entry("todo.items", "Swim", entity="new_row", field="text"), forbid], end=end)
+
+    assert passes(verifier, START, end)
+    assert not passes(verifier, START, with_items(ROWS + [{**new, "style": {"bold": True, "italic": True}}]))
