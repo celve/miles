@@ -62,7 +62,7 @@ def spec(entries, instruction=None, literals=None, app="todo", actor=None) -> Sp
             target = (e.get("value") or {}).get("target")
             if e["class"] != "required":
                 continue
-            if e.get("entity") == "row":
+            if e.get("entity") in ("row", "removed_row"):
                 text = next((str(v) for v in e.get("key", {}).values()), "row")
                 quoted, literals = quoted + [text], literals + [{"text": text, "entry": i, "to": "key"}]
             for value in e.get("options") or ([target] if target is not None else []):
@@ -590,6 +590,44 @@ def test_a_fields_word_value_may_appear_unquoted_and_a_quoted_one_binds_in_any_c
     literals = [{"text": "DARK", "entry": 0}] if '"' in instruction else []
 
     compiled(THEME, instruction=instruction, literals=literals)
+
+
+REMOVED = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": ROWS[:2]}}}
+
+
+def test_a_removed_row_is_read_absent_by_its_identity_and_only_its_removal_is_allowed():
+    assert compiled([entry("todo.items", entity="removed_row", key={"text": "Read"})], end=REMOVED) == {
+        "kind": "assert",
+        "assertions": [{"source": "apps", "path": "todo.items[id=t3]", "op": "absent"}],
+        "expected_changes": ["apps.todo.items[id=t3]"],
+    }
+
+
+NO_IDS = {
+    **START,
+    "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": [{"text": "Gym"}, {"text": "Read"}]}},
+}
+
+
+@pytest.mark.parametrize(
+    "removed, kw, error",
+    [
+        (entry("todo.items", entity="removed_row", key={"text": "Read"}, field="done"), {}, "no field and no value"),
+        (entry("todo.items", True, entity="removed_row", key={"text": "Read"}), {}, "no field and no value"),
+        (entry("todo.items", cls="forbidden", entity="removed_row", key={"text": "Read"}), {}, "no field and no value"),
+        (entry("todo.items", entity="removed_row", key={"id": "t3"}), {}, "natural key"),
+        (entry("todo.items", entity="removed_row", key={"text": "Read"}), {"end": END}, "still holds"),
+        (entry("todo.items", entity="removed_row", key={"text": "Read"}),
+         {"start": NO_IDS, "end": {**NO_IDS, "apps": {**NO_IDS["apps"], "todo": {**NO_IDS["apps"]["todo"], "items": [{"text": "Gym"}]}}},
+          "actor": {}}, "identity bench_env names rows by"),
+        (entry("todo.items", entity="removed_row", key={"text": "Read"}), {"instruction": "Delete it", "literals": []},
+         "never names by its key"),
+    ],
+    ids=["a field", "a value", "forbidden", "a generated key", "still at the end", "no identity", "key unnamed"],
+)  # fmt: skip
+def test_a_removed_row_is_refused_unless_its_list_names_it_and_the_end_lacks_it(removed, kw, error):
+    with pytest.raises(SpecError, match=error):
+        compiled([removed], **{"end": REMOVED, **kw})
 
 
 def test_a_row_needs_its_key_named():

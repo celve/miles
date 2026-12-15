@@ -167,6 +167,16 @@ def test_a_change_to_a_row_named_by_its_generated_id_gives_the_rows_natural_key(
     ]
 
 
+def test_a_removed_row_gives_its_natural_key_and_the_prompt_says_how_to_remove_it(tmp_path):
+    trace = cases.load("gallery.delete", tmp_path, fixture=cases.GALLERY_DELETE)
+
+    system, user = messages(trace, tmp_path / "gallery.delete", cases.masks("gallery"), brief("gallery", "delete"))
+
+    (change,) = json.loads(user["content"][0]["text"])["changes"]
+    assert (change["kind"], change["row_key"]) == ("removed", {"name": "IMG_20260320_yiheyuan_wanshoushan.jpg"})
+    assert '"removed_row"' in system["content"]
+
+
 def test_app_of_reads_the_planners_cell_id():
     assert app_of("mobilegym/mobilegym/gallery/favorite") == "gallery"
     with pytest.raises(ValueError):

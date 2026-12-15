@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 
 import pytest
+from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import resolve
 from examples.experimental.cua_synth.v2 import gate
 from examples.experimental.cua_synth.v2.bundle import Episode
 from examples.experimental.cua_synth.v2.frames import Text, holds, load_frames
@@ -804,3 +805,78 @@ def test_a_user_set_time_near_the_clock_stays_pinned(tmp_path):
 
     assert run_gate(spec, record, trace.start, explorer).passed
     assert score(record, trace, edited_new_note(trace, alarmAt=now + 7_200_000)) == 0.0
+
+
+# (trace, fixture, app, source, list, the removed row's natural key, its key text, instruction); gallery is recorded, the
+# others remove the row from a real start as the app's store does (Calendar deleteEvent, Clock deleteAlarms, WeChat
+# deauthorizeApp, the file system's node removal)
+REMOVALS = {
+    "gallery": ("gallery.delete", cases.GALLERY_DELETE, "gallery", "os", "fileSystem.nodes",
+                {"name": "IMG_20260320_yiheyuan_wanshoushan.jpg"}, "IMG_20260320_yiheyuan_wanshoushan.jpg",
+                'Delete the photo "IMG_20260320_yiheyuan_wanshoushan.jpg"'),
+    "file_manager": ("notes.create", cases.FIXTURE, "file_manager", "os", "fileSystem.nodes", {"name": "morning_alarm.ogg"},
+                     "morning_alarm.ogg", 'Delete the file "morning_alarm.ogg"'),
+    "clock": ("notes.create", cases.FIXTURE, "clock", "apps", "clock.alarms", {"hour": 5, "minute": 0}, "5:00",
+              "Delete the 5:00 alarm"),
+    "wechat": ("notes.create", cases.FIXTURE, "wechat", "apps", "wechat.authorizedApps", {"name": "微信读书"}, "微信读书",
+               'Remove "微信读书" from the apps authorized to use WeChat'),
+    "calendar": ("calendar.create", cases.CALENDAR, "calendar", "apps", "calendar.events", {"title": "读书笔记"}, "读书笔记",
+                 'Delete the event "读书笔记"'),
+}  # fmt: skip
+OTHER_EVENT = {"alarmEnabled": False, "allDay": False, "calendarAccount": "小米日历", "endTs": 1797298200000,
+               "id": "evt_morning_run", "reminderMinutesBefore": 15, "startTs": 1797294600000, "title": "晨跑", "type": "event"}  # fmt: skip
+
+
+def removal(name, tmp_path, frames=()):
+    trace_id, fixture, app, source, path, key, text, instruction = REMOVALS[name]
+    trace = cases.load(trace_id, tmp_path, frames, fixture)
+    if fixture is cases.GALLERY_DELETE:
+        start, end = trace.start, trace.last
+    else:
+        before = copy.deepcopy(dict((trace.last if name == "calendar" else trace.start).sources))
+        if name == "calendar":
+            resolve(before[source], path).append(OTHER_EVENT)
+        after = copy.deepcopy(before)
+        rows = resolve(after[source], path)
+        rows.remove(next(r for r in rows if all(r.get(k) == v for k, v in key.items())))
+        start, end = dataclasses.replace(trace.start, sources=before), dataclasses.replace(trace.last, sources=after)
+    reply = cases.reply(instruction, [{"class": "required", "source": source, "path": path, "entity": "removed_row",
+                                       "key": key}], [{"text": text, "entry": 0, "to": "key"}])  # fmt: skip
+    spec = Spec.from_reply(reply, app)
+    return trace, start, end, spec, task_record(spec, compile_spec(spec, start, end), trace.record)
+
+
+@pytest.mark.parametrize("name", sorted(REMOVALS))
+def test_a_removed_row_compiles_to_its_absence_and_passes_the_gate_with_both_removal_probes_scoring_zero(
+    name, tmp_path
+):
+    _, start, end, spec, record = removal(name, tmp_path)
+    source, path = spec.entries[0].source, spec.entries[0].path
+    row = next(
+        r for r in resolve(start.sources[source], path) if all(r.get(k) == v for k, v in spec.entries[0].key.items())
+    )
+
+    report = run_gate(spec, record, start, end)
+
+    assert record["verifier"]["assertions"] == [{"source": source, "path": f"{path}[id={row['id']}]", "op": "absent"}]
+    assert record["verifier"]["expected_changes"] == [f"{source}.{path}[id={row['id']}]"]
+    assert report.passed, report.failed()
+    built = {c.name: c for c in report.checks}
+    assert built["probe:partial:0"].detail == "scored 0.0, wants 0.0"
+    assert built["probe:wrong_record:0"].detail == "scored 0.0, wants 0.0"
+    for change in ("another row removed too", "another row edited"):
+        sources = copy.deepcopy(dict(end.sources))
+        rows = resolve(sources[source], path)
+        if change == "another row removed too":
+            rows.pop()
+        else:
+            rows[0]["id_probe"] = 1
+        probe = dataclasses.replace(end, sources=sources)
+        assert asyncio.run(gate.state_score(record, start, probe, mobilegym_root=ROOT)) == 0.0, change
+
+
+@pytest.mark.parametrize("shown, ok", [(("微信读书",), True), (("腾讯会议",), False)])
+def test_a_removed_rows_key_must_be_shown(shown, ok, tmp_path):
+    trace, start, end, spec, _ = removal("wechat", tmp_path, [cases.frame(1, *shown)])
+
+    assert gate.visibility(spec, start, end, load_frames(tmp_path / "notes.create")).ok is ok

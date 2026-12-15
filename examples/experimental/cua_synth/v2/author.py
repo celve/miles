@@ -61,7 +61,9 @@ Rules:
   acting user is added for you). A change below whose path selects a row by a generated id ([id=...]) gives that
   row's natural key as "row_key": write a "row" entry on the list path (no selector) with that key, its field as
   "field", and quote the key's text in the instruction. "new_row": a field of a row the try added ("row" names it when several
-  were added). "member": a value "added" to or "removed" from a list of plain values.
+  were added). "removed_row": a row the try removed whole from the list at path, chosen by "key" as a "row" entry is
+  (its "row_key" below), with no field and no value; quote the key's text in the instruction and bind it with "to":
+  "key". "member": a value "added" to or "removed" from a list of plain values.
 - value: {"target": <value>} for what the instruction sets, or {"discovered": "<apps|os>:<path>"} for a value copied
   from the start state, which must be on screen.
 - match: "exact", or "any_of" with "options" when the instruction itself names each option.

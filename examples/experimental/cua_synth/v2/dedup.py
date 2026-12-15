@@ -58,6 +58,8 @@ def change_kind(entry: Entry) -> str:
         return "added"
     if entry.entity == "member":
         return entry.change
+    if entry.entity == "removed_row":
+        return "removed"
     return "set"
 
 
@@ -135,7 +137,7 @@ def key(spec: Spec, cell: Cell, reset: dict | None, start: Bundle) -> Key:
 def _row(entry: Entry, step: Any, rows: list, start: Bundle, actor: dict) -> str | None:
     """The identity of the row a change lands on, as the compiler finds it (its id, else its position), however the
     spec names the row: by a row entry's key, or by a selector or index in a field's path."""
-    if entry.entity == "row":
+    if entry.entity in ("row", "removed_row"):
         found, listed = row_of(entry, start, actor)
     elif step is None:
         return None
