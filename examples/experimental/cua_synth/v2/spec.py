@@ -64,6 +64,10 @@ BOOKKEEPING = frozenset({*BENCH_ID_FIELDS, "createdAt", *AUTO_STAMPS})
 OWNER_FIELDS = ("owner", "ownerId", "userId", "authorId", "senderId", "sender", "accountId")
 # a new row's unstated fields that choose what kind of row it is
 KIND_FIELDS = ("type", "kind")
+# a new row's flags that put it in another list or state (Notes hideNote sets isPrivate), not a cosmetic default
+_LIFECYCLE = re.compile(
+    r"(?:is_?)?(?:private|hidden|archived|deleted|trashed|locked|draft|spam|blocked)", re.IGNORECASE
+)
 # lists whose owner-named field holds the other party, so it keys their rows and is no owner (MobileGym 5fbd3f34be)
 COUNTERPARTY_FIELDS: dict[tuple[str, tuple[str, ...]], frozenset[str]] = {
     ("os", ("providers", "sms", "conversations")): frozenset({"sender"}),  # os/providers/SmsProvider.ts:69
@@ -378,6 +382,7 @@ def _check_literals(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bun
     if unbound:
         why = "; ".join(f"{t!r} {_not_label(t, spec, start, end, during)}" for t in unbound)
         raise SpecError(f"the instruction's literals {unbound} are bound to no entry, and none is a label: {why}")
+    _check_destinations(spec, labels)
     words = {_norm(w) for w in _WORD.findall(spec.instruction)}
     for index, entry in enumerate(spec.entries):
         if entry.cls != "required":
@@ -402,6 +407,24 @@ def _check_literals(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bun
             word = entry.entity == "field" and _norm(str(value)) in words
             if not word and not said & {_norm(d) for d in displays(value)}:
                 raise SpecError(f"required entry {index} admits {value!r}, which the instruction never states")
+
+
+def _check_destinations(spec: Spec, labels: list[str]) -> None:
+    """Refuse required changes inside two or more rows their paths select by id unless the instruction names each by a
+    key binding; one such row may go unnamed, as a DM's conversation whose name lives in another table."""
+    selected: dict[str, list[int]] = {}
+    for i, e in enumerate(spec.entries):
+        if e.cls == "required" and e.entity in ("new_row", "member") and "]" in e.path:
+            selected.setdefault(e.path[: e.path.rfind("]") + 1], []).append(i)
+    if len(selected) < 2:
+        return
+    keyed = {b.entry for b in spec.literals if b.to == "key" and b.text not in labels}
+    unnamed = [row for row, entries in selected.items() if not keyed & set(entries)]
+    if unnamed:
+        raise SpecError(
+            f"required changes go inside {len(selected)} selected rows, and the instruction never names {unnamed}:"
+            " bind the text that names each 'to': 'key' on its entry"
+        )
 
 
 def _unstated_key(entry: Entry, bindings: list[Binding]) -> list[str]:
@@ -440,7 +463,7 @@ def label_texts(spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle]
         return []
     held = {_norm(d) for e in spec.entries for v in _entry_values(e) for d in displays(v)}
     for state in (start, *during, end):
-        held |= _state_texts(state, spec.app)
+        held |= _state_texts(state)
     bound = {_norm(b.text) for b in spec.literals}
     found = []
     for b in spec.literals:
@@ -472,8 +495,8 @@ def _not_label(text: str, spec: Spec, start: Bundle, end: Bundle, during: Sequen
 
 
 def _held_at(text: str, state: Bundle, app: str) -> str | None:
-    """The first ``<source>:<path>`` of ``app``'s or the os's state whose scalar shows ``text`` as an instruction would,
-    None when none does."""
+    """The first ``<source>:<path>`` whose scalar shows ``text`` as an instruction would, ``app``'s own state first, None
+    when none does."""
     want = _norm(text)
 
     def walk(value: Any, path: str) -> str | None:
@@ -489,8 +512,9 @@ def _held_at(text: str, state: Bundle, app: str) -> str | None:
                 return found
         return None
 
-    apps = state.sources.get("apps")
-    roots = [(f"apps:{app}", apps.get(app) if isinstance(apps, dict) else None), ("os:", state.sources.get("os"))]
+    apps = state.sources.get("apps") if isinstance(state.sources.get("apps"), dict) else {}
+    roots = [(f"apps:{app}", apps.get(app)), ("os:", state.sources.get("os"))]
+    roots += [(f"apps:{name}", value) for name, value in apps.items() if name != app]
     return next((w for src, root in roots if root is not None and (w := walk(root, src)) is not None), None)
 
 
@@ -549,9 +573,8 @@ def _entry_values(entry: Entry) -> list[Any]:
     return [target, *entry.options, *entry.key.values()]
 
 
-def _state_texts(start: Bundle, app: str | None = None) -> set[str]:
-    """Every scalar of the state, as an instruction would show it; with ``app``, only that app's and the os's, since
-    the side-effect diff keeps the task from changing any other app."""
+def _state_texts(start: Bundle) -> set[str]:
+    """Every scalar of the state, as an instruction would show it."""
     found: set[str] = set()
 
     def walk(value: Any) -> None:
@@ -564,10 +587,7 @@ def _state_texts(start: Bundle, app: str | None = None) -> set[str]:
         else:
             found.update(_norm(d) for d in displays(value))
 
-    apps = start.sources.get("apps")
-    if app is not None:
-        apps = {app: apps.get(app)} if isinstance(apps, dict) else None
-    walk([apps, start.sources.get("os")])
+    walk([start.sources.get("apps"), start.sources.get("os")])
     return found
 
 
@@ -605,9 +625,7 @@ def discovered_texts(
     the start state on its own app's screen."""
     labels = label_texts(spec, start, end, during)
     texts = [([b.text], None) for b in spec.literals if b.to == "key" and b.text not in labels]
-    # a label another app's state holds names what the user reads in the task's app, never that other app's value
-    foreign = set().union(*(_state_texts(state) for state in (start, *during, end)))
-    texts += [([t], spec.app if _norm(t) in foreign else None) for t in labels]
+    texts += [([t], None) for t in labels]
     for e in spec.entries:
         if e.value is not None and e.value.discovered:
             source, _, path = e.value.discovered.partition(":")
@@ -777,10 +795,12 @@ def _copied_fields(row: dict, start: Bundle) -> set[str]:
 def _check_time(group: list[Entry], spec: Spec, start: Bundle, end: Bundle) -> None:
     """Refuse a new row whose time the instruction says in words while no required entry checks a time field, since
     the row's unstated fields are free and the verifier would accept any time."""
-    instruction = spec.instruction
-    for b in spec.literals:  # a text bound to an entry is what it states (a note titled "Tomorrow"), not when
-        if b.to != "label":
-            instruction = instruction.replace(b.text, " ")
+    # a quoted text bound to an entry is what it states (a note titled "Tomorrow"), not when; the words around it stay
+    stated = {_norm(b.text) for b in spec.literals if b.to != "label"}
+    instruction = _QUOTED.sub(
+        lambda m: " " if _norm(next(g for g in m.groups() if g is not None)) in stated else m.group(0),
+        spec.instruction,
+    )
     said = list(dict.fromkeys(m.group(0) for m in TIME_WORDS.finditer(instruction)))
     if not said:
         return
@@ -797,10 +817,12 @@ def _check_time(group: list[Entry], spec: Spec, start: Bundle, end: Bundle) -> N
 
 def pinned(field: str, declared: Any, value: Any = None) -> bool:
     """Whether a new row's unstated field makes it another action when it differs: whom or what the row points at or
-    belongs to, which kind of row it is, or a list of what it holds; any other unstated field is the app's default."""
+    belongs to, which kind of row it is, which list or state it lives in, or a list of what it holds; any other
+    unstated field is the app's default."""
     return (
         _reference(field)
         or field in KIND_FIELDS
+        or bool(_LIFECYCLE.fullmatch(field))
         or (isinstance(declared, str) and bool(_ENUM.fullmatch(declared)))
         or isinstance(declared, list)
         or (isinstance(declared, str) and declared.endswith("[]"))

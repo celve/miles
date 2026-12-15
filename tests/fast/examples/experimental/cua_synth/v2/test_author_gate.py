@@ -11,7 +11,6 @@ from pathlib import Path
 import pytest
 from examples.experimental.browser_page.recipes.mobilegym.mobilegym_synth import resolve
 from examples.experimental.cua_synth.v2 import gate
-from examples.experimental.cua_synth.v2 import spec as spec_module
 from examples.experimental.cua_synth.v2.bundle import Episode
 from examples.experimental.cua_synth.v2.diff import Masks
 from examples.experimental.cua_synth.v2.frames import Text, holds, load_frames
@@ -777,17 +776,18 @@ def test_a_new_events_unstated_defaults_are_free_while_its_title_and_kind_stay_p
 
 
 @pytest.mark.parametrize(
-    "instruction", ["为下个月新建一个日程，标题写‘读书笔记’", 'Create an event next month called "读书笔记".']
-)
-def test_a_new_event_whose_month_is_said_in_words_needs_its_time_entry(instruction, tmp_path):
-    # sol's #305 round-1 case on the real calendar trace: an event moved 30 days must not pass
+    "instruction, title",
+    [("为下个月新建一个日程，标题写‘读书笔记’", "读书笔记"), ('Create an event next month called "读书笔记".', "读书笔记"),
+     ('Create an event tomorrow titled "tomorrow".', "tomorrow")],
+)  # fmt: skip
+def test_a_new_event_whose_time_is_said_in_words_needs_its_time_entry(instruction, title, tmp_path):
+    # sol's #305 round-1 and round-2 cases on the real calendar trace: an event moved a day or a month must not pass
     trace = cases.load("calendar.create", tmp_path, fixture=cases.CALENDAR)
-    reply = cases.reply(
-        instruction, [calendar_event("title", "读书笔记", "required")], [{"text": "读书笔记", "entry": 0}]
-    )
+    end = edited_event(trace, title=title)
+    reply = cases.reply(instruction, [calendar_event("title", title, "required")], [{"text": title, "entry": 0}])
 
     with pytest.raises(SpecError, match="says when"):
-        compile_spec(Spec.from_reply(reply, "calendar"), trace.start, trace.last)
+        compile_spec(Spec.from_reply(reply, "calendar"), trace.start, end)
 
 
 def test_a_new_note_created_straight_into_trash_scores_zero(tmp_path):
@@ -799,17 +799,21 @@ def test_a_new_note_created_straight_into_trash_scores_zero(tmp_path):
     assert score(record, trace, trace.last) == 1.0
 
 
-@pytest.mark.parametrize("fronts, ok", [({1: "wechat"}, False), ({1: "notes"}, True)])
-def test_a_label_another_apps_state_holds_must_be_shown_on_the_tasks_app(fronts, ok, tmp_path):
-    # sol's #305 round-1 case: WeChat holds 张伟, Notes and the os do not, so it stands as a label only on Notes' screen
+def test_a_text_another_apps_state_holds_is_never_a_label(tmp_path):
+    # sol's #305 round-1 and round-2 case: WeChat holds 张伟, claimed as the note's content while the note says milk
     literals = [{"text": "Groceries", "entry": 0}]
-    title = [new_note()[0]]
-    reply = cases.reply('Create a note titled "Groceries" whose content is "张伟"', title, literals)
-    trace, spec, record = candidate("notes.create", tmp_path, reply=reply)
+    reply = cases.reply('Create a note titled "Groceries" whose content is "张伟"', [new_note()[0]], literals)
 
-    assert "张伟" in spec_module.label_texts(spec, trace.start, trace.last)
-    check = gate.visibility(spec, trace.start, trace.last, [cases.frame(1, "Groceries", "张伟")], fronts)
-    assert check.ok is ok, check.detail
+    with pytest.raises(SpecError, match=r"'张伟' is held in the app's state at apps:wechat"):
+        candidate("notes.create", tmp_path, reply=reply)
+
+
+def test_a_new_note_hidden_into_private_scores_zero(tmp_path):
+    # sol's #305 round-2 case: Notes' hideNote (system/Notes/state.ts:176) sets isPrivate and updatedAt
+    trace, spec, record = candidate("notes.create", tmp_path)
+    now = trace.last.sources["os"]["time"]["timestamp"]
+
+    assert score(record, trace, edited_new_note(trace, isPrivate=True, updatedAt=now)) == 0.0
 
 
 def test_a_new_row_wrapped_alone_on_a_list_with_rows_scores_zero(tmp_path):

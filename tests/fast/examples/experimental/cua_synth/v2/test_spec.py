@@ -838,16 +838,22 @@ def test_a_time_word_inside_a_bound_text_says_no_time():
                     instruction='Add "Tomorrow"', literals=[{"text": "Tomorrow", "entry": 0}])  # fmt: skip
 
 
-def test_a_label_another_apps_state_holds_stands_and_one_the_tasks_app_or_os_holds_is_refused():
-    other = with_items(ROWS, other={"tabs": ["Display"]})
-    os_held = {**START, "os": {**START["os"], "installedApps": [{"name": "Display"}]}}
-    literals = [{"text": "dark", "entry": 0}, {"text": "Display", "entry": 0, "to": "label"}]
-    instruction = 'Open "Display" and set the theme to "dark"'
+@pytest.mark.parametrize(
+    "held, where",
+    [({"other": {"tabs": ["Display"]}}, r"apps:other\.tabs\[0\]"), ({"os": {"installedApps": [{"name": "Display"}]}},
+     r"os:installedApps\[0\]\.name")],
+    ids=["another app", "the os"],
+)  # fmt: skip
+def test_a_label_any_state_holds_is_refused_naming_where_it_is_held(held, where):
+    def holding(state):
+        return {**state, "apps": {**state["apps"], **({"other": held["other"]} if "other" in held else {})},
+                "os": {**state["os"], **held.get("os", {})}}  # fmt: skip
 
-    s = spec(THEME, instruction=instruction, literals=literals)
-    assert spec_module.label_texts(s, bundle(other), bundle(with_items(ROWS, END, other={"tabs": ["Display"]})))
-    with pytest.raises(SpecError, match=r"held in the app's state at os:installedApps\[0\]\.name.*write it unquoted"):
-        compile_spec(s, bundle(os_held), bundle({**END, "os": os_held["os"]}))
+    literals = [{"text": "dark", "entry": 0}, {"text": "Display", "entry": 0, "to": "label"}]
+    s = spec(THEME, instruction='Open "Display" and set the theme to "dark"', literals=literals)
+
+    with pytest.raises(SpecError, match=rf"held in the app's state at {where}.*write it unquoted"):
+        compile_spec(s, bundle(holding(START)), bundle(holding(END)))
 
 
 NESTED = {"todo": {"items": [{**TODO_FIELDS["todo"]["items"][0], "steps": [{"id": "string", "text": "string"}]}]}}
@@ -943,3 +949,21 @@ def test_a_new_rows_fields_copied_from_the_item_it_refers_to_stay_pinned():
     assert expected == {"id": "c9", "text": "Swim", "list": "pool", "color": "blue"}
     assert not passes(verifier, start, with_items(ROWS + [{**liked, "list": "other"}], start))
     assert passes(verifier, start, with_items(ROWS + [{**liked, "done": True}], start))
+
+
+def test_required_changes_inside_two_selected_rows_name_each(monkeypatch):
+    # sol's #305 round-2 case: a send named to 王芳 that also went to 张伟
+    monkeypatch.setattr(spec_module, "_app_fields", lambda: NESTED)
+    rows = [{**r, "steps": []} for r in ROWS]
+    added = [{**r, "steps": [{"id": "s1", "text": "Stretch"}]} if r["id"] in ("t1", "t3") else r for r in rows]
+    entries = [entry("todo.items[id=t3].steps", "Stretch", entity="new_row", field="text"),
+               entry("todo.items[id=t1].steps", "Stretch", entity="new_row", field="text")]  # fmt: skip
+    literals = [
+        {"text": "Read", "entry": 0, "to": "key"},
+        {"text": "Stretch", "entry": 0},
+        {"text": "Stretch", "entry": 1},
+    ]
+    s = spec(entries, instruction='In "Read" add the step "Stretch"', literals=literals)
+
+    with pytest.raises(SpecError, match=r"never names \['todo.items\[id=t1\]'\]"):
+        compile_spec(s, bundle(with_items(rows)), bundle(with_items(added)))
