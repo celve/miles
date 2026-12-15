@@ -1105,6 +1105,8 @@ def test_the_start_value_of_a_required_change_may_be_said_unbound():
         ("把字号从 3 调到 2", "2"),
         ("把字号调到 3，不是 2", "2"),
         ("把字号从 2 调到 3，再调回 2", "2"),
+        ("把字号从 2 调到 3，再调回 ２", "2"),
+        ("把字号从 2 调到 3，再调回 ²", "2"),
     ):
         with pytest.raises(SpecError, match=rf"literals \['{unbound}'\] are bound to no entry"):
             compiled(size, start=start, end=end, instruction=said, literals=[{"text": "3", "entry": 0}])

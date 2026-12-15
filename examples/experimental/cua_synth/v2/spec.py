@@ -464,8 +464,9 @@ _FROM = re.compile(r"(?:\bfrom|从|由)[^\d\0]{0,12}\0(?!\d)", re.IGNORECASE)
 
 
 def _said_from(text: str, instruction: str) -> bool:
-    """Whether ``instruction`` says ``text`` once, right after a "from" word; a second mention may be a target."""
-    marked, count = re.subn(rf"(?<!\d){re.escape(text)}(?!\d)", "\0", instruction)
+    """Whether ``instruction`` says ``text`` once, right after a "from" word, read in NFKC as the literals are (a
+    fullwidth ２ is a 2); a second mention may be a target."""
+    marked, count = re.subn(rf"(?<!\d){re.escape(_norm(text))}(?!\d)", "\0", _norm(instruction))
     return count == 1 and _FROM.search(marked) is not None
 
 
