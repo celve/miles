@@ -1303,3 +1303,7 @@ def test_an_id_bound_to_an_id_field_stays_an_id_when_also_bound_as_a_plain_value
     city = spec([entry("todo.settings.theme", "t3"), entry("todo.cityId", "t3", "incidental")],
                 instruction='Set "t3"', literals=[{"text": "t3", "entry": 0}, {"text": "t3", "entry": 1}])  # fmt: skip
     assert spec_module.quoted_ids(city, bundle(start), bundle(start)) == ["t3"]
+    # sol's round 3: the id entry left unbound, its value said as a word, and the text bound only to a plain entry
+    word = spec([entry("todo.settings.theme", "t3", "incidental"), entry("todo.cityId", "t3")],
+                instruction='Set "t3"', literals=[{"text": "t3", "entry": 0}])  # fmt: skip
+    assert spec_module.quoted_ids(word, bundle(start), bundle(start)) == ["t3"]

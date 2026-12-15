@@ -756,7 +756,10 @@ def quoted_ids(spec: Spec, start: Bundle, end: Bundle) -> list[str]:
         walk([bundle.sources.get("apps"), bundle.sources.get("os")])
     bound = [(_norm(b.text), _identity_entry(spec.entries[b.entry])) for b in spec.literals
              if b.to == "value" and 0 <= b.entry < len(spec.entries)]  # fmt: skip
-    plain = {t for t, identity in bound if not identity} - {t for t, identity in bound if identity}
+    # a text an identity entry holds stays checked however else it is bound (the plain-word route included)
+    held = {_norm(d) for e in spec.entries if e.value is not None and _identity_entry(e)
+            for v in _bindable(e, start) for d in displays(v)}  # fmt: skip
+    plain = {t for t, identity in bound if not identity} - {t for t, identity in bound if identity} - held
     # NFKC reads a fullwidth ＂ as "
     quoted = [
         next(g for g in m.groups() if g) for m in _QUOTED.finditer(unicodedata.normalize("NFKC", spec.instruction))
