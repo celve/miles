@@ -20,7 +20,7 @@ from examples.experimental.cua_synth.v2.author import describe
 from examples.experimental.cua_synth.v2.bundle import Bundle
 from examples.experimental.cua_synth.v2.diff import Masks, diff, material
 from examples.experimental.cua_synth.v2.spec import DesktopEntry, Entry, Spec, SpecError, compile_spec
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 
 STAGE = "repair"
 FREE = ("match", "options")
@@ -44,6 +44,17 @@ class RepairReply(BaseModel):
     model_config = ConfigDict(extra="forbid")
     entries: list[Entry]
     reason: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _unnumbered(cls, body: Any) -> Any:
+        """The packet numbers each entry (``index``), which a reply may copy back; the order already carries it."""
+        if isinstance(body, dict) and isinstance(body.get("entries"), list):
+            entries = [
+                {k: v for k, v in e.items() if k != "index"} if isinstance(e, dict) else e for e in body["entries"]
+            ]
+            return {**body, "entries": entries}
+        return body
 
 
 class DesktopRepairReply(RepairReply):
