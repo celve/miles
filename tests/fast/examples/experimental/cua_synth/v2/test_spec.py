@@ -921,11 +921,22 @@ def test_a_row_and_a_removed_row_in_a_map_are_read_by_identity_and_allowed_at_th
     ticked = compile_spec(spec(tick, actor=ME), bundle(MAP_START), bundle(done))
     removed = compile_spec(spec(drop, actor=ME), bundle(MAP_START), bundle(gone))
 
-    assert ticked["assertions"] == [{"source": "apps", "path": "todo.byId[id=t1].done", "op": "eq", "expected": True}]
+    assert ticked["assertions"] == [{"source": "apps", "path": "todo.byId.t1.done", "op": "eq", "expected": True}]
+    assert [a["path"] for a in removed["assertions"]] == ["todo.byId.t3", "todo.byId.t3"]
     assert ticked["expected_changes"] == ["apps.todo.byId.t1.done"]
     assert removed["expected_changes"] == ["apps.todo.byId.t3"]
     assert passes(ticked, MAP_START, done) and not passes(ticked, MAP_START, MAP_START)
     assert passes(removed, MAP_START, gone) and not passes(removed, MAP_START, MAP_START)
+    # sol's #309 round-1 case: the key still held, by the row under another id or by a list
+    for kept in ({**BY_ID["t3"], "id": "other"}, [BY_ID["t3"]]):
+        assert not passes(removed, MAP_START, with_map({**BY_ID, "t3": kept})), kept
+
+
+@pytest.mark.usefixtures("map_fields")
+def test_a_selector_inside_a_map_is_refused_for_the_key_bench_env_names_its_row_by():
+    done = with_map({**BY_ID, "t1": {**BY_ID["t1"], "done": True}})
+    with pytest.raises(SpecError, match="write the row's key"):
+        compile_spec(spec([entry("todo.byId[id=t1].done", True)], actor=ME), bundle(MAP_START), bundle(done))
 
 
 @pytest.mark.usefixtures("map_fields")
@@ -940,10 +951,14 @@ def test_a_reference_into_data_no_state_holds_stays_pinned_unless_it_carries_the
     start = at_clock(1_797_296_000_000, "08:00")
     end = at_clock(1_797_296_060_000, "08:01")
     entries = [entry("todo.items", "Swim", entity="new_row", field="text")]
-    for parent, pinned in (("p_1879539450872778943", True), ("p_1797296030000", False)):
+    # sol's #309 round-1 case: a parent the app minted in the reset's last seconds, held at the start
+    parent_row = {"id": "x1", "text": "Parent", "owner": "me", "ref": "p_1797295995000"}
+    started = dataclasses.replace(start, sources={**start.sources, "apps": with_items(ROWS + [parent_row])["apps"]})
+    cases = (("p_1879539450872778943", True), ("p_1797296030000", False), ("p_1797295995000", True))
+    for parent, pinned in cases:
         row = {"id": "n1", "text": "Swim", "owner": "me", "parentId": parent}
-        ended = dataclasses.replace(end, sources={**end.sources, "apps": with_items(ROWS + [row])["apps"]})
-        verifier = compile_spec(spec(entries, actor=ME), start, ended)
+        ended = dataclasses.replace(end, sources={**end.sources, "apps": with_items(ROWS + [parent_row, row])["apps"]})
+        verifier = compile_spec(spec(entries, actor=ME), started, ended)
         once = next(a for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once")
         assert ("parentId" in once["expected"]) is pinned, parent
 

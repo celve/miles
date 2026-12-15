@@ -51,6 +51,7 @@ from examples.experimental.cua_synth.v2.spec import (
     frozen_fields,
     group_of,
     identity,
+    keyed_map,
     new_row_groups,
     new_rows_in,
     row_fields,
@@ -177,6 +178,8 @@ def probes(
     for i, entry in enumerate(spec.required()):
         for kind, mutate in (("wrong_value", _wrong_value), ("wrong_record", _wrong_record), ("partial", _partial)):
             out.append(_probe(f"{kind}:{i}", end, lambda s, e=entry, m=mutate: m(e, ctx, s)))
+        if entry.entity == "removed_row" and keyed_map(start.sources.get(entry.source), entry.path):
+            out.append(_probe(f"key_kept:{i}", end, lambda s, e=entry: _key_kept(e, ctx, s)))
     collateral = _probe("collateral", end, lambda s: _collateral(ctx, s))
     out.append(collateral)
     for i, group in enumerate(new_row_groups(spec)):
@@ -289,6 +292,17 @@ def _partial(entry: Entry, ctx: _Context, sources: dict) -> str | None:
     else:
         parent = resolve(ctx.start.sources[entry.source], _parent_path(entry.path))
         _restore(holder, key, parent if isinstance(parent, dict) else {})
+    return None
+
+
+def _key_kept(entry: Entry, ctx: _Context, sources: dict) -> str | None:
+    """The removed row's key still held, by the row under another id: a map names its row by key, so nothing was removed."""
+    rows = resolve(sources[entry.source], entry.path)
+    if not isinstance(rows, dict):
+        return "the end lacks the map"
+    row, _ = row_of(entry, ctx.start, ctx.spec.actor)
+    field = next(f for f in BENCH_ID_FIELDS if f in row)
+    rows[str(row[field])] = {**copy.deepcopy(row), field: _outside([row[field]], row[field])}
     return None
 
 

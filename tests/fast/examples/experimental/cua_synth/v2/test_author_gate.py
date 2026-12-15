@@ -1088,4 +1088,10 @@ def test_a_row_removed_from_a_map_keyed_by_its_rows_ids_passes_the_gate_with_its
 
     assert verifier["expected_changes"] == ["apps.x.posts.p_old1"]
     assert report.passed, report.failed()
-    assert {c.name for c in report.checks} >= {"probe:wrong_record:0", "probe:partial:0"}
+    assert {c.name for c in report.checks} >= {"probe:wrong_record:0", "probe:partial:0", "probe:key_kept:0"}
+    # sol's #309 round-1 case: the key left in place, under another id or holding a list
+    for kept in ({**rows["p_old1"], "id": "replacement_id"}, [rows["p_old1"]]):
+        sources = copy.deepcopy(dict(end.sources))
+        sources["apps"]["x"]["posts"]["p_old1"] = kept
+        assert asyncio.run(gate.state_score(task_record(spec, verifier, trace.record), start,
+                                            dataclasses.replace(end, sources=sources), mobilegym_root=ROOT)) == 0.0  # fmt: skip
