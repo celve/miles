@@ -5,6 +5,7 @@ reaches the author, S4, S5 and the explorer."""
 import ast
 import asyncio
 import base64
+import copy
 import dataclasses
 import io
 import json
@@ -578,6 +579,25 @@ def test_a_desktop_episode_end_is_what_the_gate_scores():
     trace, spec, record = compiled("gedit-grid-pref")
     assert trace.last.episode == Episode("COMPLETE", trace.last.episode.steps, "")
     assert scored(record, trace.start, trace.last) == 1.0
+
+
+@pytest.mark.parametrize("text", ["３０", "30"])
+def test_a_desktop_number_binds_in_the_width_the_instruction_writes_it_or_ascii(text):
+    trace = Trace.load(FIXTURES / "gedit-grid-pref")
+    sources = copy.deepcopy(dict(trace.last.sources))
+    editor = sources["gsettings"]["org.gnome.gedit.preferences.editor"]
+    editor["background-pattern"] = trace.start.sources["gsettings"]["org.gnome.gedit.preferences.editor"][
+        "background-pattern"
+    ]
+    editor["max-undo-actions"] = "30"
+    end = dataclasses.replace(trace.last, sources=sources)
+    spec = Spec.model_validate({"app": "text_editor", "instruction": "将 gedit 的最大撤销次数设置为３０", "literals": [{"text": text, "entry": 0}],
+                                "entries": [{"class": "required", "source": "gsettings", "value": {"target": "30"},
+                                             "path": '["org.gnome.gedit.preferences.editor"].max-undo-actions'}]})  # fmt: skip
+
+    record = task_record(spec, compile_spec(spec, trace.start, end), dict(trace.record))
+
+    assert scored(record, trace.start, end) == 1.0
 
 
 def test_a_desktop_try_runs_through_the_explorer_and_keeps_its_trace(tmp_path, monkeypatch):

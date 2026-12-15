@@ -11,9 +11,10 @@ from examples.experimental.cua_synth.calls import read_calls
 from examples.experimental.cua_synth.v2 import admit as admit_mod
 from examples.experimental.cua_synth.v2 import tries
 from examples.experimental.cua_synth.v2.admit import S5, load_rollouts
+from examples.experimental.cua_synth.v2.bundle import Trace
 from examples.experimental.cua_synth.v2.judge import Judge
 from examples.experimental.cua_synth.v2.repair import Repairer
-from examples.experimental.cua_synth.v2.spec import Spec
+from examples.experimental.cua_synth.v2.spec import Spec, SpecError
 from tests.fast.examples.experimental.cua_synth.v2 import author_cases as cases
 from tests.fast.examples.experimental.cua_synth.v2 import s5_cases as fx
 
@@ -70,6 +71,23 @@ def log(tmp_path):
 
 def entries_with(spec, *extra):
     return {"entries": [*spec.model_dump(by_alias=True)["entries"], *extra], "reason": "fixture"}
+
+
+def test_a_saved_spec_naming_a_text_the_try_wrote_midway_as_a_label_is_refused_on_entry(tmp_path):
+    explorer = cases.write_trace("notes.create", tmp_path / "explorer")
+    end = Trace.load(explorer).last
+    note = next(r for r in end.sources["apps"]["notes"]["notes"] if r["title"] == "Groceries")
+    note["content"] = "coffee"
+    end.save(explorer / "end.json.gz")
+    spec = Spec.from_reply(cases.reply('Add a note titled "Groceries" that says "milk"', [
+        {"class": "required", "path": "notes.notes", "entity": "new_row", "field": "title", "value": {"target": "Groceries"}},
+        {"class": "incidental", "path": "notes.notes", "entity": "new_row", "field": "content"},
+    ], [{"text": "Groceries", "entry": 0}]), "notes")  # fmt: skip
+    judge_gen, _ = fx.generator(lambda body, images: {}, tmp_path / "calls.jsonl", "glm-judge")
+
+    with pytest.raises(SpecError, match=r"\['milk'\] are bound to no entry"):
+        S5(spec, explorer, [], Judge(judge_gen, family="glm", author_family="qwen"), Repairer(judge_gen, family="glm"),
+           cases.masks("notes"), label=tries.label, mobilegym_root=ROOT)  # fmt: skip
 
 
 # ---- admission on agreement -------------------------------------------------------------------------------------

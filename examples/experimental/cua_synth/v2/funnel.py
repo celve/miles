@@ -146,12 +146,14 @@ class Funnel:
         out |= {"depth": row["depth"], "changes": row["changes"], "actor": actor(app, trace.start)}
         try:
             spec = await asyncio.to_thread(author, self.generator, trace_dir, masks, brief, actor=out["actor"])
-            record = task_record(spec, compile_spec(spec, trace.start, trace.last), trace.record)
+            record = task_record(spec, compile_spec(spec, trace.start, trace.last, trace.steps), trace.record)
         except Exception as e:  # every author failure is a loss with its reason; the call log keeps the reply
             return self._lose(home, out, "author", author_reason(e), f"{type(e).__name__}: {e}"[:2000])
         (home / "spec.json").write_text(json.dumps(spec.to_dict(), ensure_ascii=False, indent=1))
         out["instruction"] = spec.instruction
-        report = await offline_gate(spec, record, trace.start, trace.last, mobilegym_root=self.mobilegym_root)
+        report = await offline_gate(
+            spec, record, trace.start, trace.last, mobilegym_root=self.mobilegym_root, during=trace.steps
+        )
         (home / "gate.json").write_text(
             json.dumps({"record": record, **report.to_dict()}, ensure_ascii=False, indent=1)
         )

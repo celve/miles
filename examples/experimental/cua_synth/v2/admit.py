@@ -400,7 +400,7 @@ class S5:
         completed = {s.rollout.rollout_id: (s.start, s.end) for s in self.states
                      if s.kind == "rollout" and s.verdict == "completed" and not self._withheld(s)}  # fmt: skip
         protected = [t for s in self.states if s.kind in ("probe", "negative") for t in s.targets]
-        args = dict(held_out=(), masks=self.masks, protected=protected)
+        args = dict(held_out=(), masks=self.masks, protected=protected, during=self.explorer.steps)
         spec, added, noise = incidental_step(self.spec, self.start, self.explorer_end, completed, **args)
         contributors = sorted(
             rid for rid, ends in completed.items()
@@ -428,7 +428,14 @@ class S5:
         context = {"candidate": self.candidate, "round": round_no}
         try:
             spec, why = await asyncio.to_thread(
-                self.repairer.repair, self.frozen, self.spec, packet, self.start, self.explorer_end, context=context
+                self.repairer.repair,
+                self.frozen,
+                self.spec,
+                packet,
+                self.start,
+                self.explorer_end,
+                context=context,
+                during=self.explorer.steps,
             )
         except Exception as e:  # a refused reply is in the call log; the round is spent
             entry["error"] = f"{type(e).__name__}: {e}"[:500]
@@ -447,7 +454,7 @@ class S5:
         passes."""
         record = self._record(spec)
         report = await gate.offline_gate(
-            spec, record, self.start, self.explorer_end, mobilegym_root=self.mobilegym_root
+            spec, record, self.start, self.explorer_end, mobilegym_root=self.mobilegym_root, during=self.explorer.steps
         )
         if not report.passed:
             return record, {"gate": report.to_dict()}
@@ -475,7 +482,9 @@ class S5:
         """Each probe of ``spec`` whose states no probe already holds, judged; scoring is the caller's."""
         seen = {_raw(s) for s in self.states if s.kind in ("probe", "negative")}
         new = []
-        for probe in gate.probes(spec, self.start, self.explorer_end, mobilegym_root=self.mobilegym_root):
+        for probe in gate.probes(
+            spec, self.start, self.explorer_end, mobilegym_root=self.mobilegym_root, during=self.explorer.steps
+        ):
             if probe.bundle is None:
                 continue
             state = State(f"probe:{probe.name}", "probe", self.start, probe.bundle, targets=probe.targets)
@@ -508,7 +517,9 @@ class S5:
                 s.score, s.error = None, f"{type(e).__name__}: {e}"[:300]
 
     def _record(self, spec: Spec) -> dict:
-        return task_record(spec, compile_spec(spec, self.start, self.explorer_end), self.explorer.record)
+        return task_record(
+            spec, compile_spec(spec, self.start, self.explorer_end, self.explorer.steps), self.explorer.record
+        )
 
     def _changed(self, state: State) -> bool:
         return bool(material(diff(state.start, state.end), self.masks))
