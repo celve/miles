@@ -7,7 +7,7 @@ import pytest
 from examples.experimental.cua_synth.splits import assign_splits
 from examples.experimental.cua_synth.substrate import World
 from examples.experimental.cua_synth.v2.inventory import INVENTORY_DIR, Cell, Evidence, Inventory
-from examples.experimental.cua_synth.v2.planner import Planner, PlannerError, try_seed
+from examples.experimental.cua_synth.v2.planner import COMPOUND_GOALS, DEPTHS, Planner, PlannerError, try_seed
 from examples.experimental.cua_synth.v2.stub_desktop import stub
 
 
@@ -163,8 +163,9 @@ def test_provisional_cells_are_handed_out_to_a_probe_and_counted_apart(tmp_path)
     assert (r["supported"], r["attempted"], r["provisional"]["attempted"]) == (0, 0, 1)
 
 
-def _only(tmp_path) -> Planner:
-    return _open(tmp_path, _inv(_cell("notes")))
+def _only(tmp_path, **kw) -> Planner:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    return _open(tmp_path, _inv(_cell("notes")), **kw)
 
 
 NOTES = "mobilegym/notes/notes/create"
@@ -339,7 +340,7 @@ def test_the_brief_carries_the_cell_memory_values_and_a_capped_depth(tmp_path):
     assert brief.memory == tuple(f"added todo {i}" for i in range(2, 12))
     assert len(set(brief.value_seeds)) == 3
     assert brief.depth_target == 12
-    fresh = Planner.open(tmp_path / "fresh.json", [_inv(_cell("notes"))], SPLITS, run_seed="r")
+    fresh = Planner.open(tmp_path / "fresh.json", [_inv(_cell("notes"))], SPLITS, run_seed="r", compound_share=0.0)
     assert fresh.next_try()[1].depth_target == 3
 
 
@@ -349,3 +350,33 @@ def test_the_memory_keeps_the_latest_accepts_in_the_order_they_closed(tmp_path):
     p.accept(second.id, "s1", "accepted first")
     p.accept(first.id, "s2", "accepted second")
     assert p.next_try()[1].memory == ("accepted first", "accepted second")
+
+
+def test_a_cell_asks_for_compound_changes_at_exactly_the_runs_share(tmp_path):
+    p = _only(tmp_path / "half", compound_share=0.5)
+    goals = [p.next_try()[1].goals for _ in range(10)]
+    assert all(sum(g > 1 for g in goals[i : i + 2]) == 1 for i in range(0, 10, 2))
+    assert {g for g in goals if g > 1} <= set(COMPOUND_GOALS)
+    third = _only(tmp_path / "third", compound_share=1 / 3)
+    assert sum(third.next_try()[1].goals > 1 for _ in range(9)) == 3
+    assert {_only(tmp_path / "none", compound_share=0.0).next_try()[1].goals for _ in range(6)} == {1}
+
+
+def test_a_compound_brief_is_one_depth_step_deeper_per_extra_change_and_keeps_its_goals(tmp_path):
+    p = _only(tmp_path, compound_share=1.0)
+    t, brief = p.next_try()
+    assert brief.goals in COMPOUND_GOALS and brief.depth_target == DEPTHS[brief.goals - 1]
+    assert p.brief(t.id).goals == brief.goals
+    assert _only(tmp_path, compound_share=1.0).brief(t.id) == brief
+    with pytest.raises(PlannerError, match="compound_share"):
+        _only(tmp_path, compound_share=0.5)
+
+
+def test_a_state_saved_before_compound_tries_resumes_single_goal_only(tmp_path):
+    p = _only(tmp_path, compound_share=0.0)
+    body = json.loads(p.path.read_text())
+    del body["compound_share"]
+    p.path.write_text(json.dumps(body))
+    assert _only(tmp_path, compound_share=0.0).next_try()[1].goals == 1
+    with pytest.raises(PlannerError, match="compound_share"):
+        _only(tmp_path)

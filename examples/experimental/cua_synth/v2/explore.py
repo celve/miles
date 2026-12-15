@@ -78,7 +78,7 @@ from examples.experimental.cua_synth.v2.diff import (
     trim,
 )
 from examples.experimental.cua_synth.v2.inventory import INVENTORY_DIR, Cell, Inventory
-from examples.experimental.cua_synth.v2.planner import MAX_DEPTH_SHARE, CellBrief, Planner, Try
+from examples.experimental.cua_synth.v2.planner import COMPOUND_SHARE, MAX_DEPTH_SHARE, CellBrief, Planner, Try
 from examples.experimental.pillar1 import agent, records
 from examples.experimental.pillar1.records import MobileGymTask, RecordError, Task
 from examples.experimental.pillar1.x11 import TURN_CAPS, open_screen
@@ -310,21 +310,26 @@ def _row(source: str, keys: tuple[Key, ...]) -> tuple[str, tuple[Key, ...]] | No
 
 def explore_prompt(brief: CellBrief) -> str:
     """The explorer's task text: the cell's wording, its accepted changes, value seeds and a depth target only."""
-    if brief.cell_id.startswith("desktop/"):
-        lines = [
-            f"Explore this computer as a curious user would: {brief.wording}.",
-            "Make one real change and save it, not just a look around. Stay in this one app.",
-        ]
+    desktop = brief.cell_id.startswith("desktop/")
+    lines = [f"Explore this {'computer' if desktop else 'phone'} as a curious user would: {brief.wording}."]
+    if brief.goals == 1 and desktop:
+        lines.append("Make one real change and save it, not just a look around. Stay in this one app.")
+    elif brief.goals == 1:
+        lines.append("Make one real change that is saved in the app, not just a look around. Stay in this one app.")
     else:
-        lines = [
-            f"Explore this phone as a curious user would: {brief.wording}.",
-            "Make one real change that is saved in the app, not just a look around. Stay in this one app.",
-        ]
+        lines.append(
+            f"Make {brief.goals} related real changes in this one session, each saved in the app, not just a look"
+            " around: for example two settings on the same screen, a new item and two of its details, or an edit and"
+            " a setting it calls for. Stay in this one app."
+        )
     if brief.memory:
         lines.append("These changes were already made in earlier sessions; make a different kind of change:")
         lines += [f"- {m}" for m in brief.memory]
     lines.append(f"When you need to type something, use values such as: {', '.join(brief.value_seeds)}.")
-    lines.append(f"Aim for a change that takes about {brief.depth_target} steps, then call done.")
+    aim = "a change that takes" if brief.goals == 1 else "changes that take"
+    lines.append(
+        f"Aim for {aim} about {brief.depth_target} steps{'' if brief.goals == 1 else ' in all'}, then call done."
+    )
     return "\n".join(lines)
 
 
@@ -770,6 +775,8 @@ class Explorer:
             "attempt": t.attempt,
             "seed": t.seed,
             "seeded": None if seed is None else {"patch": seed.patch, "shown": list(seed.shown)},
+            "goals": brief.goals,
+            "compound_share": self.planner.state.compound_share,
             "calls": 0,
             "sandbox_s": 0.0,
             "infra": [],
@@ -908,7 +915,7 @@ def report(*outs: Path) -> dict:
     """Per cell and overall: tries, the in-scope non-empty diff rate over episodes that ran (an ``exit_status``, a
     ``seed_invalid`` found after the episode included; a non-empty masked change in the cell's app alone, whatever else
     dropped the try), diff size and trimmed depth over those, drop reasons, and
-    explorer calls and sandbox seconds per try; ``setup`` lists apart each cell a harness gap kept from running, and
+    explorer calls and sandbox seconds per try, overall and ``by_goals`` (single tries against compound ones); ``setup`` lists apart each cell a harness gap kept from running, and
     ``mask_setup_s`` each app's no-op runs, failed ones included, which no try's sandbox seconds include, and
     ``navigation_candidates`` what each app's browse run changed beyond its masks, for ``diff.NAVIGATION``."""
     rows = [json.loads(p.read_text()) for out in outs for p in sorted((Path(out) / "tries").glob("*/explore.json"))]
@@ -935,6 +942,7 @@ def report(*outs: Path) -> dict:
     cells: dict[str, list[dict]] = {}
     for r in rows:
         cells.setdefault(r["cell_id"], []).append(r)
+    goals = {r.get("goals", 1) for r in rows}
     setup = {r["cell_id"]: r["drop"] for r in rows if (r["drop"] or "").startswith("setup:")}
     setup_s: dict[str, float] = {}
     for out in outs:
@@ -947,6 +955,7 @@ def report(*outs: Path) -> dict:
                 candidates.setdefault(path.stem, set()).update(found)
     return {
         "overall": summary(rows),
+        "by_goals": {str(n): summary([r for r in rows if r.get("goals", 1) == n]) for n in sorted(goals)},
         "mask_setup_s": dict(sorted(setup_s.items())),
         "navigation_candidates": {app: sorted(found) for app, found in sorted(candidates.items())},
         "setup": dict(sorted(setup.items())),
@@ -965,11 +974,32 @@ def load_seeds(path: Path | None) -> dict[str, Seed]:
 
 
 def open_planner(
-    out: Path, *, run_seed: str, inventory: Path | None = None, allow_provisional: bool = False
+    out: Path,
+    *,
+    run_seed: str,
+    inventory: Path | None = None,
+    allow_provisional: bool = False,
+    compound_share: float = COMPOUND_SHARE,
 ) -> Planner:
     inv = Inventory.load(inventory or INVENTORY_DIR / "mobilegym.json")
     splits = split_policy.load_or_create(out / "split.json", [inv])
-    return Planner.open(out / "planner.json", [inv], splits, run_seed=run_seed, allow_provisional=allow_provisional)
+    return Planner.open(
+        out / "planner.json",
+        [inv],
+        splits,
+        run_seed=run_seed,
+        allow_provisional=allow_provisional,
+        compound_share=compound_share,
+    )
+
+
+def add_compound_share(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--compound-share",
+        type=float,
+        default=COMPOUND_SHARE,
+        help="the share of each cell's tries that ask for 2 or 3 related changes, fixed for the run (0 to 1)",
+    )
 
 
 async def probe(explorer: Explorer, tries: int, concurrency: int) -> list[dict]:
@@ -1008,6 +1038,7 @@ def main(argv: list[str] | None = None) -> None:
         "--allow-provisional", action="store_true", help="hand out provisional cells (the desktop stub's)"
     )
     run.add_argument("--seeds", type=Path, default=None, help='{cell id: {"patch": {...}, "shown": [...]}}')
+    add_compound_share(run)
     show = sub.add_parser("report", help="print the report of a run")
     show.add_argument("out", type=Path)
     args = parser.parse_args(argv)
@@ -1019,7 +1050,11 @@ def main(argv: list[str] | None = None) -> None:
         explorer = Explorer(
             args.out,
             open_planner(
-                args.out, run_seed=args.run_seed, inventory=args.inventory, allow_provisional=args.allow_provisional
+                args.out,
+                run_seed=args.run_seed,
+                inventory=args.inventory,
+                allow_provisional=args.allow_provisional,
+                compound_share=args.compound_share,
             ),
             base_url=args.base_url,
             request_kwargs={k: v for k, v in kwargs.items() if v is not None},

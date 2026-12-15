@@ -774,6 +774,7 @@ def main(argv: list[str] | None = None) -> None:
     go.add_argument("--judge-family", required=True, help="the judge's model family; never the author's")
     go.add_argument("--author-family", required=True)
     go.add_argument("--rounds", type=int, default=admit.REPAIR_ROUNDS, help="repair rounds, 0 to 2")
+    explore.add_compound_share(go)
     go.add_argument("--candidates", type=int, default=50, help="new tries, after every unfinished one")
     go.add_argument("--concurrency", type=int, default=4, help="candidates at once")
     go.add_argument("--episodes", type=int, default=4, help="S4 episodes at once")
@@ -821,7 +822,11 @@ def main(argv: list[str] | None = None) -> None:
         explorer = explore.Explorer(
             args.out,
             explore.open_planner(
-                args.out, run_seed=args.run_seed, inventory=args.inventory, allow_provisional=args.allow_provisional
+                args.out,
+                run_seed=args.run_seed,
+                inventory=args.inventory,
+                allow_provisional=args.allow_provisional,
+                compound_share=args.compound_share,
             ),
             base_url=args.base_url,
             request_kwargs={k: v for k, v in kwargs.items() if v is not None},
