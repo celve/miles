@@ -309,7 +309,7 @@ def _key_kept(entry: Entry, ctx: _Context, sources: dict) -> str | None:
 
 def _collateral(ctx: _Context, sources: dict) -> str | None:
     """One forbidden edit beside the change: another member, a field of another row of a changed list, or a sibling
-    field."""
+    field; never an identity or a field the masks or navigation hide, and a settings flag first, live data last."""
     for entry in ctx.spec.required():
         path = entry.path if entry.entity != "field" else _parent_path(entry.path)
         container = resolve(sources[entry.source], path)
@@ -331,7 +331,13 @@ def _collateral(ctx: _Context, sources: dict) -> str | None:
             leaves = _leaves(container, bench_path(entry.source, path))
         else:
             continue
-        if _mutate_first(leaves, ctx.forbidden):
+        shown = (
+            leaf
+            for leaf in leaves
+            if leaf[2] not in BENCH_ID_FIELDS
+            and not any(m.covers(Change(entry.source, leaf[3], "changed")) for m in (ctx.masks, NAVIGATION))
+        )
+        if _mutate_first(iter(sorted(shown, key=lambda leaf: _rank(leaf, ""))), ctx.forbidden):
             return None
     return NA + "no forbidden field beside the change"
 

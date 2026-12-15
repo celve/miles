@@ -343,6 +343,22 @@ def test_an_incidental_field_lets_the_success_that_differs_pass_and_the_probes_s
     assert run_gate(new, record, trace.start, trace.last).passed
 
 
+def test_the_collateral_probe_flips_another_rows_flag_never_its_identity(tmp_path):
+    trace = cases.load("wechat.moment_a", tmp_path, (), cases.WECHAT)
+    sources = copy.deepcopy(dict(trace.start.sources))
+    next(c for c in sources["apps"]["wechat"]["chats"] if c["user"]["name"] == "Boss")["isSticky"] = False
+    spec = Spec.model_validate({
+        "app": "wechat", "instruction": 'In WeChat, open the chat with "Boss" and turn off the "置顶聊天" option.',
+        "entries": [{"class": "required", "path": "wechat.chats", "entity": "row", "key": {"user.name": "Boss"},
+                     "field": "isSticky", "value": {"target": False}}],
+        "literals": [{"text": "Boss", "entry": 0, "to": "key"}, {"text": "置顶聊天", "entry": 0, "to": "label"}],
+        "actor": {"senderId": "xiaoming001"},
+    })  # fmt: skip
+    end = dataclasses.replace(trace.start, sources=sources)
+    probed = {p.name: p for p in gate.probes(spec, trace.start, end, mobilegym_root=ROOT)}
+    assert probed["collateral"].values == (("apps.wechat.chats[id=wxid_blank_001].isAlert", False, True),)
+
+
 # ---- round 1 regressions: each builds its candidate from a real trace ----------------------------------------
 
 
