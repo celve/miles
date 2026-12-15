@@ -386,9 +386,7 @@ class S5:
                 for probe in built:
                     if probe.bundle is None or probe.name.split(":")[0] != kind:
                         continue
-                    state = State(
-                        f"negative:{probe.name}", "negative", base.start, probe.bundle, targets=probe.targets
-                    )
+                    state = State(f"negative:{probe.name}", "negative", base.start, probe.bundle, targets=probe.targets)
                     if self._ev(state) == baseline:
                         continue
                     if self._ev(state) not in visible:
@@ -476,7 +474,7 @@ class S5:
         return State(f"{prefix}:{rollout.rollout_id}", kind, rollout.trace.start, rollout.trace.last, frames, rollout)
 
     def _frames(self, trace: Trace, trace_dir: Path) -> tuple[Path, ...]:
-        return frame_paths(trace, trace_dir, self.masks)
+        return frame_paths(trace, trace_dir, self.masks, self.judge.frame_set)
 
     async def _add_probes(self, spec: Spec) -> None:
         """Each probe of ``spec`` whose states no probe already holds, judged; scoring is the caller's."""

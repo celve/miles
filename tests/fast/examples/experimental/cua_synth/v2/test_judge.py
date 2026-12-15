@@ -355,3 +355,15 @@ def test_a_fresh_split_evaluates_the_whole_manifest_as_the_frozen_judge_and_setu
     assert body["setup"] == {"prompt": "v2", "frame_set": "key"}
     assert len(body["rows"]["frames"]) + len(body["report"]["incomplete"]) == len(items)
     assert {calibrate.half(f"fresh-{n}") for n in range(len(items))} == {"dev", "eval"}
+
+
+def test_a_frozen_judge_is_refused_outside_calibration_once_its_input_code_changed(tmp_path, monkeypatch):
+    frozen = tmp_path / "frozen.json"
+    calibrate.freeze(frozen, "glm-judge", "http://judge/v1", "none", [], 16384, calibrate.Setup("v2", "context"))
+
+    got = calibrate.frozen_judge(frozen)
+
+    assert (got["judge_prompt"], got["frame_set"], got["max_tokens"]) == ("v2", "context", 16384)
+    monkeypatch.setattr(calibrate, "prompt_digest", lambda: "sha256:edited")
+    with pytest.raises(ValueError, match="prompt digest"):
+        calibrate.frozen_judge(frozen)

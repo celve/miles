@@ -110,13 +110,17 @@ class Judgement:
 
 
 class Judge:
-    """Labels end states through ``generator``, one logged call per distinct prompt."""
+    """Labels end states through ``generator``, one logged call per distinct prompt; ``prompt`` and ``frame_set``
+    are the setup calibration froze, and callers choose a state's frames by ``frame_set``."""
 
-    def __init__(self, generator: Generator, *, family: str, author_family: str, prompt: str = "v1"):
+    def __init__(
+        self, generator: Generator, *, family: str, author_family: str, prompt: str = "v1", frame_set: str = "key"
+    ):
         check_families(family, author_family)
-        if prompt not in PROMPTS:
-            raise ValueError(f"prompt {prompt!r}; one of {PROMPTS}")
-        self.generator, self.family, self.prompt = generator, family.strip().lower(), prompt
+        if prompt not in PROMPTS or frame_set not in FRAME_SETS:
+            raise ValueError(f"prompt {prompt!r}, frame_set {frame_set!r}; one of {PROMPTS}, one of {FRAME_SETS}")
+        self.generator, self.family = generator, family.strip().lower()
+        self.prompt, self.frame_set = prompt, frame_set
         self._seen: dict[str, Judgement] = {}
 
     def label(self, evidence: Evidence, masks: Masks, *, context: dict | None = None) -> Judgement:
