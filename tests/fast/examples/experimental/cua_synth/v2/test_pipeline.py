@@ -232,6 +232,7 @@ def test_a_run_emits_a_trainable_record_pillar1_imports_and_logs_every_loss(tmp_
     assert {c.stage for c in read_calls(tmp_path / "tries" / _slug(rows[0]["try_id"]) / "calls.jsonl")} == {"author"}
     summary = pipeline.report(tmp_path)
     assert summary["labels"] == {"trainable": 1, "reserve": 0, "easy": 0}
+    assert summary["single_success"] == {"trainable": 0, "reserve": 0}
     assert {s: v["lost"] for s, v in summary["stages"].items()} == {
         "explore": 0, "author": 0, "gate": 0, "static": 0, "dedup": 1, "s4": 0, "s5": 2, "emit": 0}  # fmt: skip
     assert summary["cost"]["calls"]["author"] == 4 and summary["per_trainable"]["calls"]["judge"] > 0
@@ -263,6 +264,10 @@ def test_a_sole_positive_that_needs_confirming_gets_a_fresh_rollout_on_the_final
 
     assert (row["stage"], row["label"]) == ("emitted", "trainable")
     home = tmp_path / "candidates" / cid(row["try_id"])
+    assert json.loads((home / "result.json").read_text())["successes"]["single_success"] is True
+    result = [json.loads(line) for line in (tmp_path / "log" / f"{cid(row['try_id'])}.jsonl").open()][-2]
+    assert result["event"] == "result" and result["successes"]["single_success"] is True
+    assert pipeline.report(tmp_path)["single_success"] == {"trainable": 1, "reserve": 0}
     attempts = set(json.loads((home / pipeline.S4_ATTEMPTS).read_text())["rollouts"])
     assert sorted({p.name for p in (home / "rollouts").iterdir()} - attempts) == ["6"]
 
