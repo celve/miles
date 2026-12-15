@@ -104,10 +104,11 @@ _STATE = frozenset({"currently", "already", "still", "now", "is", "was", "are", 
 _WHOLE_OBJECT = re.compile(
     r"\b(?:replac|delet|clear|eras|remov|chang|overwrit|rewrit)\w*\s+(?:all\s+(?:of\s+)?)?(?:(?:the|its)\s+)?"
     r"(?:(?:existing|current|whole|entire|first|only|single)\s+)*(text|contents?|lines|line)"
-    r"(?:\s+(?:in|of|from|inside)\s+(?:the\s+)?(?:document|file|[\w./-]+\.\w+))?"
+    r"(?:\s+(?:in|of|from|inside)\s+(?:the\s+)?(document|file|[\w./-]+\.\w+))?"
     r"(?=\s*(?:with|to|so|and|then|,|\.|;|$))",
     re.IGNORECASE,
 )
+_FILE_NAME = re.compile(r"[\w./-]*\w\.[A-Za-z]\w*")
 _PRONOUNS = frozenset({"it", "this", "that", "them"})
 _ASSIGN = frozenset({"set", "switch", "change", "turn", "select", "choose", "make", "use", "put"})
 _CLAUSES = re.compile(r"[,;:.!?]|\b(?:and|then|but)\b", re.IGNORECASE)
@@ -618,22 +619,34 @@ def _directed(instruction: str, old: str, new: str) -> bool:
     return False
 
 
+def _is_file(path: str, name: str) -> bool:
+    return path == name or path.endswith("/" + name)
+
+
 def _replaced_whole(spec: Spec, before: dict) -> set[int]:
     """The removed lines of a document whose every line, each distinct, the spec removes, under an instruction that
     replaces or deletes its whole text as its object: "replace the text with ...", or "the line" of a one-line
     document, names them as surely as quoting them; "replace the word ...", "the text "eggs"", any narrower object
-    ("the text after the first word", "the text in the first line"), or such words inside a quoted text do not."""
+    ("the text after the first word", "the text in the first line"), or such words inside a quoted text do not.
+    The command covers the file it names, or with none named the spec's one document when the instruction names no
+    other file."""
     unquoted = _DOUBLE_QUOTED.sub('""', spec.instruction)
-    objects = {m.group(1).lower() for m in _WHOLE_OBJECT.finditer(unquoted)}
-    if not objects:
+    commands = [(m.group(1).lower(), m.group(2)) for m in _WHOLE_OBJECT.finditer(unquoted)]
+    if not commands:
         return set()
-    narrowed = "line" in objects
+    documents = _document_members(spec)
+    named = _FILE_NAME.findall(unquoted)
     out: set[int] = set()
-    for source, keys, members in _document_members(spec):
+    for source, keys, members in documents:
+        path = str(keys[0]) if keys else ""
+        sole = len(documents) == 1 and all(_is_file(path, n) for n in named)
+        objects = {o for o, at in commands if (_is_file(path, at) if at and _FILE_NAME.fullmatch(at) else sole)}
+        if not objects:
+            continue
         start = snapshot_diff.resolve(before.get(source), keys)
         lines = [_bare(v) for v in start or [] if isinstance(v, str) and v.strip()]
         removed = {i: _bare(e.value.target) for i, e in members if e.change == "removed"}
-        whole = not narrowed or len(lines) == 1
+        whole = "line" not in objects or len(lines) == 1
         if whole and lines and len(set(lines)) == len(lines) == len(removed) and set(lines) == set(removed.values()):
             out |= set(removed)
     return out

@@ -1180,3 +1180,34 @@ def test_a_whole_text_replacement_has_the_whole_text_as_its_object(start_text, e
     else:
         with pytest.raises(SpecError, match=why):
             compile_spec(spec, start, end)
+
+
+@pytest.mark.parametrize(
+    "notes_end,instruction,why",
+    [
+        ("Review\n", 'Replace the text in list.txt with "apples" and append "Review" to notes.txt. Save both files.', "admits 'Plan'"),
+        ("Review\n", 'Replace the text with "apples" and append "Review" to notes.txt. Save both files.', "admits"),
+        ("Plan\nBudget\n", 'Replace the text in notes.txt with "apples" and save both files.', "admits 'eggs'"),
+        ("Plan\nBudget\nReview\n", 'Replace the text in list.txt with "apples" and append "Review" to notes.txt. Save both files.', None),
+    ],
+)  # fmt: skip
+def test_a_whole_text_replacement_covers_only_the_document_it_names(notes_end, instruction, why):
+    trace, _ = loaded("gedit-append-save")
+    texts = {"list.txt": ("eggs\nmilk\n", "apples\n"), "notes.txt": ("Plan\nBudget\n", notes_end)}
+    start, end = trace.start, trace.last
+    for name, (was, now) in texts.items():
+        start, end = with_file(start, f"{D}/{name}", was), with_file(end, f"{D}/{name}", now)
+    entries = [member(f"{D}/{name}", line, change)
+               for name, (was, now) in texts.items()
+               for line, change in [*((x, "removed") for x in was.split() if x not in now.split()),
+                                    *((x, "added") for x in now.split() if x not in was.split())]]  # fmt: skip
+    literals = [{"text": e["value"]["target"], "entry": i} for i, e in enumerate(entries)
+                if e["change"] == "added" and e["value"]["target"] in instruction]  # fmt: skip
+    spec = Spec.model_validate(
+        {"app": "text_editor", "instruction": instruction, "literals": literals, "entries": entries}
+    )
+    if why is None:
+        assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
+    else:
+        with pytest.raises(SpecError, match=why):
+            compile_spec(spec, start, end)
