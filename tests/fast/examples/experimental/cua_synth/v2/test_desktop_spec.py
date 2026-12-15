@@ -1012,6 +1012,33 @@ def test_the_autorecovery_interval_is_stated_in_minutes_and_required_when_stated
         compile_spec(checkbox, trace.start, trace.last)
 
 
+@pytest.mark.parametrize(
+    "instruction,why",
+    [
+        ('Replace the word "eggs" with "apples" in list.txt and save it.', "admits 'eggs'|admits 'milk'"),
+        ('Replace the line in list.txt with "apples" and save it.', "admits 'eggs'|admits 'milk'"),
+        ('Replace the text in list.txt with "apples" and save it.', None),
+    ],
+)
+def test_only_a_whole_text_replacement_stands_for_every_removed_line(instruction, why):
+    trace, spec, start, end = lines_edited("eggs\nmilk\n", "apples\n", instruction, ["eggs", "milk"], ["apples"], [("apples", 2)])  # fmt: skip
+    if why is None:
+        assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
+    else:
+        with pytest.raises(SpecError, match=why):
+            compile_spec(spec, start, end)
+
+
+def test_a_chosen_options_own_words_are_no_competing_option():
+    trace = Trace.load(FIXTURES / "gedit-grid-pref")
+    key = ("org.gnome.gedit.preferences.editor", "background-pattern")
+    start = with_setting(trace.start, "gsettings", key, "'grid'")
+    end = with_setting(trace.last, "gsettings", key, "'none'")
+    spec = Spec.model_validate({"app": "text_editor", "instruction": "Set the gedit background pattern to no grid.",
+                                "entries": [{"class": "required", "source": "gsettings", "value": {"target": "'none'"}, "path": '["org.gnome.gedit.preferences.editor"].background-pattern'}]})  # fmt: skip
+    assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
+
+
 def test_replacing_all_the_text_never_stands_for_repeated_lines():
     trace, spec, start, end = lines_edited("eggs\neggs\n", "apples\n", 'Replace the text in list.txt with "apples" and save it.',
                                            ["eggs", "eggs"], ["apples"], [("apples", 2)])  # fmt: skip
