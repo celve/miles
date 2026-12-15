@@ -81,7 +81,11 @@ _SUBSTITUTE_TO = re.compile(r"(?:\s+(?:in|on|of|at|within)\b[^\"“”;:!?]{0,60
 _INSTEAD = re.compile(r"\s+instead\s+of\s+", re.IGNORECASE)
 _CLAUSE = re.compile(r"[;:!?]|\.(?:\s|$)|\b(?:and|but|then|while|also)\b", re.IGNORECASE)
 _CHANGE = re.compile(r"\b(?:change|replace)\b", re.IGNORECASE)
-_NEGATED = re.compile(r"\b(?:not|don't|never|keep|leave|without|except)\b|n't\b", re.IGNORECASE)
+_NEGATED = re.compile(
+    r"\b(?:not|no|nor|neither|never|keep|leave|without|except|unless|avoid\w*|refrain\w*|prevent\w*|stop\w*)\b"
+    r"|n['’‘`´]t\b",
+    re.IGNORECASE,
+)
 # where a quoted label names a setting: right after a verb that switches one, or in set "<label>" to ...; or listed
 # right after a label quoted there
 _AT_SWITCH = re.compile(
@@ -226,20 +230,25 @@ def _check_labels(spec: Spec) -> None:
 
 
 def _said_not_from(words: list[str], tokens: list[str]) -> bool:
-    """Whether ``words`` occur in ``tokens`` other than as a setting's starting value ("from GTK to Classic")."""
+    """Whether ``words`` occur in ``tokens`` other than as a setting's starting value, which only "from <option> to"
+    names ("from GTK to Classic")."""
     n = len(words)
-    return any(tokens[i : i + n] == words and "from" not in tokens[max(0, i - 2) : i] for i in range(len(tokens)))
+    return any(
+        tokens[i : i + n] == words and not (tokens[i - 1 : i] == ["from"] and tokens[i + n : i + n + 1] == ["to"])
+        for i in range(len(tokens))
+    )
 
 
 def _check_affirmative(spec: Spec) -> None:
     """Refuse an instruction that negates anything ("do not switch it to ..."): a desktop spec states only the changes
-    the explorer made. Quoted texts and the option labels of the values set ("Never") are not read as negations."""
+    the explorer made. Double-quoted texts, and an option label of a value set right where a value is chosen ("to
+    Never"), are not read as negations."""
     text = _DOUBLE_QUOTED.sub(" ", spec.instruction)
     for entry in spec.required():
         for value in admitted(entry):
             for words in _options(entry, value):
                 phrase = r"\s+".join(map(re.escape, words))
-                text = re.sub(rf"\b{phrase}\b", " ", text, flags=re.IGNORECASE)
+                text = re.sub(rf"(?<=\b(?:to|as)\s)(?:the\s+)?{phrase}\b", " ", text, flags=re.IGNORECASE)
     if said := _NEGATED.search(text):
         raise SpecError(
             f"the instruction says {said.group(0)!r}: state only the changes the task makes, with nothing negated"

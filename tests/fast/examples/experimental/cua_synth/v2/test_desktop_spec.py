@@ -939,6 +939,8 @@ def test_a_removed_line_is_stated_by_a_word_changed_in_it_or_by_replacing_all_th
         ("qt-recentplay", "0", 'In VLC, clear the "recently played" list.', "literal 'recently played' does not state"),
         ("qt-continue", "2", 'In VLC, set "Continue playback?" to "Always".', None),
         ("qt-continue", "0", 'In VLC, set "Continue playback?" to "Never".', None),
+        ("qt-continue", "0", 'In VLC, set "Continue playback?" to Never.', None),
+        ("qt-continue", "0", 'Never set "Continue playback?" to "Never".', "the instruction says 'Never'"),
         ("qt-continue", "2", 'In VLC, set "Continue playback?" to "Ask".', "literal 'Ask' does not state the value"),
     ],
 )  # fmt: skip
@@ -960,8 +962,11 @@ def test_a_quoted_label_names_its_setting_and_a_switch_turns_the_way_the_instruc
         ('Switch the Chrome theme to QT and create a New Tab shortcut named "Classic".', True, "also names its option 'qt'"),
         ('Do not switch the Chrome theme to "Classic".', False, "the instruction says 'not'"),
         ('Keep the Chrome theme unchanged; do not switch it to "Classic".', True, "the instruction says 'Keep'"),
-        ("Don't switch the Chrome theme to 'Classic'.", False, "the instruction says \"Don't\""),
+        ("Don't switch the Chrome theme to 'Classic'.", False, "the instruction says \"n't\""),
         ('Switch the Chrome theme from GTK to "Classic".', False, None),
+        ('Don’t switch the Chrome theme to "Classic".', False, "the instruction says 'n’t'"),
+        ('Avoid switching the Chrome theme to "Classic".', False, "the instruction says 'Avoid'"),
+        ("Choose the Chrome theme from QT or Classic.", False, "also names its option 'qt'"),
     ],
 )  # fmt: skip
 def test_chromes_theme_is_named_by_the_button_that_sets_it_and_no_other(instruction, bound, why):
