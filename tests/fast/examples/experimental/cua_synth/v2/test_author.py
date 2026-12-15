@@ -7,6 +7,7 @@ import json
 import pytest
 from examples.experimental.cua_synth.calls import CallLog, read_calls
 from examples.experimental.cua_synth.generator import Completion, CostLedger, Generator
+from examples.experimental.cua_synth.v2 import author as author_module
 from examples.experimental.cua_synth.v2.author import _row_key, app_of, author, key_frames, messages
 from examples.experimental.cua_synth.v2.bundle import Bundle
 from examples.experimental.cua_synth.v2.diff import diff
@@ -196,3 +197,20 @@ def test_app_of_reads_the_planners_cell_id():
     assert app_of("mobilegym/mobilegym/gallery/favorite") == "gallery"
     with pytest.raises(ValueError):
         app_of("gallery/favorite")
+
+
+def test_a_reply_quoting_an_id_no_screen_shows_is_asked_again(tmp_path, monkeypatch):
+    app, good, _ = cases.CASES["notes.todo_done"]
+    hidden = good.model_copy(update={"instruction": good.instruction + ' (id "td_9")'})
+    monkeypatch.setattr(
+        author_module, "quoted_ids", lambda spec, start, end: ["td_9"] if "td_9" in spec.instruction else []
+    )
+    client = FixtureClient(hidden.model_dump_json(by_alias=True), good.model_dump_json(by_alias=True))
+    log = CallLog(tmp_path / "calls.jsonl")
+
+    spec = author(Generator(client, CostLedger(), log), written("notes.todo_done", tmp_path, pngs=False),
+                  cases.masks(app), brief())  # fmt: skip
+    log.close()
+
+    assert spec.instruction == good.instruction
+    assert "an internal id no screen shows: name the item by what the screen shows" in client.seen[1][-1]["content"]

@@ -701,11 +701,12 @@ def discovered_texts(
     spec: Spec, start: Bundle, end: Bundle, during: Sequence[Bundle] = ()
 ) -> list[tuple[list[str], str | None]]:
     """What the visibility rule must find on screen, each as the texts any one of which shows it and the app whose
-    screen must show it (None for any): a literal bound to a key, a label, and each discovered value itself, read from
-    the start state on its own app's screen."""
+    screen must show it (None for any): a literal bound to a key, a label, a quoted id (``quoted_ids``), and each
+    discovered value itself, read from the start state on its own app's screen."""
     labels = label_texts(spec, start, end, during)
     texts = [([b.text], None) for b in spec.literals if b.to == "key" and b.text not in labels]
     texts += [([t], None) for t in labels]
+    texts += [([t], None) for t in quoted_ids(spec, start, end)]
     for e in spec.entries:
         if e.value is not None and e.value.discovered is not None:
             value = value_of(e, start)  # first, so a malformed or missing source raises SpecError
@@ -713,6 +714,36 @@ def discovered_texts(
             app = path_steps(path)[0] if source == "apps" else None
             texts.append((displays(value), app[0] if isinstance(app, tuple) else app))
     return [t for i, t in enumerate(texts) if t not in texts[:i]]
+
+
+# a list of ids by its name (X's likedPostIds, followingIds)
+_ID_LIST = re.compile(r"(?:Ids|_ids|IDs)$")
+
+
+def quoted_ids(spec: Spec, start: Bundle, end: Bundle) -> list[str]:
+    """The instruction's quoted texts that are an identity in the start or end state: a row's id (``BENCH_ID_FIELDS`` or
+    a generated field), a member of a list of ids, or the key of a map keyed by its rows' ids; a user sees one only where
+    the screen shows it."""
+    ids: set[str] = set()
+
+    def walk(value: Any) -> None:
+        if isinstance(value, dict):
+            if table(value) is not None and value:
+                ids.update(_norm(k) for k in value)
+            for k, v in value.items():
+                if isinstance(v, (str, int)) and not isinstance(v, bool) and (k in BENCH_ID_FIELDS or _generated(k)):
+                    ids.update(_norm(d) for d in displays(v))
+                elif isinstance(v, list) and _ID_LIST.search(k):
+                    ids.update(_norm(d) for x in v if isinstance(x, (str, int)) for d in displays(x))
+                walk(v)
+        elif isinstance(value, list):
+            for v in value:
+                walk(v)
+
+    for bundle in (start, end):
+        walk([bundle.sources.get("apps"), bundle.sources.get("os")])
+    quoted = [next(g for g in m.groups() if g) for m in _QUOTED.finditer(spec.instruction)]
+    return [t for t in dict.fromkeys(quoted) if _norm(t) in ids]
 
 
 def admitted(entry: Entry, start: Bundle) -> list[Any]:

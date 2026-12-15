@@ -1202,3 +1202,21 @@ def test_a_key_bound_on_one_entry_names_every_entry_of_that_row():
                         literals=[{"text": "Read", "entry": 0, "to": "key"}, {"text": "red", "entry": 1}])  # fmt: skip
 
     assert [a["path"] for a in verifier["assertions"]] == ["todo.items[id=t3].done", "todo.items[id=t3].color"]
+
+
+def test_a_quoted_id_must_be_shown_on_screen():
+    # LIN-3995's author A/B: "set the city to 'chongqing'" quotes an id no screen shows
+    from examples.experimental.cua_synth.v2.frames import Frame, Text
+    from examples.experimental.cua_synth.v2.gate import visibility
+
+    start = with_items(
+        ROWS, other={"liked": {"likedPostIds": ["p_77"]}, "cities": {"bj": {"id": "bj", "name": "北京"}}}
+    )
+    for quoted in ("t3", "p_77", "bj"):
+        end = with_todo(settings={"theme": quoted, "font": "Sans"})
+        end = {**end, "apps": {**start["apps"], "todo": end["apps"]["todo"]}}
+        s = spec([entry("todo.settings.theme", quoted)])
+        hidden = visibility(s, bundle(start), bundle(end), [Frame(0, (1, 1), (Text("Read", (0, 0, 1, 1)),))])
+        shown = visibility(s, bundle(start), bundle(end), [Frame(0, (1, 1), (Text(quoted, (0, 0, 1, 1)),))])
+        assert (hidden.ok, shown.ok) == (False, True), quoted
+    assert spec_module.quoted_ids(spec([entry("todo.settings.theme", "dark")]), bundle(start), bundle(START)) == []
