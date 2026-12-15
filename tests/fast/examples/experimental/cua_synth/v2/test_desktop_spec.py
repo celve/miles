@@ -911,6 +911,9 @@ def test_a_line_the_explorer_left_half_edited_is_a_slip_no_task_requires(start_t
         ("eggs\nmilk\n", "apples\nmilk\n", 'Replace the existing line in list.txt with "apples" and save it.', [("apples", 1)], "admits 'eggs', which the instruction never states"),
         ("eggs\n", "apples\n", 'Add "apples" to list.txt and save it.', [("apples", 1)], "admits 'eggs', which the instruction never states"),
         ("Draft report.\n", "Final report.\n", 'Change the word "Draft" to "Last" in list.txt and save it.', [], "are bound to no entry"),
+        ("Draft report.\n", "Final report.\n", 'Change the word "Final" to "Draft" in list.txt and save it.', [], "are bound to no entry"),
+        ("Drafting Draft.\n", "Finaling Draft.\n", 'Replace the word "Draft" with "Final" in list.txt and save it.', [], "are bound to no entry"),
+        ("Draft report.\n", "Quarterly report.\n", 'Make the line begin with "Quarterly" instead of "Draft" and save list.txt.', [], None),
     ],
 )  # fmt: skip
 def test_a_removed_line_is_stated_by_a_word_changed_in_it_or_by_replacing_all_the_text(start_text, end_text, instruction, literals, why):  # fmt: skip
@@ -972,3 +975,30 @@ def test_the_autorecovery_interval_is_stated_in_minutes_and_required_when_stated
     checkbox.entries[0].cls = "incidental"
     with pytest.raises(SpecError, match="states the value of incidental entry 0"):
         compile_spec(checkbox, trace.start, trace.last)
+
+
+def test_replacing_all_the_text_never_stands_for_repeated_lines():
+    trace, spec, start, end = lines_edited("eggs\neggs\n", "apples\n", 'Replace the text in list.txt with "apples" and save it.',
+                                           ["eggs", "eggs"], ["apples"], [("apples", 2)])  # fmt: skip
+    with pytest.raises(SpecError, match="admits 'eggs', which the instruction never states"):
+        compile_spec(spec, start, end)
+
+
+@pytest.mark.parametrize(
+    "literals,why",
+    [
+        ([("Lisbon", 0)], r"the instruction's literals \['Company'\] are bound to no entry"),
+        ([("Lisbon", 0), ("Company", 0)], "literal 'Company' does not state the value of entry 0"),
+        ([("Lisbon", 0), ("Company", 99)], "literal 'Company' binds no value of an entry"),
+    ],
+)
+def test_a_label_quoted_as_a_value_is_a_value_and_a_binding_is_checked(literals, why):
+    recorded = Trace.load(FIXTURES / "writer-append-docx")
+    company = "/org.openoffice.UserProfile/Data/o"
+    end = with_setting(recorded.last, "config", (XCU, company), "Lisbon")
+    spec = Spec.model_validate({"app": "writer", "instruction": 'Set the City to "Company" and set Company to "Lisbon".',
+                                "literals": [{"text": t, "entry": e} for t, e in literals],
+                                "entries": [{"class": "required", "source": "config", "path": f'["{XCU}"]["{company}"]',
+                                             "value": {"target": "Lisbon"}}]})  # fmt: skip
+    with pytest.raises(SpecError, match=why):
+        compile_spec(spec, recorded.start, end)

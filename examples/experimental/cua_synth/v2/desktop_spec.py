@@ -45,6 +45,7 @@ from examples.experimental.cua_synth.v2 import snapshot_diff
 from examples.experimental.cua_synth.v2.bundle import Bundle
 from examples.experimental.cua_synth.v2.diff import DESKTOP_CONFIG_OWNERS, GSETTINGS_OWNERS, Change, Masks
 from examples.experimental.cua_synth.v2.spec import (
+    _QUOTED,
     MAX_ANY_OF,
     Entry,
     Spec,
@@ -71,6 +72,9 @@ _ON = re.compile(r"\b(?:enable|activate|(?:turn|switch)(?: \w+)? on)\b", re.IGNO
 _OFF = re.compile(r"\b(?:disable|deactivate|uncheck|untick|(?:turn|switch)(?: \w+)? off)\b", re.IGNORECASE)
 _REPLACE = re.compile(r"\b(?:replac|chang|overwrit|rewrit|delet|clear|eras|remov)\w*", re.IGNORECASE)
 _GLUE = re.compile(r"(?<=[a-z])[A-Z]\w*")
+_TO = re.compile(r"\b(?:to|with|into|by)\s*$", re.IGNORECASE)
+_INSTEAD = re.compile(r"\binstead\s+of\s*$", re.IGNORECASE)
+_AS_VALUE = re.compile(r"\b(?:to|with|into|as)\s*$", re.IGNORECASE)
 # a GVariant number as gsettings prints it, its type first: "uint32 8"
 _TYPED = re.compile(r"(?:u?int(?:16|32|64)|byte|double) (\S+)")
 
@@ -157,7 +161,7 @@ def _check_labels(spec: Spec) -> None:
     for index, entry in enumerate(spec.entries):
         if entry.cls != "required" or entry.source == "files":
             continue
-        named = _naming_tokens(spec, entry)
+        named = _naming_tokens(spec, entry, index)
         label = label_of(entry.source, keys_of(entry))
         if label is None:
             raise SpecError(
@@ -211,14 +215,14 @@ def _turned(entry: Entry, label: dict, instruction: str) -> tuple[str, str] | No
     return None
 
 
-def _naming_tokens(spec: Spec, entry: Entry) -> list[str]:
+def _naming_tokens(spec: Spec, entry: Entry, index: int) -> list[str]:
     """The instruction's words less its quoted texts and the entry's own values, which state a value, not a setting; a
     quoted setting name stays."""
     text = spec.instruction
     literals = instruction_literals(spec.instruction)
     names = _setting_names(spec, literals)
     for quoted in literals:
-        if _norm(quoted) not in names:
+        if index not in names.get(_norm(quoted), ()):
             text = text.replace(quoted, " ")
     stated = {t for v in admitted(entry) for d in value_displays(v, entry.source) for t in _tokens(d)}
     return [t for t in _tokens(text) if t not in stated]
@@ -355,7 +359,7 @@ def _check_literals(spec: Spec, before: dict) -> None:
     for b in spec.literals:
         if _norm(b.text) not in said:
             raise SpecError(f"literal {b.text!r} is not a quoted text or number of the instruction")
-        if _norm(b.text) in named:
+        if b.entry in named.get(_norm(b.text), ()):
             continue
         if not 0 <= b.entry < len(spec.entries) or b.to != "value":
             raise SpecError(f"literal {b.text!r} binds no value of an entry: desktop entries have no keys")
@@ -369,7 +373,7 @@ def _check_literals(spec: Spec, before: dict) -> None:
         shown += [" ".join(w) for v in _bindable(entry) for w in _options(entry, v)]
         if _norm(b.text) not in {_norm(d) for d in shown} | edits.get(b.entry, set()):
             raise SpecError(f"literal {b.text!r} does not state the value of entry {b.entry} (shown as {shown})")
-    accounted = {_norm(b.text) for b in spec.literals} | named | {t for texts in edits.values() for t in texts}
+    accounted = {_norm(b.text) for b in spec.literals} | set(named) | {t for texts in edits.values() for t in texts}
     if unbound := [t for t in literals if _norm(t) not in accounted]:
         raise SpecError(f"the instruction's literals {unbound} are bound to no entry")
     words = {_norm(w) for w in _WORD.findall(spec.instruction)}
@@ -403,8 +407,8 @@ def _bare(text: str) -> str:
 
 
 def _word_edits(spec: Spec, literals: list[str]) -> dict[int, set[str]]:
-    """The quoted texts that state a removed and an added line as one word changed between them: "change the word
-    "Draft" to "Final"" states "Draft report." removed and "Final report." added."""
+    """The quoted texts that state a removed and an added line as one word changed between them, in the instruction's
+    direction: "change the word "Draft" to "Final"" states "Draft report." removed and "Final report." added."""
     out: dict[int, set[str]] = {}
     for _, _, members in _document_members(spec):
         for (i, old), (j, new) in itertools.permutations(members, 2):
@@ -412,34 +416,53 @@ def _word_edits(spec: Spec, literals: list[str]) -> dict[int, set[str]]:
                 continue
             was, now = _bare(old.value.target), _bare(new.value.target)
             for a, b in itertools.permutations(literals, 2):
-                once = len(re.findall(rf"(?<!\w){re.escape(a)}(?!\w)", was)) == 1
-                if once and was.replace(a, b, 1) == now:
+                word = re.compile(rf"(?<!\w){re.escape(a)}(?!\w)")
+                if len(word.findall(was)) != 1 or word.sub(lambda _, b=b: b, was) != now:
+                    continue
+                if _directed(spec.instruction, a, b):
                     out.setdefault(i, set()).add(_norm(a))
                     out.setdefault(j, set()).add(_norm(b))
     return out
 
 
+def _quoted_spans(instruction: str, text: str) -> list[re.Match]:
+    return [m for m in _QUOTED.finditer(instruction) if _norm(next(g for g in m.groups() if g)) == _norm(text)]
+
+
+def _directed(instruction: str, old: str, new: str) -> bool:
+    """Whether the instruction changes the quoted ``old`` into ``new``: ``old`` ... to/with/into/by ``new``, or ``new``
+    instead of ``old``."""
+    for a in _quoted_spans(instruction, old):
+        for b in _quoted_spans(instruction, new):
+            if a.end() <= b.start() and _TO.search(instruction[a.end() : b.start()]):
+                return True
+            if b.end() <= a.start() and _INSTEAD.search(instruction[b.end() : a.start()]):
+                return True
+    return False
+
+
 def _replaced_whole(spec: Spec, before: dict) -> set[int]:
-    """The removed lines of a document whose every line the spec removes, under an instruction that replaces or
-    deletes: "replace the text with ..." names them as surely as quoting them."""
+    """The removed lines of a document whose every line, each distinct, the spec removes, under an instruction that
+    replaces or deletes: "replace the text with ..." names them as surely as quoting them."""
     if not _REPLACE.search(spec.instruction):
         return set()
     out: set[int] = set()
     for source, keys, members in _document_members(spec):
         start = snapshot_diff.resolve(before.get(source), keys)
-        lines = {_bare(v) for v in start or [] if isinstance(v, str) and v.strip()}
+        lines = [_bare(v) for v in start or [] if isinstance(v, str) and v.strip()]
         removed = {i: _bare(e.value.target) for i, e in members if e.change == "removed"}
-        if lines and lines <= set(removed.values()):
+        if lines and len(set(lines)) == len(lines) == len(removed) and set(lines) == set(removed.values()):
             out |= set(removed)
     return out
 
 
-def _setting_names(spec: Spec, literals: list[str]) -> set[str]:
-    """The quoted texts that name a required setting by its label or a name the app shows for it, whole or short of
-    one word ("Start in minimal view" of "Start in minimal view mode"), or one of its admitted values by its option's
-    label: names, not values, so they bind to no entry."""
-    out: set[str] = set()
-    for entry in spec.entries:
+def _setting_names(spec: Spec, literals: list[str]) -> dict[str, set[int]]:
+    """The required settings each quoted text names: by the setting's label or a name the app shows for it, whole or
+    short of one word ("Start in minimal view" of "Start in minimal view mode") and quoted where a setting is named,
+    not after "to" or "with"; or by the option label of a value it admits. Names, not values, so they need no
+    binding."""
+    out: dict[str, set[int]] = {}
+    for index, entry in enumerate(spec.entries):
         if entry.cls != "required" or entry.source == "files":
             continue
         label = label_of(entry.source, keys_of(entry))
@@ -449,10 +472,12 @@ def _setting_names(spec: Spec, literals: list[str]) -> set[str]:
         options = {" ".join(w) for v in admitted(entry) for w in _options(entry, v)}
         for text in literals:
             tokens = _tokens(text)
-            if _norm(text) in options or any(
-                len(tokens) >= len(name) - 1 and _run(tokens, name) for name in names if tokens
-            ):
-                out.add(_norm(text))
+            is_name = any(len(tokens) >= len(name) - 1 and _run(tokens, name) for name in names if tokens)
+            at_name = any(
+                not _AS_VALUE.search(spec.instruction[: m.start()]) for m in _quoted_spans(spec.instruction, text)
+            )
+            if _norm(text) in options or (is_name and at_name):
+                out.setdefault(_norm(text), set()).add(index)
     return out
 
 
