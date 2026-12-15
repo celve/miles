@@ -94,8 +94,9 @@ def layer() -> list[str]:
     ]
 
 
-# fastmcp 3.x needs Python 3.11; 2.12.5 is the release before OSWorld-MCP's paper (2025-10-28).
-FASTMCP = "fastmcp==2.12.5"
+# fastmcp 3.x needs Python 3.11; this is fastmcp 2.12.5 with its stack as of OSWorld-MCP's paper (2025-10-28):
+# unpinned, pip pairs mcp 1.16 with pydantic 2.14, whose internals mcp imports.
+FASTMCP = "fastmcp==2.12.5 mcp==1.16.0 pydantic==2.12.3 httpx==0.28.1 starlette==0.48.0 anyio==4.11.0"
 NODE = "v22.18.0"
 NVM_INSTALL = "https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh"
 UV_INSTALL = "https://astral.sh/uv/0.9.5/install.sh"
