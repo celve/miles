@@ -811,6 +811,7 @@ def timed_fields(monkeypatch):
 @pytest.mark.parametrize(
     "said, refused",
     [("today", True), ("今天", True), ("明天下午", True), ("周五", True), ("三点", True), ("tonight", True),
+     ("下个月", True), ("next month", True), ("三天后", True), ("in two days", True), ("月底", True), ("周末", True),
      ("", False), ("写一点", False)],
 )  # fmt: skip
 def test_a_new_rows_time_said_in_words_needs_a_required_time_entry(said, refused):
@@ -885,3 +886,24 @@ def test_a_new_row_in_a_map_keyed_by_its_rows_ids_is_refused_as_uncheckable():
 def test_a_refusal_says_how_the_reply_can_be_mended(e, error):
     with pytest.raises(SpecError, match=error):
         compiled([e])
+
+
+def test_a_key_text_on_an_entry_that_changes_nothing_in_the_selected_row_names_no_row(monkeypatch):
+    # sol's #305 round-1 case: a recipient named through an unrelated incidental entry while the send goes elsewhere
+    monkeypatch.setattr(spec_module, "_app_fields", lambda: NESTED)
+    rows = [{**r, "steps": []} for r in ROWS]
+    added = [{**r, "steps": [{"id": "s1", "text": "Stretch"}]} if r["id"] == "t1" else r for r in rows]
+    entries = [entry("todo.items[id=t1].steps", "Stretch", entity="new_row", field="text"),
+               entry("todo.items[id=t3].done", cls="incidental")]  # fmt: skip
+    literals = [{"text": "Read", "entry": 1, "to": "key"}, {"text": "Stretch", "entry": 0}]
+    s = spec(entries, instruction='In "Read" add the step "Stretch"', literals=literals)
+
+    with pytest.raises(SpecError, match="'Read'"):
+        compile_spec(s, bundle(with_items(rows)), bundle(with_items(added)))
+
+
+def test_a_key_text_never_names_a_row_two_selectors_deep():
+    rows = [{**r, "steps": [{"id": f"s{r['id']}", "text": f"Step {r['id']}", "notes": []}]} for r in ROWS]
+    s = spec([entry("todo.items[id=t3].steps[id=st3].notes", "x", entity="new_row", field="text")], instruction="x")
+
+    assert spec_module._selected_displays(s.entries[0], bundle(with_items(rows))) == []

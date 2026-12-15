@@ -83,10 +83,19 @@ _QUOTED = re.compile(r'"([^"]+)"|“([^”]+)”|「([^」]+)」|『([^』]+)』
 _WORD = re.compile(r"\w+")
 # when a new row's time is said in words: a relative day, a weekday, a date, a clock time or a part of the day
 TIME_WORDS = re.compile(
-    r"今天|明天|后天|昨天|今晚|明晚|明早|今早|本周|下周|上周|这周|周[一二三四五六日天]|星期[一二三四五六日天]|礼拜[一二三四五六日天]"
-    r"|上午|下午|中午|晚上|凌晨|傍晚|[0-9０-９]+\s*[点時时]|(?:十[一二]?|[二三四五六七八九两])\s*点|[0-9]+\s*[月]\s*[0-9]+\s*[日号]|[0-9]{4}[-/年]"
-    r"|(?<![0-9])[0-9]{1,2}[:：][0-9]{2}(?![0-9])|\b(?:today|tomorrow|yesterday|tonight|this week|next week|monday|tuesday"
-    r"|wednesday|thursday|friday|saturday|sunday|morning|afternoon|evening|noon|midnight|[0-9]{1,2}\s*(?:am|pm|o'clock))\b",
+    r"今天|明天|大?后天|昨天|前天|今晚|明晚|明早|今早|当天|次日|隔天|本周|下周|上周|这周|周末|工作日|周[一二三四五六日天]"
+    r"|星期[一二三四五六日天]|礼拜[一二三四五六日天]|[上下这本]个?月|月[初中底末]|[今明去前]年|年[初中底末]|每[天日周月年]"
+    r"|[0-9一二三四五六七八九十两半]+\s*个?\s*(?:分钟|小时|钟头|天|日|周|星期|礼拜|月|年)\s*(?:后|以后|之后|前|以前|之前|内)"
+    r"|[0-9一二三四五六七八九十]+\s*月份?|[0-9一二三四五六七八九十]+\s*[日号](?![本元线楼机码位房车])"
+    r"|上午|下午|中午|晚上|凌晨|傍晚|早上|夜里|半夜|[0-9０-９]+\s*[点時时]|(?:十[一二]?|[二三四五六七八九两])\s*点|[0-9]+\s*[月]\s*[0-9]+\s*[日号]|[0-9]{4}[-/年]"
+    r"|(?<![0-9])[0-9]{1,2}[:：][0-9]{2}(?![0-9])|\b(?:today|tonight|tomorrow|yesterday|day after tomorrow"
+    r"|(?:this|next|last|coming)\s+(?:week|weekend|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
+    r"|weekend|weekday|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|afternoon|evening|noon|midnight"
+    r"|january|february|march|april|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug"
+    r"|sep|sept|oct|nov|dec|daily|weekly|monthly|yearly|every\s+(?:day|week|month|year)"
+    r"|(?:in|within|after)\s+(?:a|an|one|two|three|four|five|six|seven|eight|nine|ten|[0-9]+)\s+(?:minutes?|hours?|days?"
+    r"|weeks?|months?|years?)|[0-9]+\s+(?:minutes?|hours?|days?|weeks?|months?|years?)\s+(?:later|from now|ago)"
+    r"|[0-9]{1,2}(?:st|nd|rd|th)|[0-9]{1,2}\s*(?:am|pm|a\.m\.|p\.m\.|o'clock))\b",
     re.IGNORECASE,
 )
 # a new row's fields that hold when it is: a start or end, a date, a time
@@ -491,15 +500,20 @@ def _states(binding: Binding, entry: Entry, start: Bundle) -> bool:
 
 def _shown(binding: Binding, entry: Entry, start: Bundle) -> list[str]:
     if binding.to == "key":
-        return key_displays(entry) or _selected_displays(entry, start)
+        # a path's selected row is named only where the instruction asks for the change inside it
+        scoped = entry.cls == "required" and entry.entity in ("new_row", "member")
+        return key_displays(entry) or (_selected_displays(entry, start) if scoped else [])
     return [d for v in _bindable(entry, start) for d in displays(v)]
 
 
 def _selected_displays(entry: Entry, start: Bundle) -> list[str]:
     """How the row the entry's path selects by its id reads to a user: each readable field (one level of nesting deep,
     as a chat's ``user.name``) that no other row of its list shows, so a text naming it names that row alone."""
+    steps = path_steps(entry.path)
+    if sum(isinstance(s, tuple) for s in steps) != 1:
+        return []
     current, rows, hits = start.sources.get(entry.source), None, []
-    for step in path_steps(entry.path):
+    for step in steps:
         if isinstance(step, tuple):
             field, key, value = step
             rows = current.get(field) if isinstance(current, dict) else None
@@ -591,7 +605,9 @@ def discovered_texts(
     the start state on its own app's screen."""
     labels = label_texts(spec, start, end, during)
     texts = [([b.text], None) for b in spec.literals if b.to == "key" and b.text not in labels]
-    texts += [([t], None) for t in labels]
+    # a label another app's state holds names what the user reads in the task's app, never that other app's value
+    foreign = set().union(*(_state_texts(state) for state in (start, *during, end)))
+    texts += [([t], spec.app if _norm(t) in foreign else None) for t in labels]
     for e in spec.entries:
         if e.value is not None and e.value.discovered:
             source, _, path = e.value.discovered.partition(":")
@@ -890,13 +906,16 @@ def row_fields(group: list[Entry]) -> dict:
 
 
 def unset_fields(group: list[Entry], start: Bundle, end: Bundle) -> list[str]:
-    """The declared fields a new row must not hold, ``pinned`` or forbidden: absent from the explorer's row, not allowed,
-    not bookkeeping."""
+    """The declared fields a new row must not hold, ``pinned``, forbidden or a stamp a later edit sets: absent from the
+    explorer's row, not allowed, not bookkeeping."""
     row = explorer_new_row(group, start, end)
     listed = {e.field for e in group if e.cls != "forbidden"}
     forbidden = {e.field for e in group if e.cls == "forbidden"}
+    target = bench_path(group[0].source, group[0].path)
+    # a stamp a later edit sets (Notes trashedAt) marks another action on the row, so a row created without it stays so
+    later = {f for f in row_fields(group) if any(stamp.edit for stamp in declared_stamps(target, f))}
     return sorted(f for f, kind in row_fields(group).items() if f not in row and f not in listed
-                  and f not in BOOKKEEPING and (f in forbidden or pinned(f, kind)))  # fmt: skip
+                  and f not in BOOKKEEPING and (f in forbidden or f in later or pinned(f, kind)))  # fmt: skip
 
 
 def anchor(group: list[Entry], start: Bundle) -> Entry:
