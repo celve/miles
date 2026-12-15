@@ -1012,6 +1012,38 @@ def test_the_autorecovery_interval_is_stated_in_minutes_and_required_when_stated
         compile_spec(checkbox, trace.start, trace.last)
 
 
+@pytest.mark.parametrize(
+    "instruction,why",
+    [
+        ('Replace the word "eggs" with "apples" in list.txt and save it.', "admits 'eggs'|admits 'milk'"),
+        ('Replace the line in list.txt with "apples" and save it.', "admits 'eggs'|admits 'milk'"),
+        ('Replace the text in list.txt with "apples" and save it.', None),
+        ('Replace the text "eggs" with "apples" in list.txt and save it.', "admits 'milk'|bound to no entry"),
+        ('Replace all text in list.txt with "Final word" and save it.', None),
+        ('Replace the text in the first line of list.txt with "apples" and save it.', "admits 'eggs'|admits 'milk'"),
+    ],
+)
+def test_only_a_whole_text_replacement_stands_for_every_removed_line(instruction, why):
+    added = "Final word" if "Final word" in instruction else "apples"
+    literals = [(added, 2)] + ([("eggs", 0)] if '"eggs"' in instruction else [])
+    trace, spec, start, end = lines_edited("eggs\nmilk\n", f"{added}\n", instruction, ["eggs", "milk"], [added], literals)  # fmt: skip
+    if why is None:
+        assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
+    else:
+        with pytest.raises(SpecError, match=why):
+            compile_spec(spec, start, end)
+
+
+def test_a_chosen_options_own_words_are_no_competing_option():
+    trace = Trace.load(FIXTURES / "gedit-grid-pref")
+    key = ("org.gnome.gedit.preferences.editor", "background-pattern")
+    start = with_setting(trace.start, "gsettings", key, "'grid'")
+    end = with_setting(trace.last, "gsettings", key, "'none'")
+    spec = Spec.model_validate({"app": "text_editor", "instruction": "Set the gedit background pattern to no grid.",
+                                "entries": [{"class": "required", "source": "gsettings", "value": {"target": "'none'"}, "path": '["org.gnome.gedit.preferences.editor"].background-pattern'}]})  # fmt: skip
+    assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
+
+
 def test_replacing_all_the_text_never_stands_for_repeated_lines():
     trace, spec, start, end = lines_edited("eggs\neggs\n", "apples\n", 'Replace the text in list.txt with "apples" and save it.',
                                            ["eggs", "eggs"], ["apples"], [("apples", 2)])  # fmt: skip
@@ -1114,6 +1146,71 @@ def test_each_settings_option_is_read_in_the_command_that_names_it(instruction, 
     spec = Spec.model_validate({"app": "vlc", "instruction": instruction, "literals": literals, "entries": [
         {"class": "required", "source": "config", "path": f'["{VLC}"].qt-continue', "value": {"target": continued}},
         {"class": "required", "source": "config", "path": f'["{VLC}"].qt-notification', "value": {"target": popup}}]})  # fmt: skip
+    if why is None:
+        assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
+    else:
+        with pytest.raises(SpecError, match=why):
+            compile_spec(spec, start, end)
+
+
+def test_a_whole_text_command_inside_a_quoted_text_is_no_command():
+    trace, spec, start, end = lines_edited("eggs\nmilk\n", "Replace the text with apples\n", 'Append a new line containing "Replace the text with apples" to list.txt and save it.',
+                                           ["eggs", "milk"], ["Replace the text with apples"], [("Replace the text with apples", 2)])  # fmt: skip
+    with pytest.raises(SpecError, match="admits 'eggs'|admits 'milk'"):
+        compile_spec(spec, start, end)
+
+
+@pytest.mark.parametrize(
+    "start_text,end_text,instruction,why",
+    [
+        ("Draft report.\n", "Final\n", 'Replace the text after the first word in list.txt with "Final" and save it.', "admits 'Draft report.'"),
+        ("eggs\nmilk\nbread\n", "apples\n", 'Replace the text in the first two lines of list.txt with "apples" and save it.', "admits"),
+        ("Draft report.\n", "Final\n", 'Replace the text in list.txt, starting after the first word, with "Final" and save it.', "admits 'Draft report.'"),
+        ("Draft report.\n", "Final\n", 'Replace the first line of list.txt with "Final" and save it.', None),
+        ("Draft report.\n", "Final\n", 'Replace the first line with "Final" and save list.txt.', None),
+        ("eggs\nmilk\n", "Final\n", 'Replace the text in list.txt with "Final" and save it.', None),
+    ],
+)  # fmt: skip
+def test_a_whole_text_replacement_has_the_whole_text_as_its_object(start_text, end_text, instruction, why):
+    removed, added = start_text.splitlines(), end_text.splitlines()
+    trace, spec, start, end = lines_edited(
+        start_text, end_text, instruction, removed, added, [(added[0], len(removed))]
+    )
+    if why is None:
+        assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
+    else:
+        with pytest.raises(SpecError, match=why):
+            compile_spec(spec, start, end)
+
+
+@pytest.mark.parametrize(
+    "texts,instruction,why",
+    [
+        ({"notes.txt": ("Plan\nBudget\n", "Review\n")}, 'Replace the text in list.txt with "apples" and append "Review" to notes.txt. Save both files.', "admits 'Plan'"),
+        ({"notes.txt": ("Plan\nBudget\n", "Review\n")}, 'Replace the text with "apples" and append "Review" to notes.txt. Save both files.', "admits"),
+        ({"notes.txt": ("Plan\nBudget\n", "Plan\nBudget\n")}, 'Replace the text in notes.txt with "apples" and save both files.', "admits 'eggs'"),
+        ({"archive/list.txt": ("Plan\nBudget\n", "Review\n")}, f'Replace the text in list.txt with "apples" and append "Review" to {D}/archive/list.txt. Save both files.', "admits"),
+        ({"notes.txt": ("Plan\nBudget\n", "Plan\nBudget\nReview\n")}, 'Replace the text in list.txt with "apples" and append "Review" to notes.txt. Save both files.', None),
+        ({"notes.txt": ("Plan\nBudget\n", "Plan\nBudget\nReview\n")}, 'Replace the text in document.txt with "apples" and append "Review" to notes.txt. Save both files.', None),
+        ({"notes.txt": ("Plan\nBudget\n", "Plan\nBudget\nReview\n")}, 'Replace the text in file.txt with "apples" and append "Review" to notes.txt. Save both files.', None),
+    ],
+)  # fmt: skip
+def test_a_whole_text_replacement_covers_only_the_document_it_names(texts, instruction, why):
+    trace, _ = loaded("gedit-append-save")
+    main = next((n for n in ("document.txt", "file.txt") if n in instruction), "list.txt")
+    texts = {"list.txt": ("eggs\n", "eggs\n"), main: ("eggs\nmilk\n", "apples\n"), **texts}
+    start, end = trace.start, trace.last
+    for name, (was, now) in texts.items():
+        start, end = with_file(start, f"{D}/{name}", was), with_file(end, f"{D}/{name}", now)
+    entries = [member(f"{D}/{name}", line, change)
+               for name, (was, now) in texts.items()
+               for line, change in [*((x, "removed") for x in was.split() if x not in now.split()),
+                                    *((x, "added") for x in now.split() if x not in was.split())]]  # fmt: skip
+    literals = [{"text": e["value"]["target"], "entry": i} for i, e in enumerate(entries)
+                if e["change"] == "added" and e["value"]["target"] in instruction]  # fmt: skip
+    spec = Spec.model_validate(
+        {"app": "text_editor", "instruction": instruction, "literals": literals, "entries": entries}
+    )
     if why is None:
         assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
     else:

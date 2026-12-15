@@ -70,7 +70,6 @@ _SAVE = re.compile(r"\bsav(?:e|es|ed|ing)\b", re.IGNORECASE)
 _WORD = re.compile(r"\w+")
 _ON = re.compile(r"\b(?:enable|activate|(?:turn|switch)(?: \w+)? on)\b", re.IGNORECASE)
 _OFF = re.compile(r"\b(?:disable|deactivate|uncheck|untick|(?:turn|switch)(?: \w+)? off)\b", re.IGNORECASE)
-_REPLACE = re.compile(r"\b(?:replac|chang|overwrit|rewrit|delet|clear|eras|remov)\w*", re.IGNORECASE)
 _GLUE = re.compile(r"(?<=[a-z])[A-Z]\w*")
 # a substitution: change/replace [the word] "old" [in the first line] to/with "new"
 _SUBSTITUTE = re.compile(
@@ -99,6 +98,17 @@ _DOUBLE_QUOTED = re.compile(r'"[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』|
 _CHOOSE = frozenset({"to", "into", "as", "select", "choose", "pick", "use", "enable", "on", "show", "display"})
 _SET_VERBS = frozenset({"show", "shows", "ask", "asks", "display", "displays", "play", "plays", "start", "starts"})
 _STATE = frozenset({"currently", "already", "still", "now", "is", "was", "are", "been"})
+# the whole text as the object of the replacement or deletion, followed only by the document it is in: "replace the
+# existing text in report.docx with ...", "delete all text"; never a narrowed object ("the text "eggs"", "the text
+# after the first word", "the text in the first two lines")
+_WHOLE_OBJECT = re.compile(
+    r"\b(?:replac|delet|clear|eras|remov|chang|overwrit|rewrit)\w*\s+(?:all\s+(?:of\s+)?)?(?:(?:the|its)\s+)?"
+    r"(?:(?:existing|current|whole|entire|first|only|single)\s+)*(text|contents?|lines|line)"
+    r"(?:\s+(?:in|of|from|inside)\s+(?:the\s+)?([\w./-]*\w\.[A-Za-z]\w*|document|file)\b)?"
+    r"(?=\s*(?:(?:with|to|so)\b|,?\s*(?:and|then)\b|[.;]?\s*$|[.;]\s))",
+    re.IGNORECASE,
+)
+_FILE_NAME = re.compile(r"[\w./-]*\w\.[A-Za-z]\w*")
 _PRONOUNS = frozenset({"it", "this", "that", "them"})
 _ASSIGN = frozenset({"set", "switch", "change", "turn", "select", "choose", "make", "use", "put"})
 _CLAUSES = re.compile(r"[,;:.!?]|\b(?:and|then|but)\b", re.IGNORECASE)
@@ -230,7 +240,7 @@ def _check_labels(spec: Spec) -> None:
                 " ".join(w)
                 for k, alts in options.items()
                 for w in alts
-                if w not in chosen and _said_not_from(w, _tokens(commands))
+                if w not in chosen and _said_not_from(w, _without(_tokens(commands), chosen))
             ]:
                 raise SpecError(
                     f"required entry {index} sets {label['label']!r} to {value!r}, but the instruction also names its "
@@ -271,6 +281,17 @@ def _names(spec: Spec) -> list[str]:
     for entry in spec.required():
         if entry.source != "files" and (label := label_of(entry.source, keys_of(entry))):
             out += [label["label"], *label.get("names", [])]
+    return out
+
+
+def _without(tokens: list[str], phrases: list[list[str]]) -> list[str]:
+    """``tokens`` with each occurrence of ``phrases`` blanked out, longest first, so "grid" is not read inside "no
+    grid"."""
+    out = list(tokens)
+    for words in sorted(phrases, key=len, reverse=True):
+        for i in range(len(out) - len(words) + 1):
+            if words and out[i : i + len(words)] == words:
+                out[i : i + len(words)] = [""] * len(words)
     return out
 
 
@@ -598,17 +619,43 @@ def _directed(instruction: str, old: str, new: str) -> bool:
     return False
 
 
+def _the_file(name: str, paths: set[str]) -> str | None:
+    """The one path ``name`` names among ``paths``, by the whole path or its trailing components."""
+    named = [p for p in paths if p == name or p.endswith("/" + name.lstrip("/"))]
+    return named[0] if len(named) == 1 else None
+
+
 def _replaced_whole(spec: Spec, before: dict) -> set[int]:
     """The removed lines of a document whose every line, each distinct, the spec removes, under an instruction that
-    replaces or deletes: "replace the text with ..." names them as surely as quoting them."""
-    if not _REPLACE.search(spec.instruction):
+    replaces or deletes its whole text as its object: "replace the text with ...", or "the line" of a one-line
+    document, names them as surely as quoting them; "replace the word ...", "the text "eggs"", any narrower object
+    ("the text after the first word", "the text in list.txt, starting after ..."), or such words inside a quoted
+    text do not. The command covers the one file it names, or with none named the spec's one document when every file
+    the instruction names is that one."""
+    unquoted = _DOUBLE_QUOTED.sub('""', spec.instruction)
+    commands = [(m.group(1).lower(), m.group(2)) for m in _WHOLE_OBJECT.finditer(unquoted)]
+    if not commands:
         return set()
+    documents = _document_members(spec)
+    paths = {str(keys[0]) for _, keys, _ in documents if keys}
+    for source in {source for source, _, _ in documents}:
+        if isinstance(before.get(source), dict):
+            paths |= set(before[source])
+    named = [_the_file(n, paths) for n in _FILE_NAME.findall(unquoted)]
     out: set[int] = set()
-    for source, keys, members in _document_members(spec):
+    for source, keys, members in documents:
+        path = str(keys[0]) if keys else ""
+        sole = len(documents) == 1 and all(n == path for n in named)
+        objects = {
+            o for o, at in commands if (_the_file(at, paths) == path if at and _FILE_NAME.fullmatch(at) else sole)
+        }
+        if not objects:
+            continue
         start = snapshot_diff.resolve(before.get(source), keys)
         lines = [_bare(v) for v in start or [] if isinstance(v, str) and v.strip()]
         removed = {i: _bare(e.value.target) for i, e in members if e.change == "removed"}
-        if lines and len(set(lines)) == len(lines) == len(removed) and set(lines) == set(removed.values()):
+        whole = "line" not in objects or len(lines) == 1
+        if whole and lines and len(set(lines)) == len(lines) == len(removed) and set(lines) == set(removed.values()):
             out |= set(removed)
     return out
 
