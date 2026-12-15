@@ -1217,12 +1217,17 @@ def test_a_second_field_a_new_row_copies_from_its_item_is_refused_as_a_required_
     verifier = compiled([swim, entry("todo.items", "pool", "incidental", entity="new_row", field="list")],
                         start=start, end=end, instruction='Add "Swim" from "pool"',
                         literals=[{"text": "Swim", "entry": 0}, {"text": "pool", "entry": 1}])  # fmt: skip
-    assert not passes(verifier, start, with_items(ROWS + [{"id": "c8", "text": "Swim", "list": "home"}], start))
+    assert passes(verifier, start, end)
+    assert not passes(
+        verifier, start, with_items(ROWS + [{"id": "c9", "text": "Swim", "list": "gym", "color": "blue"}], start)
+    )
     compiled([entry("todo.items", "Swim", entity="new_row", field="text"),
               entry("todo.items", "home", entity="new_row", field="list")])  # fmt: skip
 
 
-@pytest.mark.parametrize("shown", ["刚刚", "3分钟前", "两小时前", "just now", "5 minutes ago", "an hour ago"])
+@pytest.mark.parametrize(
+    "shown", ["刚刚", "3分钟前", "两小时前", "just now", "5 minutes ago", "an hour ago", "5m", "3h"]
+)
 def test_a_time_shown_relative_to_now_is_never_required(shown):
     # LIN-3993 round 4 row 7: X shows a new post's time as "刚刚", derived from createdAt
     end = with_items(ROWS + [{**NEW_ROWS[0], "time": shown}])
@@ -1233,6 +1238,11 @@ def test_a_time_shown_relative_to_now_is_never_required(shown):
     compiled([entry("todo.items", "Swim", entity="new_row", field="text")], end=end)
 
 
-@pytest.mark.parametrize("value", ["15 minutes", "5m", "now", "3分钟"])
-def test_a_duration_or_word_is_no_relative_time(value):
+@pytest.mark.parametrize("value", ["15 minutes", "now", "3分钟", "刚刚", "just now", "5m"])
+def test_a_duration_or_a_text_outside_a_time_field_is_no_relative_time(value):
+    # sol's #320 round 1: a note whose content is "just now" is the user's text, not a derived time
     compiled([entry("todo.settings.theme", value)])
+    compiled(
+        [entry("todo.items", value, entity="new_row", field="text")],
+        end=with_items(ROWS + [{**NEW_ROWS[0], "text": value}]),
+    )

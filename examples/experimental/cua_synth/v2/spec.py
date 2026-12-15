@@ -107,7 +107,7 @@ _TIME_FIELD = re.compile(r"(?:Ts|Time|Date|At)$|^(?:ts|time|date|start|end|due|h
 _ENUM = re.compile(r'"[^"]*"(?:\|"[^"]*")+')
 # a time an app shows relative to now ("刚刚", "3分钟前", "just now"), derived from a stamp and changing as time passes
 _RELATIVE_TIME = re.compile(
-    r"\s*(?:刚刚|刚才|just now|[0-9一两二三四五六七八九十几半]+\s*(?:秒|分钟|小时|天|周|个月|年)(?:以)?前"
+    r"\s*(?:刚刚|刚才|just now|[0-9一两二三四五六七八九十几半]+\s*(?:秒|分钟|小时|天|周|个月|年)(?:以)?前|[0-9]+\s*[smhdw]"
     r"|(?:[0-9]+|an?|one)\s*(?:s|m|h|d|w|y|secs?|seconds?|mins?|minutes?|hrs?|hours?|days?|weeks?|months?|years?)\s+ago)\s*",
     re.IGNORECASE,
 )
@@ -342,7 +342,9 @@ def _check_entry(entry: Entry, spec: Spec, start: Bundle, end: Bundle, where: st
         raise SpecError(f"{where}: a discovered value is a text or a number someone can read on screen")
     if len(admitted(entry, start)) > MAX_ANY_OF:
         raise SpecError(f"{where}: more than {MAX_ANY_OF} admitted values")
-    if shown := [v for v in admitted(entry, start) if isinstance(v, str) and _RELATIVE_TIME.fullmatch(v)]:
+    leaf = entry.field if entry.entity in ("row", "new_row") else _name(steps[-1])
+    shown = [v for v in admitted(entry, start) if isinstance(v, str) and _RELATIVE_TIME.fullmatch(v)]
+    if shown and _TIME_FIELD.search(str(leaf)):
         raise SpecError(
             f"{where}: {shown} is a time shown relative to now, which the app derives from its stamp and which changes"
             " as time passes, so no task requires it: leave the time out of the instruction, since the app stamps a"
@@ -864,7 +866,9 @@ def frozen_fields(group: list[Entry], start: Bundle, end: Bundle) -> dict:
     unknown = [e.field for e in group if e.field not in row and e.field not in row_fields(group)]
     if unknown:
         raise SpecError(f"{group[0].path}: {unknown} are not fields of this list's rows")
-    listed = {e.field for e in group if e.cls != "forbidden"}
+    # a copied field listed incidental stays pinned with its item (a liked song's stated artist)
+    copied = _copied_fields(row, start)
+    listed = {e.field for e in group if e.cls == "required" or (e.cls == "incidental" and e.field not in copied)}
     stamped = stamped_fields(group, start, end)
     declared = row_fields(group)
     held = _state_texts(start)
@@ -873,7 +877,6 @@ def frozen_fields(group: list[Entry], start: Bundle, end: Bundle) -> dict:
     minted = {k for k, v in row.items() if _reference(k) and _clock_reading(str(v), start, end)
               and not {_norm(d) for d in displays(v)} & held}  # fmt: skip
     forbidden = {e.field for e in group if e.cls == "forbidden"}
-    copied = _copied_fields(row, start)
     return {k: v for k, v in row.items() if k not in listed and k not in stamped
             and (k in copied or (k not in BOOKKEEPING
                                  and (k in forbidden or (k not in minted and pinned(k, declared.get(k), v)))))}  # fmt: skip
