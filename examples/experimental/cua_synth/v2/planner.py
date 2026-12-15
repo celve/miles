@@ -316,6 +316,8 @@ class Planner:
 
     def relabel(self, try_id: str, label: Label) -> None:
         """The label of a try accepted without one, or under another, as the driver's saved result gives it."""
+        if label is None:
+            raise PlannerError("relabel takes an admitted task's label, not None")
         _check_label(label)
         with self._lock:
             i, t = self._try(try_id)

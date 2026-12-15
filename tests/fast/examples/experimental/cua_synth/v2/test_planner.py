@@ -301,6 +301,8 @@ def test_a_label_is_one_of_an_admitted_tasks_and_relabel_takes_only_accepted_tri
         Planner.open(tmp_path / "state.json", [_inv(_cell("notes"))], SPLITS, run_seed="r").state.tries[0].label
         == "easy"
     )
+    with pytest.raises(PlannerError, match="not None"):
+        p.relabel(t.id, None)
     pending = p.next_try()[0]
     with pytest.raises(PlannerError, match="pending, not accepted"):
         p.relabel(pending.id, "easy")
