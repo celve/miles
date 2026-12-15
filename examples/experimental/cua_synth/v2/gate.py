@@ -287,7 +287,11 @@ def _partial(entry: Entry, ctx: _Context, sources: dict) -> str | None:
     if holder is None:
         return "the end lacks the entry's record"
     if entry.entity == "new_row":
-        holder.pop(key, None)
+        rows = table(resolve(ctx.start.sources[entry.source], entry.path)) or []
+        empty = _emptied(holder.get(key), rows, key)
+        if empty is _NONE:
+            return NA + "the new row's field is already empty or has no empty value the app holds"
+        holder[key] = empty
     elif entry.entity == "row":
         _restore(holder, key, row_of(entry, ctx.start, ctx.spec.actor)[0])
     else:
@@ -307,6 +311,27 @@ def _key_kept(entry: Entry, ctx: _Context, sources: dict) -> str | None:
     return None
 
 
+_NONE = object()
+
+
+def _emptied(value: Any, rows: list, key: str) -> Any:
+    """``value``'s kind left empty, as a row the app holds without the stated content: ``_NONE`` when it is already
+    empty, has no kind, or is a list or object no row of the start holds empty."""
+    if isinstance(value, bool):
+        empty = False
+    elif isinstance(value, (int, float)):
+        empty = 0
+    elif isinstance(value, str):
+        empty = ""
+    elif isinstance(value, (list, dict)):
+        empty = type(value)()
+        if not any(isinstance(r, dict) and type(r.get(key)) is type(empty) and r.get(key) == empty for r in rows):
+            return _NONE
+    else:
+        return _NONE
+    return _NONE if type(value) is type(empty) and value == empty else empty
+
+
 def _collateral(ctx: _Context, sources: dict) -> str | None:
     """One forbidden edit beside the change: another member, a field of another row of a changed list, or a sibling
     field; never an identity or a field the masks or navigation hide, and a settings flag first, live data last."""
@@ -315,7 +340,10 @@ def _collateral(ctx: _Context, sources: dict) -> str | None:
         container = resolve(sources[entry.source], path)
         if entry.entity == "member" and isinstance(container, list):
             container.append(_outside(container, container[0] if container else "collateral"))
-            return None
+            if material(diff(ctx.end, dataclasses.replace(ctx.end, sources=sources)), ctx.masks):
+                return None
+            container.pop()
+            continue
         keys = _diff_keys(sources[entry.source], path)
         if entry.entity in ("row", "new_row", "removed_row") and table(container) is not None:
             holder, _ = _slot(entry, ctx, sources)

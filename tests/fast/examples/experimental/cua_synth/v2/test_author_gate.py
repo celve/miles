@@ -368,6 +368,24 @@ def test_the_collateral_probe_passes_over_a_masked_setting(tmp_path):
     assert probed["collateral"].missing == "n/a: no forbidden field beside the change"
 
 
+def test_the_collateral_probe_never_adds_a_member_the_masks_hide(tmp_path):
+    trace, spec, _ = candidate("gallery.favorite", tmp_path)
+    body = cases.masks("gallery").to_dict()
+    body["patterns"].append(["os", ["providers", "media", "favorites"]])
+    probed = {p.name: p for p in gate.probes(spec, trace.start, trace.last, mobilegym_root=ROOT,
+                                             masks=Masks.from_dict(body))}  # fmt: skip
+    assert probed["collateral"].missing == "n/a: no forbidden field beside the change"
+
+
+def test_partial_leaves_a_new_rows_field_empty_never_missing(tmp_path):
+    trace, spec, _ = candidate("notes.create", tmp_path)
+    probed = {p.name: p for p in gate.probes(spec, trace.start, trace.last, mobilegym_root=ROOT)}
+    assert probed["partial:0"].values[0][1:] == ("Groceries", "")
+    assert gate._emptied(True, [], "f") is False and gate._emptied(3, [], "f") == 0
+    assert all(gate._emptied(v, [], "f") is gate._NONE for v in ("", 0, False, None))
+    assert gate._emptied(["a"], [{"f": ["b"]}], "f") is gate._NONE and gate._emptied(["a"], [{"f": []}], "f") == []
+
+
 # ---- round 1 regressions: each builds its candidate from a real trace ----------------------------------------
 
 
