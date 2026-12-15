@@ -8,7 +8,10 @@ goes behind every other cell, since it adds no training signal; it is never remo
 its family is held out by the split policy, its kind is deferred, it is provisional outside a probe, it is
 saturated (one signature holds `SATURATED_AT` accepted tasks), so it stops counting as uncovered, or it is `stuck`:
 `STUCK_AFTER` failures in a row, in the order tries close, with no accept between.
-A stuck cell stays stuck, whatever its pending tries return, until a human releases it.
+A stuck cell stays stuck, whatever its pending tries return, until a human releases it. A setup failure (a `setup:`
+reason: no episode ran, as when no reset launches the app) is the app's, not the cell's: `SETUP_STUCK_AFTER` of them in
+a row with one reason, over all the app's cells in the order tries close, make every cell of the app `stuck_not_run`.
+A cell whose app the run's template cannot launch at all (`Planner.open`'s `launchable`) is never handed out.
 
 Every try gets its reset seed when it is handed out, derived from the run seed, cell and attempt and never from a
 record id, and the try is saved before the explorer sees it. About a share of each cell's tries (``compound_share``, fixed
@@ -21,6 +24,7 @@ import hashlib
 import os
 import random
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal, NewType, get_args
 
@@ -41,6 +45,8 @@ ChangeSignature = NewType("ChangeSignature", str)
 
 SCHEMA_VERSION = 2  # 2: tries close in order (`closed_seq`); a version-1 state is refused
 STUCK_AFTER = 5
+SETUP_STUCK_AFTER = 3
+SETUP_PREFIX = "setup:"  # the explorer's reasons for a try whose episode never started
 SATURATED_AT = 5
 EASY_AFTER = 2
 MEMORY_SIZE = 10
@@ -67,7 +73,7 @@ VALUE_SEEDS = {
 }
 
 Label = Literal["trainable", "reserve", "easy"]  # tries.label's outcomes for an admitted task
-Ineligible = Literal["held_out", "deferred", "provisional", "stuck", "saturated"]
+Ineligible = Literal["held_out", "deferred", "provisional", "unlaunchable", "stuck_not_run", "stuck", "saturated"]
 
 
 class PlannerError(ValueError):
@@ -129,9 +135,10 @@ def try_seed(run_seed: str, cell: str, attempt: int) -> int:
 
 
 class Planner:
-    def __init__(self, path: Path, state: PlannerState):
+    def __init__(self, path: Path, state: PlannerState, launchable: Callable[[Cell], bool] | None = None):
         self.path = Path(path)
         self.state = state
+        self.launchable = launchable or (lambda cell: True)  # the explorer's knowledge, not saved: code may change it
         self._lock = threading.Lock()
 
     @classmethod
@@ -144,9 +151,11 @@ class Planner:
         run_seed: str,
         allow_provisional: bool = False,
         compound_share: float | None = None,
+        launchable: Callable[[Cell], bool] | None = None,
     ) -> "Planner":
         """Resume the run saved at `path`, refusing other inputs than it started from, or start one there; a new run's
-        `compound_share` defaults to `COMPOUND_SHARE`, a resumed one keeps its saved share unless given another."""
+        `compound_share` defaults to `COMPOUND_SHARE`, a resumed one keeps its saved share unless given another. A cell
+        `launchable` says no to is never handed out."""
         path = Path(path)
         base = {inv.substrate: inv.digest() for inv in inventories}
         if len(base) != len(inventories):
@@ -172,7 +181,7 @@ class Planner:
             }
             if changed := [k for k in given if given[k] != saved[k]]:
                 raise PlannerError(f"{path} was started with other {', '.join(changed)}")
-            return cls(path, state)
+            return cls(path, state, launchable)
         cls._check_splits(splits, inventories)
         state = PlannerState(
             run_seed=run_seed,
@@ -182,7 +191,7 @@ class Planner:
             base_digests=base,
             inventories={inv.substrate: inv for inv in inventories},
         )
-        planner = cls(path, state)
+        planner = cls(path, state, launchable)
         planner._save()
         return planner
 
@@ -241,6 +250,22 @@ class Planner:
             "easy_only": labels["easy"] >= EASY_AFTER and labels["trainable"] == labels["reserve"] == 0,
         }
 
+    def setup_stuck(self, cell: Cell) -> str | None:
+        """The setup reason that ended the last `SETUP_STUCK_AFTER` tries of the cell's app, in the order they closed,
+        counting only tries closed after this cell's last release; None otherwise."""
+        released = self.state.released_at.get(cell.id, 0)
+        same_app = {c.id for c in self.cells() if (c.substrate, c.app) == (cell.substrate, cell.app)}
+        closed = sorted(
+            (t for t in self.state.tries if t.cell_id in same_app and (t.closed_seq or 0) > released),
+            key=lambda t: t.closed_seq,
+        )
+        reason, run = None, 0
+        for t in closed:
+            setup = t.reason if t.status == "failed" and (t.reason or "").startswith(SETUP_PREFIX) else None
+            run = run + 1 if setup is not None and setup == reason else int(setup is not None)
+            reason = setup
+        return reason if run >= SETUP_STUCK_AFTER else None
+
     def ineligible(self, cell: Cell) -> Ineligible | None:
         if self.state.splits[cell.family] == "held_out":
             return "held_out"
@@ -248,6 +273,10 @@ class Planner:
             return "deferred"
         if cell.basis == "provisional" and not self.state.allow_provisional:
             return "provisional"
+        if not self.launchable(cell):
+            return "unlaunchable"
+        if self.setup_stuck(cell):
+            return "stuck_not_run"
         n = self._counts(cell.id)
         if n["stuck"]:
             return "stuck"
@@ -371,7 +400,8 @@ class Planner:
         return self._close(try_id, status="failed", reason=reason)
 
     def release_stuck(self, cid: str) -> None:
-        """A human reviewed a stuck cell: tries closed before now no longer count toward `STUCK_AFTER`."""
+        """A human reviewed a stuck cell: tries closed before now no longer count toward `STUCK_AFTER`, nor its app's
+        toward `SETUP_STUCK_AFTER`."""
         with self._lock:
             self._cell(cid)
             self.state.seq += 1
@@ -421,10 +451,12 @@ class Planner:
     def report(self) -> dict:
         """Supported (demonstrated, train, built kind), attempted, accepted and stuck cells apart; provisional cells
         and their probe tries are counted on their own; every cell's counts and status."""
-        cells, supported, provisional = {}, [], []
+        cells, supported, provisional, not_run = {}, [], [], {}
         for c in self.cells():
             cells[c.id] = {"status": self.ineligible(c) or "open", **self._counts(c.id)}
-            if self.state.splits[c.family] == "train" and c.kind in SUPPORTED_KINDS:
+            if cells[c.id]["status"] == "stuck_not_run":
+                not_run[c.id] = self.setup_stuck(c)
+            if self.state.splits[c.family] == "train" and c.kind in SUPPORTED_KINDS and self.launchable(c):
                 (supported if c.basis == "demonstrated" else provisional).append(c.id)
         by_status: dict[str, list[str]] = {}
         for i, v in cells.items():
@@ -436,6 +468,7 @@ class Planner:
             "accepted": sum(cells[i]["accepted"] > 0 for i in supported),
             "stuck": sorted(i for i in by_status.get("stuck", []) if i in supported),
             "saturated": sorted(by_status.get("saturated", [])),
+            "stuck_not_run": dict(sorted(not_run.items())),  # cell -> the setup reason, provisional cells included
             "easy_only": sorted(i for i, v in cells.items() if v["easy_only"]),
             "labels_by_cell": {i: v["labels"] for i, v in cells.items() if any(v["labels"].values())},
             "provisional": {
@@ -443,7 +476,7 @@ class Planner:
                 "attempted": sum(cells[i]["tries"] > 0 for i in provisional),
                 "stuck": sorted(i for i in by_status.get("stuck", []) if i in provisional),
             },
-            "not_supported": {s: len(by_status.get(s, [])) for s in ("held_out", "deferred")},
+            "not_supported": {s: len(by_status.get(s, [])) for s in ("held_out", "deferred", "unlaunchable")},
             "tries": {s: sum(t.status == s for t in self.state.tries) for s in ("pending", "accepted", "failed")},
             "cells": cells,
         }

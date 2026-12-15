@@ -358,7 +358,7 @@ def explore_record(cell: Cell, brief: CellBrief, seed: Seed | None = None) -> Ru
 def _desktop_record(cell: Cell, brief: CellBrief, seed: Seed | None) -> RuntimeTaskRecord:
     if seed is not None:
         raise RecordError(f"{cell.id}: a desktop try is not seeded")
-    if cell.app not in DESKTOP_APPS:
+    if not launchable(cell):
         raise MaskError(f"{cell.id}: no reset launches {cell.app} on the desktop template")
     desktop_spec.check_template(desktop_parity.TEMPLATE)
     return RuntimeTaskRecord(
@@ -370,6 +370,11 @@ def _desktop_record(cell: Cell, brief: CellBrief, seed: Seed | None) -> RuntimeT
         split="train",
         family=cell.family,
     )
+
+
+def launchable(cell: Cell) -> bool:
+    """Whether a reset can launch the cell's app on its substrate's template; the planner never hands out the others."""
+    return cell.substrate != "desktop" or cell.app in DESKTOP_APPS
 
 
 def explore_task(record: RuntimeTaskRecord, t: Try) -> Task:
@@ -990,6 +995,7 @@ def open_planner(
         run_seed=run_seed,
         allow_provisional=allow_provisional,
         compound_share=compound_share,
+        launchable=launchable,
     )
 
 

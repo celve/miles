@@ -151,7 +151,11 @@ def test_deferred_kinds_and_provisional_cells_are_not_handed_out(tmp_path):
     p = _open(tmp_path, inv)
     assert set(_cells_of(p, 4)) == {"mobilegym/notes/notes/create"}
     r = p.report()
-    assert (r["supported"], r["not_supported"], r["provisional"]["cells"]) == (1, {"held_out": 0, "deferred": 1}, 1)
+    assert (r["supported"], r["not_supported"], r["provisional"]["cells"]) == (
+        1,
+        {"held_out": 0, "deferred": 1, "unlaunchable": 0},
+        1,
+    )
 
 
 def test_provisional_cells_are_handed_out_to_a_probe_and_counted_apart(tmp_path):
@@ -307,6 +311,81 @@ def test_a_label_is_one_of_an_admitted_tasks_and_relabel_takes_only_accepted_tri
     pending = p.next_try()[0]
     with pytest.raises(PlannerError, match="pending, not accepted"):
         p.relabel(pending.id, "easy")
+
+
+LAUNCH = "setup:app_launch"
+
+
+def _setup_fail(p: Planner, n: int, reason: str = LAUNCH) -> list[str]:
+    picked = []
+    for _ in range(n):
+        t, _ = p.next_try()
+        picked.append(t.cell_id)
+        p.fail(t.id, reason)
+    return picked
+
+
+def test_three_setup_failures_in_a_row_make_the_cell_stuck_not_run_and_a_resume_keeps_it(tmp_path):
+    p = _only(tmp_path)
+    _setup_fail(p, 2)
+    assert p.report()["stuck_not_run"] == {}
+    _setup_fail(p, 1)
+    assert p.next_try() is None
+    assert p.report()["stuck_not_run"] == {NOTES: LAUNCH} and p.report()["stuck"] == []
+    resumed = _open(tmp_path, _inv(_cell("notes")))
+    assert resumed.next_try() is None and resumed.report()["stuck_not_run"] == {NOTES: LAUNCH}
+    resumed.release_stuck(NOTES)
+    assert resumed.next_try() is not None
+
+
+def test_a_setup_failure_is_the_apps_so_every_cell_of_the_app_stops_after_three(tmp_path):
+    p = _open(tmp_path, _inv(*(_cell("os", op) for op in ("create", "edit", "delete", "settings")), _cell("notes")),
+              splits={**SPLITS, "os": "train"})  # fmt: skip
+    picked = []
+    for _ in range(12):
+        t, _ = p.next_try()
+        picked.append(t.cell_id)
+        p.fail(t.id, LAUNCH) if "/os/" in t.cell_id else p.accept(t.id, t.id, "x")
+    assert sum("/os/" in c for c in picked) == 3
+    assert set(p.report()["stuck_not_run"]) == {
+        f"mobilegym/os/os/{op}" for op in ("create", "edit", "delete", "settings")
+    }
+
+
+def test_another_reason_or_an_accept_between_setup_failures_resets_the_count(tmp_path):
+    p = _only(tmp_path)
+    _setup_fail(p, 2)
+    _setup_fail(p, 1, "setup:other")
+    _setup_fail(p, 1)
+    p.accept(p.next_try()[0].id, "s", "x")
+    _setup_fail(p, 2)
+    assert p.report()["stuck_not_run"] == {} and p.next_try() is not None
+
+
+def test_a_cell_the_template_cannot_launch_is_never_handed_out(tmp_path):
+    inv = _inv(_cell("notes"), _cell("clock"))
+    p = Planner.open(tmp_path / "s.json", [inv], SPLITS, run_seed="r", launchable=lambda c: c.app != "clock")
+    assert set(_cells_of(p, 3)) == {NOTES}
+    r = p.report()
+    assert r["cells"]["mobilegym/clock/clock/create"]["status"] == "unlaunchable"
+    assert (r["supported"], r["not_supported"]["unlaunchable"]) == (1, 1)
+    resumed = Planner.open(tmp_path / "s.json", [inv], SPLITS, run_seed="r", launchable=lambda c: c.app != "clock")
+    assert resumed.next_try()[0].cell_id == NOTES
+
+
+def test_the_explorer_refuses_desktop_apps_no_reset_launches():
+    from examples.experimental.cua_synth.v2 import explore
+
+    launchable = {c.app for c in stub().cells if explore.launchable(c)}
+    assert launchable == set(explore.DESKTOP_APPS) and "os" not in launchable
+
+
+def test_the_explorers_desktop_planner_never_hands_out_os(tmp_path):
+    from examples.experimental.cua_synth.v2 import explore
+
+    p = explore.open_planner(tmp_path, run_seed="r", inventory=INVENTORY_DIR / "desktop.json", allow_provisional=True)
+    assert not any("/os/" in c for c in _cells_of(p, 40))
+    assert p.report()["cells"]["desktop/os/os/create"]["status"] == "unlaunchable"
 
 
 def test_the_seed_is_saved_before_the_try_is_returned(tmp_path):
