@@ -1288,10 +1288,18 @@ def test_a_quoted_text_bound_as_a_plain_value_is_no_id():
     assert spec_module.quoted_ids(level, bundle(start), bundle(start)) == []
 
 
-@pytest.mark.parametrize("quote", ['"{}"', "‘{}’"])
+@pytest.mark.parametrize("quote", ['"{}"', "‘{}’", "＂{}＂"])
 def test_an_id_bound_to_an_id_field_is_quoted_in_any_quotes(quote):
     start = with_items(ROWS + [{"id": "3", "text": "Swim"}])
     city = spec([entry("todo.settings.theme", "dark"), entry("todo.cityId", "t3", "incidental")],
                 instruction=f'Set "dark" for {quote.format("t3")}',
                 literals=[{"text": "dark", "entry": 0}, {"text": "t3", "entry": 1}])  # fmt: skip
+    assert spec_module.quoted_ids(city, bundle(start), bundle(start)) == ["t3"]
+
+
+def test_an_id_bound_to_an_id_field_stays_an_id_when_also_bound_as_a_plain_value():
+    # sol's #321 round 2: a second, plain binding of the same text must not hide the id binding
+    start = with_items(ROWS)
+    city = spec([entry("todo.settings.theme", "t3"), entry("todo.cityId", "t3", "incidental")],
+                instruction='Set "t3"', literals=[{"text": "t3", "entry": 0}, {"text": "t3", "entry": 1}])  # fmt: skip
     assert spec_module.quoted_ids(city, bundle(start), bundle(start)) == ["t3"]

@@ -754,9 +754,13 @@ def quoted_ids(spec: Spec, start: Bundle, end: Bundle) -> list[str]:
 
     for bundle in (start, end):
         walk([bundle.sources.get("apps"), bundle.sources.get("os")])
-    plain = {_norm(b.text) for b in spec.literals if b.to == "value" and 0 <= b.entry < len(spec.entries)
-             and not _identity_entry(spec.entries[b.entry])}  # fmt: skip
-    quoted = [next(g for g in m.groups() if g) for m in _QUOTED.finditer(spec.instruction)]
+    bound = [(_norm(b.text), _identity_entry(spec.entries[b.entry])) for b in spec.literals
+             if b.to == "value" and 0 <= b.entry < len(spec.entries)]  # fmt: skip
+    plain = {t for t, identity in bound if not identity} - {t for t, identity in bound if identity}
+    # NFKC reads a fullwidth ＂ as "
+    quoted = [
+        next(g for g in m.groups() if g) for m in _QUOTED.finditer(unicodedata.normalize("NFKC", spec.instruction))
+    ]
     return [t for t in dict.fromkeys(quoted) if _norm(t) in ids and _norm(t) not in plain]
 
 
