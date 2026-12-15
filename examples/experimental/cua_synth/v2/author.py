@@ -30,6 +30,7 @@ from examples.experimental.cua_synth.v2.spec import (
     SpecError,
     _generated,
     compile_spec,
+    counterparty_fields,
     natural_key,
     task_record,
 )
@@ -236,7 +237,8 @@ def _row_key(change: Change, start: Bundle) -> dict:
             rows = resolve(start.sources.get(change.source), render(change.keys[:i]))
             row = next((r for r in rows if isinstance(r, dict) and str(r.get(step[0])) == str(step[1])), None) \
                 if isinstance(rows, list) else None  # fmt: skip
-            key = natural_key(row, rows) if row is not None else None
+            other = counterparty_fields(change.source, change.keys[:i])
+            key = natural_key(row, rows, other) if row is not None else None
             return {"row_key": key} if key else {}
     return {}
 

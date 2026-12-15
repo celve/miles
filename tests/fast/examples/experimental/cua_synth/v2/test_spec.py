@@ -119,6 +119,30 @@ def test_an_owner_id_field_constrains_the_row_without_being_its_key():
     assert verifier["expected_changes"][0] == "apps.todo.items[id=b].done"
 
 
+@pytest.mark.parametrize(
+    "source, path, rows, key, actor",
+    [
+        ("os", "providers.sms.conversations", [{"sender": "华为云"}, {"sender": "中国电信"}], {"sender": "中国电信"}, {}),
+        ("apps", "redbook.chats", [{"userId": "u7", "username": "Ann"}, {"userId": "u9", "username": "Bo"}],
+         {"username": "Bo"}, {"userId": "xiaoming"}),
+        ("apps", "redbook.notifications", [{"userId": "u7", "username": "Ann"}, {"userId": "u9", "username": "Bo"}],
+         {"username": "Bo"}, {"userId": "xiaoming"}),
+    ],
+)  # fmt: skip
+def test_a_counterparty_field_is_not_the_acting_users_so_the_row_is_found_by_its_key(source, path, rows, key, actor):
+    state = copy.deepcopy(START)
+    node = state[source]
+    *parents, last = path.split(".")
+    for name in parents:
+        node = node.setdefault(name, {})
+    node[last] = [{"id": f"c{i}", **r, "isPinned": False} for i, r in enumerate(rows)]
+    pin = [entry(path, True, entity="row", key=key, field="isPinned", source=source)]
+
+    verifier = compiled(pin, start=state, end=state, actor=actor, app=path.split(".")[0 if source == "apps" else 1])
+
+    assert verifier["assertions"][0]["path"] == f"{path}[id=c1].isPinned"
+
+
 def test_a_rows_identity_selects_it_and_its_clock_stamp_is_allowed():
     rows = [{k: v for k, v in r.items() if k != "owner"} for r in ROWS]
     state = {**START, "apps": {**START["apps"], "todo": {**START["apps"]["todo"], "items": rows}}}
