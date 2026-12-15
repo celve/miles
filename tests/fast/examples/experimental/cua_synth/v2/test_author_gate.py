@@ -520,8 +520,8 @@ def test_a_flag_the_explorers_new_row_lacks_is_free_unless_forbidden(forbid, tmp
     report = run_gate(spec, record, trace.start, trace.last)
     assert report.passed, report.failed()
     assert pinned == (0.0 if forbid else 1.0)
-    unset = {c.name: c.detail for c in report.checks}["probe:unset_new_row:0"]
-    assert unset == "scored 0.0, wants 0.0" if forbid else unset.startswith("n/a")
+    # unlisted, the unset probe sets trashedAt, the later-edit stamp that still stays unset
+    assert {c.name: c.detail for c in report.checks}["probe:unset_new_row:0"] == "scored 0.0, wants 0.0"
 
 
 @pytest.mark.parametrize(
