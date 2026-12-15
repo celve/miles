@@ -816,6 +816,8 @@ def main(argv: list[str] | None = None) -> None:
                        "frozen_base_url": frozen.get("base_url"), "base_url": args.judge_url}  # fmt: skip
         if problem := resumed_judge(args.out, judge_setup):
             parser.error(problem)
+        config = {"schema": SCHEMA, "gpus": _gpus(args.gpus), "judge_family": args.judge_family,
+                  "author_family": args.author_family, "run_seed": args.run_seed, "judge": judge_setup}  # fmt: skip
         args.out.mkdir(parents=True, exist_ok=True)
         planner = explore.open_planner(
             args.out,
@@ -824,8 +826,6 @@ def main(argv: list[str] | None = None) -> None:
             allow_provisional=args.allow_provisional,
             compound_share=args.compound_share,
         )
-        config = {"schema": SCHEMA, "gpus": _gpus(args.gpus), "judge_family": args.judge_family,
-                  "author_family": args.author_family, "run_seed": args.run_seed, "judge": judge_setup}  # fmt: skip
         _write_json(args.out / "pipeline.json", config)
         kwargs = {"model": args.model, "temperature": args.temperature, "max_tokens": args.max_tokens}
         explorer = explore.Explorer(

@@ -715,3 +715,9 @@ def test_a_run_resumed_under_another_compound_share_is_refused_before_its_metada
     with pytest.raises(PlannerError, match="compound_share"):
         pipeline.main(run_args(out, "--run-seed", "pipeline", "--compound-share", "0.25"))
     assert not (out / "pipeline.json").exists()
+
+
+def test_a_bad_gpus_argument_is_refused_before_any_planner_state_is_written(tmp_path):
+    with pytest.raises(ValueError, match="--gpus"):
+        pipeline.main(run_args(tmp_path / "out", "--gpus", "bad"))
+    assert not (tmp_path / "out" / "planner.json").exists()
