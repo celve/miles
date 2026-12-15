@@ -69,9 +69,10 @@ SWITCHES = frozenset({"true", "false", "0", "1"})
 PROBE_FILE = "/home/user/Documents/probe.txt"
 _SAVE = re.compile(r"\bsav(?:e|es|ed|ing)\b", re.IGNORECASE)
 _WORD = re.compile(r"\w+")
-_ON = re.compile(r"\b(?:enable|activate|check|tick|(?:turn|switch)(?: \w+)? on)\b", re.IGNORECASE)
+# "turn on", or "turn <the setting's name> on" with up to four words between
+_ON = re.compile(r"\b(?:enable|activate|check|tick|(?:turn|switch)(?:\s+\w+){0,4}?\s+on)\b", re.IGNORECASE)
 _OFF = re.compile(
-    r"\b(?:disable|deactivate|uncheck|untick|deselect|hide|(?:turn|switch)(?: \w+)? off)\b", re.IGNORECASE
+    r"\b(?:disable|deactivate|uncheck|untick|deselect|hide|(?:turn|switch)(?:\s+\w+){0,4}?\s+off)\b", re.IGNORECASE
 )
 # a verb a switch's label or name opens with, which commands the switch on
 _LABEL_VERBS = frozenset({"show", "display", "allow", "save", "highlight", "start"})
@@ -456,7 +457,7 @@ def _unturned(entry: Entry, label: dict, instruction: str) -> str | None:
         return None
     verbs = {_tokens(t)[0] for t in [label["label"], *label.get("names", [])]} & _LABEL_VERBS
     commanded = any(
-        tokens[i : i + len(w)] == w and verbs & set(tokens[:i])
+        tokens[i : i + len(w)] == w and verbs & set(tokens[: i + 1])
         for tokens in map(_tokens, _clauses(instruction))
         for w in label["words"]
         for i in range(len(tokens))

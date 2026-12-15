@@ -1305,6 +1305,8 @@ def test_a_setting_the_explorer_changed_is_incidental_only_when_the_app_writes_i
         ("In Chrome's Delete browsing data dialog, turn off Browsing history.", False, None),
         ("In Chrome's Delete browsing data dialog, tick Browsing history.", True, None),
         ("In Chrome's Delete browsing data dialog, deselect Browsing history.", False, None),
+        ("Turn browsing history off in Chrome.", False, None),
+        ("Turn browsing history on in Chrome.", False, "turns 'Browsing history' off, but the instruction asks to turn it on"),
         ("In Chrome's Delete browsing data dialog, check Browsing history.", False, "turns 'Browsing history' off, but the instruction asks to turn it on"),
         ("In Chrome's Delete browsing data dialog, tick Browsing history.", False, "asks to turn it on"),
         ("In Chrome's Delete browsing data dialog, uncheck Browsing history.", True, "asks to turn it off"),
@@ -1359,3 +1361,23 @@ def test_hiding_a_shown_setting_turns_it_off():
     trace, spec = loaded("chrome-home-button", {**SPECS["chrome-home-button"], "instruction": "Hide the home button in Chrome's toolbar."})  # fmt: skip
     with pytest.raises(SpecError, match="turns 'Show home button' on, but the instruction asks to turn it off"):
         compile_spec(spec, trace.start, trace.last)
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    ["Turn the home button on in Chrome.", "In Chrome, switch the toolbar home button on."],
+)
+def test_a_switch_turned_with_its_name_between_the_verb_and_the_direction(instruction):
+    trace, spec = loaded("chrome-home-button", {**SPECS["chrome-home-button"], "instruction": instruction})
+    assert scored(task_record(spec, compile_spec(spec, trace.start, trace.last), dict(trace.record)), trace.start, trace.last) == 1.0  # fmt: skip
+
+
+def test_a_label_that_opens_with_its_verb_commands_its_switch_on():
+    trace = Trace.load(FIXTURES / "gedit-grid-pref")
+    schema = "org.gnome.gedit.preferences.editor"
+    start = with_setting(trace.start, "gsettings", (schema, "highlight-current-line"), "false")
+    end = with_setting(trace.last, "gsettings", (schema, "highlight-current-line"), "true")
+    end = with_setting(end, "gsettings", (schema, "background-pattern"), trace.start.sources["gsettings"][schema]["background-pattern"])  # fmt: skip
+    spec = Spec.model_validate({"app": "text_editor", "instruction": "Highlight current line in gedit.", "entries": [
+        {"class": "required", "source": "gsettings", "path": f'["{schema}"].highlight-current-line', "value": {"target": "true"}}]})  # fmt: skip
+    assert scored(task_record(spec, compile_spec(spec, start, end), dict(trace.record)), start, end) == 1.0
