@@ -508,16 +508,18 @@ def test_normalized_is_refused(tmp_path):
 
 
 @pytest.mark.parametrize("forbid", [False, True], ids=["unlisted", "explicitly forbidden"])
-def test_a_field_the_explorers_new_row_lacks_stays_unset(forbid, tmp_path):
+def test_a_flag_the_explorers_new_row_lacks_is_free_unless_forbidden(forbid, tmp_path):
     # Notes' list page pins a note by adding pinned, which a new note does not hold
     extra = [{"class": "forbidden", "path": "notes.notes", "entity": "new_row", "field": "pinned"}] if forbid else []
     literals = [{"text": "Groceries", "entry": 0}, {"text": "milk", "entry": 1}]
     reply = cases.reply('Add a note titled "Groceries" that says "milk"', new_note() + extra, literals)
     trace, spec, record = candidate("notes.create", tmp_path, reply=reply)
 
-    assert score(record, trace, edited_new_note(trace, pinned=True, updatedAt=1797273300000)) == 0.0
+    pinned = score(record, trace, edited_new_note(trace, pinned=True, updatedAt=1797273300000))
     report = run_gate(spec, record, trace.start, trace.last)
     assert report.passed, report.failed()
+    assert pinned == (0.0 if forbid else 1.0)
+    # unlisted, the unset probe sets trashedAt, the later-edit stamp that still stays unset
     assert {c.name: c.detail for c in report.checks}["probe:unset_new_row:0"] == "scored 0.0, wants 0.0"
 
 
@@ -689,11 +691,7 @@ def test_a_new_rows_clock_stamp_is_not_pinned_so_a_later_run_passes(tmp_path):
     assert asyncio.run(gate.state_score(record, later.start, later.start, mobilegym_root=ROOT)) == 0.0
     assert run_gate(spec, record, explorer.start, explorer.last).passed
     (row,) = [a["expected"] for a in verifier["assertions"] if a["op"] == "new_contains_exactly_once"]
-    assert row == {
-        "content": "春天真好",
-        "userAvatar": "/@app-assets/Wechat/avatars/avatar_64.jpg",
-        "userName": "小明",
-    }
+    assert row == {"content": "春天真好"}
 
 
 def test_an_explicitly_forbidden_stamp_is_pinned(tmp_path):
@@ -754,6 +752,71 @@ def test_a_new_row_on_a_list_that_starts_empty_passes_the_gate_and_rejects_a_wra
     assert score(record, trace, dataclasses.replace(trace.last, sources=sources)) == 0.0
 
 
+def edited_event(trace, **fields):
+    sources = copy.deepcopy(dict(trace.last.sources))
+    sources["apps"]["calendar"]["events"][-1].update(fields)
+    return dataclasses.replace(trace.last, sources=sources)
+
+
+def test_a_new_events_unstated_defaults_are_free_while_its_title_and_kind_stay_pinned(tmp_path):
+    # LIN-3993's S5 diagnosis: the judge accepts any alarm, colour or slot the instruction leaves open
+    trace = cases.load("calendar.create", tmp_path, fixture=cases.CALENDAR)
+    title = cases.reply("在日历里新建一个日程，标题写“读书笔记”。", [calendar_event("title", "读书笔记", "required")],
+                        [{"text": "读书笔记", "entry": 0}])  # fmt: skip
+    spec = Spec.from_reply(title, "calendar")
+    verifier = compile_spec(spec, trace.start, trace.last)
+    record = task_record(spec, verifier, trace.record)
+
+    assert verifier["assertions"][0]["expected"] == {"type": "event", "title": "读书笔记"}
+    assert run_gate(spec, record, trace.start, trace.last).passed
+    free = edited_event(trace, alarmEnabled=True, color="#f00", startTs=1797300000000, location="Library")
+    assert score(record, trace, free) == 1.0
+    assert score(record, trace, edited_event(trace, type="birthday")) == 0.0
+    assert score(record, trace, edited_event(trace, title="读书")) == 0.0
+
+
+@pytest.mark.parametrize(
+    "instruction, title",
+    [("为下个月新建一个日程，标题写‘读书笔记’", "读书笔记"), ('Create an event next month called "读书笔记".', "读书笔记"),
+     ('Create an event tomorrow titled "tomorrow".', "tomorrow"),
+     ('Create an event for "tomorrow" titled "tomorrow".', "tomorrow"), ('Create an event for "tomorrow".', "tomorrow")],
+)  # fmt: skip
+def test_a_new_event_whose_time_is_said_in_words_needs_its_time_entry(instruction, title, tmp_path):
+    # sol's #305 round-1 to round-4 cases on the real calendar trace: an event moved a day or a month must not pass
+    trace = cases.load("calendar.create", tmp_path, fixture=cases.CALENDAR)
+    end = edited_event(trace, title=title)
+    reply = cases.reply(instruction, [calendar_event("title", title, "required")], [{"text": title, "entry": 0}])
+
+    with pytest.raises(SpecError, match="says when"):
+        compile_spec(Spec.from_reply(reply, "calendar"), trace.start, end)
+
+
+def test_a_new_note_created_straight_into_trash_scores_zero(tmp_path):
+    # sol's #305 round-1 case: Notes' trash write (system/Notes/state.ts:158) stamps trashedAt and updatedAt
+    trace, spec, record = candidate("notes.create", tmp_path)
+    now = trace.last.sources["os"]["time"]["timestamp"]
+
+    assert score(record, trace, edited_new_note(trace, trashedAt=now, updatedAt=now)) == 0.0
+    assert score(record, trace, trace.last) == 1.0
+
+
+def test_a_text_another_apps_state_holds_is_never_a_label(tmp_path):
+    # sol's #305 round-1 and round-2 case: WeChat holds 张伟, claimed as the note's content while the note says milk
+    literals = [{"text": "Groceries", "entry": 0}]
+    reply = cases.reply('Create a note titled "Groceries" whose content is "张伟"', [new_note()[0]], literals)
+
+    with pytest.raises(SpecError, match=r"'张伟' is held in the app's state at apps:wechat"):
+        candidate("notes.create", tmp_path, reply=reply)
+
+
+def test_a_new_note_hidden_into_private_scores_zero(tmp_path):
+    # sol's #305 round-2 case: Notes' hideNote (system/Notes/state.ts:176) sets isPrivate and updatedAt
+    trace, spec, record = candidate("notes.create", tmp_path)
+    now = trace.last.sources["os"]["time"]["timestamp"]
+
+    assert score(record, trace, edited_new_note(trace, isPrivate=True, updatedAt=now)) == 0.0
+
+
 def test_a_new_row_wrapped_alone_on_a_list_with_rows_scores_zero(tmp_path):
     trace, spec, record = candidate("notes.create", tmp_path)
     sources = copy.deepcopy(dict(trace.last.sources))
@@ -796,16 +859,22 @@ def test_the_forbidden_probe_passes_over_a_row_added_to_a_list_without_identity(
     assert report.passed
 
 
-def test_a_user_set_time_near_the_clock_stays_pinned(tmp_path):
-    # Notes sets alarmAt from the reminder the user picks; a wrong reminder must fail even if the right one was "now"
+def test_a_user_set_time_the_instruction_leaves_unsaid_is_free_and_one_it_says_needs_an_entry(tmp_path):
+    # Notes sets alarmAt from the reminder the user picks, so a note with another reminder still holds the title and text
     trace = cases.load("notes.create", tmp_path)
     now = trace.last.sources["os"]["time"]["timestamp"]
     explorer = edited_new_note(trace, alarmAt=now + 30_000)
     spec = Spec.from_reply(cases.CASES["notes.create"][1], "notes")
     record = task_record(spec, compile_spec(spec, trace.start, explorer), trace.record)
+    literals = [{"text": "Groceries", "entry": 0}, {"text": "milk", "entry": 1}]
+    tomorrow = cases.reply('Add a note titled "Groceries" that says "milk" for tomorrow', new_note(), literals)
 
     assert run_gate(spec, record, trace.start, explorer).passed
-    assert score(record, trace, edited_new_note(trace, alarmAt=now + 7_200_000)) == 0.0
+    assert score(record, trace, edited_new_note(trace, alarmAt=now + 7_200_000)) == 1.0
+    with pytest.raises(
+        SpecError, match=r"says when \(\['tomorrow'\]\) but no required entry checks the new row's time"
+    ):
+        compile_spec(Spec.from_reply(tomorrow, "notes"), trace.start, explorer)
 
 
 # (trace, fixture, app, source, list, the removed row's natural key, its key text, instruction); gallery is recorded, the
