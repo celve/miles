@@ -284,8 +284,10 @@ def _is_turn(message: Mapping[str, Any]) -> bool:
     return message["role"] == "assistant" and (trained or message.get(COMPLETION_TOKEN_IDS) is not None)
 
 
-def _through_last_turn(messages: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    if any(message["role"] == "assistant" and collect_media_refs([message], None) for message in messages):
+def _through_last_turn(messages: Sequence[dict[str, Any]], *, inline: bool) -> list[dict[str, Any]]:
+    if any(
+        message["role"] == "assistant" and collect_media_refs([message], None, inline=inline) for message in messages
+    ):
         raise ValueError("an assistant message carries media, which a policy never writes")
     last = max((i for i, message in enumerate(messages) if _is_turn(message)), default=None)
     if last is None:
@@ -330,11 +332,12 @@ class MultimodalSftRollout(BaseRolloutFn):
         return RolloutFnTrainOutput(samples=groups)
 
     async def _fill(self, sample: Sample) -> None:
-        messages = _through_last_turn(sample.prompt)
+        messages = _through_last_turn(sample.prompt, inline=self.args.inline_media)
         # Resolved as the session server resolves a new trajectory's first request.
         request = self.tito.resolve_request_args({"tools": (sample.metadata or {}).get("tools")}, turn_args=None)
         tokens, mask = render_episode(self.tito, messages, template_args=extract_template_args(request))
-        media = collect_media_refs(messages, None)
+        # The data source already wrote each row's media to shared paths, or under --inline-media to data URLs.
+        media = collect_media_refs(messages, None, inline=self.args.inline_media)
         media_ends: dict[str, list[int]] = {}
         if media:
             tokens, mask, media_ends = await _expand_media(self._expander_for(media), tokens, mask, media)
