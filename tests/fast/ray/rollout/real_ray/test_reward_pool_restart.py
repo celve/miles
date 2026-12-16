@@ -19,7 +19,8 @@ from miles.utils.args.configs.reward_pool import RewardPoolConfig
 from miles.utils.workers.backend_capability.ray import RayBackendCapability
 from miles.utils.workers.ray_worker_manager import RayWorkerManager
 from miles.utils.workers.types import WorkerCommBackend
-from miles.utils.workers.worker_provider.ray import RayWorkerProvider
+from miles.utils.workers.worker_manager.client import ManagerWorkerProvider
+from miles.utils.workers.worker_provider.ray import RayWorkerManagerClient
 
 _CONFIG = RewardPoolConfig(
     name="length",
@@ -56,7 +57,7 @@ def worker_manager(ray_local_mode):
 
 
 def _actor(worker_manager) -> ray.actor.ActorHandle:
-    provider = RayWorkerProvider(worker_manager_handle=worker_manager, pool_ids=[reward_pool_id(_CONFIG.name)])
+    provider = ManagerWorkerProvider(RayWorkerManagerClient(worker_manager), pool_ids=[reward_pool_id(_CONFIG.name)])
     return provider.get_handle(reward_worker_name(_CONFIG.name, cell_index=0))._actor_handle
 
 

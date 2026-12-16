@@ -7,7 +7,7 @@ from miles.utils.args.configs.reward_pool import RewardPoolConfig
 from miles.utils.audit_utils.process_identity import SimpleProcessIdentity
 from miles.utils.function_registry import load_function
 from miles.utils.logging_utils import configure_logger
-from miles.utils.misc import _to_local_gpu_id
+from miles.utils.misc import to_local_gpu_id
 
 
 class RewardWorker:
@@ -15,7 +15,7 @@ class RewardWorker:
         configure_logger(args, source=SimpleProcessIdentity(component="reward_worker"))
         if gpu_ids:
             # gpu_ids are the bundle's physical GPU ids; an inherited visible-device mask renumbers them in this process.
-            device = torch.device(current_platform.device_type, _to_local_gpu_id(gpu_ids[0]))
+            device = torch.device(current_platform.device_type, to_local_gpu_id(gpu_ids[0]))
             torch.accelerator.set_device_index(device.index)
         else:
             device = torch.device("cpu")
