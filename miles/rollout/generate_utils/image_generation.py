@@ -6,30 +6,40 @@ import binascii
 import logging
 import struct
 from argparse import Namespace
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 import httpx
 
-from miles.utils.http_utils import GeneralHttpClientProvider, wrap_ipv6
+from miles.utils.http_utils import GeneralHttpClientProvider
 from miles.utils.retry_utils import NonRetryableError, retry
 
 logger = logging.getLogger(__name__)
 
 _ENDPOINT = "/v1/images/generations"
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+# Request fields the client sets itself, which request defaults may not set.
+_CLIENT_FIELDS = frozenset({"prompt", "seed", "n", "response_format", "output_format"})
 
 
 @dataclass(frozen=True)
 class ImageRequest:
-    """One image; every field is an SGLang image-request field, and the engine refuses values it rejects."""
+    """One image; every field is an SGLang image-request field, and the engine refuses values it rejects.
+
+    A field left ``None`` is not sent, so the client's request defaults or the engine's own defaults apply."""
 
     prompt: str
     seed: int
-    width: int
-    height: int
+    width: int | None = None
+    height: int | None = None
     num_inference_steps: int | None = None
     guidance_scale: float | None = None
     negative_prompt: str | None = None
+
+
+class ImageGenerationRefused(NonRetryableError):
+    """The engine refused the request (a 4xx), so retrying it cannot help."""
 
 
 class ImageGenerationUnavailable(RuntimeError):
@@ -45,21 +55,33 @@ class ImageGenerationClient:
         self,
         base_url: str,
         *,
-        timeout_secs: float,
+        timeout_secs: float = 300.0,
         max_retries: int = 3,
         max_concurrency: int | None = None,
         retry_initial_delay_secs: float = 1.0,
+        request_defaults: Mapping[str, Any] | None = None,
     ) -> None:
         assert timeout_secs > 0 and max_retries >= 0 and (max_concurrency is None or max_concurrency >= 1)
+        if clashes := sorted(_CLIENT_FIELDS & (request_defaults or {}).keys()):
+            raise ValueError(f"request defaults may not set what the client sets: {clashes}")
         self.url = base_url.rstrip("/") + _ENDPOINT
+        self._request_defaults = dict(request_defaults or {})
         self._timeout_secs = timeout_secs
         self._max_attempts = max_retries + 1
         self._retry_initial_delay_secs = retry_initial_delay_secs
         self._semaphore = asyncio.Semaphore(max_concurrency) if max_concurrency is not None else None
 
+    @classmethod
+    def for_model(cls, model: Mapping[str, Any], **kwargs) -> "ImageGenerationClient":
+        """A client for one entry of an agent function's ``models``; ``kwargs`` win over the entry's settings."""
+        settings: dict[str, Any] = {"request_defaults": model.get("request_defaults")}
+        if (timeout_secs := model.get("request_timeout_secs")) is not None:
+            settings["timeout_secs"] = timeout_secs
+        return cls(model["url"], **{**settings, **kwargs})
+
     async def generate_image(self, request: ImageRequest) -> bytes:
-        """Return the PNG bytes of one image, checked to have the requested width and height."""
-        payload = _payload(request)
+        """Return the PNG bytes of one image, checked to have the width and height the request sent, if it sent them."""
+        payload = _payload(request, request_defaults=self._request_defaults)
         try:
             body = await retry(
                 lambda _attempt: self._post_once(payload),
@@ -69,7 +91,8 @@ class ImageGenerationClient:
         except _TransientError as e:
             raise ImageGenerationUnavailable(f"{self.url}: {self._max_attempts} attempts failed, last: {e}") from e
         png = _decode_png(body)
-        _check_size(png, width=request.width, height=request.height)
+        if "width" in payload and "height" in payload:
+            _check_size(png, width=payload["width"], height=payload["height"])
         return png
 
     async def _post_once(self, payload: dict) -> dict:
@@ -89,7 +112,7 @@ class ImageGenerationClient:
         if response.status_code >= 500:
             raise _TransientError(f"HTTP {response.status_code}: {response.text[:2000]}")
         if response.status_code != 200:
-            raise NonRetryableError(
+            raise ImageGenerationRefused(
                 f"{self.url} refused the request with {response.status_code}: {response.text[:2000]}"
             )
         try:
@@ -99,16 +122,18 @@ class ImageGenerationClient:
 
 
 def image_generation_client(args: Namespace, model_name: str, **kwargs) -> ImageGenerationClient:
-    """Build a client for the named model's router; ``kwargs`` go to ``ImageGenerationClient``."""
-    routers = args.sglang_model_routers or {}
-    if model_name not in routers:
-        # NonRetryableError, so a reward function that builds the client cannot swallow a misnamed model.
-        raise NonRetryableError(f"no router for model {model_name!r}; the run's models are {sorted(routers)}")
-    host, port = routers[model_name]
-    return ImageGenerationClient(f"http://{wrap_ipv6(host)}:{port}", **kwargs)
+    """Build a client for the named model's router and its ``--sglang-config`` request settings.
+
+    ``kwargs`` go to ``ImageGenerationClient`` and win over those settings; an unknown name raises
+    ``NonRetryableError``, never meaning the policy's model.
+    """
+    # Imported here: sglang_rollout imports torch, which an agent process importing this module must not load.
+    from miles.rollout.sglang_rollout import model_entry
+
+    return ImageGenerationClient.for_model(model_entry(args, model_name), **kwargs)
 
 
-def _payload(request: ImageRequest) -> dict:
+def _payload(request: ImageRequest, *, request_defaults: Mapping[str, Any]) -> dict:
     fields = dict(
         prompt=request.prompt,
         seed=request.seed,
@@ -118,7 +143,8 @@ def _payload(request: ImageRequest) -> dict:
         guidance_scale=request.guidance_scale,
         negative_prompt=request.negative_prompt,
     )
-    payload = {name: value for name, value in fields.items() if value is not None}
+    # The call's own fields win over the model's request defaults.
+    payload = {**request_defaults, **{name: value for name, value in fields.items() if value is not None}}
     return {**payload, "n": 1, "response_format": "b64_json", "output_format": "png"}
 
 
