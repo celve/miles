@@ -6,8 +6,10 @@
 import json
 import sys
 
-from com.sun.star.table.CellContentType import EMPTY, FORMULA, TEXT  # noqa: E402
-from uno_guest import load, office  # imports uno, which makes com.sun.star importable
+import uno
+from uno_guest import load, office
+
+EMPTY, TEXT, FORMULA = (uno.Enum("com.sun.star.table.CellContentType", k) for k in ("EMPTY", "TEXT", "FORMULA"))
 
 
 def _cell(cell):
