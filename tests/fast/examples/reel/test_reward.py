@@ -35,7 +35,10 @@ SCORER_CONFIG = Path(reel.__file__).with_name("scorer_config.yaml")
 def reel_results(tmp_path_factory) -> dict:
     out = tmp_path_factory.mktemp("oracle") / "results.json"
     oracle = Path(__file__).with_name("reel_oracle.py")
-    run = subprocess.run([sys.executable, str(oracle), str(reel_root()), str(out)], capture_output=True, text=True)
+    # Isolated (-I): a regular `tools` package on PYTHONPATH, such as Miles' or Megatron's, would shadow REEL's.
+    run = subprocess.run(
+        [sys.executable, "-I", str(oracle), str(reel_root()), str(out)], capture_output=True, text=True
+    )
     assert run.returncode == 0, f"REEL's own reward failed; it needs REEL's requirements:\n{run.stderr}"
     return json.loads(out.read_text())
 
