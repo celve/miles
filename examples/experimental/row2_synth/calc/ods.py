@@ -1,4 +1,4 @@
-"""A minimal, byte-deterministic ODS writer: named sheets of strings and numbers, opened on a chosen sheet."""
+"""A minimal, byte-deterministic ODS writer: named sheets of strings and numbers."""
 
 import io
 import zipfile
@@ -10,7 +10,6 @@ _NS = (
     'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" '
     'xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" '
     'xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" '
-    'xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0" '
     'xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" office:version="1.2"'
 )
 _MANIFEST = f"""<?xml version="1.0" encoding="UTF-8"?>
@@ -18,7 +17,6 @@ _MANIFEST = f"""<?xml version="1.0" encoding="UTF-8"?>
  <manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/>
  <manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>
  <manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>
- <manifest:file-entry manifest:full-path="settings.xml" manifest:media-type="text/xml"/>
 </manifest:manifest>"""
 _STYLES = f'<?xml version="1.0" encoding="UTF-8"?>\n<office:document-styles {_NS}/>'
 _FIXED_TIME = (1980, 1, 1, 0, 0, 0)
@@ -26,7 +24,7 @@ _FIXED_TIME = (1980, 1, 1, 0, 0, 0)
 Cell = str | int | float | None
 
 
-def write_ods(sheets: list[tuple[str, list[list[Cell]]]], active_sheet: str, column_width_cm: float = 3.0) -> bytes:
+def write_ods(sheets: list[tuple[str, list[list[Cell]]]], column_width_cm: float = 3.0) -> bytes:
     """ODS bytes for ``sheets`` (name, rows); the same input always gives the same bytes."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
@@ -34,7 +32,6 @@ def write_ods(sheets: list[tuple[str, list[list[Cell]]]], active_sheet: str, col
         _add(z, "mimetype", "application/vnd.oasis.opendocument.spreadsheet", zipfile.ZIP_STORED)
         _add(z, "META-INF/manifest.xml", _MANIFEST)
         _add(z, "styles.xml", _STYLES)
-        _add(z, "settings.xml", _settings(active_sheet))
         _add(z, "content.xml", _content(sheets, column_width_cm))
     return buf.getvalue()
 
@@ -77,16 +74,3 @@ def _cell(value: Cell) -> str:
             f"<text:p>{value!r}</text:p></table:table-cell>"
         )
     return f'<table:table-cell office:value-type="string"><text:p>{escape(value)}</text:p></table:table-cell>'
-
-
-def _settings(active_sheet: str) -> str:
-    return (
-        f'<?xml version="1.0" encoding="UTF-8"?>\n<office:document-settings {_NS}><office:settings>'
-        '<config:config-item-set config:name="ooo:view-settings"><config:config-item-map-indexed config:name="Views">'
-        '<config:config-item-map-entry><config:config-item config:name="ViewId" config:type="string">view1'
-        "</config:config-item>"
-        '<config:config-item config:name="ActiveTable" config:type="string">'
-        f"{escape(active_sheet)}</config:config-item>"
-        "</config:config-item-map-entry></config:config-item-map-indexed></config:config-item-set>"
-        "</office:settings></office:document-settings>"
-    )

@@ -38,6 +38,8 @@ def setup(env, package_dir: Path) -> None:
     env.spawn(f"soffice --calc {shlex.quote(task['file'])}")
     env.wait_for(f"wmctrl -l | grep -qF {shlex.quote(name + ' - LibreOffice Calc')}", timeout=180, gui=True)
     time.sleep(SETTLE_S)
+    # Calc on this image ignores an ODS's saved active sheet, so setup selects it with the keyboard.
+    env.act(_go_to_sheet(task, task["active_sheet"]))
     if env.get(task["file"]) != data:
         raise RuntimeError("the workbook changed while Calc opened it")
     if task.get("pdf") and env.get(task["pdf"]) is not None:
@@ -116,12 +118,8 @@ def demonstrate(env, package_dir: Path) -> None:
     """Solve the task in Calc's GUI with keyboard actions only, as a learner would."""
     task = load_task(package_dir)
     t = task["target"]
-    names = [n for n, _ in task["sheets"]]
-    moves = names.index(t["sheet"]) - names.index(task["active_sheet"])
-    key = "pagedown" if moves > 0 else "pageup"
-    go = "".join(f"pyautogui.hotkey('ctrl', '{key}'); time.sleep(0.4); " for _ in range(abs(moves)))
     env.act(
-        go
+        _go_to_sheet(task, t["sheet"])
         + f"pyautogui.hotkey('ctrl', 'home'); pyautogui.press('right', presses={t['value_col']}); pyautogui.press('down')"
     )
     env.act(f"pyautogui.write({_formula(task, 1)!r}, interval=0.02); pyautogui.press('enter')")
@@ -260,6 +258,13 @@ def _collateral(task: dict) -> dict:
     qty_col = header.index("Qty")
     qty = dict(task["sheets"])[t["sheet"]][1][qty_col]
     return {"sheet": t["sheet"], "row": 1, "col": qty_col, "value": qty + 1}
+
+
+def _go_to_sheet(task: dict, sheet: str) -> str:
+    """Keyboard actions that select ``sheet`` from any starting sheet: to the first one, then forward."""
+    names = [n for n, _ in task["sheets"]]
+    first = "pyautogui.hotkey('ctrl', 'pageup'); time.sleep(0.3); " * (len(names) - 1)
+    return first + "pyautogui.hotkey('ctrl', 'pagedown'); time.sleep(0.3); " * names.index(sheet)
 
 
 def _col(index: int) -> str:

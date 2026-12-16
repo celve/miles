@@ -86,7 +86,7 @@ def build_task(task_id: str, cell: Cell, seed: int) -> tuple[dict, bytes]:
         task["pdf"] = task["file"][: -len(".ods")] + ".pdf"
     task["instruction"] = _instruction(task)
     _check_discriminates(task, by_code, sheets)
-    workbook = write_ods([(n, sheets[n]) for n in order], active_sheet=task["active_sheet"])
+    workbook = write_ods([(n, sheets[n]) for n in order])
     return task, workbook
 
 

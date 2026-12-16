@@ -40,13 +40,12 @@ def _ods_sheets(data: bytes) -> list:
 
 def test_ods_is_deterministic_and_well_formed():
     sheets = [("Notes", [["a & <b>"]]), ("Data", [["x", "y"], [1, 2.5], [None, "z"]])]
-    data = write_ods(sheets, active_sheet="Data")
-    assert data == write_ods(sheets, active_sheet="Data")
+    data = write_ods(sheets)
+    assert data == write_ods(sheets)
     z = zipfile.ZipFile(io.BytesIO(data))
     first = z.infolist()[0]
     assert (first.filename, first.compress_type) == ("mimetype", zipfile.ZIP_STORED)
     assert _ods_sheets(data) == [("Notes", [["a & <b>"]]), ("Data", [["x", "y"], [1.0, 2.5], [None, "z"]])]
-    assert b'<config:config-item config:name="ActiveTable" config:type="string">Data<' in z.read("settings.xml")
 
 
 @pytest.fixture(scope="module")

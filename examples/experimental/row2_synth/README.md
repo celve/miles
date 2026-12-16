@@ -8,8 +8,8 @@ A vertical slice of the Row 2 synthesis design: each category owns its pipeline,
 | [`shared/sandbox.py`](shared/sandbox.py) | shared | `Desktop`, the `env` every package script receives: a fresh AgentENV sandbox from the Row 2 desktop template ([`cua_eval/osworld/template.py`](../cua_eval/osworld/template.py)), shell and file access, and `act`, which runs learner-style pyautogui code through the guest server's `/execute`. `start_attempt` allocates one and calls the package's `setup(env)`. |
 | [`shared/readers.py`](shared/readers.py) | shared | Typed readers with identity, status and capture time: a workbook through LibreOffice UNO ([`workbook_guest.py`](shared/workbook_guest.py), [`uno_guest.py`](shared/uno_guest.py)) and a PDF through `pdftotext -layout`. `missing` is the learner's failure; `error` invalidates the attempt. |
 | [`shared/qualify.py`](shared/qualify.py) | shared | The gate. Each check runs on its own fresh desktop: reset and no-op score 0, golden and alternates 1, each targeted mistake (a `collateral` one required) 0, the demonstration 1; two resets give the same facts; re-grading archived facts gives the live verdict. |
-| [`calc/generate.py`](calc/generate.py), [`calc/ods.py`](calc/ods.py) | Calc | Coverage cell → related tables (orders, a branch reference, decoy sheets such as a stale reference) → a byte-deterministic ODS opened on a chosen sheet. The expected column is a plain dictionary join; specs a planned mistake could pass are discarded before any desktop starts. |
-| [`calc/task.py`](calc/task.py), [`calc/edit_guest.py`](calc/edit_guest.py) | Calc | Setup (open the workbook in Calc), golden patch (VLOOKUP formulas over UNO, save, export), alternates, mistakes, the GUI demonstration, capture and the verifier. |
+| [`calc/generate.py`](calc/generate.py), [`calc/ods.py`](calc/ods.py) | Calc | Coverage cell → related tables (orders, a branch reference, decoy sheets such as a stale reference) → a byte-deterministic ODS. The expected column is a plain dictionary join; specs a planned mistake could pass are discarded before any desktop starts. |
+| [`calc/task.py`](calc/task.py), [`calc/edit_guest.py`](calc/edit_guest.py) | Calc | Setup (open the workbook in Calc and select its starting sheet), golden patch (VLOOKUP formulas over UNO, save, export), alternates, mistakes, the GUI demonstration, capture and the verifier. |
 | [`calc/package/`](calc/package) | Calc | The four scripts copied into every package (`initial_setup.py`, `golden_patch.py`, `verifier.py`, `probes.py`); the runner sees only these. |
 | [`calc/pipeline.py`](calc/pipeline.py) | Calc | `generate` writes packages, lineage and envelopes; `qualify` resolves each envelope and runs the gate. |
 
@@ -36,5 +36,6 @@ The mistakes the gate tries are `neighbour_column`, `positional`, `stale_referen
 ## Known limits
 
 - The PDF check needs each row on one printed line. Generated sheets fit one page width (3 cm columns); a learner who widens columns until a row splits across pages fails the PDF check.
+- Calc on this image ignores an ODS's saved active sheet, so setup selects the starting sheet with keyboard actions and does not check the visible sheet afterwards.
 - Scripted states (golden, alternates, mistakes) close the desktop's Calc and edit the saved file over UNO; only the demonstration uses the GUI.
 - Not built here, though the design calls for them: difficulty screening (eight attempts by the starting checkpoint), overlap checks against held-out tasks, the coverage planner and MCP tool conditions.
