@@ -430,7 +430,7 @@ class SglangConfig(FrozenStrictBaseModel):
                 "Placeholder groups reserve GPU slots without creating engines. "
                 "A group with 'engine_kind: diffusion' serves a frozen sglang.multimodal_gen image or video "
                 "generator, which must be a later, update_weights: false model whose engines each fit on one "
-                "node, with --router miles; its model entry may set request_defaults, request_timeout_secs and "
+                "node and fill its groups' GPUs, with --router miles; its model entry may set request_defaults, request_timeout_secs and "
                 "max_concurrent_requests for the clients that call it. "
                 "A 'name: eval' model is filled in from the --eval-* args (model_path, "
                 "num_gpus_per_engine, --eval-sglang-* overrides) wherever the YAML leaves them unset. "
@@ -532,6 +532,10 @@ def _validate_diffusion_models(raw: _RawSglangConfig, args: Namespace) -> None:
                 (
                     f"num_gpus_per_engine must be 1 to {args.num_gpus_per_node}, so an engine fits on one node",
                     all(1 <= n <= args.num_gpus_per_node for n in gpus_per_engine),
+                ),
+                (
+                    "num_gpus must be a multiple of num_gpus_per_engine, so every reserved GPU serves an engine",
+                    all(n < 1 or g.num_gpus % n == 0 for g, n in zip(groups, gpus_per_engine, strict=True)),
                 ),
                 (f"overrides must not set what Miles sets for the engine: {owned_overrides}", not owned_overrides),
                 ("--colocate is not supported", not args.colocate),

@@ -41,7 +41,7 @@ Argument parsing rejects a diffusion model that breaks any of these rules:
 - `update_weights: false`; weight updates skip the generator.
 - It is not the first model, and not named `eval`.
 - Every server group sets `engine_kind: diffusion` and `worker_type: regular`.
-- An engine's GPUs fit on one node, and no `--colocate`.
+- An engine's GPUs fit on one node, each group's `num_gpus` is a whole number of engines, and no `--colocate`.
 - `--router miles`, the router with an image route.
 - `overrides` do not set `num_gpus`, `master_port` or `scheduler_port`.
 

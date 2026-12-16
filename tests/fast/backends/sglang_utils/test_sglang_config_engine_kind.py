@@ -118,6 +118,7 @@ _RULES = {
     "router": "--router miles is required",
     "regular": "every server group must be worker_type: regular",
     "one_node": "num_gpus_per_engine must be 1 to 8, so an engine fits on one node",
+    "whole_engines": "num_gpus must be a multiple of num_gpus_per_engine",
     "topology": "overrides must not set what Miles sets for the engine",
     "colocate": "--colocate is not supported",
 }
@@ -171,6 +172,19 @@ class TestDiffusionModelValidation:
                 ),
                 {},
             ),
+            *(
+                (
+                    "whole_engines",
+                    "sglang:\n"
+                    + _POLICY
+                    + _generator(
+                        groups="      - worker_type: regular\n        engine_kind: diffusion\n"
+                        f"        num_gpus: {num_gpus}\n        num_gpus_per_engine: 2\n"
+                    ),
+                    {},
+                )
+                for num_gpus in (1, 3)
+            ),
             (
                 "topology",
                 "sglang:\n"
@@ -194,7 +208,7 @@ class TestDiffusionModelValidation:
 
     def test_every_broken_rule_is_named_in_one_error(self, tmp_path):
         groups = (
-            "      - worker_type: prefill\n        engine_kind: diffusion\n        num_gpus: 16\n"
+            "      - worker_type: prefill\n        engine_kind: diffusion\n        num_gpus: 24\n"
             "        num_gpus_per_engine: 16\n        overrides: {num_gpus: 2}\n"
             "      - worker_type: regular\n        num_gpus: 1\n"
         )
