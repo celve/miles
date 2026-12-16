@@ -13,6 +13,8 @@ import json
 from argparse import Namespace
 from types import SimpleNamespace
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from tests.ci.ci_register import register_cpu_ci
 from tests.fast.fixtures.sglang_config_fixtures import with_parser_defaults_and_sglang_config
@@ -61,6 +63,7 @@ from miles.rollout.session.samples.codec import COMPUTED_FIELDS_V2, decode_sampl
 from miles.utils.async_utils import maybe_await
 from miles.utils.chat_template_utils import apply_chat_template, get_tito_tokenizer, resolve_fixed_chat_template
 from miles.utils.chat_template_utils.message_matcher_hub import resolve_session_message_matcher
+from miles.utils.data import Dataset
 from miles.utils.processing_utils import load_tokenizer
 from miles.utils.test_utils.mock_trajectories import SingleToolTrajectory
 from miles.utils.types import Sample
@@ -194,13 +197,23 @@ def _launch_args(
     return Namespace(**values)
 
 
-def _sft_samples(args: Namespace, rows: list[dict], tmp_path, *, rollout_id: int = 0):
-    path = tmp_path / "episodes.jsonl"
-    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+def _sft_samples(args: Namespace, rows: list[dict], tmp_path, *, rollout_id: int = 0, parquet: bool = False):
+    if parquet:
+        path = tmp_path / "episodes.parquet"
+        pq.write_table(pa.Table.from_pylist([_with_part_contents(row) for row in rows]), path)
+    else:
+        path = tmp_path / "episodes.jsonl"
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
     args.prompt_data, args.rollout_batch_size = str(path), len(rows)
     rollout = load_rollout_function(RolloutFnConstructorInput(args=args, data_source=RolloutDataSource(args)), ROLLOUT)
     output = asyncio.run(maybe_await(rollout(RolloutFnTrainInput(rollout_id=rollout_id))))
     return [sample for group in output.samples for sample in group]
+
+
+def _with_part_contents(row: dict) -> dict:
+    """``row`` with each text content as one text part, as a Parquet column holds a single content type."""
+    as_parts = lambda content: [{"type": "text", "text": content}] if isinstance(content, str) else content
+    return {**row, "messages": [{**m, "content": as_parts(m.get("content"))} for m in row["messages"]]}
 
 
 def _full_mask(sample) -> list[int]:
@@ -349,8 +362,11 @@ TEMPLATE_CHANGES = {
 }
 
 
+@pytest.mark.parametrize("parquet", [False, True], ids=["jsonl", "parquet"])
 @pytest.mark.parametrize("version", ["v1", "v2"])
-def test_each_turn_renders_with_the_template_arguments_its_request_resolved(version, image_model, image, tmp_path):
+def test_each_turn_renders_with_the_template_arguments_its_request_resolved(
+    version, parquet, image_model, image, tmp_path
+):
     engine = CanonicalEngine(image_model.trainer_processor.core, image_model.tokenizer)
     core, registry = _core(image_model, engine, tmp_path / "media", version=version)
     session_id = registry.create_session()
@@ -364,7 +380,9 @@ def test_each_turn_renders_with_the_template_arguments_its_request_resolved(vers
     (served,) = _samples(core, session_id, version)
     row = _recorded_row(core, session_id)
 
-    recorded, rendered = _sft_samples(_launch_args(image_model, ""), [row, _without_recorded_tokens(row)], tmp_path)
+    recorded, rendered = _sft_samples(
+        _launch_args(image_model, ""), [row, _without_recorded_tokens(row)], tmp_path, parquet=parquet
+    )
 
     replies = [message for message in row["messages"] if message["role"] == "assistant"]
     assert [kwargs.items() <= reply["template_args"].items() for reply in replies] == [
@@ -372,6 +390,30 @@ def test_each_turn_renders_with_the_template_arguments_its_request_resolved(vers
     ]
     for sample in (recorded, rendered):
         assert sample.tokens == served.tokens and _full_mask(sample) == _full_mask(served)
+
+
+def test_a_parquet_file_of_sessions_with_different_template_arguments_trains_each_as_recorded(
+    image_model, image, tmp_path
+):
+    engine = CanonicalEngine(image_model.trainer_processor.core, image_model.tokenizer)
+    core, registry = _core(image_model, engine, tmp_path / "media", version="v2")
+    _, kwargs = TEMPLATE_CHANGES[image_model.tito_model]
+    rows, served = [], []
+    for extra in ({}, {"chat_template_kwargs": kwargs}):
+        session_id = registry.create_session()
+        messages = [{"role": "user", "content": [{"type": "text", "text": "make a clip"}, _picture(image)]}]
+        reply = _reply(asyncio.run(_chat_with_tools(core, session_id, messages, **extra)))
+        tool_reply = {"role": "tool", "tool_call_id": reply["tool_calls"][0]["id"], "content": [_picture(image)]}
+        _reply(asyncio.run(_chat_with_tools(core, session_id, [*messages, reply, tool_reply], **extra)))
+        served += _samples(core, session_id, "v2")
+        rows.append(_recorded_row(core, session_id))
+
+    samples = _sft_samples(
+        _launch_args(image_model, ""), [*rows, *map(_without_recorded_tokens, rows)], tmp_path, parquet=True
+    )
+
+    for sample, expected in zip(samples, served * 2, strict=True):
+        assert sample.tokens == expected.tokens and _full_mask(sample) == _full_mask(expected)
 
 
 @pytest.mark.parametrize("off", [0, 2], ids=["first", "middle"])
@@ -597,6 +639,21 @@ def test_a_text_episode_trains_without_token_space(image_model, tmp_path):
     assert sample.multimodal_inputs is None
 
 
+def test_a_parquet_episode_trains_the_replies_whose_mask_it_left_null(image_model, tmp_path):
+    engine = CanonicalEngine(image_model.trainer_processor.core, image_model.tokenizer)
+    core, registry = _core(image_model, engine, tmp_path / "media", version="v2")
+    session_id = _play_text(core, registry)
+    (served,) = _samples(core, session_id, "v2")
+    row = _recorded_row(core, session_id)
+    row["messages"][0]["step_loss_mask"] = 0
+
+    launch = _launch_args(image_model, "", token_space=False)
+    recorded, rendered = _sft_samples(launch, [row, _without_recorded_tokens(row)], tmp_path, parquet=True)
+
+    for sample in (recorded, rendered):
+        assert sample.tokens == served.tokens and sample.loss_mask == served.loss_mask
+
+
 # As GLM-5.3's SGLang strategy, which takes images only.
 _IMAGES_ONLY = SimpleNamespace(
     core=SimpleNamespace(strategy=SimpleNamespace(mm_token_expansion_params={"image_token_id": 7}))
@@ -723,3 +780,55 @@ def test_a_qwen35_answer_without_reasoning_trains_under_thinking(answer):
         completion.pop()
     assert tokens == prompt + completion
     assert mask == [0] * len(prompt) + [1] * (len(tokens) - len(prompt))
+
+
+def test_a_kimi_client_answer_without_reasoning_renders_from_parquet_as_from_json(tmp_path):
+    tokenizer = load_tokenizer(
+        "moonshotai/Kimi-K2.5", chat_template_path=resolve_fixed_chat_template("kimi25")[0], trust_remote_code=True
+    )
+    tito = get_tito_tokenizer(tokenizer, tokenizer_type="kimi25")
+    args = tito.default_template_args()
+    messages = [
+        {"role": "user", "content": "Hi."},
+        {"role": "assistant", "content": "Hello.", "step_loss_mask": 0},
+        {"role": "user", "content": "Count to two."},
+        {"role": "assistant", "content": "One, two.", "reasoning_content": "Easy."},
+    ]
+    path = tmp_path / "episodes.parquet"
+    pq.write_table(pa.Table.from_pylist([{"messages": messages}]), path)
+    (sample,) = Dataset(str(path), tokenizer=None, processor=None, max_length=None, prompt_key="messages").samples
+
+    assert render_episode(tito, sample.prompt, template_args=args) == render_episode(tito, messages, template_args=args)
+
+
+_NULLABLE_DEFAULT = {
+    "type": "function",
+    "function": {
+        "name": "search",
+        "parameters": {
+            "type": "object",
+            "properties": {"limit": {"type": ["integer", "null"], "default": None}},
+        },
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "model_id,tito_type,template_args",
+    [
+        ("Qwen/Qwen3.5-9B", "qwen35", {"tools": [_NULLABLE_DEFAULT]}),
+        (QWEN38, "qwen38small", {"enable_thinking": None}),
+    ],
+    ids=["tool_default", "enable_thinking"],
+)
+def test_a_json_rows_null_template_argument_renders_as_the_template_reads_it(model_id, tito_type, template_args):
+    template, kwargs = resolve_fixed_chat_template(tito_type)
+    tokenizer = load_tokenizer(model_id, chat_template_path=template, trust_remote_code=True)
+    tito = get_tito_tokenizer(tokenizer, tokenizer_type=tito_type, chat_template_kwargs=kwargs)
+    args = {**tito.default_template_args(), **template_args}
+    messages = [{"role": "user", "content": "Hi."}, {"role": "assistant", "content": "Hello.", "template_args": args}]
+
+    tokens, _ = render_episode(tito, messages, template_args=tito.default_template_args())
+
+    prompt = tito.apply_chat_template(messages[:1], add_generation_prompt=True, tokenize=True, template_args=args)
+    assert tokens[: len(prompt)] == prompt

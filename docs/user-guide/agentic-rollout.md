@@ -408,6 +408,8 @@ Each `--prompt-data` row holds an episode's `messages`, media as shared paths th
 - `template_args`: the template arguments (`chat_template_kwargs` and tools) its turn was rendered with, which `sft_row_from_session` takes from each record's resolved request, so a turn that changed them, such as `enable_thinking`, renders as it was served. Without them the turn renders with the launch's `--apply-chat-template-kwargs` and the row's `tools`.
 - `step_loss_mask`: `0` leaves the message untrained, such as a failed action. Without `completion_token_ids` as well, the message is prompt, rendered inside the next turn's prompt as the session renders an assistant message the client wrote; `sft_row_from_session` marks those messages so.
 
+Rows may be JSONL or Parquet. A Parquet file gives every message, content part and nested map of the file every field any of them has, as null, so the loader reads a Parquet row's nulls as absent fields, except in a tool call's `arguments`, which it passes as Arrow gives them. A row that needs a null itself, such as a tool schema's `"default": null` or a `template_args` value of `null`, belongs in JSONL, which keeps it.
+
 Every other token, and every message after the last assistant one, is left out of the loss. A row is one path: when a v2 session kept several leaves, RL trains a reply the leaves share in one leaf's sample only, while the row of the latest path trains every reply on it. Launch a train-only run with the RL run's `--tito-model` and media flags:
 
 ```bash
