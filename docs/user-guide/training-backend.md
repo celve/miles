@@ -167,7 +167,7 @@ The layout also decides how `update_weights` gets the weights across. Colocated,
 is on the same device, so the actor hands over CUDA IPC handles and nothing crosses the
 network. Disaggregated, the weights have to travel, and `--update-weight-transfer-mode`
 picks how: `broadcast` (the default) sends each tensor over the training-to-engine process group,
-`broadcast_packed` sends one packed byte buffer per bucket for non-colocated Megatron,
+`broadcast_packed` sends one packed byte buffer per bucket,
 `p2p` uses [RDMA point-to-point](/advanced/p2p-weight-transfer), and
 [`disk-delta`](/advanced/disaggregated-rollout) publishes only the bytes that changed since
 the last sync for each engine to pull.
@@ -613,7 +613,7 @@ memory is set by the shard, pipeline and tensor degrees together; MoE dispatch b
 replication alone does not.
 
 On TPU each transformer block is compiled with `torch.compile(fullgraph=True)`, microbatches are
-padded to power-of-two lengths up to `--seq-length`, and `--max-tokens-per-gpu` may not exceed
+padded to `--seq-length`, and `--max-tokens-per-gpu` may not exceed
 `--seq-length` (`miles/backends/torchtitan_utils/arguments.py`). `scripts/tpu/README.md` runs it.
 
 `--titan-fsdp-gather-once` sets torchtitan's `fsdp_reshard_after_forward="never"` and
@@ -648,6 +648,14 @@ weights, gradients and Adam state on the host and steps Adam on the CPU, and
 `--stream-optimizer-state-to-disk` then moves the Adam moments into files; other models pass the
 same policy through torchtitan's parallelize functions but have not been run that way.
 `--offload-train-target=disk` (the rollout-window backup) remains Megatron-only.
+
+**On TPU, `--titan-params-on-device` keeps the weights and gradients on the device.** With
+`--optimizer-cpu-offload`, FSDP otherwise copies each layer's fp32 shard to the device on every microbatch and every
+gradient back. With the flag, the fp32 weights and gradients stay in HBM, and only the AdamW update runs on the host:
+one gradient copy down and one weight copy up per step. On Qwen3-30B-A3B over four v7x devices, the trainer's
+training phase drops from 268 s to 140 s, and HBM peaks at ~90.5 of 103 GB. The flag needs about 8 bytes per
+parameter per FSDP rank of HBM on top of activations. It excludes `--stream-optimizer-state-to-disk`,
+`--offload-train` and a KL reference model (`--kl-coef`, `--use-kl-loss`), and is accepted on TPU only.
 
 **[LoRA](/advanced/lora) covers the Linear projections of `qwen3` models only.** torchtitan's converter adapts a
 projection by name in every layer at once, so MoE routed experts and per-layer target sets
@@ -771,8 +779,7 @@ Any flag `python -m sglang.launch_server` accepts, Miles accepts with a `--sglan
 
 ```bash
 --sglang-ep-size 8
---sglang-enable-dp-attention
---sglang-dp-size 8
+--sglang-attn-dp-size 8
 --sglang-mem-fraction-static 0.7
 --sglang-log-level INFO
 ```
