@@ -18,7 +18,7 @@ from miles.rollout.session.core import (
     proxy_result_to_response,
 )
 from miles.rollout.session.errors import OutputStoreContractError, SessionNotFoundError, TokenizationError
-from miles.rollout.session.request_args import filter_turn_args, parse_chat_request
+from miles.rollout.session.request_args import assert_turn_fits_max_seq_len, filter_turn_args, parse_chat_request
 from miles.rollout.session.samples.codec import COMPUTED_FIELDS_V2, ROLLOUT_SAMPLING_MASK_FIELDS, encode_samples
 from miles.rollout.session.token_space import adopt_token_space_prompt, prepare_token_space_request
 from miles.rollout.session.types import GetSessionResponse, SessionRecord
@@ -258,6 +258,13 @@ class SessionCoreV2(SessionCore):
         response, choice, assistant_message, completion_token_ids = extract_completion(result)
         adopt_token_space_prompt(request_body, choice)
         prompt_token_ids = request_body["input_ids"]
+        if session.max_seq_len is not None:
+            # The reply budget counted each new image or clip as its placeholder; the engine has now expanded them.
+            assert_turn_fits_max_seq_len(
+                prompt_len=len(prompt_token_ids),
+                completion_len=len(completion_token_ids),
+                max_seq_len=session.max_seq_len,
+            )
         assistant_message = tito_tokenizer.postprocess_completion(
             choice=choice,
             assistant_message=assistant_message,
