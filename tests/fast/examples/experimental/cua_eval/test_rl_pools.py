@@ -212,3 +212,66 @@ def test_rl_layer_installs_and_then_verifies():
     # Every module the census saw missing must be checked, or the build can ship broken again.
     for mod in ("openpyxl", "docx", "pptx", "odf", "fitz", "pandas", "cv2", "skimage", "gimpformats"):
         assert mod in verify
+
+
+def test_an_executed_setup_script_is_removed_before_the_agent_starts(tmp_path):
+    """An agent read `cat ~/initial_setup.py` to get the task's data out of the setup script
+    instead of the desktop; upstream OSWorld leaves no such file, so it must not survive setup."""
+    task = rl_pools.to_osworld(write_bundle(tmp_path, "t9"), "cuagym")
+    last = task["config"][-1]
+    assert last["type"] == "execute"
+    assert last["parameters"]["command"] == "rm -f /home/user/initial_setup.py"
+    # It runs after the script it deletes, never before.
+    ran = next(i for i, s in enumerate(task["config"]) if "initial_setup.py" in str(s.get("parameters", {}).get("command", "")))
+    assert ran < len(task["config"]) - 1
+
+
+def test_a_staged_document_the_task_works_on_is_kept(tmp_path):
+    """A spreadsheet staged and opened, never executed, is the task itself — deleting it
+    would break every such task."""
+    bundle = tmp_path / "t10"
+    bundle.mkdir()
+    (bundle / "initial_setup.xlsx").write_bytes(b"PK\x03\x04")
+    (bundle / "reward.py").write_text("print('REWARD: 0.0')\n")
+    (bundle / "task.json").write_text(json.dumps({
+        "id": "t10", "instruction": "edit it", "app_type": "libreoffice_calc",
+        "evaluator": {"type": "python", "url": "./reward.py"},
+        "config": [
+            {"type": "download", "parameters": {"files": [
+                {"url": "./initial_setup.xlsx", "path": "/home/user/book.xlsx"}]}},
+            {"type": "open", "parameters": {"path": "/home/user/book.xlsx"}},
+        ],
+    }))
+    task = rl_pools.to_osworld(bundle, "cuagym")
+    assert not any(
+        "rm -f" in str(s.get("parameters", {}).get("command", "")) for s in task["config"]
+    )
+
+
+def test_only_the_executed_file_is_removed_when_both_are_staged(tmp_path):
+    bundle = tmp_path / "t11"
+    bundle.mkdir()
+    (bundle / "initial_setup.py").write_text("x=1\n")
+    (bundle / "data.xlsx").write_bytes(b"PK\x03\x04")
+    (bundle / "reward.py").write_text("print('REWARD: 0.0')\n")
+    (bundle / "task.json").write_text(json.dumps({
+        "id": "t11", "instruction": "go", "app_type": "libreoffice_calc",
+        "evaluator": {"type": "python", "url": "./reward.py"},
+        "config": [
+            {"type": "download", "parameters": {"files": [
+                {"url": "./initial_setup.py", "path": "/home/user/initial_setup.py"},
+                {"url": "./data.xlsx", "path": "/home/user/data.xlsx"}]}},
+            {"type": "execute", "parameters": {"command": "python3 /home/user/initial_setup.py"}},
+        ],
+    }))
+    cmd = rl_pools.to_osworld(bundle, "cuagym")["config"][-1]["parameters"]["command"]
+    assert cmd == "rm -f /home/user/initial_setup.py"
+    assert "data.xlsx" not in cmd
+
+
+def test_the_reward_script_reaches_the_guest_only_after_the_agent_stops(tmp_path):
+    """OSWorld runs `postconfig` inside `evaluate()`, after the step loop; the grader source
+    must be there and nowhere in the episode's own setup."""
+    task = rl_pools.to_osworld(write_bundle(tmp_path, "t12"), "cuagym")
+    assert all(rl_pools.GUEST_REWARD_PATH not in json.dumps(s) for s in task["config"])
+    assert rl_pools.GUEST_REWARD_PATH in json.dumps(task["evaluator"]["postconfig"])

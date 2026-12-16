@@ -91,6 +91,37 @@ def _normalize_execute(step: dict[str, Any]) -> dict[str, Any]:
     return {**step, "parameters": params}
 
 
+def _command_text(step: dict[str, Any]) -> str:
+    command = (step.get("parameters", {}) or {}).get("command")
+    return command if isinstance(command, str) else " ".join(map(str, command or ()))
+
+
+def _cleanup_step(config: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Remove the setup *scripts* from the guest once they have run, before the agent starts.
+
+    Both pools stage their setup as a file in ``/home/user`` and then run it, and it stays there
+    for the whole episode. An agent on LIN-4047's first screening pass opened a terminal and ran
+    ``cat ~/initial_setup.py`` to read the task's data out of the script instead of the desktop.
+    Upstream OSWorld has no such file — its setup runs from the host — so leaving it in place
+    trains a shortcut that does not exist at evaluation. A staged file the config never executes
+    is the task's own document and is left alone.
+    """
+    uploaded = {
+        f["path"]
+        for step in config
+        if step.get("type") == "upload_file"
+        for f in (step.get("parameters", {}) or {}).get("files", []) or []
+    }
+    commands = " ".join(_command_text(s) for s in config if s.get("type") == "execute")
+    scripts = sorted(p for p in uploaded if p in commands)
+    if not scripts:
+        return None
+    return {
+        "type": "execute",
+        "parameters": {"command": "rm -f " + " ".join(scripts), "shell": True},
+    }
+
+
 def _rewrite_config(config: list[dict[str, Any]], bundle: Path) -> list[dict[str, Any]]:
     """Turn the bundle's relative ``download`` steps into ``upload_file`` steps."""
     out: list[dict[str, Any]] = []
@@ -116,6 +147,9 @@ def _rewrite_config(config: list[dict[str, Any]], bundle: Path) -> list[dict[str
             out.append({"type": "upload_file", "parameters": {"files": local}})
         if remote:
             out.append({"type": "download", "parameters": {"files": remote}})
+    cleanup = _cleanup_step(out)
+    if cleanup:
+        out.append(cleanup)
     return out
 
 
