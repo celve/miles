@@ -294,8 +294,15 @@ class ModelConfig(FrozenStrictBaseModel):
         if not update_weights:
             # Only the trained model's sessions are forced, and a frozen model need not be MoE.
             # The group's own overrides still win over this default.
+            # A diffusion group's overrides are sglang.multimodal_gen args, which have no routed experts.
             server_groups = [
-                group.model_copy(update=dict(overrides={"enable_routed_experts_forcing": False} | group.overrides))
+                (
+                    group
+                    if group.engine_kind == EngineKind.DIFFUSION
+                    else group.model_copy(
+                        update=dict(overrides={"enable_routed_experts_forcing": False} | group.overrides)
+                    )
+                )
                 for group in server_groups
             ]
 
