@@ -11,6 +11,7 @@ Runs upstream [OSWorld](https://github.com/xlang-ai/OSWorld)'s own harness and a
 | [`run_qwen.py`](run_qwen.py) | Starts upstream's `run_multienv_qwen.py` with the provider, thinking passed to SGLang, and per-call token usage. |
 | [`guest/pyxcursor.py`](guest/pyxcursor.py) | Upstream's fixed guest `pyxcursor.py`, installed over the image's leaking one. |
 | [`run_mcp.py`](run_mcp.py) | Merges OSWorld-MCP into an upstream tree and starts its `run_multienv_e2e.py` the same way. |
+| [`rl_pools.py`](rl_pools.py) | Materializes CUA-Gym and HybridCUA RL bundles as OSWorld examples, so the same harness and agent run them; registers the `cua_rl_reward` metric that scores each pool's own `reward.py` in the guest. |
 
 Each module's docstring has its invocation and environment variables. In order:
 
