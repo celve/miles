@@ -19,7 +19,9 @@ from tests.fast.fixtures.sglang_config_fixtures import with_parser_defaults_and_
 from tests.fast.rollout.session.test_token_space_images import MODEL as QWEN38
 from tests.fast.rollout.session.test_token_space_images import (
     _chat,
+    _data_url,
     _engine_args,
+    _make_core,
     _model_files,
     _samples,
     _trainer_processor,
@@ -419,6 +421,23 @@ def _play_images(core, registry, image: str) -> str:
     messages += [reply, {"role": "tool", "tool_call_id": reply["tool_calls"][0]["id"], "content": [_picture(image)]}]
     _reply(asyncio.run(_chat_with_tools(core, session_id, messages)))
     return session_id
+
+
+def test_an_episode_recorded_with_inline_media_trains_on_the_sessions_own_sample(image_model, tmp_path):
+    engine = CanonicalEngine(image_model.trainer_processor.core, image_model.tokenizer)
+    inline = {"shared_media_dir": None, "inline_media": True}
+    model = {"model": image_model.checkpoint, "tito_model": image_model.tito_model}
+    core, registry = _make_core("v2", image_model.tokenizer, engine, None, **model, **inline)
+    session_id = _play_images(core, registry, _data_url(64, 64, (200, 10, 10)))
+    (served,) = _samples(core, session_id, "v2")
+    args = _launch_args(image_model, "")
+    vars(args).update(inline)
+
+    (sample,) = _sft_samples(args, [_recorded_row(core, session_id)], tmp_path)
+
+    assert sample.multimodal_inputs == served.multimodal_inputs
+    assert all(url.startswith("data:image/png;base64,") for url in served.multimodal_inputs["images"])
+    assert sample.tokens == served.tokens and _full_mask(sample) == _full_mask(served)
 
 
 def _served_within(core, session_id: str, max_seq_len: int) -> list[Sample]:
