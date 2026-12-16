@@ -308,8 +308,9 @@ def _without_reasoning(message: dict) -> dict:
 def test_the_row_keeps_the_sessions_own_copy_of_every_message(version, image_model, image, tmp_path):
     engine = CanonicalEngine(image_model.trainer_processor.core, image_model.tokenizer)
     core, registry = _core(image_model, engine, tmp_path / "media", version=version)
-    # The client replays every assistant message without its reasoning, which only this matcher takes as the same.
-    registry.message_matcher = resolve_session_message_matcher("loose_tool_call_ignore_reasoning")
+    # The client replays every assistant message without its reasoning, which main's matchers take as the same
+    # only when comparing role and content.
+    registry.message_matcher = resolve_session_message_matcher("role_content_only")
     session_id = registry.create_session()
     written = {"role": "assistant", "content": "Of what?", "reasoning_content": "They did not say."}
     messages = [
