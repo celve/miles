@@ -1,0 +1,94 @@
+{
+ "schema_version": 1,
+ "id": "77726c2d-b86e-45cc-89d4-2bcf05298e25",
+ "task_name": "fix-git",
+ "trial_name": "fix-git__20261215-102629__SGXBD4r",
+ "trial_uri": "file:///scratch/lin4015/harbor-jobs/tb2-5-off/fix-git__20261215-102629__SGXBD4r",
+ "task_id": {
+  "git_url": "https://github.com/laude-institute/terminal-bench-2.git",
+  "git_commit_id": "69671fbaac6d67a7ef0dfec016cc38a64ef7a77c",
+  "path": "fix-git"
+ },
+ "source": "terminal-bench",
+ "task_checksum": "7fa0a681f751d73f290d862522a82a5e448fa529834987ee1b80e5665c51aa7e",
+ "config": {
+  "note": "trial config dropped from the fixture"
+ },
+ "agent_info": {
+  "name": "terminus-2",
+  "version": "2.0.0",
+  "model_info": {
+   "name": "qwen3.8-27b",
+   "provider": "openai"
+  }
+ },
+ "agent_result": {
+  "n_input_tokens": 44465,
+  "n_cache_tokens": 0,
+  "n_output_tokens": 2310,
+  "cost_usd": null,
+  "model_usage": {
+   "qwen3.8-27b": {
+    "n_input_tokens": 44465,
+    "n_cache_tokens": 0,
+    "n_output_tokens": 2310,
+    "cost_usd": null
+   }
+  },
+  "rollout_details": [],
+  "n_steps": null,
+  "metadata": {
+   "n_episodes": 9,
+   "api_request_times_msec": [
+    7323.481559753418,
+    9856.500148773193,
+    4728.645801544189,
+    3527.7481079101562,
+    2468.3892726898193,
+    6103.964805603027,
+    3557.5406551361084,
+    3852.82301902771,
+    2226.6769409179688
+   ],
+   "command_exec_times_msec": [
+    2561.7525577545166,
+    2063.504695892334,
+    1667.5124168395996,
+    1619.4007396697998,
+    1107.6180934906006,
+    3012.4897956848145,
+    1206.946611404419,
+    126.17087364196777,
+    80.43646812438965
+   ],
+   "summarization_count": 0
+  }
+ },
+ "verifier_result": {
+  "rewards": {
+   "reward": 1.0
+  }
+ },
+ "verifier_environment_mode": "shared",
+ "exception_info": null,
+ "started_at": "2026-12-15T10:26:29.067122Z",
+ "finished_at": "2026-12-15T10:27:40.201172Z",
+ "environment_setup": {
+  "started_at": "2026-12-15T10:26:29.161070Z",
+  "finished_at": "2026-12-15T10:26:30.337279Z"
+ },
+ "agent_setup": {
+  "started_at": "2026-12-15T10:26:30.337321Z",
+  "finished_at": "2026-12-15T10:26:37.250220Z"
+ },
+ "agent_execution": {
+  "started_at": "2026-12-15T10:26:37.250521Z",
+  "finished_at": "2026-12-15T10:27:35.099777Z"
+ },
+ "verifier": {
+  "started_at": "2026-12-15T10:27:35.722538Z",
+  "finished_at": "2026-12-15T10:27:39.933921Z"
+ },
+ "step_results": null,
+ "reward_valid": true
+}
