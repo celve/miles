@@ -91,6 +91,8 @@ def mistakes(package_dir: Path) -> dict:
         out["value_column_only_pdf"] = functools.partial(
             _scripted, task=task, writes=formulas, pdf=dict(pdf, range=rng)
         )
+        blank = [dict(w, format=";;;") for w in formulas]
+        out["blank_format_pdf"] = functools.partial(_scripted, task=task, writes=blank, pdf=pdf)
         out["whole_workbook_pdf"] = functools.partial(_scripted, task=task, writes=formulas, pdf=dict(pdf, sheet=None))
         report = [0, task["target"]["value_col"]]
         out["id_value_report_pdf"] = functools.partial(
@@ -174,7 +176,7 @@ def grade(facts: dict, package_dir: Path) -> Verdict:
     if task.get("pdf") and facts["pdf"]["status"] == "ok":
         # The PDF is judged against the saved sheet, so without one it cannot pass.
         reasons += (
-            _pdf_diffs(task["target"]["sheet"], saved["text"], facts["pdf"]["pages"])
+            _pdf_diffs(task["target"]["sheet"], saved, facts["pdf"]["pages"])
             if saved
             else ["pdf not checked: no saved sheet"]
         )
@@ -227,22 +229,40 @@ def _same(want, got) -> bool:
     return want == got
 
 
-def _pdf_diffs(sheet: str, saved_text: list, pages: list) -> list[str]:
+def _pdf_diffs(sheet: str, saved: dict, pages: list) -> list[str]:
     """The PDF must be the saved sheet's export: each of its rows, as displayed, one line holding exactly those
-    cells in order, and no other line but the sheet-name header and page footer (Calc's print defaults).
-    Whether the values are right is the workbook check's job, so any number format of the answer passes."""
-    rows = [[v for v in row if v is not None] for row in saved_text]
+    cells in order, and no other line but the sheet-name header and page footer (Calc's print defaults). Every
+    displayed cell must show its value in full (any decimal or percentage rendering of the exact number), so a
+    format that blanks or rounds a cell fails; whether the values are right is the workbook check's job."""
+    reasons = [
+        f"pdf would not show {_col(c)}{r + 1} in full: {text!r} for {value!r}"
+        for r, (cells, shown) in enumerate(zip(saved["cells"], saved["text"], strict=True))
+        for c, (value, text) in enumerate(zip(cells, shown, strict=True))
+        if value is not None and not _shows(value, text)
+    ]
+    rows = [[v for v in row if v is not None] for row in saved["text"]]
     lines = [
         line.strip()
         for page in pages
         for line in page
         if line.strip() and line.strip() != sheet and not re.fullmatch(r"Page \d+", line.strip())
     ]
-    reasons = [f"pdf has no line {' | '.join(r)}" for r in rows if not any(_is_row(line, r) for line in lines)]
+    reasons += [f"pdf has no line {' | '.join(r)}" for r in rows if not any(_is_row(line, r) for line in lines)]
     reasons += [
         f"pdf line not in the {sheet} sheet: {line[:80]}" for line in lines if not any(_is_row(line, r) for r in rows)
     ]
     return reasons[:20]
+
+
+def _shows(value, text: str) -> bool:
+    if isinstance(value, str):
+        return text == value
+    t = text.replace(",", "").strip()
+    try:
+        shown = float(t[:-1]) / 100 if t.endswith("%") else float(t)
+    except ValueError:
+        return False
+    return abs(shown - value) <= 1e-9 * max(1.0, abs(value))
 
 
 def _is_row(line: str, cells: list[str]) -> bool:

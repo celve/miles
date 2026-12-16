@@ -102,10 +102,16 @@ def _package(tmp_path, task, workbook):
 
 def _shown(v, fmt=None):
     """A cell as Calc displays it: General format, or a percentage with one decimal."""
-    if v is None or isinstance(v, str):
+    if v is None:
+        return v
+    if fmt == "blank":
+        return ""
+    if isinstance(v, str):
         return v
     if fmt == "percent":
         return f"{v * 100:.1f}%"
+    if fmt == "rounded":
+        return f"{v:.1f}"
     return str(int(v)) if float(v).is_integer() else f"{v:.10g}"
 
 
@@ -202,6 +208,9 @@ def test_verifier_scores_each_probe_on_its_side(tasks, tmp_path):
             for mode in ("column", "report", "workbook", "stale"):
                 assert calc.grade(_facts(task, expected, pdf=mode), pkg).status == "fail", mode
             assert calc.grade(_facts(task, expected, answer_format="percent"), pkg).status == "pass"
+            assert calc.grade(_facts(task, expected, answer_format="blank"), pkg).status == "fail"
+            if task["attr"] == "Commission rate":
+                assert calc.grade(_facts(task, expected, answer_format="rounded"), pkg).status == "fail"
         hidden = calc.grade(_facts(task, expected, hidden=(other,)), pkg)
         assert hidden.reasons == (f"collateral sheet {other} hidden",)
 
