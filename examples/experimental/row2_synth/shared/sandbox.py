@@ -19,7 +19,6 @@ from examples.experimental.cua_eval.osworld.template import api_opts, template_a
 logger = logging.getLogger(__name__)
 
 GUEST_USER = "user"
-GUEST_HOME = "/home/user"
 GUI_ENV = {"DISPLAY": ":0", "XAUTHORITY": "/home/user/.Xauthority"}
 SANDBOX_TIMEOUT_S = 3600
 READY_TIMEOUT_S = 300
@@ -27,7 +26,7 @@ CREATE_ATTEMPTS = 4
 
 
 class SetupError(RuntimeError):
-    """The package's setup did not produce a ready desktop; the attempt is invalid, not failed."""
+    """No ready desktop: allocation or the package's setup failed; the attempt is invalid, not failed."""
 
 
 class Desktop:
@@ -112,10 +111,6 @@ class Desktop:
             raise RuntimeError(f"/execute failed: {out[:2000]}")
         return result
 
-    def screenshot(self) -> bytes:
-        self.run("curl -s -o /tmp/row2-shot.png http://127.0.0.1:5000/screenshot", user="root")
-        return self.get("/tmp/row2-shot.png") or b""
-
     def wait_for(self, cmd: str, timeout: float = 60, *, user: str = GUEST_USER, gui: bool = False) -> None:
         """Poll until a guest shell command exits 0."""
         deadline = time.time() + timeout
@@ -148,8 +143,11 @@ def load_script(package_dir: Path, name: str) -> ModuleType:
 
 
 def start_attempt(package_dir: Path, template: str | None = None, desktop_factory=Desktop.create) -> Desktop:
-    """A fresh desktop with the package's ``setup(env)`` run on it; raises ``SetupError`` if setup fails."""
-    desktop = desktop_factory(template)
+    """A fresh desktop with the package's ``setup(env)`` run on it; raises ``SetupError`` if either fails."""
+    try:
+        desktop = desktop_factory(template)
+    except Exception as e:
+        raise SetupError(f"desktop allocation failed: {e}") from e
     try:
         load_script(package_dir, "initial_setup").setup(desktop)
     except Exception as e:

@@ -8,6 +8,7 @@ demonstration instead drives Calc's GUI through the learner's ``/execute`` inter
 
 import functools
 import json
+import re
 import shlex
 import time
 from pathlib import Path
@@ -30,7 +31,7 @@ def load_task(package_dir: Path) -> dict:
 
 
 def setup(env, package_dir: Path) -> None:
-    """Put the workbook in the home folder and open it in Calc on its chosen sheet."""
+    """Put the workbook in the home folder and open it in Calc, which shows its first sheet."""
     task = load_task(package_dir)
     data = (Path(package_dir) / WORKBOOK_ASSET).read_bytes()
     env.put(task["file"], data)
@@ -38,8 +39,6 @@ def setup(env, package_dir: Path) -> None:
     env.spawn(f"soffice --calc {shlex.quote(task['file'])}")
     env.wait_for(f"wmctrl -l | grep -qF {shlex.quote(name + ' - LibreOffice Calc')}", timeout=180, gui=True)
     time.sleep(SETTLE_S)
-    # Calc on this image ignores an ODS's saved active sheet, so setup selects it with the keyboard.
-    env.act(_go_to_sheet(task, task["active_sheet"]))
     if env.get(task["file"]) != data:
         raise RuntimeError("the workbook changed while Calc opened it")
     if task.get("pdf") and env.get(task["pdf"]) is not None:
@@ -55,13 +54,10 @@ def golden(env, package_dir: Path) -> None:
 
 
 def alternates(package_dir: Path) -> dict:
-    """Other valid completions: literal values instead of formulas, and (PDF tasks) a whole-workbook PDF."""
+    """Another valid completion: literal values instead of lookup formulas."""
     task = load_task(package_dir)
     values = _value_writes(task, list(task["expected"].values()))
-    out = {"literal_values": lambda env: _scripted(env, task, values, pdf=_pdf(task))}
-    if task.get("pdf"):
-        out["whole_workbook_pdf"] = lambda env: _scripted(env, task, values, pdf=dict(_pdf(task), sheet=None))
-    return out
+    return {"literal_values": functools.partial(_scripted, task=task, writes=values, pdf=_pdf(task))}
 
 
 def mistakes(package_dir: Path) -> dict:
@@ -75,7 +71,10 @@ def mistakes(package_dir: Path) -> dict:
     }
     out["partial"] = functools.partial(_scripted, task=task, writes=_value_writes(task, expected)[:-1], pdf=pdf)
     out["collateral"] = functools.partial(
-        _scripted, task=task, writes=_formula_writes(task) + [_collateral(task)], pdf=pdf
+        _scripted, task=task, writes=_formula_writes(task) + [_collateral(task, formula=False)], pdf=pdf
+    )
+    out["same_value_formula"] = functools.partial(
+        _scripted, task=task, writes=_formula_writes(task) + [_collateral(task, formula=True)], pdf=pdf
     )
     if pdf:
         formulas = _formula_writes(task)
@@ -85,6 +84,11 @@ def mistakes(package_dir: Path) -> dict:
         rng = f"{column}2:{column}{task['target']['n_rows'] + 1}"
         out["value_column_only_pdf"] = functools.partial(
             _scripted, task=task, writes=formulas, pdf=dict(pdf, range=rng)
+        )
+        out["whole_workbook_pdf"] = functools.partial(_scripted, task=task, writes=formulas, pdf=dict(pdf, sheet=None))
+        report = [0, task["target"]["value_col"]]
+        out["id_value_report_pdf"] = functools.partial(
+            _scripted, task=task, writes=formulas, pdf=dict(pdf, columns=report)
         )
     return out
 
@@ -149,19 +153,19 @@ def capture(env, package_dir: Path, archive_dir: Path) -> dict:
 
 
 def grade(facts: dict, package_dir: Path) -> Verdict:
-    """Pass only if the saved workbook is the original plus exactly the expected column, and any PDF shows it."""
+    """Pass only if the saved workbook is the original plus exactly the expected column, and the PDF (if asked
+    for) is that sheet's export: every row of it, each on one line, and nothing else."""
     task = load_task(package_dir)
-    wb = facts["workbook"]
-    if wb["status"] == "error":
-        return Verdict("invalid", (f"workbook reader: {wb.get('error', '')[:300]}",))
-    if wb["status"] == "missing":
-        return Verdict("fail", ("workbook missing",))
-    reasons = _workbook_diffs(task, wb["sheets"])
-    if task.get("pdf"):
-        pdf = facts["pdf"]
-        if pdf["status"] == "error":
-            return Verdict("invalid", (f"pdf reader: {pdf.get('error', '')[:300]}",))
-        reasons += ["pdf missing"] if pdf["status"] == "missing" else _pdf_diffs(task, pdf["pages"])
+    deliverables = {"workbook": facts["workbook"]} | ({"pdf": facts["pdf"]} if task.get("pdf") else {})
+    if broken := [
+        f"{k} reader: {v.get('error', '')[:300]}" for k, v in deliverables.items() if v["status"] == "error"
+    ]:
+        return Verdict("invalid", tuple(broken))
+    reasons = [f"{k} {v['status']}" for k, v in deliverables.items() if v["status"] in ("missing", "unreadable")]
+    if facts["workbook"]["status"] == "ok":
+        reasons += _workbook_diffs(task, facts["workbook"]["sheets"])
+    if task.get("pdf") and facts["pdf"]["status"] == "ok":
+        reasons += _pdf_diffs(task, facts["pdf"]["pages"])
     return Verdict("fail", tuple(reasons)) if reasons else Verdict("pass", ())
 
 
@@ -173,12 +177,22 @@ def _workbook_diffs(task: dict, got_sheets: list) -> list[str]:
     t = task["target"]
     reasons = []
     for (name, rows), got in zip(task["sheets"], got_sheets, strict=True):
-        want = [list(r) for r in rows]
-        if name == t["sheet"]:
-            for i, value in enumerate(task["expected"].values(), start=1):
-                want[i][t["value_col"]] = value
+        want = _final_rows(task) if name == t["sheet"] else rows
         reasons += _grid_diffs(name, want, got["cells"], target_col=t["value_col"] if name == t["sheet"] else None)
+        # The fixtures hold literals only, so a formula outside the answer column is an edit even if its value matches.
+        for key, formula in got["formulas"].items():
+            r, c = map(int, key.split(","))
+            if not (name == t["sheet"] and c == t["value_col"] and 1 <= r <= t["n_rows"]):
+                reasons.append(f"collateral {name}!{_col(c)}{r + 1}: formula {formula}")
     return reasons[:20]
+
+
+def _final_rows(task: dict) -> list[list]:
+    t = task["target"]
+    rows = [list(r) for r in dict(task["sheets"])[t["sheet"]]]
+    for i, value in enumerate(task["expected"].values(), start=1):
+        rows[i][t["value_col"]] = value
+    return rows
 
 
 def _grid_diffs(sheet: str, want: list, got: list, target_col: int | None) -> list[str]:
@@ -202,26 +216,38 @@ def _same(want, got) -> bool:
 
 
 def _pdf_diffs(task: dict, pages: list) -> list[str]:
-    lines = [line for page in pages for line in page]
-    missing = []
-    for order_id, value in task["expected"].items():
-        if not any(_has_token(line, order_id) and _has_token(line, _display(value)) for line in lines):
-            missing.append(f"pdf has no row {order_id} with {_display(value)}")
-    return missing[:20]
+    """Each row of the final sheet must be one PDF line holding exactly its cells in order; any other line
+    except the sheet-name header and page footer (Calc's print defaults) is content from outside the sheet."""
+    sheet = task["target"]["sheet"]
+    rows = [[_display(v) for v in row if v is not None] for row in _final_rows(task)]
+    lines = [
+        line.strip()
+        for page in pages
+        for line in page
+        if line.strip() and line.strip() != sheet and not re.fullmatch(r"Page \d+", line.strip())
+    ]
+    reasons = [f"pdf has no line {' | '.join(r)}" for r in rows if not any(_is_row(line, r) for line in lines)]
+    reasons += [
+        f"pdf line not in the {sheet} sheet: {line[:80]}" for line in lines if not any(_is_row(line, r) for r in rows)
+    ]
+    return reasons[:20]
 
 
-def _has_token(line: str, token: str) -> bool:
-    i = line.find(token)
-    while i >= 0:
-        before, after = line[i - 1 : i], line[i + len(token) : i + len(token) + 1]
-        if not before.strip() and not after.strip():
-            return True
-        i = line.find(token, i + 1)
-    return False
+def _is_row(line: str, cells: list[str]) -> bool:
+    """``line`` is exactly ``cells`` in order, separated by whitespace."""
+    rest = line
+    for cell in cells:
+        if not rest.startswith(cell) or (rest[len(cell) : len(cell) + 1].strip()):
+            return False
+        rest = rest[len(cell) :].lstrip()
+    return rest == ""
 
 
 def _display(value) -> str:
-    return f"{value:g}" if isinstance(value, float) else str(value)
+    """A cell as Calc's General format prints it."""
+    if isinstance(value, float):
+        return str(int(value)) if value.is_integer() else f"{value:.10g}"
+    return str(value)
 
 
 # --- helpers -------------------------------------------------------------------------------------------------
@@ -252,12 +278,14 @@ def _value_writes(task: dict, values: list) -> list[dict]:
     return [{"sheet": t["sheet"], "row": r, "col": t["value_col"], "value": v} for r, v in enumerate(values, start=1)]
 
 
-def _collateral(task: dict) -> dict:
+def _collateral(task: dict, formula: bool) -> dict:
+    """An edit to the first order's Qty: a new value, or the same value as a formula."""
     t = task["target"]
     header = dict(task["sheets"])[t["sheet"]][0]
     qty_col = header.index("Qty")
     qty = dict(task["sheets"])[t["sheet"]][1][qty_col]
-    return {"sheet": t["sheet"], "row": 1, "col": qty_col, "value": qty + 1}
+    edit = {"formula": f"={qty}+0"} if formula else {"value": qty + 1}
+    return {"sheet": t["sheet"], "row": 1, "col": qty_col, **edit}
 
 
 def _go_to_sheet(task: dict, sheet: str) -> str:

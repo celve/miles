@@ -3,7 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from examples.experimental.row2_synth.shared import envelope, qualify
+from examples.experimental.row2_synth.calc import pipeline
+from examples.experimental.row2_synth.shared import envelope, qualify, readers
 from examples.experimental.row2_synth.shared.readers import stable
 
 
@@ -137,3 +138,45 @@ def test_resets_that_disagree_hold_the_package(tmp_path):
 def test_package_scripts_are_loaded_from_the_package(tmp_path):
     pkg = _fake_package(tmp_path)
     assert Path(qualify.load_script(pkg, "golden_patch").__file__) == pkg / "golden_patch.py"
+
+
+def test_allocation_failure_is_invalid_and_reported(tmp_path):
+    def no_capacity(template):
+        raise RuntimeError("sandbox create failed 4 times")
+
+    result = qualify.qualify(_fake_package(tmp_path), tmp_path / "q", desktop_factory=no_capacity)
+    assert not result["admitted"]
+    assert {c["verdict"] for c in result["checks"]} == {"invalid"}
+    assert "allocation failed" in result["checks"][0]["reasons"][0]
+
+
+class FileEnv:
+    def __init__(self, files):
+        self.files = files
+
+    def get(self, path):
+        return self.files.get(path)
+
+    def run(self, cmd, **kw):
+        assert "pdftotext" not in cmd, "a non-PDF must not reach the parser"
+        return ""
+
+
+def test_a_file_that_is_not_a_pdf_is_the_learners_failure(tmp_path):
+    env = FileEnv({"/home/user/a.pdf": b"PK\x03\x04 not a pdf"})
+    facts = readers.read_pdf(env, "/home/user/a.pdf", tmp_path)
+    assert facts["status"] == "unreadable" and (tmp_path / "a.pdf").read_bytes().startswith(b"PK")
+    assert readers.read_pdf(env, "/home/user/b.pdf")["status"] == "missing"
+
+
+def test_qualify_batch_refuses_changed_lineage_or_revision(tmp_path, monkeypatch):
+    batch = tmp_path / "batch"
+    pipeline.generate(batch, count=1, seed=3, groups=("lookup",))
+    monkeypatch.setattr(pipeline, "qualify", lambda *a, **k: pytest.fail("no sandbox may start"))
+    monkeypatch.setattr(pipeline, "_revision", lambda: "another-revision")
+    with pytest.raises(RuntimeError, match="generated at"):
+        pipeline.qualify_batch(batch, None, workers=1, parallel_tasks=1)
+    lineage = next((batch / "lineage").glob("*.json"))
+    lineage.write_text(lineage.read_text().replace('"batch_seed": 3', '"batch_seed": 4'))
+    with pytest.raises(ValueError, match="content is now"):
+        pipeline.qualify_batch(batch, None, workers=1, parallel_tasks=1, any_revision=True)

@@ -3,7 +3,9 @@
     python3 edit_guest.py <spec.json>
 
 spec: {"path", "writes": [{"sheet", "row", "col", "value" | "formula"}], "save": bool,
-       "pdf": null | {"path", "sheet", "range": null | "D2:D9", "before_writes": bool}}
+       "pdf": null | {"path", "sheet", "range": null | "D2:D9", "columns": null | [0, 4], "before_writes": bool}}
+
+``columns`` exports a new sheet holding only those columns of ``sheet`` (a report), after the save.
 """
 
 import json
@@ -18,11 +20,25 @@ def _export_pdf(doc, pdf):
     options = props(FilterName="calc_pdf_Export")
     if pdf.get("sheet"):
         selection = doc.getSheets().getByName(pdf["sheet"])
+        if pdf.get("columns"):
+            selection = _report(doc, selection, pdf["columns"])
         if pdf.get("range"):
             selection = selection.getCellRangeByName(pdf["range"])
         filter_data = uno.Any("[]com.sun.star.beans.PropertyValue", props(Selection=selection))
         options += props(FilterData=filter_data)
     doc.storeToURL(uno.systemPathToFileUrl(pdf["path"]), options)
+
+
+def _report(doc, source, columns):
+    sheets = doc.getSheets()
+    sheets.insertNewByName("Report", sheets.getCount())
+    report = sheets.getByName("Report")
+    cursor = source.createCursor()
+    cursor.gotoEndOfUsedArea(False)
+    for r in range(cursor.getRangeAddress().EndRow + 1):
+        for i, c in enumerate(columns):
+            report.getCellByPosition(i, r).setFormula(source.getCellByPosition(c, r).getString())
+    return report
 
 
 def main(spec_path):

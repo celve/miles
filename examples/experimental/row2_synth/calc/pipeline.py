@@ -4,8 +4,9 @@
     python -m examples.experimental.row2_synth.calc.pipeline generate --out /tmp/calc-batch --count 5 --seed 0
     python -m examples.experimental.row2_synth.calc.pipeline qualify --batch /tmp/calc-batch --workers 6
 
-``generate`` needs no sandbox. ``qualify`` resolves each envelope's ``package_ref`` (refusing a package whose
-digest changed), runs the shared gate, and writes ``qualification/<task_id>/`` and ``report.json``.
+``generate`` needs no sandbox. ``qualify`` resolves each envelope's ``package_ref`` and ``lineage_ref`` (refusing
+one whose digest changed, or a package generated at another code revision), runs the shared gate on the template
+the lineage recorded, and writes ``qualification/<task_id>/`` and ``report.json``.
 """
 
 import argparse
@@ -52,17 +53,29 @@ def generate(out: Path, count: int, seed: int, groups: tuple[str, ...]) -> dict:
     return summary
 
 
-def qualify_batch(batch: Path, template: str, workers: int, parallel_tasks: int) -> dict:
-    envelopes = read_batch(batch)
+def qualify_batch(
+    batch: Path, template: str | None, workers: int, parallel_tasks: int, any_revision: bool = False
+) -> dict:
+    """Qualify every envelope's package on the template its lineage recorded, unless ``template`` overrides it."""
+    revision = _revision()
+    plan = []
+    for env in read_batch(batch):
+        lineage = json.loads(resolve(batch, env.lineage_ref).read_text())
+        if lineage["code_revision"] != revision and not any_revision:
+            raise RuntimeError(
+                f"{env.task_id} was generated at {lineage['code_revision']}, this checkout is {revision}"
+            )
+        plan.append((env.task_id, resolve(batch, env.package_ref), template or lineage["template"]))
 
-    def one(env):
-        package = resolve(batch, env.package_ref)
-        return env.task_id, qualify(package, batch / "qualification" / env.task_id, template=template, workers=workers)
+    def one(item):
+        task_id, package, task_template = item
+        return task_id, qualify(package, batch / "qualification" / task_id, template=task_template, workers=workers)
 
     with ThreadPoolExecutor(parallel_tasks) as pool:
-        results = dict(pool.map(one, envelopes))
+        results = dict(pool.map(one, plan))
     report = {
-        "template": template,
+        "code_revision": revision,
+        "templates": sorted({r["template"] for r in results.values()}),
         "tasks": len(results),
         "admitted": sorted(t for t, r in results.items() if r["admitted"]),
         "held": {
@@ -107,7 +120,8 @@ def _write_package(out: Path, task: dict, workbook: bytes, batch_seed: int) -> s
 
 
 def _revision() -> str:
-    here = Path(__file__).parent
+    """The checkout's commit, marked dirty when anything under row2_synth differs from it."""
+    here = Path(__file__).parents[1]
     rev = subprocess.run(["git", "rev-parse", "HEAD"], cwd=here, capture_output=True, text=True).stdout.strip()
     dirty = subprocess.run(
         ["git", "status", "--porcelain", "--", "."], cwd=here, capture_output=True, text=True
@@ -126,7 +140,8 @@ def main() -> None:
     g.add_argument("--groups", default=",".join(GROUPS))
     q = sub.add_parser("qualify")
     q.add_argument("--batch", type=Path, required=True)
-    q.add_argument("--template", default=None, help="desktop template alias (default: cua_eval's osworld-verified)")
+    q.add_argument("--template", default=None, help="desktop template alias (default: each task's lineage)")
+    q.add_argument("--any-revision", action="store_true", help="qualify packages generated at another revision")
     q.add_argument("--workers", type=int, default=6, help="sandboxes per task at once")
     q.add_argument("--parallel-tasks", type=int, default=2)
     args = parser.parse_args()
@@ -136,8 +151,8 @@ def main() -> None:
             parser.error(f"unknown groups {sorted(unknown)}")
         print(json.dumps(generate(args.out, args.count, args.seed, groups), indent=1))
     else:
-        template = args.template or template_alias()
-        print(json.dumps(qualify_batch(args.batch, template, args.workers, args.parallel_tasks), indent=1))
+        report = qualify_batch(args.batch, args.template, args.workers, args.parallel_tasks, args.any_revision)
+        print(json.dumps(report, indent=1))
 
 
 if __name__ == "__main__":

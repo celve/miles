@@ -67,9 +67,8 @@ def qualify(
             pool.map(lambda p: _run_check(package_dir, p, out_dir / p.name, template, desktop_factory), probes)
         )
     by_name = {r["check"]: r for r in rows}
-    resets_agree = _facts(by_name["reset"]) is not None and stable(_facts(by_name["reset"])) == stable(
-        _facts(by_name["reset_repeat"])
-    )
+    resets = [_facts(out_dir, by_name[k]) for k in ("reset", "reset_repeat")]
+    resets_agree = resets[0] is not None and stable(resets[0]) == stable(resets[1])
     result = {
         "package": str(package_dir),
         "template": template,
@@ -111,8 +110,8 @@ def _run_check(package_dir: Path, probe: Probe, check_dir: Path, template, deskt
     )
 
 
-def _facts(row: dict) -> dict | None:
-    return json.loads(Path(row["facts"]).read_text()) if row["facts"] else None
+def _facts(out_dir: Path, row: dict) -> dict | None:
+    return json.loads((out_dir / row["facts"]).read_text()) if row["facts"] else None
 
 
 def _now() -> str:

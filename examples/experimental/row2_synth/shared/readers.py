@@ -1,7 +1,7 @@
 """Typed state readers: facts about a guest file with its identity (path, sha256), status and capture time.
 
-``status`` is ``ok``, ``missing`` (the file is not there: a deliverable the learner failed to produce) or
-``error`` (the reader itself broke: the attempt is invalid, not failed). Volatile fields sit under ``capture`` so
+``status`` is ``ok``; ``missing`` (no file) or ``unreadable`` (a file that is not a valid one of its kind): a
+deliverable the learner failed to produce; or ``error``: the reader itself broke, so the attempt is invalid. Volatile fields sit under ``capture`` so
 two resets can be compared on the rest. Each reader also archives the raw bytes it read under ``archive_dir``.
 """
 
@@ -18,13 +18,16 @@ _GUEST_FILES = ("uno_guest.py", "workbook_guest.py")
 
 def read_workbook(env, path: str, archive_dir: Path | None = None) -> dict:
     """Every sheet of a saved workbook as typed cells, through LibreOffice UNO after a full recalculation."""
-    facts = _identify(env, path, "workbook/uno", archive_dir)
+    facts, _ = _identify(env, path, "workbook/uno", archive_dir)
     if facts["status"] != "ok":
         return facts
     try:
         _install(env)
-        out = env.run(f"cd {GUEST_DIR} && python3 workbook_guest.py {shlex.quote(path)}", timeout=180)
-        facts["sheets"] = json.loads(out)["sheets"]
+        out = json.loads(env.run(f"cd {GUEST_DIR} && python3 workbook_guest.py {shlex.quote(path)}", timeout=180))
+        if "unreadable" in out:
+            facts.update(status="unreadable", error=out["unreadable"][-2000:])
+        else:
+            facts["sheets"] = out["sheets"]
     except Exception as e:
         facts.update(status="error", error=str(e)[-2000:])
     return facts
@@ -32,9 +35,11 @@ def read_workbook(env, path: str, archive_dir: Path | None = None) -> dict:
 
 def read_pdf(env, path: str, archive_dir: Path | None = None) -> dict:
     """A saved PDF's text, one list of lines per page, from poppler's ``pdftotext -layout``."""
-    facts = _identify(env, path, "pdf/pdftotext", archive_dir)
+    facts, data = _identify(env, path, "pdf/pdftotext", archive_dir)
     if facts["status"] != "ok":
         return facts
+    if b"%PDF-" not in data[:1024]:
+        return dict(facts, status="unreadable", error="no %PDF- header in the first 1024 bytes")
     try:
         text = env.run(f"pdftotext -layout {shlex.quote(path)} -", timeout=120)
         pages = text.split("\f")
@@ -55,20 +60,20 @@ def stable(facts):
     return facts
 
 
-def _identify(env, path: str, reader: str, archive_dir: Path | None) -> dict:
+def _identify(env, path: str, reader: str, archive_dir: Path | None) -> tuple[dict, bytes | None]:
     facts = {"reader": reader, "path": path, "status": "ok", "capture": {"at": _now()}}
     try:
         data = env.get(path)
     except Exception as e:
-        return dict(facts, status="error", error=str(e)[-2000:])
+        return dict(facts, status="error", error=str(e)[-2000:]), None
     if data is None:
-        return dict(facts, status="missing")
+        return dict(facts, status="missing"), None
     facts["sha256"] = hashlib.sha256(data).hexdigest()
     facts["capture"]["mtime"] = env.run(f"stat -c %Y {shlex.quote(path)}", check=False).strip()
     if archive_dir is not None:
         archive_dir.mkdir(parents=True, exist_ok=True)
         (archive_dir / Path(path).name).write_bytes(data)
-    return facts
+    return facts, data
 
 
 def _install(env) -> None:

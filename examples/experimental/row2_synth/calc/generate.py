@@ -75,7 +75,6 @@ def build_task(task_id: str, cell: Cell, seed: int) -> tuple[dict, bytes]:
         "cell": cell.__dict__,
         "seed": seed,
         "file": f"{GUEST_DIR}/{rng.choice(_FILES)}.ods",
-        "active_sheet": rng.choice(order),
         "sheets": [[name, sheets[name]] for name in order],
         "target": {"sheet": target_name, "key_col": key_col, "value_col": value_col, "n_rows": len(orders)},
         "ref": {"sheet": ref_name, "n_rows": len(branches), "attr_index": attr_index},

@@ -45,7 +45,11 @@ def _sheet(sheet):
 
 def main(path):
     with office() as desktop:
-        doc = load(desktop, path, read_only=True)
+        try:
+            doc = load(desktop, path, read_only=True)
+        except Exception as e:  # LibreOffice is up but cannot open this file: the file is at fault.
+            json.dump({"unreadable": f"{type(e).__name__}: {e}"}, sys.stdout)
+            return
         try:
             doc.calculateAll()
             sheets = doc.getSheets()

@@ -100,7 +100,7 @@ def _package(tmp_path, task, workbook):
     return pkg
 
 
-def _facts(task, values=None, extra=None, pdf="rows"):
+def _facts(task, values=None, extra=None, pdf="rows", formulas=None):
     """What the readers would report after writing ``values`` into the target column."""
     sheets = copy.deepcopy(task["sheets"])
     t = task["target"]
@@ -110,39 +110,68 @@ def _facts(task, values=None, extra=None, pdf="rows"):
                 rows[i][t["value_col"]] = v
     for sheet, r, c, v in extra or []:
         dict(sheets)[sheet][r][c] = v
-    wb = {"status": "ok", "sheets": [{"name": n, "cells": _floats(rows), "formulas": {}} for n, rows in sheets]}
+    wb = {
+        "status": "ok",
+        "sheets": [{"name": n, "cells": _floats(rows), "formulas": (formulas or {}).get(n, {})} for n, rows in sheets],
+    }
     facts = {"workbook": wb}
     if task.get("pdf"):
-        if pdf == "missing":
-            facts["pdf"] = {"status": "missing"}
-        else:
-            target = dict(sheets)[t["sheet"]]
-            lines = ["   ".join(calc._display(v) for v in row if v is not None) for row in target]
-            if pdf == "column":
-                lines = [calc._display(row[t["value_col"]]) for row in target if row[t["value_col"]] is not None]
-            facts["pdf"] = {"status": "ok", "pages": [[t["sheet"], *lines, "Page 1"]]}
+        facts["pdf"] = (
+            {"status": pdf} if pdf in ("missing", "unreadable") else {"status": "ok", "pages": _pages(t, sheets, pdf)}
+        )
     return facts
+
+
+def _pages(t, sheets, mode):
+    def lines(rows, cols=None):
+        return [
+            "   ".join(calc._display(v) for i, v in enumerate(row) if v is not None and (cols is None or i in cols))
+            for row in rows
+        ]
+
+    target = dict(sheets)[t["sheet"]]
+    if mode == "column":
+        return [[t["sheet"], *lines(target[1:], {t["value_col"]}), "Page 1"]]
+    if mode == "report":
+        return [["Report", *lines(target, {0, t["value_col"]}), "Page 1"]]
+    pages = [[t["sheet"], *lines(target), "Page 1"]]
+    if mode == "workbook":
+        pages += [[name, *lines(rows), f"Page {i + 2}"] for i, (name, rows) in enumerate(sheets) if name != t["sheet"]]
+    return pages
+
+
+def _qty_cell(task):
+    t = task["target"]
+    rows = dict(task["sheets"])[t["sheet"]]
+    return rows[0].index("Qty"), rows[1][rows[0].index("Qty")]
 
 
 def test_verifier_scores_each_probe_on_its_side(tasks, tmp_path):
     for task, workbook in tasks:
         pkg = _package(tmp_path, task, workbook)
+        t = task["target"]
         expected = list(task["expected"].values())
         assert calc.grade(_facts(task, expected), pkg).status == "pass"
+        answer_formulas = {t["sheet"]: {f"{r},{t['value_col']}": "=VLOOKUP(...)" for r in range(1, t["n_rows"] + 1)}}
+        assert calc.grade(_facts(task, expected, formulas=answer_formulas), pkg).status == "pass"
         assert calc.grade(_facts(task), pkg).status == "fail"
         for name, values in calc.mistake_values(task, dict(task["sheets"])).items():
             assert calc.grade(_facts(task, values), pkg).status == "fail", name
         assert calc.grade(_facts(task, expected[:-1]), pkg).status == "fail"
-        t = task["target"]
-        qty = dict(task["sheets"])[t["sheet"]][0].index("Qty")
-        collateral = (t["sheet"], 1, qty, dict(task["sheets"])[t["sheet"]][1][qty] + 1)
-        verdict = calc.grade(_facts(task, expected, extra=[collateral]), pkg)
+        qty_col, qty = _qty_cell(task)
+        verdict = calc.grade(_facts(task, expected, extra=[(t["sheet"], 1, qty_col, qty + 1)]), pkg)
         assert verdict.status == "fail" and verdict.reasons[0].startswith("collateral")
+        same_value = _facts(task, expected, formulas={t["sheet"]: {f"1,{qty_col}": f"={qty}+0"}})
+        assert calc.grade(same_value, pkg).reasons == (
+            f"collateral {t['sheet']}!{calc._col(qty_col)}2: formula ={qty}+0",
+        )
         other = next(n for n, _ in task["sheets"] if n != t["sheet"])
         assert calc.grade(_facts(task, expected, extra=[(other, 0, 0, "edited")]), pkg).status == "fail"
         if task.get("pdf"):
             assert calc.grade(_facts(task, expected, pdf="missing"), pkg).reasons == ("pdf missing",)
-            assert calc.grade(_facts(task, expected, pdf="column"), pkg).status == "fail"
+            assert calc.grade(_facts(task, expected, pdf="unreadable"), pkg).reasons == ("pdf unreadable",)
+            for mode in ("column", "report", "workbook"):
+                assert calc.grade(_facts(task, expected, pdf=mode), pkg).status == "fail", mode
 
 
 def test_verifier_invalid_and_structure(tasks, tmp_path):
@@ -156,16 +185,19 @@ def test_verifier_invalid_and_structure(tasks, tmp_path):
     pdf_broken["pdf"] = {"status": "error", "error": "pdftotext died"}
     assert calc.grade(pdf_broken, pkg).status == "invalid"
     assert calc.grade({"workbook": {"status": "missing"}, "pdf": {"status": "missing"}}, pkg).status == "fail"
+    assert calc.grade({"workbook": {"status": "unreadable"}, "pdf": {"status": "missing"}}, pkg).status == "fail"
     renamed = _facts(task, expected)
     renamed["workbook"]["sheets"][0]["name"] += " (2)"
     assert calc.grade(renamed, pkg).status == "fail"
     assert calc.grade(_facts(task, [str(v) + " " for v in expected]), pkg).status == "fail"
 
 
-def test_pdf_token_match_is_whole_word():
-    assert calc._has_token("K-210   SP6   Ben Lau", "Ben Lau")
-    assert not calc._has_token("K-210   SP6   Ben Laurent", "Ben Lau")
-    assert not calc._has_token("XK-2100 Ben Lau", "K-210")
+def test_pdf_row_match_is_exact():
+    assert calc._is_row("K-210   SP6   25   Ben Lau", ["K-210", "SP6", "25", "Ben Lau"])
+    assert not calc._is_row("K-210   SP6   25   Ben Laurent", ["K-210", "SP6", "25", "Ben Lau"])
+    assert not calc._is_row("K-210   Ben Lau", ["K-210", "SP6", "25", "Ben Lau"])
+    assert not calc._is_row("K-210   SP6   25   Ben Lau   extra", ["K-210", "SP6", "25", "Ben Lau"])
+    assert calc._display(25.0) == "25" and calc._display(0.035) == "0.035" and calc._display(1234.56) == "1234.56"
 
 
 def test_package_scripts_are_the_category_shims(tasks, tmp_path):
