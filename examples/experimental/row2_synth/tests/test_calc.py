@@ -170,6 +170,10 @@ def _pages(t, text, mode):
     if mode == "report":
         return [["Report", *lines(target, {0, t["value_col"]}), "Page 1"]]
     pages = [[t["sheet"], *lines(target), "Page 1"]]
+    if mode == "reversed":
+        return [[t["sheet"], *lines(target[:1]), *reversed(lines(target[1:])), "Page 1"]]
+    if mode == "duplicated":
+        return pages + pages
     if mode == "workbook":
         pages += [[n, *lines(rows), f"Page {i + 2}"] for i, (n, rows) in enumerate(text.items()) if n != t["sheet"]]
     return pages
@@ -205,7 +209,7 @@ def test_verifier_scores_each_probe_on_its_side(tasks, tmp_path):
         if task.get("pdf"):
             assert calc.grade(_facts(task, expected, pdf="missing"), pkg).reasons == ("pdf missing",)
             assert calc.grade(_facts(task, expected, pdf="unreadable"), pkg).reasons == ("pdf unreadable",)
-            for mode in ("column", "report", "workbook", "stale"):
+            for mode in ("column", "report", "workbook", "stale", "reversed", "duplicated"):
                 assert calc.grade(_facts(task, expected, pdf=mode), pkg).status == "fail", mode
             assert calc.grade(_facts(task, expected, answer_format="percent"), pkg).status == "pass"
             assert calc.grade(_facts(task, expected, answer_format="blank"), pkg).status == "fail"

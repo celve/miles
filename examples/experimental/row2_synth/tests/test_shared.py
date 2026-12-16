@@ -187,3 +187,9 @@ def test_qualify_batch_refuses_changed_lineage_or_revision(tmp_path, monkeypatch
     lineage.write_text(lineage.read_text().replace('"batch_seed": 3', '"batch_seed": 4'))
     with pytest.raises(ValueError, match="content is now"):
         pipeline.qualify_batch(batch, None, workers=1, parallel_tasks=1, any_revision=True)
+
+
+def test_gate_runs_from_a_relative_output_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    result = qualify.qualify(_fake_package(tmp_path), Path("batch/qualification/t1"), desktop_factory=FakeDesktop)
+    assert result["admitted"] and result["checks"][0]["facts"] == "reset/facts.json"

@@ -230,8 +230,8 @@ def _same(want, got) -> bool:
 
 
 def _pdf_diffs(sheet: str, saved: dict, pages: list) -> list[str]:
-    """The PDF must be the saved sheet's export: each of its rows, as displayed, one line holding exactly those
-    cells in order, and no other line but the sheet-name header and page footer (Calc's print defaults). Every
+    """The PDF must be the saved sheet's export: its rows in order, as displayed, one line each holding exactly
+    those cells, and no other line but the sheet-name header and page footer (Calc's print defaults). Every
     displayed cell must show its value in full (any decimal or percentage rendering of the exact number), so a
     format that blanks or rounds a cell fails; whether the values are right is the workbook check's job."""
     reasons = [
@@ -240,17 +240,21 @@ def _pdf_diffs(sheet: str, saved: dict, pages: list) -> list[str]:
         for c, (value, text) in enumerate(zip(cells, shown, strict=True))
         if value is not None and not _shows(value, text)
     ]
-    rows = [[v for v in row if v is not None] for row in saved["text"]]
+    rows = [r for r in ([v for v in row if v is not None] for row in saved["text"]) if r]
     lines = [
         line.strip()
         for page in pages
         for line in page
         if line.strip() and line.strip() != sheet and not re.fullmatch(r"Page \d+", line.strip())
     ]
-    reasons += [f"pdf has no line {' | '.join(r)}" for r in rows if not any(_is_row(line, r) for line in lines)]
-    reasons += [
-        f"pdf line not in the {sheet} sheet: {line[:80]}" for line in lines if not any(_is_row(line, r) for r in rows)
-    ]
+    for i in range(max(len(rows), len(lines))):
+        row, line = rows[i] if i < len(rows) else None, lines[i] if i < len(lines) else None
+        if row is None:
+            reasons.append(f"pdf line not in the {sheet} sheet: {line[:80]}")
+        elif line is None:
+            reasons.append(f"pdf has no line {' | '.join(row)}")
+        elif not _is_row(line, row):
+            reasons.append(f"pdf line {i + 1} is {line[:80]!r}, not {' | '.join(row)}")
     return reasons[:20]
 
 

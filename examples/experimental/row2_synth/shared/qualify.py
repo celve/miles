@@ -106,7 +106,12 @@ def _run_check(package_dir: Path, probe: Probe, check_dir: Path, template, deskt
     archived = verifier.grade(json.loads(facts_path.read_text()))
     ok = live.status == probe.expect and archived == live
     return dict(
-        row, facts=str(facts_path), verdict=live.status, reasons=list(live.reasons), archived=archived.status, ok=ok
+        row,
+        facts=str(facts_path.relative_to(check_dir.parent)),
+        verdict=live.status,
+        reasons=list(live.reasons),
+        archived=archived.status,
+        ok=ok,
     )
 
 
