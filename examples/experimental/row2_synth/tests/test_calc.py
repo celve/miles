@@ -100,8 +100,17 @@ def _package(tmp_path, task, workbook):
     return pkg
 
 
-def _facts(task, values=None, extra=None, pdf="rows", formulas=None):
-    """What the readers would report after writing ``values`` into the target column."""
+def _shown(v, fmt=None):
+    """A cell as Calc displays it: General format, or a percentage with one decimal."""
+    if v is None or isinstance(v, str):
+        return v
+    if fmt == "percent":
+        return f"{v * 100:.1f}%"
+    return str(int(v)) if float(v).is_integer() else f"{v:.10g}"
+
+
+def _facts(task, values=None, extra=None, pdf="rows", formulas=None, hidden=(), answer_format=None):
+    """What the readers would report after writing ``values`` into the target column and exporting a PDF."""
     sheets = copy.deepcopy(task["sheets"])
     t = task["target"]
     for name, rows in sheets:
@@ -110,33 +119,53 @@ def _facts(task, values=None, extra=None, pdf="rows", formulas=None):
                 rows[i][t["value_col"]] = v
     for sheet, r, c, v in extra or []:
         dict(sheets)[sheet][r][c] = v
+    text = {
+        n: [
+            [
+                _shown(v, answer_format if (n == t["sheet"] and c == t["value_col"] and r) else None)
+                for c, v in enumerate(row)
+            ]
+            for r, row in enumerate(rows)
+        ]
+        for n, rows in sheets
+    }
     wb = {
         "status": "ok",
-        "sheets": [{"name": n, "cells": _floats(rows), "formulas": (formulas or {}).get(n, {})} for n, rows in sheets],
+        "sheets": [
+            {
+                "name": n,
+                "visible": n not in hidden,
+                "cells": _floats(rows),
+                "text": text[n],
+                "formulas": (formulas or {}).get(n, {}),
+            }
+            for n, rows in sheets
+        ],
     }
     facts = {"workbook": wb}
     if task.get("pdf"):
+        original = {n: [[_shown(v) for v in row] for row in rows] for n, rows in task["sheets"]}
+        shown = original if pdf == "stale" else text
         facts["pdf"] = (
-            {"status": pdf} if pdf in ("missing", "unreadable") else {"status": "ok", "pages": _pages(t, sheets, pdf)}
+            {"status": pdf} if pdf in ("missing", "unreadable") else {"status": "ok", "pages": _pages(t, shown, pdf)}
         )
     return facts
 
 
-def _pages(t, sheets, mode):
+def _pages(t, text, mode):
     def lines(rows, cols=None):
         return [
-            "   ".join(calc._display(v) for i, v in enumerate(row) if v is not None and (cols is None or i in cols))
-            for row in rows
+            "   ".join(v for i, v in enumerate(row) if v is not None and (cols is None or i in cols)) for row in rows
         ]
 
-    target = dict(sheets)[t["sheet"]]
+    target = text[t["sheet"]]
     if mode == "column":
         return [[t["sheet"], *lines(target[1:], {t["value_col"]}), "Page 1"]]
     if mode == "report":
         return [["Report", *lines(target, {0, t["value_col"]}), "Page 1"]]
     pages = [[t["sheet"], *lines(target), "Page 1"]]
     if mode == "workbook":
-        pages += [[name, *lines(rows), f"Page {i + 2}"] for i, (name, rows) in enumerate(sheets) if name != t["sheet"]]
+        pages += [[n, *lines(rows), f"Page {i + 2}"] for i, (n, rows) in enumerate(text.items()) if n != t["sheet"]]
     return pages
 
 
@@ -170,8 +199,11 @@ def test_verifier_scores_each_probe_on_its_side(tasks, tmp_path):
         if task.get("pdf"):
             assert calc.grade(_facts(task, expected, pdf="missing"), pkg).reasons == ("pdf missing",)
             assert calc.grade(_facts(task, expected, pdf="unreadable"), pkg).reasons == ("pdf unreadable",)
-            for mode in ("column", "report", "workbook"):
+            for mode in ("column", "report", "workbook", "stale"):
                 assert calc.grade(_facts(task, expected, pdf=mode), pkg).status == "fail", mode
+            assert calc.grade(_facts(task, expected, answer_format="percent"), pkg).status == "pass"
+        hidden = calc.grade(_facts(task, expected, hidden=(other,)), pkg)
+        assert hidden.reasons == (f"collateral sheet {other} hidden",)
 
 
 def test_verifier_invalid_and_structure(tasks, tmp_path):
@@ -197,7 +229,6 @@ def test_pdf_row_match_is_exact():
     assert not calc._is_row("K-210   SP6   25   Ben Laurent", ["K-210", "SP6", "25", "Ben Lau"])
     assert not calc._is_row("K-210   Ben Lau", ["K-210", "SP6", "25", "Ben Lau"])
     assert not calc._is_row("K-210   SP6   25   Ben Lau   extra", ["K-210", "SP6", "25", "Ben Lau"])
-    assert calc._display(25.0) == "25" and calc._display(0.035) == "0.035" and calc._display(1234.56) == "1234.56"
 
 
 def test_package_scripts_are_the_category_shims(tasks, tmp_path):

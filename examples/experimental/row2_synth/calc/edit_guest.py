@@ -2,7 +2,7 @@
 
     python3 edit_guest.py <spec.json>
 
-spec: {"path", "writes": [{"sheet", "row", "col", "value" | "formula"}], "save": bool,
+spec: {"path", "writes": [{"sheet", "row", "col", "value" | "formula", "format"?}], "hide": [sheet],
        "pdf": null | {"path", "sheet", "range": null | "D2:D9", "columns": null | [0, 4], "before_writes": bool}}
 
 ``columns`` exports a new sheet holding only those columns of ``sheet`` (a report), after the save.
@@ -27,6 +27,12 @@ def _export_pdf(doc, pdf):
         filter_data = uno.Any("[]com.sun.star.beans.PropertyValue", props(Selection=selection))
         options += props(FilterData=filter_data)
     doc.storeToURL(uno.systemPathToFileUrl(pdf["path"]), options)
+
+
+def _format_key(doc, code):
+    formats, locale = doc.getNumberFormats(), uno.createUnoStruct("com.sun.star.lang.Locale")
+    key = formats.queryKey(code, locale, False)
+    return key if key != -1 else formats.addNew(code, locale)
 
 
 def _report(doc, source, columns):
@@ -58,9 +64,12 @@ def main(spec_path):
                     cell.setString(w["value"])
                 else:
                     cell.setValue(w["value"])
+                if "format" in w:
+                    cell.NumberFormat = _format_key(doc, w["format"])
+            for name in spec.get("hide", []):
+                sheets.getByName(name).IsVisible = False
             doc.calculateAll()
-            if spec.get("save", True):
-                doc.store()
+            doc.store()
             if pdf and not pdf.get("before_writes"):
                 _export_pdf(doc, pdf)
         finally:

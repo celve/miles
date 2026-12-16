@@ -133,7 +133,7 @@ def _instruction(task: dict) -> str:
     text = (
         f"In {file} in your home folder, fill the empty {task['attr']} column on the {t['sheet']} sheet with each "
         f"order's {_ATTR_PHRASE[task['attr']]} from the {ref['sheet']} sheet, matching on the {key} code. "
-        "Save the workbook in place and leave everything else unchanged."
+        "Save the workbook in place. Do not change any other cell or any sheet's name, order or visibility."
     )
     if task.get("pdf"):
         text += f" Then export the {t['sheet']} sheet as {task['pdf'].rsplit('/', 1)[1]} in the same folder."

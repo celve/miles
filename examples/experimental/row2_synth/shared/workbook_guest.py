@@ -29,18 +29,23 @@ def _sheet(sheet):
     cursor = sheet.createCursor()
     cursor.gotoEndOfUsedArea(False)
     end = cursor.getRangeAddress()
-    rows, formulas = [], {}
+    rows, text, formulas = [], [], {}
     for r in range(end.EndRow + 1):
-        row = []
+        row, shown = [], []
         for c in range(end.EndColumn + 1):
-            value, formula = _cell(sheet.getCellByPosition(c, r))
+            cell = sheet.getCellByPosition(c, r)
+            value, formula = _cell(cell)
             row.append(value)
+            shown.append(cell.getString() if value is not None else None)
             if formula is not None:
                 formulas[f"{r},{c}"] = formula
         rows.append(row)
+        text.append(shown)
     while rows and all(v is None for v in rows[-1]):
         rows.pop()
-    return {"name": sheet.getName(), "cells": rows, "formulas": formulas}
+        text.pop()
+    # text: each cell as its number format displays it, which is what a print or PDF export shows.
+    return {"name": sheet.getName(), "visible": sheet.IsVisible, "cells": rows, "text": text, "formulas": formulas}
 
 
 def main(path):

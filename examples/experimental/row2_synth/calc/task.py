@@ -54,10 +54,14 @@ def golden(env, package_dir: Path) -> None:
 
 
 def alternates(package_dir: Path) -> dict:
-    """Another valid completion: literal values instead of lookup formulas."""
+    """Other valid completions: literal values instead of lookup formulas, and the answer formatted as a percentage."""
     task = load_task(package_dir)
     values = _value_writes(task, list(task["expected"].values()))
-    return {"literal_values": functools.partial(_scripted, task=task, writes=values, pdf=_pdf(task))}
+    percent = [dict(w, format="0.0%") for w in _formula_writes(task)]
+    return {
+        "literal_values": functools.partial(_scripted, task=task, writes=values, pdf=_pdf(task)),
+        "percent_format": functools.partial(_scripted, task=task, writes=percent, pdf=_pdf(task)),
+    }
 
 
 def mistakes(package_dir: Path) -> dict:
@@ -73,6 +77,8 @@ def mistakes(package_dir: Path) -> dict:
     out["collateral"] = functools.partial(
         _scripted, task=task, writes=_formula_writes(task) + [_collateral(task, formula=False)], pdf=pdf
     )
+    other = next(n for n, _ in task["sheets"] if n != task["target"]["sheet"])
+    out["hidden_sheet"] = functools.partial(_scripted, task=task, writes=_formula_writes(task), pdf=pdf, hide=[other])
     out["same_value_formula"] = functools.partial(
         _scripted, task=task, writes=_formula_writes(task) + [_collateral(task, formula=True)], pdf=pdf
     )
@@ -164,8 +170,14 @@ def grade(facts: dict, package_dir: Path) -> Verdict:
     reasons = [f"{k} {v['status']}" for k, v in deliverables.items() if v["status"] in ("missing", "unreadable")]
     if facts["workbook"]["status"] == "ok":
         reasons += _workbook_diffs(task, facts["workbook"]["sheets"])
+    saved = {s["name"]: s for s in facts["workbook"].get("sheets", [])}.get(task["target"]["sheet"])
     if task.get("pdf") and facts["pdf"]["status"] == "ok":
-        reasons += _pdf_diffs(task, facts["pdf"]["pages"])
+        # The PDF is judged against the saved sheet, so without one it cannot pass.
+        reasons += (
+            _pdf_diffs(task["target"]["sheet"], saved["text"], facts["pdf"]["pages"])
+            if saved
+            else ["pdf not checked: no saved sheet"]
+        )
     return Verdict("fail", tuple(reasons)) if reasons else Verdict("pass", ())
 
 
@@ -175,7 +187,7 @@ def _workbook_diffs(task: dict, got_sheets: list) -> list[str]:
     if got_names != want_names:
         return [f"sheets {got_names} != {want_names}"]
     t = task["target"]
-    reasons = []
+    reasons = [f"collateral sheet {s['name']} hidden" for s in got_sheets if not s["visible"]]
     for (name, rows), got in zip(task["sheets"], got_sheets, strict=True):
         want = _final_rows(task) if name == t["sheet"] else rows
         reasons += _grid_diffs(name, want, got["cells"], target_col=t["value_col"] if name == t["sheet"] else None)
@@ -215,11 +227,11 @@ def _same(want, got) -> bool:
     return want == got
 
 
-def _pdf_diffs(task: dict, pages: list) -> list[str]:
-    """Each row of the final sheet must be one PDF line holding exactly its cells in order; any other line
-    except the sheet-name header and page footer (Calc's print defaults) is content from outside the sheet."""
-    sheet = task["target"]["sheet"]
-    rows = [[_display(v) for v in row if v is not None] for row in _final_rows(task)]
+def _pdf_diffs(sheet: str, saved_text: list, pages: list) -> list[str]:
+    """The PDF must be the saved sheet's export: each of its rows, as displayed, one line holding exactly those
+    cells in order, and no other line but the sheet-name header and page footer (Calc's print defaults).
+    Whether the values are right is the workbook check's job, so any number format of the answer passes."""
+    rows = [[v for v in row if v is not None] for row in saved_text]
     lines = [
         line.strip()
         for page in pages
@@ -241,13 +253,6 @@ def _is_row(line: str, cells: list[str]) -> bool:
             return False
         rest = rest[len(cell) :].lstrip()
     return rest == ""
-
-
-def _display(value) -> str:
-    """A cell as Calc's General format prints it."""
-    if isinstance(value, float):
-        return str(int(value)) if value.is_integer() else f"{value:.10g}"
-    return str(value)
 
 
 # --- helpers -------------------------------------------------------------------------------------------------
@@ -299,7 +304,7 @@ def _col(index: int) -> str:
     return chr(ord("A") + index)
 
 
-def _scripted(env, task: dict, writes: list[dict], pdf: dict | None, save: bool = True) -> None:
+def _scripted(env, task: dict, writes: list[dict], pdf: dict | None, hide: tuple = ()) -> None:
     """Close the desktop's Calc, then edit the saved workbook over UNO."""
     name = task["file"].rsplit("/", 1)[1]
     env.run("pkill -x soffice.bin; sleep 2; true", check=False)
@@ -307,5 +312,7 @@ def _scripted(env, task: dict, writes: list[dict], pdf: dict | None, save: bool 
     env.run(f"mkdir -p {GUEST_DIR}")
     env.put(f"{GUEST_DIR}/uno_guest.py", (Path(readers.__file__).parent / "uno_guest.py").read_text())
     env.put(f"{GUEST_DIR}/edit_guest.py", (_HERE / "edit_guest.py").read_text())
-    env.put(f"{GUEST_DIR}/spec.json", json.dumps({"path": task["file"], "writes": writes, "save": save, "pdf": pdf}))
+    env.put(
+        f"{GUEST_DIR}/spec.json", json.dumps({"path": task["file"], "writes": writes, "hide": list(hide), "pdf": pdf})
+    )
     env.run(f"cd {GUEST_DIR} && python3 edit_guest.py spec.json", timeout=180)

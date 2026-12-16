@@ -17,7 +17,8 @@ _GUEST_FILES = ("uno_guest.py", "workbook_guest.py")
 
 
 def read_workbook(env, path: str, archive_dir: Path | None = None) -> dict:
-    """Every sheet of a saved workbook as typed cells, through LibreOffice UNO after a full recalculation."""
+    """Every sheet of a saved workbook (name, visibility, typed values, displayed text, formulas), read through
+    LibreOffice UNO after a full recalculation."""
     facts, _ = _identify(env, path, "workbook/uno", archive_dir)
     if facts["status"] != "ok":
         return facts
@@ -41,8 +42,14 @@ def read_pdf(env, path: str, archive_dir: Path | None = None) -> dict:
     if b"%PDF-" not in data[:1024]:
         return dict(facts, status="unreadable", error="no %PDF- header in the first 1024 bytes")
     try:
-        text = env.run(f"pdftotext -layout {shlex.quote(path)} -", timeout=120)
-        pages = text.split("\f")
+        out = "/tmp/row2-pdftotext.txt"
+        cmd = f"rm -f {out}; pdftotext -layout {shlex.quote(path)} {out} 2>/dev/null; echo $?"
+        code = env.run(cmd, timeout=120).strip()
+        if code == "1":  # pdftotext's exit code for a file it cannot open or parse: the learner's file.
+            return dict(facts, status="unreadable", error="pdftotext could not open or parse the file")
+        if code != "0":
+            raise RuntimeError(f"pdftotext exited {code}")
+        pages = env.get(out).decode().split("\f")
         if pages and not pages[-1].strip():
             pages.pop()
         facts["pages"] = [[line.rstrip() for line in page.splitlines()] for page in pages]

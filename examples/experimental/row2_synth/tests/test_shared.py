@@ -151,14 +151,18 @@ def test_allocation_failure_is_invalid_and_reported(tmp_path):
 
 
 class FileEnv:
-    def __init__(self, files):
-        self.files = files
+    """Guest files by path; ``pdftotext`` exits with ``exit_code``."""
+
+    def __init__(self, files, exit_code=None):
+        self.files, self.exit_code = files, exit_code
 
     def get(self, path):
         return self.files.get(path)
 
     def run(self, cmd, **kw):
-        assert "pdftotext" not in cmd, "a non-PDF must not reach the parser"
+        if "pdftotext" in cmd:
+            assert self.exit_code is not None, "a non-PDF must not reach the parser"
+            return f"{self.exit_code}\n"
         return ""
 
 
@@ -167,6 +171,9 @@ def test_a_file_that_is_not_a_pdf_is_the_learners_failure(tmp_path):
     facts = readers.read_pdf(env, "/home/user/a.pdf", tmp_path)
     assert facts["status"] == "unreadable" and (tmp_path / "a.pdf").read_bytes().startswith(b"PK")
     assert readers.read_pdf(env, "/home/user/b.pdf")["status"] == "missing"
+    truncated = {"/home/user/a.pdf": b"%PDF-1.4\n"}
+    assert readers.read_pdf(FileEnv(truncated, exit_code=1), "/home/user/a.pdf")["status"] == "unreadable"
+    assert readers.read_pdf(FileEnv(truncated, exit_code=127), "/home/user/a.pdf")["status"] == "error"
 
 
 def test_qualify_batch_refuses_changed_lineage_or_revision(tmp_path, monkeypatch):
