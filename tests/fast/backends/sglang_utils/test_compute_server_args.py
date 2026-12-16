@@ -210,9 +210,10 @@ class TestOutputStore:
 
 def test_routing_replay_forcing_turns_forcing_on_in_the_engine(monkeypatch):
     fields = [("gated_launch_port", int), ("enable_routed_experts_forcing", bool)]
-    monkeypatch.setattr(sglang_engine, "ServerArgs", dataclasses.make_dataclass("ServerArgs", fields))
+    args = make_args(use_rollout_routing_replay_forcing=True)
+    monkeypatch.setattr("sglang.srt.server_args.ServerArgs", dataclasses.make_dataclass("ServerArgs", fields))
 
-    assert compute(make_args(use_rollout_routing_replay_forcing=True))["enable_routed_experts_forcing"] is True
+    assert compute(args)["enable_routed_experts_forcing"] is True
 
 
 class TestAdapterOwnership:

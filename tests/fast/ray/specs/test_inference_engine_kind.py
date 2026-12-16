@@ -62,6 +62,7 @@ def _launch_ctx(args, spec: InferenceEngineSpec) -> LaunchCommandContext:
         gpu_ids=[1],
         local_gpu_ids=[1],
         self_addrs={name: HostAndPort(host="10.0.0.5", port=port) for name, port in ports.items()},
+        reachable_host="10.0.0.5",
         pool_addrs={},
     )
 
