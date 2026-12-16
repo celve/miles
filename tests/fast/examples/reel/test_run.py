@@ -138,7 +138,7 @@ def _window(*requests: str) -> dict:
 def _reels_check(trajectory_path: str, mode: str, tmp_path) -> dict:
     oracle, out = Path(__file__).with_name("reel_oracle.py"), tmp_path / "check.json"
     run = subprocess.run(
-        [sys.executable, str(oracle), str(reel_root()), str(out), trajectory_path, mode],
+        [sys.executable, "-I", str(oracle), str(reel_root()), str(out), trajectory_path, mode],
         capture_output=True,
         text=True,
     )
