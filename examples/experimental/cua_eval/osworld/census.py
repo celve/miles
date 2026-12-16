@@ -45,9 +45,12 @@ def run_one(domain: str, task_id: str, mode: str, provider_name: str, cache_dir:
     import requests
 
     from .provider import install
+    from .rl_pools import install as install_rl_pools
 
     os.environ.setdefault("OSWORLD_RECORDING_UPDATE", "off")  # as run_qwen.py
     install()
+    # Each worker registers for itself; a registration in the parent does not survive the pool.
+    install_rl_pools()
     from desktop_env.desktop_env import DesktopEnv
 
     task = json.loads(Path(f"evaluation_examples/examples/{domain}/{task_id}.json").read_text())
