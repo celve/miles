@@ -29,6 +29,7 @@ from miles.backends.training_utils.data.token_space_media_process import (
     build_trainer_processor,
 )
 from miles.rollout.base_types import BaseRolloutFn, RolloutFnConstructorInput, RolloutFnInput, RolloutFnTrainOutput
+from miles.rollout.session.token_space import lcp_len
 from miles.utils.chat_template_utils import TITOTokenizer, get_tito_tokenizer
 from miles.utils.chat_template_utils.tito_tokenizer import extract_template_args
 from miles.utils.media_refs import collect_media_refs
@@ -113,8 +114,11 @@ def render_episode(
             )
         else:
             prompt = tito.merge_tokens(rendered[:committed], rendered[:turn], tokens, template_args=args)
-        if prompt[: len(tokens)] != tokens:
+        # As the session's prefix check: a family's merge may replace up to max_trim_tokens sampled stop tokens.
+        kept = lcp_len(prompt, tokens)
+        if kept < len(tokens) - tito.max_trim_tokens:
             raise ValueError(f"the prompt of message {turn} rewrites the tokens before it")
+        tokens, mask = tokens[:kept], mask[:kept]
         completion = message.get(COMPLETION_TOKEN_IDS)
         if completion is None:
             completion = _template_completion_ids(tito, rendered[: turn + 1], template_args=args)

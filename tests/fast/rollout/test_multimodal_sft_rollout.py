@@ -52,12 +52,15 @@ from miles.rollout.multimodal_sft_rollout import (
     MediaExpander,
     _cut_to_length,
     _expand_media,
+    render_episode,
     sft_row_from_session,
 )
 from miles.rollout.session.samples.codec import COMPUTED_FIELDS_V2, decode_samples_and_merge_input_sample
 from miles.utils.async_utils import maybe_await
-from miles.utils.chat_template_utils import apply_chat_template, resolve_fixed_chat_template
+from miles.utils.chat_template_utils import apply_chat_template, get_tito_tokenizer, resolve_fixed_chat_template
 from miles.utils.chat_template_utils.message_matcher_hub import resolve_session_message_matcher
+from miles.utils.processing_utils import load_tokenizer
+from miles.utils.test_utils.mock_trajectories import SingleToolTrajectory
 from miles.utils.types import Sample
 
 register_cpu_ci(est_time=80, suite="stage-b-cpu", labels=["rollout"])
@@ -649,3 +652,32 @@ def test_an_sft_rollout_has_no_evaluation(image_model, tmp_path):
 
     with pytest.raises(AssertionError, match="no evaluation"):
         asyncio.run(maybe_await(rollout(RolloutFnEvalInput(rollout_id=0))))
+
+
+@pytest.mark.parametrize("model_id,tito_type", [("zai-org/GLM-4.7-Flash", "glm47"), ("zai-org/GLM-5.3", "glm53")])
+def test_a_glm_stop_token_the_next_user_message_replaces_is_left_untrained(model_id, tito_type):
+    tokenizer = load_tokenizer(
+        model_id, chat_template_path=resolve_fixed_chat_template(tito_type)[0], trust_remote_code=True
+    )
+    tito = get_tito_tokenizer(tokenizer, tokenizer_type=tito_type)
+    args = tito.default_template_args(SingleToolTrajectory.TOOLS)
+    observation, user = tokenizer.convert_tokens_to_ids(["<|observation|>", "<|user|>"])
+    call_ids = tokenizer.encode("Calling the tool.", add_special_tokens=False)
+    answer_ids = tokenizer.encode("Sunny.", add_special_tokens=False) + [user]
+    # The tool call went unanswered, so a user message follows the sampled <|observation|> stop.
+    plain = [*SingleToolTrajectory.MESSAGES[:3], {"role": "user", "content": "Please answer directly."}]
+    messages = [
+        *plain[:2],
+        {**plain[2], COMPLETION_TOKEN_IDS: call_ids + [observation]},
+        plain[3],
+        {"role": "assistant", "content": "Sunny.", COMPLETION_TOKEN_IDS: answer_ids},
+    ]
+
+    tokens, mask = render_episode(tito, messages, template_args=args)
+
+    first = tito.apply_chat_template(plain[:2], add_generation_prompt=True, tokenize=True, template_args=args)
+    second = tito.merge_tokens(plain[:3], plain, first + call_ids + [observation], template_args=args)
+    assert second[len(first) + len(call_ids)] != observation
+    assert tokens == second + answer_ids
+    user_turn = [0] * (len(second) - len(first) - len(call_ids))
+    assert mask == [0] * len(first) + [1] * len(call_ids) + user_turn + [1] * len(answer_ids)
