@@ -25,7 +25,8 @@ Serve on SGLang `ae320d33ec` (upstream main of 2026-12-15, `1.0.1.dev2339+gae320
 installs beside the image's own SGLang: torch 2.15.0+cu132, flashinfer 0.7.7, sglang-kernel 0.4.12, sglang-router
 0.3.2. It carries sgl-project/sglang#54426, which lets a chat that appends a screenshot reuse the KV of everything
 before it; the image's SGLang `1.0.1.dev96+g3e3f514` reuses none (see below). On `3e3f514` at a 131072-token
-context, each TP1 engine at `--mem-fraction-static 0.85` holds about 580k KV tokens and at most 44 running requests (capped by the mamba state cache). A 1920×1080
+context, each TP1 engine at `--mem-fraction-static 0.85` holds about 580k KV tokens and at most 44 running
+requests (capped by the mamba state cache). A 1920×1080
 screenshot costs about 2.1k prompt tokens, so OSWorld's Qwen agent at its 20-screenshot cap sends about 46k tokens,
 well inside the context.
 
