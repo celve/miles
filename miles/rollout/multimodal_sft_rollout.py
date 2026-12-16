@@ -134,11 +134,22 @@ def _template_completion_ids(
 ) -> list[int]:
     """The last message's tokens as the template writes them: its render after the generation prompt, without the
     tokens the template writes after the policy's stop token."""
-    prompt = tito.apply_chat_template(messages[:-1], add_generation_prompt=True, template_args=template_args)
-    turn = tito.apply_chat_template(messages, add_generation_prompt=False, template_args=template_args)
-    if not turn.startswith(prompt):
-        raise ValueError(f"the template renders message {len(messages) - 1} under another prompt than it generates")
-    ids = tito.tokenizer.encode(turn[len(prompt) :], add_special_tokens=False)
+    # Token renders first: re-encoding DeepSeek V4's text would turn special-token spellings in content into control
+    # tokens. Where tokenizing merges across the prompt's end (Qwen3.5's empty think block), the text's suffix is used.
+    prompt = tito.apply_chat_template(
+        messages[:-1], add_generation_prompt=True, tokenize=True, template_args=template_args
+    )
+    turn = tito.apply_chat_template(messages, add_generation_prompt=False, tokenize=True, template_args=template_args)
+    if turn[: len(prompt)] == prompt:
+        ids = list(turn[len(prompt) :])
+    else:
+        prompt = tito.apply_chat_template(messages[:-1], add_generation_prompt=True, template_args=template_args)
+        turn = tito.apply_chat_template(messages, add_generation_prompt=False, template_args=template_args)
+        if not turn.startswith(prompt):
+            raise ValueError(
+                f"the template renders message {len(messages) - 1} under another prompt than it generates"
+            )
+        ids = tito.tokenizer.encode(turn[len(prompt) :], add_special_tokens=False)
     while ids and ids[-1] in tito.trailing_token_ids:
         ids.pop()
     return ids

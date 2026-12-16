@@ -41,6 +41,8 @@ from tests.fast.rollout.session.test_token_space_videos import (
     image,
     model,
 )
+from tests.fast.utils.chat_template_utils.test_deepseek_v4 import _TITO_CLASSES as DEEPSEEK_TITO_CLASSES
+from tests.fast.utils.chat_template_utils.test_deepseek_v4 import _tokenizer as deepseek_tokenizer
 
 from miles.backends.training_utils.data.token_space_media_process import RolloutEngineProcessorArgs
 from miles.rollout import multimodal_sft_rollout
@@ -681,3 +683,43 @@ def test_a_glm_stop_token_the_next_user_message_replaces_is_left_untrained(model
     assert tokens == second + answer_ids
     user_turn = [0] * (len(second) - len(first) - len(call_ids))
     assert mask == [0] * len(first) + [1] * len(call_ids) + user_turn + [1] * len(answer_ids)
+
+
+@pytest.mark.parametrize("spec", ["dsv4", "dsv41"])
+def test_a_special_token_spelling_in_a_deepseek_answer_is_trained_as_text(spec):
+    tokenizer = deepseek_tokenizer(spec)
+    tito = DEEPSEEK_TITO_CLASSES[spec](tokenizer, chat_template_kwargs={"thinking": False})
+    args = tito.default_template_args()
+    messages = [
+        {"role": "user", "content": "Which marker opens a user turn?"},
+        {"role": "assistant", "content": "It is <｜User｜>."},
+    ]
+
+    tokens, mask = render_episode(tito, messages, template_args=args)
+
+    prompt = tito.apply_chat_template(messages[:1], add_generation_prompt=True, tokenize=True, template_args=args)
+    turn = tito.apply_chat_template(messages, add_generation_prompt=False, tokenize=True, template_args=args)
+    assert tokens == turn[: len(tokens)]
+    assert tokens.count(tokenizer.convert_tokens_to_ids("<｜User｜>")) == 1
+    assert mask == [0] * len(prompt) + [1] * (len(tokens) - len(prompt))
+
+
+@pytest.mark.parametrize("answer", [{}, {"reasoning_content": ""}], ids=["no_reasoning", "empty_reasoning"])
+def test_a_qwen35_answer_without_reasoning_trains_under_thinking(answer):
+    model_id, tito_type = MODELS["qwen3.5"]
+    template, kwargs = resolve_fixed_chat_template(tito_type)
+    tokenizer = load_tokenizer(model_id, chat_template_path=template, trust_remote_code=True)
+    tito = get_tito_tokenizer(tokenizer, tokenizer_type=tito_type, chat_template_kwargs=kwargs)
+    args = {**tito.default_template_args(), "enable_thinking": True}
+    messages = [{"role": "user", "content": "Say hello."}, {"role": "assistant", "content": "Hello.", **answer}]
+
+    tokens, mask = render_episode(tito, messages, template_args=args)
+
+    prompt_text = tito.apply_chat_template(messages[:1], add_generation_prompt=True, template_args=args)
+    turn_text = tito.apply_chat_template(messages, add_generation_prompt=False, template_args=args)
+    prompt = tito.apply_chat_template(messages[:1], add_generation_prompt=True, tokenize=True, template_args=args)
+    completion = tokenizer.encode(turn_text[len(prompt_text) :], add_special_tokens=False)
+    while completion[-1] in tito.trailing_token_ids:
+        completion.pop()
+    assert tokens == prompt + completion
+    assert mask == [0] * len(prompt) + [1] * (len(tokens) - len(prompt))
