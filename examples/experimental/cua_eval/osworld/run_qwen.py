@@ -112,8 +112,12 @@ def main() -> None:
     import lib_run_single
 
     from .provider import install
+    from .rl_pools import install as install_rl_pools
 
     install()
+    # Registering the CUA-Gym / HybridCUA metric costs nothing on OSWorld's own tasks, which never
+    # name it, and it has to happen before the runner forks one process per env.
+    install_rl_pools()
     _pin_thinking()
     record_usage(lib_run_single)
     _allow_agentenv_choice()
