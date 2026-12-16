@@ -184,3 +184,31 @@ def test_install_registers_the_metric(monkeypatch):
     monkeypatch.setitem(sys.modules, "desktop_env.evaluators.metrics", module)
     rl_pools.install()
     assert module.cua_rl_reward is rl_pools.cua_rl_reward
+
+
+def test_rl_template_alias_is_stable_and_covers_its_layer():
+    """The alias is what a run quotes as its desktop; it must change when the packages do."""
+    from examples.experimental.cua_eval.osworld import rl_template
+
+    first = rl_template.rl_template_alias()
+    assert first == rl_template.rl_template_alias()
+    assert first.startswith("osworld-rl-")
+
+    original = rl_template.REQUIREMENTS
+    try:
+        rl_template.REQUIREMENTS = (*original, "requests==2.32.3")
+        assert rl_template.rl_template_alias() != first
+    finally:
+        rl_template.REQUIREMENTS = original
+
+
+def test_rl_layer_installs_and_then_verifies():
+    from examples.experimental.cua_eval.osworld import rl_template
+
+    install, verify = rl_template.rl_layer()
+    for pkg in ("openpyxl", "python-docx", "python-pptx", "odfpy", "pymupdf"):
+        assert pkg in install
+    assert "--no-cache-dir" in install
+    # Every module the census saw missing must be checked, or the build can ship broken again.
+    for mod in ("openpyxl", "docx", "pptx", "odf", "fitz", "pandas", "cv2", "skimage", "gimpformats"):
+        assert mod in verify
