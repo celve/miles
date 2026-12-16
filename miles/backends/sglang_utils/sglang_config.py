@@ -398,6 +398,11 @@ class SglangConfig(FrozenStrictBaseModel):
             base_args["dtype"] = "float16"
         return cls.resolve(raw=_compute_raw_sglang_config(args), args=args, base_args=base_args)
 
+    @property
+    def primary_model_index(self) -> int:
+        """The model default generation and the session server go to: the first policy, else the first model."""
+        return next((i for i, model in enumerate(self.models) if model.role == ModelRole.POLICY), 0)
+
     def get_value(self, name: str, group: ServerGroupConfig) -> Any:
         return group.overrides.get(name, self.base_args[name])
 

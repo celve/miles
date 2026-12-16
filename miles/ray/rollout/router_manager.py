@@ -2,7 +2,6 @@ import asyncio
 import logging
 from collections.abc import Sequence
 
-from miles.backends.sglang_utils.sglang_config import ModelRole
 from miles.ray.specs.inference import (
     compute_router_worker_name,
     compute_session_server_instance_id,
@@ -53,9 +52,7 @@ async def resolve_router_addrs(args, *, router_providers: Sequence[BaseWorkerPro
 
     if SNAPSHOT_TESTING_ENABLED:
         dynamic_port = args.sglang_router_port is None
-    # Default generation goes to the policy, wherever it is listed; an eval-only launch has no policy.
-    primary_model = next((model for model in config.models if model.role == ModelRole.POLICY), config.models[0])
-    primary = router_addrs[primary_model.name]
+    primary = router_addrs[config.models[config.primary_model_index].name]
     args.sglang_router_ip = primary.host
     args.sglang_router_port = primary.port
     args.sglang_model_routers = {name: (addr.host, addr.port) for name, addr in router_addrs.items()}

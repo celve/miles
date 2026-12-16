@@ -467,6 +467,30 @@ class TestConfigureSglang:
         assert posted == ["http://a:1/dumper/configure", "http://b:2/dumper/configure"]
 
     @pytest.mark.asyncio
+    async def test_after_an_eval_model_the_policys_engines_are_awaited(self, tmp_path: Path) -> None:
+        args = self._make_args(tmp_path)
+        args.init_expected_num_cells = {"eval": 3, "actor": 2}
+        args.sglang = SimpleNamespace(models=[SimpleNamespace(name="eval"), SimpleNamespace(name="actor")])
+        args.sglang.primary_model_index = 1
+        posted: list[str] = []
+
+        async def _post(url, body):
+            posted.append(url)
+
+        with (
+            patch(
+                "miles.rollout.inference_rollout.inference_rollout_train.get_worker_urls",
+                new=AsyncMock(return_value=["http://a:1", "http://b:2"]),
+            ),
+            patch("miles.utils.http_utils.post", new=_post),
+            patch("miles.utils.dumper_utils._cleanup_dump_dir"),
+            patch("miles.utils.dumper_utils._WORKER_REGISTRATION_TIMEOUT_SECONDS", 0.5),
+        ):
+            await dumper_utils.configure_sglang(args)
+
+        assert posted == ["http://a:1/dumper/configure", "http://b:2/dumper/configure"]
+
+    @pytest.mark.asyncio
     async def test_surplus_registered_engines_are_accepted_and_configured(self, tmp_path: Path) -> None:
         """More registered engines than expected is a complete roster, and every one of them is configured."""
         posted: list[str] = []
