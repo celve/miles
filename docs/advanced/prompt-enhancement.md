@@ -144,6 +144,9 @@ A scorer that falls behind shows as a growing `rollout/pe/score_tail_secs`.
 - ImageReward on a pool is unmeasured on GPU: its scores are the same model's,
   but its step times and the parity result above were measured with
   `scorer_server.py` outside the job.
+- Two ImageReward workers starting together on one node can pick the same
+  port for their servers (about 1 in 900), and one can then take its sibling's
+  server as its own.
 - `geneval.py` binds an output directory to its policy, prompts, seeds and
   image count, but not to the engine and weights that rendered it, so resuming
   against another generator mixes images.
