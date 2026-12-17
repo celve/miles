@@ -7,8 +7,9 @@ The GRPO settings are REEL's (paper App. E.4), as LIN-3507's run took them: 4 re
 with a reference KL. H3 renders 5 s at a 480 short edge with 10 steps (REEL: 768, 30). The requests are
 LIN-3507's REEL-style single shots (``prepare_data.py``), since REEL's are not released.
 
-The reward is a path: by default ``smoke_reward.completion_reward`` (1 for a finished shot), for checking the harness; pass
-REEL's own reward with ``--reward-path`` and its judge with ``--scorer-config`` and ``--judge``.
+The reward is a path. With ``--judge`` it defaults to REEL's v1 single-shot reward (``reward.py``), and the judge always
+brings a scorer config (``scorer_config.yaml`` unless ``--scorer-config`` names another); without one, the reward defaults
+to ``smoke_reward.completion_reward`` (1 for a finished shot), for checking the harness.
 
 Needs: the SFT checkpoint at ``<model-dir>/redflash6-sft``; Z-Image-Turbo and MiniMax-H3 under ``--model-dir``; the rows
 at ``<data-dir>/reel/train.jsonl`` (``prepare_data.py``). ``prepare`` clones REEL's code at its pin to ``--reel-dir`` and,
@@ -25,17 +26,20 @@ Args:
     --reel-dir: REEL's checkout (default <data-dir>/reel/REEL), kept outside this repository for its license.
 
 Example:
-    python examples/reel/run_reel_qwen35_9b.py --rollout-only --num-rollout 1
+    python -m examples.reel.run_reel_qwen35_9b --rollout-only --num-rollout 1  # from the Miles root
 """
 
 import json
+import shlex
 from dataclasses import dataclass
+from pathlib import Path
 
 import typer
 import yaml
 
 from examples.reel.paths import RECORD_DIR_ENV_VAR, REEL_COMMIT, REEL_REPO, ROOT_ENV_VAR
 from miles.utils.external_utils import command_utils
+from miles.utils.file_arg_utils import PSEUDO_FILE_PREFIX
 
 CHECKPOINT = "redflash6-sft"
 MEGATRON_MODEL_TYPE = "qwen3.5-9B"
@@ -47,6 +51,8 @@ MM_PROCESS_CONFIG = {
     "video": {"fps": 2, "min_frames": 4, "max_frames": 12, "min_pixels": 4096, "max_pixels": 65536},
     "video_preprocessing_device": "cpu",
 }
+# The judge samples clips more densely than the policy: the settings its scores on REEL episodes were checked with.
+JUDGE_MM_PROCESS_CONFIG = {"video": {"fps": 8, "min_frames": 16, "max_frames": 32}}
 H3_DEFAULTS = {
     "task": "ref2va",
     "target": {"short_edge": 480, "aspect_ratio": "16:9"},
@@ -65,7 +71,7 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     h3_gpus: int | None = None
     zimage_gpus: int = 1
     judge_gpus: int = 0
-    reward_path: str = f"{RECIPE}.smoke_reward.completion_reward"
+    reward_path: str | None = None
     scorer_config: str | None = None
     judge: str | None = None
     num_rollout: int = 400
@@ -89,6 +95,13 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
             self.train_gpus = 0
         assert (self.judge is None) == (self.judge_gpus == 0), "--judge and --judge-gpus go together"
         assert (self.scorer_config is None) or self.judge, "--scorer-config scores with --judge"
+        if self.reward_path is None:
+            self.reward_path = f"{RECIPE}.reward.reward" if self.judge else f"{RECIPE}.smoke_reward.completion_reward"
+        if self.judge:
+            scorer_config = self.scorer_config or str(Path(__file__).with_name("scorer_config.yaml"))
+            # A path is made absolute, since the job's driver does not run from the Miles root.
+            inline = scorer_config.startswith(PSEUDO_FILE_PREFIX)
+            self.scorer_config = scorer_config if inline else str(Path(scorer_config).resolve())
         if self.h3_gpus is None:
             self.h3_gpus = (
                 self.num_gpus_per_node - self.train_gpus - self.policy_gpus - self.zimage_gpus - self.judge_gpus
@@ -175,7 +188,11 @@ def _sglang_config(args: ScriptArgs) -> str:
             "worker_type": "regular",
             "num_gpus": args.judge_gpus,
             "num_gpus_per_engine": args.judge_gpus,
-            "overrides": {"mem_fraction_static": 0.8, "enable_token_space_processor": False},
+            "overrides": {
+                "mem_fraction_static": 0.8,
+                "enable_token_space_processor": False,
+                "mm_process_config": JUDGE_MM_PROCESS_CONFIG,
+            },
         }
         models.append(
             {
@@ -221,7 +238,7 @@ def _train_args(args: ScriptArgs) -> str:
         "--custom-generate-function-path miles.rollout.generate_hub.agentic_tool_call.generate "
         f"--custom-agent-function-path {RECIPE}.agent.run "
         f"--custom-rm-path {args.reward_path} "
-        + (f"--scorer-config {args.scorer_config} " if args.scorer_config else "")
+        + (f"--scorer-config {shlex.quote(args.scorer_config)} " if args.scorer_config else "")
         + "--use-session-server v2 --tito-model qwen35 --router miles "
         f"--apply-chat-template-kwargs '{json.dumps(TEMPLATE_KWARGS)}' "
         "--multimodal-token-space-processing --sglang-enable-token-space-processor "

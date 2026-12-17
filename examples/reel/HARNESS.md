@@ -45,7 +45,7 @@ On one 8-GPU node the job holds 2 trainer GPUs, 1 policy engine, 1 Z-Image engin
 
 ```bash
 python -m examples.reel.prepare_data --source <LIN-3507>/docs/data --output /root/datasets/reel
-python examples/reel/run_reel_qwen35_9b.py --rollout-only --num-rollout 1
+python -m examples.reel.run_reel_qwen35_9b --rollout-only --num-rollout 1
 ```
 
 `--rollout-only` runs episodes without training and gives the trainer's GPUs to H3; otherwise `prepare` also converts the checkpoint. REEL's own reward goes in with `--reward-path`, its judge with `--judge` and `--judge-gpus` and its scorers with `--scorer-config`.

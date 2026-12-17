@@ -1,0 +1,10 @@
+# REEL's v1 judge on a frozen VLM this run serves: a model with role: reward and update_weights: false in --sglang-config.
+- name: judge
+  backend: sglang
+  target: judge
+  clip_rubric_path: examples.reel.reward.CLIP_RUBRIC
+  # REEL retries a failed judge call and drops the rollout when every attempt fails; None here drops the group.
+  zero_on_failure: false
+  timeout_secs: 120
+  max_retries: 2
+  retry_initial_delay_secs: 1.0
