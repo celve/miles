@@ -21,7 +21,7 @@ Args:
     --reward-path, --scorer-config, --judge: the reward function, its scorers' YAML and the judge model under
         --model-dir (a frozen ``role: reward`` model named ``judge``).
     --window-size: 1 plays single shots; 4 plays REEL's 4-shot windows, one agent call per window and one sample per
-        shot (each shot's conversation is its own).
+        shot (each shot's conversation is its own). Windows take no --judge: REEL's single-shot reward cannot score them.
     --max-seq-len: where the session server cuts a shot's conversation.
     --model-dir, --data-dir, --output-dir: models, rows and the run's outputs; trajectories go to
         <output-dir>/<run-id>/episodes.
@@ -95,6 +95,8 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     def __post_init__(self):
         assert self.num_nodes == 1, "the recipe places its trainer and engines on one node"
         assert self.window_size in (1, WINDOW_SIZE), f"prepare_data writes single shots and {WINDOW_SIZE}-shot windows"
+        # REEL's reward here scores single shots only, and would drop every window as malformed.
+        assert self.window_size == 1 or not self.judge, "--judge scores single shots: a window plays as a smoke run"
         if self.rollout_only:
             self.train_gpus = 0
         assert (self.judge is None) == (self.judge_gpus == 0), "--judge and --judge-gpus go together"

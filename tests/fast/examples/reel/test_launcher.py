@@ -154,6 +154,11 @@ def test_the_judge_samples_clips_as_reels_reward_was_checked_and_the_policy_as_t
     assert launched["policy"]["mm_process_config"] == MM_PROCESS_CONFIG
 
 
+def test_a_window_is_not_judged_by_the_single_shot_reward():
+    with pytest.raises(AssertionError, match="--judge scores single shots"):
+        ScriptArgs(window_size=4, judge="Qwen3.8-27B", judge_gpus=1)
+
+
 def test_a_judge_needs_its_gpus():
     with pytest.raises(AssertionError, match="--judge and --judge-gpus"):
         ScriptArgs(judge="Qwen3.8-27B")
