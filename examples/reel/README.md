@@ -54,6 +54,46 @@ The launcher does both when it is given a judge, run from the Miles root: `pytho
 
 REEL's released code ties the `reel_joint_v1` prompt profile, which its SFT checkpoint was trained on, to a different `reel_joint_v1` reward (`policy_profile.py:57-62`). That reward needs an unreleased calibration report to run. The paper describes this v1 reward and its weights, so this follows the paper.
 
+## Training recipe
+
+REEL trains in three stages: SFT, single-shot GRPO, then multi-shot GRPO. This directory runs the two GRPO stages from REEL's released SFT checkpoint (`redflash6/sft`, step 1034) on one 8-GPU H200 node. Every run below used the self-hosted judge Qwen3.8-27B, MiniMax-H3 at a 480 short edge with 10 steps for 5 s clips, and Z-Image-Turbo. Run the launcher from the Miles root with `REEL_DIR` set as above: it clones REEL at its pin, converts the checkpoint to Megatron unless that is done, then submits the job.
+
+```bash
+# Stage 1, single-shot GRPO from the SFT checkpoint: 4 requests x 8 episodes a step.
+python -m examples.reel.run_reel_qwen35_9b --model-dir $MODELS --data-dir $DATA --output-dir $OUT --run-id ss \
+  --judge Qwen3.8-27B --judge-gpus 1 --num-rollout 250
+
+# Stage 2, multi-shot GRPO on 4-shot windows: 4 windows x 8 episodes, 128 shot samples a step.
+python -m examples.reel.run_reel_qwen35_9b --model-dir $MODELS --data-dir $DATA --output-dir $OUT --run-id ms \
+  --window-size 4 --judge Qwen3.8-27B --judge-gpus 1 --max-seq-len 28672 --num-rollout 100 --save-interval 10
+
+# Held-out eval of a checkpoint: episodes only, 16 windows x 4 episodes, with the held-out rows as --data-dir.
+python -m examples.reel.run_reel_qwen35_9b --model-dir $MODELS --data-dir $HELDOUT --output-dir $OUT --run-id ev \
+  --window-size 4 --judge Qwen3.8-27B --judge-gpus 1 --max-seq-len 28672 \
+  --rollout-only --num-rollout 1 --rollout-batch-size 16 --n-samples-per-prompt 4
+```
+
+`prepare_data.py` writes the rows: `train.jsonl` for single shots and `train_window4.jsonl` for windows. REEL's own RL data is not released, so these are REEL-style requests. A stage starts from the checkpoint at `<model-dir>/redflash6-sft` (HF) and `<model-dir>/redflash6-sft_torch_dist` (Megatron). To start stage 2 from stage 1, point the first at stage 1's last `hf/step_<n>` export, and the second at its last `iter_<n>` checkpoint as a `release` checkpoint with its conversion tracker, so the conversion is skipped and the trainer loads its weights with a fresh optimizer. An eval serves the checkpoint at `<model-dir>/redflash6-sft` the same way.
+
+The default layout of a window run is training 2 GPUs, planner rollout 1, Z-Image 1, judge 1 and H3 3. A step takes about 28 minutes, about half of it rendering, a third waiting on the judge and a sixth training. `--h3-gpus` and `--judge-gpus` move GPUs between them; `--judge-gpus N` serves one engine over N GPUs. `--judge-payload-first` puts the shared window payload before each clip, which makes the judge 2.2× faster but changes per-shot scores (memory utility at the first shot by about 3 points), so it is off by default and is not for a run that continues one scored the other way.
+
+## Results
+
+Held-out reward is the window reward on 16 held-out 4-shot windows that no run trains on, paired by window, with 95% bootstrap intervals over windows. HPSv3 is an independent preference model the reward never sees. All numbers come from the runs above.
+
+| Run | Start → end | Held-out reward | Finished windows | HPSv3 |
+|---|---|---|---|---|
+| Single-shot GRPO | SFT → step 250 | 0.751 → 0.870, +0.119 [+0.055, +0.188] (64 single shots) | 59 → 62 of 64 | −0.38 [−0.75, −0.03] |
+| Multi-shot GRPO, ms1 | single-shot step 250 → step 100 | 0.462 → 0.594, +0.133 [+0.051, +0.213] (16 × 16) | 0.586 → 0.734 | −0.005 [−0.099, +0.082] |
+| Multi-shot GRPO, ms2 | ms1 step 100 → step 200 | 0.608 → 0.646, +0.037 [−0.022, +0.089] (16 × 16) | 0.754 → 0.789 | +0.065 [−0.024, +0.152] |
+| Multi-shot, ms1 + ms2 | single-shot step 250 → step 200 | 0.462 → 0.646, +0.184 [+0.101, +0.272] (16 × 16) | 0.586 → 0.789 | +0.072 [−0.053, +0.198] |
+| REEL's released checkpoints | `singleshotgrpo` → `multishotgrpo` | +0.009 [−0.036, +0.057] (16 × 16) | | +0.03 |
+
+- Single-shot GRPO raised the judge's score but HPSv3 fell, so part of that gain is what this judge rewards rather than better clips.
+- Multi-shot GRPO gained at every shot position (+0.131 to +0.134) without losing HPSv3. Most of the gain is more windows finishing: a window with an unfinished shot scores 0. Shot failures fell from 118 to 72 of 1,024.
+- ms2 continued ms1 for 100 more steps with H3's first frame fixed to the image the plan binds. Its reward gain is inside the eval's noise, though each judge term rose by 0.006 to 0.013 with intervals above 0. The fix alone changes held-out reward by +0.014 [−0.023, +0.049] at ms1's step 100. Step 0 was evaluated before the fix and step 200 after it.
+- On our harness and judge, REEL's own multi-shot checkpoint scores no higher than its single-shot one. REEL's paper trained 400 + 600 updates, not the released step 100 and 50.
+
 ## Tests
 
 `tests/fast/examples/reel/test_reward.py` and `test_window_reward.py` run only when `REEL_DIR` names REEL's checkout. They run REEL's own reward on each case in `cases.py`, single-shot and window, in a separate process with Gemini stubbed (`reel_oracle.py`). They check that this reward gives the same protocol detail, the same rewards and the same judge payloads.
