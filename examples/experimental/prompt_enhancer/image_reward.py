@@ -3,10 +3,11 @@ examples.experimental.prompt_enhancer.image_reward.ImageRewardScorer`.
 
 ImageReward needs transformers 4.x, so it cannot load in Miles' environment. Each pool worker starts `scorer_server.py`
 under `python`, a venv with `image-reward` (README.md has the pins), on the worker's own device, bound to the worker so
-it dies with it, and posts each image to it.
+it dies with it, and posts each image to it. A worker whose server has exited exits too, so its pool restarts both.
 """
 
 import base64
+import logging
 import os
 import time
 
@@ -15,6 +16,8 @@ import torch
 
 from miles.utils.http_utils import find_available_port
 from miles.utils.workers.process_utils import launch_bound_subprocess
+
+logger = logging.getLogger(__name__)
 
 _SERVER_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scorer_server.py")
 
@@ -43,7 +46,14 @@ class ImageRewardScorer:
 
     def _score(self, image: bytes, prompt: str) -> float | None:
         payload = {"image_b64": base64.b64encode(image).decode(), "prompt": prompt}
-        response = self._client.post(f"{self.url}/score", json=payload)
+        try:
+            response = self._client.post(f"{self.url}/score", json=payload)
+        except httpx.TransportError:
+            if (code := self._process.poll()) is not None:
+                # The pool restarts a worker whose actor died, never one whose call raised.
+                logger.error(f"scorer_server.py at {self.url} exited with {code}; exiting so the pool restarts this worker")
+                os._exit(1)
+            raise
         if response.status_code == 400:
             return None
         response.raise_for_status()

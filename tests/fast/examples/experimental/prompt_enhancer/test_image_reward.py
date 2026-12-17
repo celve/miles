@@ -2,6 +2,7 @@
 answers as `scorer_server.py` does, without ImageReward."""
 
 import json
+import subprocess
 import sys
 import textwrap
 
@@ -76,6 +77,27 @@ def test_an_image_the_server_cannot_read_scores_none(stand_in):
     scorer = ImageRewardScorer(device=torch.device("cpu"), python=sys.executable, server_script=str(stand_in))
 
     assert scorer.score_batch([b"not a png", png(4, 4)], ["a cat", "a cat"]) == [None, 0.5]
+
+
+def test_a_worker_whose_server_exited_exits_so_its_pool_restarts_it(stand_in):
+    worker = textwrap.dedent(
+        f"""
+        import sys, torch
+        from examples.experimental.prompt_enhancer.image_reward import ImageRewardScorer
+        scorer = ImageRewardScorer(device=torch.device("cpu"), python=sys.executable, server_script={str(stand_in)!r})
+        scorer._process.kill()
+        scorer._process.wait()
+        try:
+            scorer.score_batch([b"png"], ["a cat"])
+        except Exception:
+            sys.exit(2)
+        sys.exit(0)
+        """
+    )
+
+    result = subprocess.run([sys.executable, "-c", worker], capture_output=True, text=True, timeout=120)
+
+    assert result.returncode == 1, result.stderr[-2000:]
 
 
 def test_a_server_that_exits_before_it_is_ready_fails_the_worker(stand_in):
