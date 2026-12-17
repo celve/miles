@@ -22,6 +22,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from examples.reel.paths import PAYLOAD_FIRST_ENV_VAR
 from examples.reel.reel_source import ReelSpec, load_spec
 
 from miles.rollout.rm_hub.scorers import ClipMedia
@@ -375,14 +376,20 @@ async def _judge_window(judge, trajectory, shots, protocols, clips) -> list[dict
     payload = json.dumps(
         _window_payload(trajectory, shots, protocols), ensure_ascii=False, sort_keys=True, allow_nan=False
     )
+    order = os.environ.get(PAYLOAD_FIRST_ENV_VAR, "0")
+    if order not in ("0", "1"):
+        raise WindowJudgeError(f"{PAYLOAD_FIRST_ENV_VAR} is {order!r}, not 0 or 1")
+    payload_first = order == "1"
 
     async def one(position: int) -> dict[str, float] | None:
+        text_before, text = _window_texts(position, payload, payload_first=payload_first)
         try:
             verdict = await retry(
                 lambda _attempt: client.score_clip(
                     video_path=clips[position],
-                    text=SPEC.user_text_at(position) + payload,
+                    text=text,
                     rubric=window_rubric(position),
+                    text_before=text_before,
                 ),
                 initial_delay=config.retry_initial_delay_secs,
                 max_attempts=config.max_retries + 1,
@@ -394,6 +401,17 @@ async def _judge_window(judge, trajectory, shots, protocols, clips) -> list[dict
 
     terms = await asyncio.gather(*(one(position) for position in range(len(shots))))
     return None if any(row is None for row in terms) else list(terms)
+
+
+def _window_texts(position: int, payload: str, *, payload_first: bool) -> tuple[str, str]:
+    """The text before and after the shot's clip: REEL's user text and the payload after it, or with ``payload_first``
+    all of it before the clip with REEL's position line last, so a window's calls share everything up to that line in
+    the judge's cache. The judge still reads the position before the clip, as in REEL's own order; after the clip, it
+    scored shots differently (LIN-3976's replay)."""
+    if not payload_first:
+        return "", SPEC.user_text_at(position) + payload
+    line, rest = SPEC.position_line_and_rest(position)
+    return f"{rest}{payload}\n{line}", ""
 
 
 def _judge_client(judge) -> VlmJudgeClient:

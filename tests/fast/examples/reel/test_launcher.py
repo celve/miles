@@ -264,6 +264,17 @@ def test_reels_code_is_cloned_outside_the_repository_and_named_to_the_job(monkey
     assert train["extra_env_vars"] == {"REEL_DIR": "/d/reel/REEL", "REEL_RECORD_DIR": "/o/r/episodes"}
 
 
+def test_judge_payload_first_reaches_a_windows_reward(monkeypatch):
+    calls = _backend(monkeypatch)
+
+    execute(ScriptArgs(run_id="r", rollout_only=True, window_size=4, judge_payload_first=True, **JUDGE))
+
+    (train,) = calls.trains
+    assert train["extra_env_vars"]["REEL_JUDGE_PAYLOAD_FIRST"] == "1"
+    with pytest.raises(AssertionError, match="orders a window's judge"):
+        ScriptArgs(judge_payload_first=True, **JUDGE)
+
+
 def test_training_converts_the_checkpoint_on_the_trainers_gpus(monkeypatch):
     calls = _backend(monkeypatch)
 

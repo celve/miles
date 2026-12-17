@@ -59,6 +59,12 @@ class ReelSpec:
         """REEL's user text before the payload JSON, for the shot at ``position``."""
         return "".join(str(position) if part is None else part for part in self.user_text_parts)
 
+    def position_line_and_rest(self, position: int) -> tuple[str, str]:
+        """``user_text_at(position)`` cut after its first line, the only one that names the position."""
+        head, rest = self.user_text_parts[:2], "".join(self.user_text_parts[2:])
+        assert head[1] is None and None not in self.user_text_parts[2:] and rest.startswith("\n"), self.user_text_parts
+        return head[0] + str(position), rest[1:]
+
 
 @cache
 def load_spec(reel_dir: str | None = None) -> ReelSpec:
