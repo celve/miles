@@ -51,7 +51,7 @@ python -m examples.reel.prepare_data --source <LIN-3507>/docs/data --output /roo
 python -m examples.reel.run_reel_qwen35_9b --rollout-only --num-rollout 1
 ```
 
-`--window-size 4` plays the window rows instead, with the smoke reward: REEL's single-shot reward cannot judge a window.
+`--window-size 4` plays the window rows instead.
 
 `--rollout-only` runs episodes without training and gives the trainer's GPUs to H3; otherwise `prepare` also converts the checkpoint. REEL's own reward goes in with `--reward-path`, its judge with `--judge` and `--judge-gpus` and its scorers with `--scorer-config`.
 

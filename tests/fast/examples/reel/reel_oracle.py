@@ -1,4 +1,4 @@
-"""What REEL's own v1 reward makes of each case in ``cases.py``, run in its own process from a REEL checkout, and REEL's
+"""What REEL's own v1 reward makes of each case in ``cases.py``, single-shot and window, run in its own process from a REEL checkout, and REEL's
 own check of a trajectory the harness wrote.
 
     python reel_oracle.py <REEL checkout> <out.json> [<trajectory.json> <single|multi>]
@@ -11,6 +11,7 @@ which is why it runs here and not in the test process, where it would shadow Mil
 import copy
 import hashlib
 import json
+import re
 import sys
 import tempfile
 import threading
@@ -21,14 +22,17 @@ import cases  # noqa: E402
 
 
 class _StubJudge:
+    """Answers a single shot's (trajectory, video) pair, or each window position's (trajectory, video, memory)."""
+
     def __init__(self, scores):
         self.scores, self.texts = scores, []
 
     def call_json(self, system_prompt, user_content, **kwargs):
         self.texts.append(user_content[0])
-        trajectory_quality, video_quality = self.scores
-        scores = {"trajectory_quality": trajectory_quality, "video_quality": video_quality, "memory_utility": 0}
-        return {"episode_position": 0, "scores": scores, "failure_tags": [], "rationale": "stub"}
+        position = int(re.match(r"target_episode_position=(\d+)", user_content[0]).group(1))
+        terms = self.scores[position] if isinstance(self.scores, list) else (*self.scores, 0)
+        scores = dict(zip(("trajectory_quality", "video_quality", "memory_utility"), terms, strict=True))
+        return {"episode_position": position, "scores": scores, "failure_tags": [], "rationale": "stub"}
 
 
 def _with_teacher_source(trajectory, work, g):
@@ -89,17 +93,20 @@ def _run(case, scores, g):
             max_inline_video_bytes=12 * 1024 * 1024,
         )
         try:
-            result = g.evaluate_episode(work / "trajectory.json", mode="single")
+            result = g.evaluate_episode(work / "trajectory.json", mode=case["mode"])
         except g.RewardInfrastructureError as e:
             return {"raises": str(e)}
         components = result["components"]
         protocol = components["protocol"] if result["policy_failure"] else components["protocol_detail"]
-        judge_text = stub.texts[0].replace(str(work / "clip.mp4"), cases.CLIP) if stub.texts else None
+        texts = [text.replace(str(work / "clip.mp4"), cases.CLIP) for text in stub.texts]
         return {
             "reward": result["reward"],
+            "local_shot_rewards": result["local_shot_rewards"],
             "judge_called": result["judge_called"],
             "protocol": protocol["shots"][0],
-            "judge_text": judge_text,
+            "protocols": protocol["shots"],
+            "judge_text": texts[0] if texts else None,
+            "judge_texts": texts,
         }
 
 
@@ -124,7 +131,8 @@ def main():
     if len(sys.argv) == 5:
         out.write_text(json.dumps(_check(sys.argv[3], sys.argv[4], g)))
         return
-    results = {name: _run(copy.deepcopy(case), scores, g) for name, (case, scores) in cases.cases().items()}
+    every = cases.cases() | cases.window_cases()
+    results = {name: _run(copy.deepcopy(case), scores, g) for name, (case, scores) in every.items()}
     out.write_text(json.dumps(results))
 
 

@@ -445,6 +445,7 @@ def test_convert_group_uses_standard_miles_group_shape():
         disable_rollout_trim_samples=True,
         global_batch_size=1,
         use_dynamic_global_batch_size=False,
+        session_rollout_id_per_sample=False,
     )
     flattened, _ = postprocess_rollout_data(
         args=args, data=[group], train_parallel_config=make_train_parallel_config(dp_size=1)
