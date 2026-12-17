@@ -1,16 +1,18 @@
 """REEL's nine-tool memory policy as a Miles agent function (``--custom-agent-function-path
-examples.reel.agent.run``), one single-shot episode per call.
+examples.reel.agent.run``), one episode per call: a single shot, or a window of a story's consecutive shots.
 
 Each shot is one fresh conversation, REEL's system prompt and the shot's request, as in REEL's online loop
 (``REEL/verl_recipe/storymem_memory_policy_rl/online_agent_loop.py``). Every turn the policy answers with one Qwen3.5
 XML tool call, which REEL's strict parser reads and REEL's ``MemoryPolicyRuntime`` executes; the observation comes back
 as a ``tool`` message (``trusted_tool_observation`` JSON, then any media REEL attaches), followed by a ``user`` message
 with the host's event (``trusted_runtime_observation``) whenever the runtime waits on the host for the clip or for its
-final frames. The runtime keeps its state in a file in the shot's directory.
+final frames. The runtime keeps its state in a file in the shot's directory. A window's shots share only REEL's carry:
+each later shot starts from the previous one's registry, committed memory and accepted tail frame.
 
 The reward reads ``metadata["reel_trajectory_path"]``, REEL's episode trajectory. Clips, frames and the trajectory live
 in the run's media directory, which the run removes at exit; with ``REEL_RECORD_DIR`` set the trajectory is also kept
-there. An infrastructure failure ends the shot and raises ``InfraAbort``, which drops the sample.
+there. An infrastructure failure ends the episode and raises ``InfraAbort``, which drops the sample; a policy failure
+ends only its shot, as REEL's loop never shortens a window for one.
 """
 
 import asyncio
@@ -40,6 +42,7 @@ from examples.reel.reel_bridge import (
     canonical_json,
     create_runtime,
     decode_state_seed,
+    inherit_online_state,
     parse_tool_call,
     previous_evidence_from_final_bundle,
     record_infrastructure_failure,
@@ -91,6 +94,7 @@ class _Shot:
         self._protocol_error: str | None = None
         self.tool_calls: list = []
         self.turns: list[dict] = []
+        self.response_ids: list[str] = []
         self.user_turns = 0
         self.tool_seconds = 0.0
 
@@ -114,10 +118,11 @@ class _Shot:
 
 
 async def run(base_url: str, prompt: Any, request_kwargs: dict, metadata: dict, models: dict, **kwargs) -> dict:
+    """One episode: the row's window (``metadata["reel"]["shot_specs"]``, REEL's ``episode_windows`` rows), or the
+    prompt's one request as a single shot."""
     session_id = base_url.rstrip("/").rsplit("/", 1)[-1]
-    requirement = _request_text(prompt)
     reel = metadata.get("reel") or {}
-    seed = decode_state_seed(reel) if reel.get("state_seed") else state_seed()
+    specs = episode_shots(reel, prompt, metadata)
     media_dir = agent_shared_media_dir()
     if not media_dir:
         raise ValueError(
@@ -125,22 +130,16 @@ async def run(base_url: str, prompt: Any, request_kwargs: dict, metadata: dict, 
         )
     story_id = str(reel.get("story_id") or metadata.get("story_id") or "story")
     episode_dir = Path(media_dir) / "reel" / safe_name(session_id, "session")
-    shot_spec = {
-        "shot_index": int(reel.get("shot_index") or metadata.get("shot_index") or 0),
-        "episode_position": 0,
-        "shot_requirement": requirement,
-    }
     async with httpx.AsyncClient(base_url=openai_session_url(base_url), timeout=CHAT_TIMEOUT_SECS) as client:
         chat = functools.partial(_chat, client, {**request_kwargs, "model": "default"})
-        shot = await run_shot(
+        shots = await play_window(
+            specs,
             chat=chat,
             models=models,
             media_dir=media_dir,
             episode_dir=episode_dir,
             story_id=story_id,
             episode_id=session_id,
-            shot_spec=shot_spec,
-            state_seed=seed,
             max_seq_len=metadata.get("max_seq_len"),
         )
     trajectory_path = write_trajectory(
@@ -148,26 +147,65 @@ async def run(base_url: str, prompt: Any, request_kwargs: dict, metadata: dict, 
         rollout_id=session_id,
         source_episode_id=str(reel.get("episode_id") or session_id),
         story_id=story_id,
-        shots=[shot],
+        shots=shots,
+        expected_shots=len(specs),
     )
-    if shot.record["infrastructure_failures"]:
-        failure = shot.record["infrastructure_failures"][0]
-        raise InfraAbort("ReelInfrastructure", f"{failure['tool']}: {failure['type']}; trajectory {trajectory_path}")
-    record = shot.record
+    if failures := [failure for shot in shots for failure in shot.record["infrastructure_failures"]]:
+        raise InfraAbort(
+            "ReelInfrastructure", f"{failures[0]['tool']}: {failures[0]['type']}; trajectory {trajectory_path}"
+        )
+    summaries = [_shot_summary(shot.record) for shot in shots]
     return {
         "reel_trajectory_path": str(trajectory_path),
-        "reel": {
-            "story_id": story_id,
-            "shot_index": record["shot_index"],
-            "completed": record["completed"],
-            "phase": record["phase"],
-            "protocol_error": record["protocol_error"],
-            "assistant_turns": record["assistant_turns"],
-            "format_rejections": len(record["format_rejections"]),
-            "rejected_calls": sum(row["result"].get("ok") is False for row in record["tool_calls"]),
-            "output_video_path": record["output_video_path"],
-        },
-        "agent_metrics": {"total_tool_time": record["miles"]["tool_seconds"]},
+        "reel": (
+            {"story_id": story_id, **summaries[0]} if len(specs) == 1 else {"story_id": story_id, "shots": summaries}
+        ),
+        "agent_metrics": {"total_tool_time": round(sum(shot.record["miles"]["tool_seconds"] for shot in shots), 3)},
+    }
+
+
+def episode_shots(reel: Mapping[str, Any], prompt: Any, metadata: Mapping[str, Any]) -> list[tuple[dict, dict]]:
+    """Each shot's spec and REEL state seed, in window order; a row without ``shot_specs`` is the prompt's one shot."""
+    if "shot_specs" not in reel:
+        seed = decode_state_seed(reel) if reel.get("state_seed") else state_seed()
+        index = int(reel.get("shot_index") or metadata.get("shot_index") or 0)
+        return [({"shot_index": index, "episode_position": 0, "shot_requirement": _request_text(prompt)}, seed)]
+    return [
+        (
+            {
+                "shot_index": int(spec["shot_index"]),
+                "episode_position": position,
+                "shot_requirement": spec["shot_requirement"],
+            },
+            decode_state_seed(spec),
+        )
+        for position, spec in enumerate(reel["shot_specs"])
+    ]
+
+
+async def play_window(specs: list[tuple[dict, dict]], **shot_kwargs) -> list["ShotResult"]:
+    """REEL's ``_execute_episode_shots``: every shot in order, each later one seeded from the previous shot's carry by
+    REEL's ``_inherit_online_state``; only an infrastructure failure stops the window."""
+    shots: list[ShotResult] = []
+    for shot_spec, seed in specs:
+        if shots:
+            seed = inherit_online_state(seed, shots[-1].carry)
+        shots.append(await run_shot(shot_spec=shot_spec, state_seed=seed, **shot_kwargs))
+        if shots[-1].record["infrastructure_failures"]:
+            break
+    return shots
+
+
+def _shot_summary(record: Mapping[str, Any]) -> dict:
+    return {
+        "shot_index": record["shot_index"],
+        "completed": record["completed"],
+        "phase": record["phase"],
+        "protocol_error": record["protocol_error"],
+        "assistant_turns": record["assistant_turns"],
+        "format_rejections": len(record["format_rejections"]),
+        "rejected_calls": sum(row["result"].get("ok") is False for row in record["tool_calls"]),
+        "output_video_path": record["output_video_path"],
     }
 
 
@@ -184,7 +222,8 @@ async def run_shot(
     max_seq_len: int | None = None,
 ) -> ShotResult:
     """One shot from ``state_seed``; the result's ``carry`` seeds the next shot of a window (REEL's
-    ``_inherit_online_state``). ``chat(messages)`` returns ``(assistant message, finish_reason, usage)``."""
+    ``_inherit_online_state``). ``chat(messages)`` returns ``(assistant message, finish_reason, usage, response id)``.
+    """
     requirement = str(shot_spec["shot_requirement"])
     loop = asyncio.get_running_loop()
     video = models[VIDEO_MODEL]
@@ -220,11 +259,12 @@ async def run_shot(
 async def _policy_turn(shot: _Shot, chat, max_seq_len: int | None) -> None:
     began = time.monotonic()
     try:
-        reply, finish_reason, usage = await chat(shot.messages)
+        reply, finish_reason, usage, response_id = await chat(shot.messages)
     except ChatRefused as refused:
         shot._protocol_error = f"the session refused the next turn: {refused}"
         return
     shot.messages.append(reply)
+    shot.response_ids.append(response_id)
     text = reply.get("content") or ""
     shot.turns.append(
         {"finish_reason": finish_reason, "seconds": round(time.monotonic() - began, 3), **_usage_fields(usage)}
@@ -317,7 +357,8 @@ async def _drive_host(shot: _Shot) -> dict | None:
 
 def _shot_result(shot: _Shot, shot_spec: Mapping[str, Any], seed: Mapping[str, Any]) -> ShotResult:
     """The shot's entry in REEL's ``rl-rollout.v2`` trajectory, the record REEL's reward reads, and the carry a next
-    shot inherits; ``miles`` adds per-turn token counts and timings, the images made and the host checkpoint."""
+    shot inherits; ``miles`` adds per-turn token counts and timings, each turn's chat-completion id (the session's
+    ``response_id``, which finds a training sample's shot), the images made and the host checkpoint."""
     data = shot.runtime.state.data
     carry = {
         "registry_items": copy.deepcopy(data["registry"]["items"]),
@@ -330,6 +371,7 @@ def _shot_result(shot: _Shot, shot_spec: Mapping[str, Any], seed: Mapping[str, A
         **_state_fields(shot, seed, carry),
         "miles": {
             "turns": copy.deepcopy(shot.turns),
+            "response_ids": list(shot.response_ids),
             "tool_seconds": round(shot.tool_seconds, 3),
             "images_created": copy.deepcopy(shot.runtime.visual_evidence_creator.created),
             "host": copy.deepcopy(shot.host.record),
@@ -402,9 +444,16 @@ def _state_fields(shot: _Shot, seed: Mapping[str, Any], carry: Mapping[str, Any]
 
 
 def write_trajectory(
-    episode_dir: Path, *, rollout_id: str, source_episode_id: str, story_id: str, shots: list[ShotResult]
+    episode_dir: Path,
+    *,
+    rollout_id: str,
+    source_episode_id: str,
+    story_id: str,
+    shots: list[ShotResult],
+    expected_shots: int,
 ) -> Path:
-    """The episode as REEL's ``storymem.memory-policy.rl-rollout.v2`` trajectory: one attempt, its shots' records."""
+    """The episode as REEL's ``storymem.memory-policy.rl-rollout.v2`` trajectory: one attempt, the records of the shots
+    it played, fewer than ``expected_shots`` only after an infrastructure failure."""
     records = [shot.record for shot in shots]
     finished = [row for row in records if row["completed"]]
     # One attempt: an infrastructure failure drops the sample rather than retrying it, as REEL's loop does.
@@ -414,13 +463,13 @@ def write_trajectory(
         "rollout_id": rollout_id,
         "source_episode_id": source_episode_id,
         "story_id": story_id,
-        "mode": "single" if len(records) == 1 else "multi",
+        "mode": "single" if expected_shots == 1 else "multi",
         "system_prompt_sha256": sha256_text(SYSTEM_PROMPT),
         "tool_schema_sha256": TOOL_SCHEMA_SHA256,
         "tool_protocol_version": TOOL_PROTOCOL_VERSION,
         "fresh_conversation_per_shot": True,
         "shots": records,
-        "expected_shots": len(records),
+        "expected_shots": expected_shots,
         "completed_shots": len(finished),
         "shot_video_paths": [row["output_video_path"] for row in finished if row["output_video_path"]],
         "infrastructure_failures": [failure for row in records for failure in row["infrastructure_failures"]],
@@ -455,7 +504,7 @@ def _write_json(path: Path, value: Mapping[str, Any]) -> Path:
     return path
 
 
-async def _chat(client: httpx.AsyncClient, body: dict, messages: list[dict]) -> tuple[dict, str | None, dict]:
+async def _chat(client: httpx.AsyncClient, body: dict, messages: list[dict]) -> tuple[dict, str | None, dict, str]:
     try:
         response = await client.post("/chat/completions", json={**body, "messages": messages})
     except httpx.TransportError as exc:
@@ -467,7 +516,12 @@ async def _chat(client: httpx.AsyncClient, body: dict, messages: list[dict]) -> 
     payload = response.json()
     choice = payload["choices"][0]
     reply = {key: choice["message"][key] for key in REPLY_KEYS if choice["message"].get(key) is not None}
-    return reply | {"role": "assistant"}, choice.get("finish_reason"), payload.get("usage") or {}
+    return (
+        reply | {"role": "assistant"},
+        choice.get("finish_reason"),
+        payload.get("usage") or {},
+        payload.get("id") or "",
+    )
 
 
 def _usage_fields(usage: Mapping[str, Any]) -> dict:

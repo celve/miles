@@ -7,13 +7,16 @@ frames). What is written here is what differs from REEL's deployment:
 - ``ZImageCreator``: REEL's image-creator port on Z-Image through ``ImageTool``.
 - ``H3Compiler``: REEL's offline H3 check of the plan (``H3R2AVPromptAdapter.prepare``), then a request for the run's
   H3 in place of REEL's Gemini rewrite. As in REEL's H3 transport, every image goes as a reference in binding order and
-  its temporal role reaches H3 only through the prompt, here REEL's prepared prompt and definitions.
+  its temporal role reaches H3 through the prompt, here REEL's prepared prompt and definitions with each ``<Image k>``
+  named ``<Picture k>``, H3's label for its k-th reference. The image the plan binds as the opening frame also goes as
+  H3's frame-0 keyframe, so the shot opens on it.
 - ``H3Renderer``: the clip from the run's H3 engine through the diffusion tools' ``generate_video``.
 """
 
 import asyncio
 import hashlib
 import json
+import re
 import shutil
 import time
 from collections.abc import Mapping
@@ -36,6 +39,8 @@ H3_MAX_REFERENCES = 12
 COMPILER_VERSION = "miles.reel.h3-prepared-prompt.v1"
 # REEL's H3 transport records the same: frame roles are asked for in the prompt, not imposed on pixels.
 TEMPORAL_ROLES_ENFORCEMENT = "prompt_semantics_only_not_pixel_locked"
+OPENING_KEYFRAME_ENFORCEMENT = "first_frame_pixel_keyframe_others_prompt_only"
+_IMAGE_LABEL = re.compile(r"<Image (\d+)>")
 
 
 class HostInfrastructureError(RuntimeError):
@@ -85,14 +90,21 @@ class ZImageCreator:
 
 
 def wire_prompt(prepared: Mapping[str, Any]) -> str:
-    """The policy's prompt in REEL's subject labels, then what each label and each image (in H3's order) stands for."""
+    """The policy's prompt in REEL's subject labels, then what each label and each image (in H3's order) stands for.
+
+    REEL's ``<Image k>`` becomes ``<Picture k>``: SGLang's MiniMax-H3 labels its k-th reference so, and keyframes,
+    which it does not number, never displace a reference here."""
     definitions = [f"{subject['label']} is {subject['description']}." for subject in prepared["subjects"]]
     definitions += [reference["definition"] for reference in prepared["references"]]
-    return prepared["generation_prompt"] + "\n\n" + "\n".join(definitions)
+    return _IMAGE_LABEL.sub(r"<Picture \1>", prepared["generation_prompt"] + "\n\n" + "\n".join(definitions))
 
 
 class H3Compiler:
-    """The ``backend_adapter.compile`` REEL's H3 collector calls, for the run's H3 rather than REEL's PE and transport."""
+    """The ``backend_adapter.compile`` REEL's H3 collector calls, for the run's H3 rather than REEL's PE and transport.
+
+    The image the plan binds as the opening frame (REEL's ``first_frame`` role, one at most) also goes to H3 as the
+    clip's frame-0 keyframe.
+    """
 
     def __init__(self, *, artifact_root: Path, seconds: int) -> None:
         self._check = H3R2AVPromptAdapter(
@@ -105,11 +117,16 @@ class H3Compiler:
         data = state.data
         plan = data["accepted_evidence_plan"]
         lineage = prepared["reference_lineage"]
+        opening = [row for row in lineage if row["role"] == "first_frame"]
+        keyframe = [
+            {"binding_id": row["binding"]["binding_id"], "content_path": str(row["content_path"])} for row in opening
+        ]
         request = {
             "prompt": wire_prompt(prepared["input"]),
             "seed": seed,
             "seconds": self._seconds,
             "reference_images": [str(row["content_path"]) for row in lineage],
+            **({"first_frame": keyframe[0]["content_path"]} if keyframe else {}),
         }
         outcomes = [
             {
@@ -141,7 +158,8 @@ class H3Compiler:
             "schema_version": COMPILER_VERSION,
             "binding_outcomes": outcomes,
             "compiled_conditions": conditions,
-            "temporal_roles_enforcement": TEMPORAL_ROLES_ENFORCEMENT,
+            "temporal_roles_enforcement": OPENING_KEYFRAME_ENFORCEMENT if keyframe else TEMPORAL_ROLES_ENFORCEMENT,
+            **({"first_frame_keyframe": keyframe[0]} if keyframe else {}),
         }
         digests = {name: sha256_json(value) for name, value in (("base", base), ("wire", wire), ("receipt", receipt))}
         artifact = {name: f"miles_h3_{name}_" + digest.removeprefix("sha256:") for name, digest in digests.items()}
@@ -191,8 +209,9 @@ class H3Renderer:
             max_references=H3_MAX_REFERENCES,
             request_fields=self._request_fields,
             media_dir=self._media_dir,
+            first_frame=True,
         )
-        arguments = {k: request[k] for k in ("prompt", "seconds", "reference_images")}
+        arguments = {k: request[k] for k in ("prompt", "seconds", "reference_images", "first_frame") if k in request}
         call = {"id": generation_key, "function": {"name": VideoTool.name, "arguments": json.dumps(arguments)}}
         started = time.monotonic()
         message = asyncio.run_coroutine_threadsafe(tool.call(call), self._loop).result()

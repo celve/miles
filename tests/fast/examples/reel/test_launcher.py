@@ -57,6 +57,13 @@ def test_the_grpo_settings_are_reels_with_kl_off(tmp_path, monkeypatch):
     assert (config.max_seq_len, config.rollout_max_response_len) == (65536, 4096)
 
 
+@pytest.mark.parametrize(("window_size", "rows"), [(1, "train.jsonl"), (4, "train_window4.jsonl")])
+def test_a_window_size_picks_its_rows(tmp_path, monkeypatch, window_size, rows):
+    _, config = _parse(tmp_path, monkeypatch, window_size=window_size)
+
+    assert config.prompt_data == f"{tmp_path}/reel/{rows}"
+
+
 def test_the_agent_and_its_reward_are_the_recipes(tmp_path, monkeypatch):
     _, config = _parse(tmp_path, monkeypatch)
 
@@ -145,6 +152,11 @@ def test_the_judge_samples_clips_as_reels_reward_was_checked_and_the_policy_as_t
     launched = {m.name: compute(config, sglang_overrides=m.server_groups[0].overrides) for m in (policy, judge)}
     assert launched["judge"]["mm_process_config"] == {"video": {"fps": 8, "min_frames": 16, "max_frames": 32}}
     assert launched["policy"]["mm_process_config"] == MM_PROCESS_CONFIG
+
+
+def test_a_window_is_not_judged_by_the_single_shot_reward():
+    with pytest.raises(AssertionError, match="--judge scores single shots"):
+        ScriptArgs(window_size=4, judge="Qwen3.8-27B", judge_gpus=1)
 
 
 def test_a_judge_needs_its_gpus():
