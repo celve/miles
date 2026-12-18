@@ -291,8 +291,11 @@ def _extra_env_vars(args: ScriptArgs) -> dict[str, str]:
         "CUA_RL_MAX_STEPS": str(args.max_steps),
         "CUA_RL_MAX_DESKTOPS": str(args.max_desktops),
     }
-    # AgentENV credentials belong to the operator's shell, not to this file.
+    # AgentENV credentials belong to the operator's shell, not to this file. The worker client
+    # withholds credentials from the worker by design, so under --agent-worker-url these matter
+    # only for a trainer that runs the episodes itself.
     for name in (
+        "MILES_AGENT_WORKER_SECRET_FILE",
         "E2B_API_URL",
         "E2B_SANDBOX_URL",
         "E2B_API_KEY_FILE",
