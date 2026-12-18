@@ -1,0 +1,273 @@
+"""An ``agentenv`` provider for OSWorld 2.1's ``DesktopEnv``, registered at runtime.
+
+Each ``start_emulator`` creates one sandbox from the ``template.py`` desktop, starts upstream's own QEMU
+entrypoint in it with this task's ``volume_size`` as ``DISK_SIZE``, and opens a ``bridge.py`` tunnel;
+``revert_to_snapshot`` kills it, so ``DesktopEnv.reset`` brings a fresh VM per task, as the docker provider does.
+``install()`` patches OSWorld in this process only; no OSWorld file changes.
+
+    from examples.experimental.cua_eval.osworld_v2 import provider
+    provider.install()
+    env = DesktopEnv(provider_name="agentenv", ...)   # path_to_vm is ignored; the template alias is the VM
+
+Ported from ``examples/experimental/cua_eval/osworld/provider.py`` on branch
+``LIN-4018/run-base-qwen3-8-27b-on-osworld``, with three changes: the sandbox sweep survives SIGTERM, which
+``atexit`` does not; ``path_to_vm`` can no longer displace the template; and QEMU starts per task rather than at
+sandbox create, so each task's ``volume_size`` reaches it.
+
+Environment: E2B_API_URL, E2B_SANDBOX_URL, E2B_API_KEY or E2B_API_KEY_FILE; OSWORLD_V2_AGENTENV_TEMPLATE
+overrides the alias; OSWORLD_V2_AGENTENV_CREATE_GAP (seconds between creates across processes, default 0.5) and
+OSWORLD_V2_AGENTENV_LOCK (the pacing lock file).
+"""
+
+import atexit
+import contextlib
+import fcntl
+import logging
+import os
+import signal
+import threading
+import time
+from pathlib import Path
+
+import requests
+
+from .bridge import SandboxBridge
+from .template import LOG_DIR, ROOT, api_opts, template_alias
+
+logger = logging.getLogger("desktopenv.providers.agentenv")
+
+PROVIDER_NAME = "agentenv"
+SANDBOX_TIMEOUT_S = 4 * 3600
+BOOT_TIMEOUT_S = 900
+CREATE_ATTEMPTS = 6
+# Upstream's docker provider's own defaults (DockerProvider.__init__); prepare_volume replaces DISK_SIZE.
+VM_ENV = {"DISK_SIZE": "32G", "RAM_SIZE": "4G", "CPU_CORES": "4"}
+
+# Sandbox id -> pid of the process that created it, so whichever process holds a sandbox at exit kills it.
+_live: dict[str, int] = {}
+
+
+def _kill_leftovers() -> None:
+    from e2b import Sandbox
+
+    for sandbox_id, pid in list(_live.items()):
+        if pid == os.getpid():
+            with contextlib.suppress(Exception):
+                Sandbox.kill(sandbox_id, **api_opts())
+            _live.pop(sandbox_id, None)
+
+
+def _install_sweep() -> None:
+    """A killed runner still has to give its sandboxes back; ``atexit`` alone misses every signal."""
+    atexit.register(_kill_leftovers)
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        previous = signal.getsignal(sig)
+
+        def handler(signum, frame, previous=previous):
+            _kill_leftovers()
+            if callable(previous):
+                return previous(signum, frame)
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+
+        with contextlib.suppress(ValueError):  # a non-main thread cannot install handlers
+            signal.signal(sig, handler)
+
+
+def _pace_creates() -> None:
+    """Space sandbox creates across every process on this host (the runner forks one per env)."""
+    gap = float(os.environ.get("OSWORLD_V2_AGENTENV_CREATE_GAP", "0.5"))
+    lock = Path(os.environ.get("OSWORLD_V2_AGENTENV_LOCK", "/tmp/osworld-v2-agentenv-create.lock"))
+    with open(lock, "a+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.seek(0)
+        last = float(f.read() or 0)
+        if (wait := last + gap - time.time()) > 0:
+            time.sleep(wait)
+        f.seek(0)
+        f.truncate()
+        f.write(str(time.time()))
+
+
+def _wait_ready(server: str, deadline: float) -> None:
+    while True:
+        try:
+            r = requests.get(f"{server}/screenshot", timeout=(5, 30))
+            if r.status_code == 200 and r.content[:4] == b"\x89PNG":
+                return
+        except requests.RequestException:
+            pass
+        if time.time() > deadline:
+            raise TimeoutError(f"guest server at {server} not ready in {BOOT_TIMEOUT_S} s")
+        time.sleep(2)
+
+
+class AgentEnvVMManager:
+    """No registry: every sandbox is created per task and killed after it."""
+
+    checked_and_cleaned = True
+
+    def initialize_registry(self, **kwargs):
+        pass
+
+    def add_vm(self, vm_path, **kwargs):
+        pass
+
+    def delete_vm(self, vm_path, **kwargs):
+        pass
+
+    def occupy_vm(self, vm_path, pid, **kwargs):
+        pass
+
+    def list_free_vms(self, **kwargs):
+        return []
+
+    def check_and_clean(self, **kwargs):
+        pass
+
+    def get_vm_path(self, **kwargs):
+        return resolve_template()
+
+
+def resolve_template() -> str:
+    return os.environ.get("OSWORLD_V2_AGENTENV_TEMPLATE") or template_alias()
+
+
+class AgentEnvProvider:
+    def __init__(self, region: str | None = None):
+        self.region = region
+        self.sandbox = None
+        self.bridge: SandboxBridge | None = None
+        self.volume_size: int | None = None
+        self.environment = dict(VM_ENV)
+
+    def prepare_volume(self, path_to_vm: str, volume_size, os_type: str):
+        from desktop_env.providers.volume import normalize_volume_size
+
+        requested_size = normalize_volume_size(volume_size)
+        if requested_size is None:
+            return
+        self.volume_size = requested_size
+        self.environment["DISK_SIZE"] = f"{requested_size}G"
+
+    def finalize_volume(self, path_to_vm, volume_size, os_type, controller, setup_controller, client_password):
+        from desktop_env.providers.volume import expand_guest_volume, normalize_volume_size
+
+        if normalize_volume_size(volume_size) is None:
+            return
+        # No expected_size_gb, exactly as the docker provider calls it: DISK_SIZE is a second disk there too.
+        expand_guest_volume(
+            os_type=os_type,
+            controller=controller,
+            setup_controller=setup_controller,
+            client_password=client_password,
+        )
+
+    def start_emulator(self, path_to_vm: str, headless: bool = True, os_type: str = "Ubuntu", *args, **kwargs):
+        from e2b import Sandbox
+
+        if self.sandbox is not None:
+            return
+        # Never path_to_vm: on the docker path DesktopEnv passes it through untouched, and a stray --path_to_vm
+        # would then name a template that does not exist.
+        alias = resolve_template()
+        last_error = None
+        for attempt in range(CREATE_ATTEMPTS):
+            _pace_creates()
+            try:
+                # A just-built template's snapshot can answer "not ready" for minutes (LIN-2392).
+                self.sandbox = Sandbox.create(
+                    alias, timeout=SANDBOX_TIMEOUT_S, metadata={"owner": alias, "pid": str(os.getpid())}, **api_opts()
+                )
+                break
+            except Exception as e:  # the SDK raises several types for 5xx and timeouts
+                last_error = e
+                logger.warning("sandbox create %d/%d failed: %s", attempt + 1, CREATE_ATTEMPTS, e)
+                time.sleep(min(60, 5 * 2**attempt))
+        else:
+            raise RuntimeError(f"AgentENV create failed {CREATE_ATTEMPTS} times") from last_error
+        _live[self.sandbox.sandbox_id] = os.getpid()
+        logger.info("sandbox %s from %s (%s)", self.sandbox.sandbox_id, alias, self.environment)
+        try:
+            self.sandbox.commands.run(
+                f"{ROOT}/vm.sh", envs=dict(self.environment), user="root", background=True, timeout=0
+            )
+            self.bridge = SandboxBridge(self.sandbox)
+            _wait_ready(f"http://127.0.0.1:{self.bridge.local_ports[5000]}", time.time() + BOOT_TIMEOUT_S)
+        except BaseException:
+            self._dump_qemu_log()
+            self.stop_emulator(path_to_vm)
+            raise
+
+    def _dump_qemu_log(self) -> None:
+        """The boot log dies with the sandbox, and it is the only account of a VM that never came up."""
+        with contextlib.suppress(Exception):
+            tail = self.sandbox.commands.run(f"tail -c 4000 {LOG_DIR}/qemu.log", user="root", timeout=30)
+            logger.error("qemu.log tail from %s:\n%s", self.sandbox.sandbox_id, tail.stdout)
+
+    def get_ip_address(self, path_to_vm: str) -> str:
+        return self.bridge.vm_ip
+
+    def save_state(self, path_to_vm: str, snapshot_name: str):
+        raise NotImplementedError("agentenv starts every task from the template")
+
+    def revert_to_snapshot(self, path_to_vm: str, snapshot_name: str) -> str:
+        self.stop_emulator(path_to_vm)
+        return path_to_vm
+
+    def stop_emulator(self, path_to_vm: str, *args, **kwargs):
+        if self.bridge is not None:
+            with contextlib.suppress(Exception):
+                self.bridge.close()
+            self.bridge = None
+        if self.sandbox is not None:
+            try:
+                self.sandbox.kill()
+                _live.pop(self.sandbox.sandbox_id, None)
+            except Exception as e:
+                logger.warning("kill %s failed; retried at exit: %s", self.sandbox.sandbox_id, e)
+            self.sandbox = None
+
+    @property
+    def sandbox_id(self) -> str | None:
+        return self.sandbox.sandbox_id if self.sandbox is not None else None
+
+
+_installed = False
+_creating = threading.local()
+
+
+def install() -> None:
+    """Make ``DesktopEnv(provider_name="agentenv")`` work in this process."""
+    global _installed
+    if _installed:
+        return
+    import desktop_env.desktop_env as de
+    import desktop_env.providers as providers
+
+    original_factory = providers.create_vm_manager_and_provider
+    original_init = de.DesktopEnv.__init__
+
+    def factory(provider_name, region, use_proxy=False, use_public_ip=False):
+        if provider_name == PROVIDER_NAME or getattr(_creating, "agentenv", False):
+            return AgentEnvVMManager(), AgentEnvProvider(region)
+        return original_factory(provider_name, region, use_proxy=use_proxy, use_public_ip=use_public_ip)
+
+    def init(self, *args, **kwargs):
+        if kwargs.get("provider_name") != PROVIDER_NAME:
+            return original_init(self, *args, **kwargs)
+        # DesktopEnv validates the name against a fixed set; "docker" has the same fresh-guest reset semantics.
+        kwargs["provider_name"] = "docker"
+        kwargs["path_to_vm"] = None
+        _creating.agentenv = True
+        try:
+            original_init(self, *args, **kwargs)
+        finally:
+            _creating.agentenv = False
+        self.provider_name = PROVIDER_NAME
+
+    providers.create_vm_manager_and_provider = factory
+    de.create_vm_manager_and_provider = factory
+    de.DesktopEnv.__init__ = init
+    _install_sweep()
+    _installed = True
