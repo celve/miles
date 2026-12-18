@@ -69,7 +69,15 @@ def record_usage(lib_run_single) -> None:
 
     def create(self, *args, **kwargs):
         t0 = time.time()
-        response = original_create(self, *args, **kwargs)
+        # A streamed completion reports no usage unless asked, and the agent streams every turn, so without this
+        # the token accounting would cover only the summary and terminal-judge calls.
+        if kwargs.get("stream"):
+            kwargs.setdefault("stream_options", {"include_usage": True})
+        try:
+            response = original_create(self, *args, **kwargs)
+        except Exception as exc:
+            _dump_rejected(kwargs, exc)
+            raise
         usage = getattr(response, "usage", None)
         if _current_result_dir and usage is not None:
             details = getattr(usage, "completion_tokens_details", None)
@@ -91,6 +99,37 @@ def record_usage(lib_run_single) -> None:
 
     lib_run_single.run_single_example = run_single_example
     Completions.create = create
+
+
+def _dump_rejected(kwargs: dict, exc: Exception) -> None:
+    """Record the shape of a request the server refused, so a 400 names its cause instead of ending an episode.
+
+    Contents are not written, only roles and part types: enough to tell a malformed message list from a long one.
+    """
+    if _current_result_dir is None:
+        return
+    shape = [
+        {
+            "role": message.get("role"),
+            "parts": [part.get("type") for part in message.get("content", [])]
+            if isinstance(message.get("content"), list)
+            else type(message.get("content")).__name__,
+        }
+        for message in kwargs.get("messages", [])
+    ]
+    row = {
+        "t": round(time.time(), 3),
+        "error": f"{type(exc).__name__}: {exc}"[:400],
+        "n_messages": len(shape),
+        "roles": [m["role"] for m in shape],
+        "shape": shape[:4] + shape[-4:] if len(shape) > 8 else shape,
+        "extra_body": kwargs.get("extra_body"),
+    }
+    try:
+        with open(os.path.join(_current_result_dir, "rejected.jsonl"), "a") as f:
+            f.write(json.dumps(row) + "\n")
+    except OSError:
+        pass
 
 
 def _allow_agentenv_choice() -> None:
