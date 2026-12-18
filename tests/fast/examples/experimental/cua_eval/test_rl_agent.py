@@ -129,6 +129,29 @@ def test_a_zero_is_a_real_score_and_is_kept(monkeypatch):
     assert out[rl_agent.REWARD_KEY] == 0.0
 
 
+def test_the_desktop_cap_defaults_and_is_overridable(monkeypatch):
+    monkeypatch.delenv("CUA_RL_MAX_DESKTOPS", raising=False)
+    assert rl_agent._max_desktops() == 16
+    monkeypatch.setenv("CUA_RL_MAX_DESKTOPS", "8")
+    assert rl_agent._max_desktops() == 8
+
+
+def test_an_episode_holds_a_desktop_slot(monkeypatch):
+    """Without the semaphore a GRPO group asks AgentENV for every rollout's desktop at once."""
+    held = {}
+    _stub_episode(monkeypatch, {"scores": [1.0], "steps": 2})
+    real = rl_agent.rollout_semaphore
+
+    def spy(name, limit):
+        held["name"], held["limit"] = name, limit
+        return real(name, limit)
+
+    monkeypatch.setattr(rl_agent, "rollout_semaphore", spy)
+    monkeypatch.setenv("CUA_RL_MAX_DESKTOPS", "3")
+    asyncio.run(rl_agent.run("http://session", metadata={"example": {"id": "t", "instruction": "i"}}))
+    assert (held["name"], held["limit"]) == (rl_agent._DESKTOP_SLOTS, 3)
+
+
 def test_reward_func_reads_what_the_agent_left():
     sample = argparse.Namespace(metadata={rl_agent.REWARD_KEY: 0.5})
     assert rl_agent.reward_func(sample) == 0.5

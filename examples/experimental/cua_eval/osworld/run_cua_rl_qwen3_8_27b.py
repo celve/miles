@@ -83,6 +83,8 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     image_max: int = 10
     fold_size: int = 5
     max_steps: int = 100
+    # AgentENV is shared with the other CUA rows, so a round queues rather than asking for 48 desktops.
+    max_desktops: int = 16
 
     session_server_ip: str = field(default_factory=lambda: os.environ.get("MILES_SESSION_SERVER_IP", ""))
     session_server_external_host: str = ""
@@ -287,6 +289,7 @@ def _extra_env_vars(args: ScriptArgs) -> dict[str, str]:
         "CUA_RL_IMAGE_MAX": str(args.image_max),
         "CUA_RL_FOLD_SIZE": str(args.fold_size),
         "CUA_RL_MAX_STEPS": str(args.max_steps),
+        "CUA_RL_MAX_DESKTOPS": str(args.max_desktops),
     }
     # AgentENV credentials belong to the operator's shell, not to this file.
     for name in (

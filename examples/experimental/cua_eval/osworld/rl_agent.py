@@ -21,6 +21,7 @@ Env vars, read wherever the rollout runs:
   CUA_RL_IMAGE_MAX         screenshots kept before folding (default 10)
   CUA_RL_FOLD_SIZE         screenshots folded away at a time (default 5)
   CUA_RL_MAX_STEPS         steps per episode (default 100, upstream's)
+  CUA_RL_MAX_DESKTOPS      episodes holding a desktop at once (default 16)
   E2B_API_URL, E2B_SANDBOX_URL, E2B_API_KEY_FILE, OSWORLD_AGENTENV_TEMPLATE, OSWORLD_AGENTENV_LOCK
 """
 
@@ -36,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from miles.rollout.agentic.agent_function import InfraAbort
+from miles.rollout.agentic.rollout_limits import rollout_semaphore
 from miles.rollout.agentic.session import openai_session_url
 
 logger = logging.getLogger(__name__)
@@ -43,6 +45,8 @@ logger = logging.getLogger(__name__)
 REWARD_KEY = "cua_reward"
 UNGRADED = -1.0
 _API_KEY = "EMPTY"
+_DESKTOP_SLOTS = "agentenv_desktops"
+_DEFAULT_MAX_DESKTOPS = 16
 
 WORKER_ENV = (
     "OSWORLD_DIR",
@@ -51,6 +55,7 @@ WORKER_ENV = (
     "CUA_RL_IMAGE_MAX",
     "CUA_RL_FOLD_SIZE",
     "CUA_RL_MAX_STEPS",
+    "CUA_RL_MAX_DESKTOPS",
     "E2B_API_URL",
     "E2B_SANDBOX_URL",
     "E2B_API_KEY_FILE",
@@ -75,6 +80,11 @@ def _harness_argv() -> list[str]:
         "--image_max", os.environ.get("CUA_RL_IMAGE_MAX", "10"),
         "--fold_size", os.environ.get("CUA_RL_FOLD_SIZE", "5"),
     ]
+
+
+def _max_desktops() -> int:
+    raw = os.environ.get("CUA_RL_MAX_DESKTOPS", "").strip()
+    return int(raw) if raw else _DEFAULT_MAX_DESKTOPS
 
 
 def _osworld_dir() -> Path:
@@ -216,7 +226,10 @@ async def run(
     session_url = openai_session_url(base_url)
 
     try:
-        out = await asyncio.to_thread(_run_episode, example, run_args, session_url, request_kwargs or {})
+        # AgentENV is one shared cluster and nobody has measured its ceiling, so a GRPO group's
+        # rollouts queue for a desktop rather than all asking for one at once.
+        async with rollout_semaphore(_DESKTOP_SLOTS, _max_desktops()):
+            out = await asyncio.to_thread(_run_episode, example, run_args, session_url, request_kwargs or {})
     except InfraAbort:
         raise
     except Exception as exc:
