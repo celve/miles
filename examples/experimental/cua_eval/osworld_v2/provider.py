@@ -39,7 +39,7 @@ from .template import LOG_DIR, ROOT, api_opts, template_alias
 logger = logging.getLogger("desktopenv.providers.agentenv")
 
 PROVIDER_NAME = "agentenv"
-SANDBOX_TIMEOUT_S = 4 * 3600
+SANDBOX_TIMEOUT_S = 10 * 3600
 BOOT_TIMEOUT_S = int(os.environ.get("OSWORLD_V2_AGENTENV_BOOT_TIMEOUT", "900"))
 DEAD_CHECK_EVERY_S = 20
 CREATE_ATTEMPTS = 6

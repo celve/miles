@@ -1,4 +1,4 @@
-"""Run OSWorld 2.1's Qwen runner (``scripts/python/run_multienv_qwen.py``) with three runtime additions.
+"""Run OSWorld 2.1's Qwen runner (``scripts/python/run_multienv_qwen.py``) with four runtime additions.
 
 1. ``--provider_name agentenv`` (``provider.py``); every other provider is upstream's.
 2. Thinking reaches SGLang: upstream's agent sends ``enable_thinking`` as a top-level ``extra_body`` key, which
@@ -6,6 +6,8 @@
    which it honours. Without this ``--no-enable_thinking`` is a silent no-op.
 3. Token usage: every completion's ``usage`` is appended to ``usage.jsonl`` in its task's result directory, which
    upstream's client discards.
+4. Context rescue's hard-truncation fallback keeps the task instruction instead of sending a request the chat
+   template refuses; see ``_keep_instruction_on_truncation``.
 
 Everything else, from arguments to result files, is upstream's. Example, from an OSWorld-V2 checkout at tag
 ``osworld-v2.1`` with it and the miles root on PYTHONPATH:
@@ -17,6 +19,7 @@ Everything else, from arguments to result files, is upstream's. Example, from an
         --model qwen3.8-27b --base_url http://127.0.0.1:25100/v1 --api_key EMPTY --result_dir results/arm-a
 """
 
+import contextlib
 import json
 import logging
 import multiprocessing
@@ -195,6 +198,36 @@ def _dump_rejected(kwargs: dict, exc: Exception) -> None:
         pass
 
 
+def _keep_instruction_on_truncation() -> None:
+    """Keep the task instruction when context rescue falls back to hard truncation.
+
+    Upstream's `hard_truncate_messages` keeps the last `image_max` user turns, which drops the window's first user
+    turn, the only one holding the instruction; every turn left is a `<tool_response>`, and the chat template refuses
+    the request with 400 "No user query found in messages", ending the episode as an error. Both canaries died this
+    way. This puts the instruction's text back as the first user turn. Each firing is logged to `truncation.jsonl`, so
+    upstream's own score (each such episode an error at that step) stays computable from the same run.
+    """
+    from mm_agents.qwen import main as qwen_main
+
+    original = qwen_main.hard_truncate_messages
+
+    def hard_truncate_messages(messages, *args, **kwargs):
+        result = original(messages, *args, **kwargs)
+        first_user = next((m for m in messages if m.get("role") == "user"), None)
+        dropped = first_user is not None and not any(m is first_user for m in result)
+        if dropped:
+            text = [p for p in first_user.get("content", []) if isinstance(p, dict) and p.get("type") == "text"]
+            at = 2 if kwargs.get("summary") else 1
+            result.insert(at, {"role": "user", "content": text})
+        if _current_result_dir:
+            row = {"t": round(time.time(), 3), "n_in": len(messages), "n_out": len(result), "instruction_restored": dropped}
+            with contextlib.suppress(OSError), open(os.path.join(_current_result_dir, "truncation.jsonl"), "a") as f:
+                f.write(json.dumps(row) + "\n")
+        return result
+
+    qwen_main.hard_truncate_messages = hard_truncate_messages
+
+
 def _allow_agentenv_choice() -> None:
     import argparse
 
@@ -241,6 +274,7 @@ def main() -> None:
     _assert_tree(osworld)
     install()
     _pin_thinking()
+    _keep_instruction_on_truncation()
     record_usage(lib_run_single)
     _allow_agentenv_choice()
     sys.argv = [str(runner), *sys.argv[1:]]
