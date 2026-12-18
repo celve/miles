@@ -163,13 +163,24 @@ def test_the_training_run_accepts_the_agentenv_provider(monkeypatch):
     assert parser.parse_args(["--provider_name", "agentenv"]).provider_name == "agentenv"
 
 
-def test_reward_func_reads_what_the_agent_left():
+def _rm_args():
+    return argparse.Namespace(custom_rm_path=f"{rl_agent.__name__}.reward_func")
+
+
+def test_the_framework_scores_a_folded_episode_through_reward_func(monkeypatch):
+    """batched_async_rm awaits (args, samples) for the leaves one folded episode becomes."""
+    from miles.rollout import rm_hub
+
+    leaves = [argparse.Namespace(metadata={rl_agent.REWARD_KEY: 1.0}, reward_spec=None) for _ in range(3)]
+    monkeypatch.setattr(rm_hub, "_spec_custom_rm_path", lambda sample: None)
+    monkeypatch.setattr(rm_hub, "compute_custom_function_config", lambda args, path: args)
+    assert asyncio.run(rm_hub.batched_async_rm(_rm_args(), leaves)) == [1.0, 1.0, 1.0]
+
+
+def test_reward_func_scores_one_sample_and_defaults_to_zero():
     sample = argparse.Namespace(metadata={rl_agent.REWARD_KEY: 0.5})
-    assert rl_agent.reward_func(sample) == 0.5
-
-
-def test_reward_func_defaults_to_zero_without_a_score():
-    assert rl_agent.reward_func(argparse.Namespace(metadata={})) == 0.0
+    assert asyncio.run(rl_agent.reward_func(None, sample)) == 0.5
+    assert asyncio.run(rl_agent.reward_func(None, argparse.Namespace(metadata={}))) == 0.0
 
 
 def test_the_session_url_gains_exactly_one_v1_suffix(monkeypatch):

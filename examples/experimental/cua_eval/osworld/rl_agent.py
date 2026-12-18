@@ -251,8 +251,17 @@ async def run(
     return {REWARD_KEY: score, "cua_steps": out["steps"], "cua_task": example.get("id")}
 
 
-def reward_func(sample: Any = None, **_: Any) -> float:
-    """``--custom-rm-path`` target: the score the agent function left on the sample."""
-    metadata = getattr(sample, "metadata", None) or {}
-    value = metadata.get(REWARD_KEY)
+def _score(sample: Any) -> float:
+    value = (getattr(sample, "metadata", None) or {}).get(REWARD_KEY)
     return 0.0 if value is None else float(value)
+
+
+async def reward_func(args: Any, samples: Any, **_: Any) -> float | list[float]:
+    """``--custom-rm-path`` target: the score the agent function left on each sample.
+
+    Miles awaits it as ``(args, sample)`` per sample and as ``(args, samples)`` for the list one
+    episode becomes once session server v2 splits it at a fold.
+    """
+    if isinstance(samples, list):
+        return [_score(sample) for sample in samples]
+    return _score(samples)
