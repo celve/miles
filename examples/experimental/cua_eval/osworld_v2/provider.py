@@ -241,6 +241,10 @@ class AgentEnvProvider:
 
         # Read live rather than stored: the gateway answers 401 without it, and it belongs in no file.
         token = Sandbox.connect(fleet["sandbox_id"], **api_opts()).traffic_access_token or ""
+        # qemu-docker's web viewer (web.conf) also listens on 80; whichever binds second dies, the VM or the sites.
+        self.sandbox.commands.run(
+            "sed -i '/^[[:space:]]*listen 80;/d' /etc/nginx/sites-enabled/web.conf", user="root", timeout=30
+        )
         self.sandbox.files.write(f"{ROOT}/site_proxy.py", SITE_PROXY.read_text(), user="root")
         self.sandbox.commands.run(
             f"python3 {ROOT}/site_proxy.py --port 80 >>{LOG_DIR}/site_proxy.log 2>&1",
@@ -285,6 +289,10 @@ class AgentEnvProvider:
         # sudo -S takes the password on stdin, so the lines themselves go in the inner shell's argument.
         inner = f"printf '{SLIRP_HOST} %s\\n' {hosts} >> /etc/hosts"
         self._guest(server, f'echo {password} | sudo -S sh -c "{inner}"')
+        probe = f"http://{fleet['sites'][0]}.{fleet['suffix']}/"
+        result = self._guest(server, f"python3 -c \"import urllib.request as u; print(u.urlopen('{probe}', timeout=30).status)\"")
+        if result.get("returncode") != 0:
+            raise RuntimeError(f"guest cannot reach the fleet at {probe}: {str(result)[:300]}")
 
     def _dump_qemu_log(self) -> None:
         """The boot log dies with the sandbox, and it is the only account of a VM that never came up."""
