@@ -1,0 +1,152 @@
+"""The CUA RL agent function: the fold window it trains at, and what it refuses to score."""
+
+import argparse
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
+
+from examples.experimental.cua_eval.osworld import rl_agent  # noqa: E402
+from miles.rollout.agentic.agent_function import InfraAbort  # noqa: E402
+
+
+def _run_args(**overrides):
+    defaults = dict(
+        model="qwen3.8-27b",
+        max_tokens=32768,
+        top_p=0.9,
+        temperature=0.0,
+        action_space="pyautogui",
+        observation_type="screenshot",
+        coord="relative",
+        add_thought_prefix=False,
+        history_n=5,
+        image_max=10,
+        fold_size=5,
+        enable_thinking=True,
+        path_to_vm=None,
+        provider_name="agentenv",
+        region=None,
+        screen_width=1920,
+        screen_height=1080,
+        headless=True,
+        enable_proxy=False,
+        client_password="",
+        max_steps=100,
+    )
+    return argparse.Namespace(**{**defaults, **overrides})
+
+
+def test_harness_argv_trains_at_ten_five(monkeypatch):
+    for name in ("CUA_RL_IMAGE_MAX", "CUA_RL_FOLD_SIZE", "CUA_RL_MAX_STEPS", "CUA_RL_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    argv = rl_agent._harness_argv()
+    assert argv[argv.index("--image_max") + 1] == "10"
+    assert argv[argv.index("--fold_size") + 1] == "5"
+    assert argv[argv.index("--max_steps") + 1] == "100"
+    assert "--enable_thinking" in argv and "--headless" in argv
+    assert argv[argv.index("--provider_name") + 1] == "agentenv"
+
+
+def test_harness_argv_is_overridable(monkeypatch):
+    monkeypatch.setenv("CUA_RL_IMAGE_MAX", "20")
+    monkeypatch.setenv("CUA_RL_FOLD_SIZE", "10")
+    argv = rl_agent._harness_argv()
+    assert argv[argv.index("--image_max") + 1] == "20"
+    assert argv[argv.index("--fold_size") + 1] == "10"
+
+
+def test_agent_kwargs_take_the_fold_window_from_upstream():
+    kwargs = rl_agent._agent_kwargs(_run_args(), "http://s/v1", {})
+    assert (kwargs["image_max"], kwargs["fold_size"]) == (10, 5)
+    assert kwargs["coordinate_type"] == "relative"
+    assert kwargs["base_url"] == "http://s/v1"
+    assert kwargs["enable_thinking"] is True
+
+
+def test_trainer_sampling_wins_over_the_harness():
+    kwargs = rl_agent._agent_kwargs(_run_args(temperature=0.0), "http://s/v1", {"temperature": 1.0, "top_p": 0.95})
+    assert kwargs["temperature"] == 1.0
+    assert kwargs["top_p"] == 0.95
+
+
+def test_env_kwargs_describe_an_agentenv_desktop():
+    env_kwargs = rl_agent._env_kwargs(_run_args())
+    assert env_kwargs["provider_name"] == "agentenv"
+    assert env_kwargs["screen_size"] == (1920, 1080)
+    assert env_kwargs["require_a11y_tree"] is False
+    assert env_kwargs["headless"] is True
+
+
+def test_load_example_reads_the_materialized_task(tmp_path, monkeypatch):
+    task = {"id": "abc", "instruction": "do the thing"}
+    path = tmp_path / "examples" / "cuagym" / "abc.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(task))
+    monkeypatch.setenv("CUA_RL_TASKS_DIR", str(tmp_path))
+    assert rl_agent._load_example({"task_id": "abc", "source": "cuagym"}) == task
+
+
+def test_a_missing_task_is_an_infra_abort(tmp_path, monkeypatch):
+    monkeypatch.setenv("CUA_RL_TASKS_DIR", str(tmp_path))
+    with pytest.raises(InfraAbort):
+        rl_agent._load_example({"task_id": "nope", "source": "cuagym"})
+
+
+def _stub_episode(monkeypatch, result):
+    monkeypatch.setattr(rl_agent, "_prepare_process", lambda: Path("/nonexistent"))
+    monkeypatch.setattr(rl_agent, "_upstream_run_args", lambda _osworld: _run_args())
+    monkeypatch.setattr(rl_agent, "_run_episode", lambda *a, **k: result)
+
+
+def test_a_scored_episode_returns_its_reward(monkeypatch):
+    _stub_episode(monkeypatch, {"scores": [0.75], "steps": 31})
+    out = asyncio.run(rl_agent.run("http://session", metadata={"example": {"id": "t", "instruction": "i"}}))
+    assert out[rl_agent.REWARD_KEY] == 0.75
+    assert out["cua_steps"] == 31
+
+
+def test_an_ungraded_episode_is_discarded_not_scored_negative(monkeypatch):
+    """cua_rl_reward's -1.0 means the grader broke; fed in as a reward it would train avoidance."""
+    _stub_episode(monkeypatch, {"scores": [rl_agent.UNGRADED], "steps": 12})
+    with pytest.raises(InfraAbort):
+        asyncio.run(rl_agent.run("http://session", metadata={"example": {"id": "t", "instruction": "i"}}))
+
+
+def test_an_episode_with_no_score_at_all_is_discarded(monkeypatch):
+    _stub_episode(monkeypatch, {"scores": [], "steps": 4})
+    with pytest.raises(InfraAbort):
+        asyncio.run(rl_agent.run("http://session", metadata={"example": {"id": "t", "instruction": "i"}}))
+
+
+def test_a_zero_is_a_real_score_and_is_kept(monkeypatch):
+    _stub_episode(monkeypatch, {"scores": [0.0], "steps": 100})
+    out = asyncio.run(rl_agent.run("http://session", metadata={"example": {"id": "t", "instruction": "i"}}))
+    assert out[rl_agent.REWARD_KEY] == 0.0
+
+
+def test_reward_func_reads_what_the_agent_left():
+    sample = argparse.Namespace(metadata={rl_agent.REWARD_KEY: 0.5})
+    assert rl_agent.reward_func(sample) == 0.5
+
+
+def test_reward_func_defaults_to_zero_without_a_score():
+    assert rl_agent.reward_func(argparse.Namespace(metadata={})) == 0.0
+
+
+def test_the_session_url_gains_exactly_one_v1_suffix(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(rl_agent, "_prepare_process", lambda: Path("/nonexistent"))
+    monkeypatch.setattr(rl_agent, "_upstream_run_args", lambda _osworld: _run_args())
+
+    def capture(_example, _run_args, session_url, _sampling):
+        seen["url"] = session_url
+        return {"scores": [1.0], "steps": 1}
+
+    monkeypatch.setattr(rl_agent, "_run_episode", capture)
+    asyncio.run(rl_agent.run("http://host:9/sessions/x", metadata={"example": {"id": "t", "instruction": "i"}}))
+    assert seen["url"] == "http://host:9/sessions/x/v1"

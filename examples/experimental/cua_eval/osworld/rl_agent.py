@@ -1,0 +1,239 @@
+"""Upstream OSWorld's QwenAgent as a Miles agent function, for GRPO on CUA-Gym and HybridCUA.
+
+One call is one episode: it builds an AgentENV desktop for the task, runs upstream's own
+``lib_run_single.run_single_example`` against the session URL, and returns the task's score for
+``reward_func`` to read. The model calls go to the session server, so each is recorded as a
+training sample and a fold starts a new training root.
+
+**Training folds at 10/5, evaluation keeps upstream's 20/10** (Linyu, 2026-12-18). Every harness
+knob comes from upstream's own parser rather than a copy here -- ``_upstream_run_args`` runs
+``run_multienv_qwen.py`` with a patched ``sys.argv`` and reads the ``args`` it builds at import,
+so training inherits eval's defaults and the two can only differ where ``HARNESS_ARGV`` says.
+
+An episode whose grader produced no score raises ``InfraAbort`` rather than scoring 0 or -1: a
+broken grader is not the policy's doing, and ``cua_rl_reward``'s -1.0 sentinel fed in as a reward
+would teach the model to avoid that task. See ``rl_pools.cua_rl_reward``.
+
+Env vars, read wherever the rollout runs:
+  OSWORLD_DIR              the OSWorld checkout (required)
+  CUA_RL_TASKS_DIR         where ``rl_pools.materialize`` wrote ``examples/<source>/<id>.json``
+  CUA_RL_MODEL             served model name (default qwen3.8-27b)
+  CUA_RL_IMAGE_MAX         screenshots kept before folding (default 10)
+  CUA_RL_FOLD_SIZE         screenshots folded away at a time (default 5)
+  CUA_RL_MAX_STEPS         steps per episode (default 100, upstream's)
+  E2B_API_URL, E2B_SANDBOX_URL, E2B_API_KEY_FILE, OSWORLD_AGENTENV_TEMPLATE, OSWORLD_AGENTENV_LOCK
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from miles.rollout.agentic.agent_function import InfraAbort
+from miles.rollout.agentic.session import openai_session_url
+
+logger = logging.getLogger(__name__)
+
+REWARD_KEY = "cua_reward"
+UNGRADED = -1.0
+_API_KEY = "EMPTY"
+
+WORKER_ENV = (
+    "OSWORLD_DIR",
+    "CUA_RL_TASKS_DIR",
+    "CUA_RL_MODEL",
+    "CUA_RL_IMAGE_MAX",
+    "CUA_RL_FOLD_SIZE",
+    "CUA_RL_MAX_STEPS",
+    "E2B_API_URL",
+    "E2B_SANDBOX_URL",
+    "E2B_API_KEY_FILE",
+    "OSWORLD_AGENTENV_TEMPLATE",
+    "OSWORLD_AGENTENV_LOCK",
+)
+
+
+def _harness_argv() -> list[str]:
+    """The flags LIN-4047's screening pass ran under, plus the training fold window.
+
+    Everything absent here keeps upstream's own default. `--image_max` and `--fold_size` are
+    upstream's own flags, so 10/5 is this harness configured differently, not a second harness.
+    """
+    return [
+        "--provider_name", "agentenv",
+        "--headless",
+        "--no-enable_proxy",
+        "--enable_thinking",
+        "--model", os.environ.get("CUA_RL_MODEL", "qwen3.8-27b"),
+        "--max_steps", os.environ.get("CUA_RL_MAX_STEPS", "100"),
+        "--image_max", os.environ.get("CUA_RL_IMAGE_MAX", "10"),
+        "--fold_size", os.environ.get("CUA_RL_FOLD_SIZE", "5"),
+    ]
+
+
+def _osworld_dir() -> Path:
+    if not (raw := os.environ.get("OSWORLD_DIR", "").strip()):
+        raise InfraAbort("missing_osworld_dir", "OSWORLD_DIR is unset; it must name the OSWorld checkout")
+    path = Path(raw).resolve()
+    if not (path / "scripts/python/run_multienv_qwen.py").exists():
+        raise InfraAbort("missing_osworld_dir", f"{path} does not look like an OSWorld checkout")
+    return path
+
+
+def _prepare_process() -> Path:
+    """Put OSWorld on the path and register the provider and the pools' metric.
+
+    Under ``subproc`` this runs once per episode in a child of its own, which is what makes the
+    chdir and the argv patching below safe: upstream's runner expects to be the whole process.
+    """
+    osworld = _osworld_dir()
+    if str(osworld) not in sys.path:
+        sys.path.insert(0, str(osworld))
+    os.chdir(osworld)
+    os.environ.setdefault("OSWORLD_RECORDING_UPDATE", "off")
+
+    from .provider import install
+    from .rl_pools import install as install_rl_pools
+
+    install()
+    install_rl_pools()
+    return osworld
+
+
+def _upstream_run_args(osworld: Path):
+    """Upstream's own parsed arguments, so every knob eval uses is inherited rather than copied."""
+    import runpy
+
+    runner = osworld / "scripts/python/run_multienv_qwen.py"
+    saved = sys.argv
+    sys.argv = [str(runner), *_harness_argv()]
+    try:
+        # run_multienv_qwen builds `args` at import, from sys.argv, and configures logging there.
+        module = runpy.run_path(str(runner), run_name="_cua_rl_harness")
+    except SystemExit as exc:
+        raise InfraAbort("upstream_args", f"upstream's parser rejected the harness flags: {exc}") from exc
+    finally:
+        sys.argv = saved
+    if (run_args := module.get("args")) is None:
+        raise InfraAbort("upstream_args", "run_multienv_qwen did not build `args`")
+    return run_args
+
+
+def _agent_kwargs(run_args, session_url: str, sampling: dict[str, Any]) -> dict[str, Any]:
+    """Upstream's QwenAgent arguments, with only the endpoint and the trainer's sampling changed."""
+    kwargs = {
+        "model": run_args.model,
+        "max_tokens": run_args.max_tokens,
+        "top_p": run_args.top_p,
+        "temperature": run_args.temperature,
+        "action_space": run_args.action_space,
+        "observation_type": run_args.observation_type,
+        "coordinate_type": run_args.coord,
+        "add_thought_prefix": run_args.add_thought_prefix,
+        "history_n": run_args.history_n,
+        "image_max": run_args.image_max,
+        "fold_size": run_args.fold_size,
+        "enable_thinking": run_args.enable_thinking,
+        "base_url": session_url,
+        "api_key": _API_KEY,
+    }
+    # Miles owns sampling: the rollout is scored under the trainer's temperature, not the harness's.
+    for key in ("temperature", "top_p"):
+        if (value := sampling.get(key)) is not None:
+            kwargs[key] = value
+    return kwargs
+
+
+def _env_kwargs(run_args) -> dict[str, Any]:
+    return {
+        "path_to_vm": run_args.path_to_vm,
+        "action_space": run_args.action_space,
+        "provider_name": run_args.provider_name,
+        "region": run_args.region,
+        "snapshot_name": "init_state",
+        "screen_size": (run_args.screen_width, run_args.screen_height),
+        "headless": run_args.headless,
+        "os_type": "Ubuntu",
+        "require_a11y_tree": False,
+        "enable_proxy": run_args.enable_proxy,
+        "client_password": run_args.client_password,
+    }
+
+
+def _load_example(metadata: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(example := metadata.get("example"), dict):
+        return example
+    task_id, source = metadata.get("task_id"), metadata.get("source")
+    root = Path(os.environ.get("CUA_RL_TASKS_DIR", "")).resolve()
+    path = root / "examples" / str(source) / f"{task_id}.json"
+    if not path.exists():
+        raise InfraAbort("missing_task", f"no materialized task at {path}")
+    return json.loads(path.read_text())
+
+
+def _run_episode(example: dict[str, Any], run_args, session_url: str, sampling: dict[str, Any]) -> dict[str, Any]:
+    import lib_run_single
+    from desktop_env.desktop_env import DesktopEnv
+    from mm_agents.qwen import QwenAgent
+
+    env = DesktopEnv(**_env_kwargs(run_args))
+    scores: list[float] = []
+    steps = 0
+    try:
+        agent = QwenAgent(**_agent_kwargs(run_args, session_url, sampling))
+        with tempfile.TemporaryDirectory(prefix="cua_rl_") as result_dir:
+            lib_run_single.run_single_example(
+                agent, env, example, run_args.max_steps, example["instruction"], run_args, result_dir, scores
+            )
+            traj = Path(result_dir) / "traj.jsonl"
+            if traj.exists():
+                steps = len({json.loads(line).get("step_num") for line in traj.open()})
+    finally:
+        try:
+            env.close()
+        except Exception:
+            logger.warning("desktop close failed for %s", example.get("id"), exc_info=True)
+    return {"scores": scores, "steps": steps}
+
+
+async def run(
+    base_url: str,
+    prompt: Any = None,
+    request_kwargs: dict[str, Any] | None = None,
+    metadata: dict[str, Any] | None = None,
+    **_: Any,
+) -> dict[str, Any]:
+    metadata = metadata or {}
+    osworld = await asyncio.to_thread(_prepare_process)
+    run_args = await asyncio.to_thread(_upstream_run_args, osworld)
+    example = _load_example(metadata)
+    session_url = openai_session_url(base_url)
+
+    try:
+        out = await asyncio.to_thread(_run_episode, example, run_args, session_url, request_kwargs or {})
+    except InfraAbort:
+        raise
+    except Exception as exc:
+        raise InfraAbort("episode_failed", f"{example.get('id')}: {type(exc).__name__}: {exc}") from exc
+
+    if not out["scores"]:
+        raise InfraAbort("ungraded", f"{example.get('id')}: the episode produced no score")
+    score = float(out["scores"][-1])
+    if score == UNGRADED:
+        raise InfraAbort("ungraded", f"{example.get('id')}: the task's grader did not report a reward")
+
+    logger.info("cua_rl episode %s: reward=%.3f steps=%d", example.get("id"), score, out["steps"])
+    return {REWARD_KEY: score, "cua_steps": out["steps"], "cua_task": example.get("id")}
+
+
+def reward_func(sample: Any = None, **_: Any) -> float:
+    """``--custom-rm-path`` target: the score the agent function left on the sample."""
+    metadata = getattr(sample, "metadata", None) or {}
+    value = metadata.get(REWARD_KEY)
+    return 0.0 if value is None else float(value)
