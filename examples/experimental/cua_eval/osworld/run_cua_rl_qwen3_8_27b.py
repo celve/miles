@@ -1,0 +1,337 @@
+"""GRPO on OSWorld CUA tasks for Qwen3.8-27B, with upstream's QwenAgent folding at 10/5.
+
+One invocation is one GRPO round of one arm of the CUA-Gym vs 50:50 data-mix pilot (LIN-4047).
+The arms run interleaved -- A round 1, B round 1, A round 2, ... -- because a screening pass
+measured a 0.061 swing from nothing but running later in the evening, which is larger than the
+effect being looked for. Each arm keeps its own ``--load``/``--save`` chain, so round N resumes
+from the checkpoint round N-1 wrote.
+
+Upstream's QwenAgent folds screenshots: past ``image_max`` it replaces the oldest ``fold_size``
+images with text and rebuilds the prompt. That rewrite is why this recipe runs on session server
+v2, which records each fold as a new training root, and why it trains at 10/5 rather than the
+20/10 evaluation keeps -- a 20/10 root peaks past the model's 262,144 context. ``rl_agent`` takes
+every other harness knob from upstream's own parser.
+
+Qwen3.8-27B ships the Qwen3.5-27B architecture, so the multimodal pieces follow
+``examples/geo3k_vlm/run_geo3k_qwen3_8_27b.py``: SGLang expands each screenshot's placeholders in
+token space and every trainer rank rebuilds the tensors from the shared media files.
+
+What must already exist:
+  - the HF checkpoint at ``<model-dir>/Qwen3.8-27B`` and its ``_torch_dist`` conversion;
+  - an OSWorld checkout (``--osworld-dir``) with AgentENV credentials in the environment;
+  - the tasks materialized by ``rl_pools.materialize`` under ``--tasks-dir``;
+  - prompt rows from ``scripts/build_train_rows.py`` under ``--rows-dir``.
+
+Args:
+    --arm: which data mix this round trains, ``A`` (CUA-Gym only) or ``B`` (50:50).
+    --round-index: 1, 2 or 3; picks the frozen prompt set and names nothing else.
+    --num-rollout: GRPO steps this invocation runs (default 1, one round).
+    --agent-worker-url: run the agent function in a worker there instead of a subprocess,
+        for when the trainer's node cannot reach the desktops.
+
+Example:
+    python examples/experimental/cua_eval/osworld/run_cua_rl_qwen3_8_27b.py \
+        --skip-prepare \
+        --arm A --round-index 1 \
+        --model-dir /scratch/lin4047/models \
+        --output-dir /scratch/lin4047/rl \
+        --rows-dir /scratch/lin4047/rows \
+        --tasks-dir /scratch/lin4047/tasks \
+        --osworld-dir /scratch/lin4047/OSWorld
+"""
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal
+
+import typer
+
+from miles.utils.external_utils import command_utils
+
+MODEL_NAME = "Qwen3.8-27B"
+MEGATRON_MODEL_TYPE = "qwen3.8-27B"
+AGENT_FUNCTION = "examples.experimental.cua_eval.osworld.rl_agent"
+
+
+@dataclass
+class ScriptArgs(command_utils.ExecuteTrainConfig):
+    arm: Literal["A", "B"] = "A"
+    round_index: int = 1
+    mode: Literal["normal", "debug_rollout_only"] = "normal"
+    num_gpus_per_node: int = 8
+    megatron_model_type: str = MEGATRON_MODEL_TYPE
+    megatron_path: str = "/root/Megatron-LM"
+
+    skip_prepare: bool = False
+    model_dir: str = "/root/models"
+    model_name: str = MODEL_NAME
+    rows_dir: str = "/root/rows"
+    tasks_dir: str = "/root/cua_rl_tasks"
+    osworld_dir: str = "/root/OSWorld"
+    # Every arm's rounds share one run id so that round N loads what round N-1 saved.
+    run_id: str = ""
+
+    num_rollout: int = 1
+    rollout_batch_size: int = 12
+    n_samples_per_prompt: int = 4
+    global_batch_size: int = 48
+    # A 10/5 root measured p90 85,751 tokens; the next power of two leaves room for the tail.
+    max_seq_len: int = 131072
+    rollout_max_response_len: int = 32768
+
+    image_max: int = 10
+    fold_size: int = 5
+    max_steps: int = 100
+
+    session_server_ip: str = field(default_factory=lambda: os.environ.get("MILES_SESSION_SERVER_IP", ""))
+    session_server_external_host: str = ""
+    agent_worker_url: str = ""
+
+    def __post_init__(self) -> None:
+        if hasattr(super(), "__post_init__"):
+            super().__post_init__()  # type: ignore[misc]
+        if not self.run_id:
+            self.run_id = f"cua-rl-10-5-arm{self.arm}"
+
+    @property
+    def hf_checkpoint(self) -> str:
+        return str(Path(self.model_dir) / self.model_name)
+
+    @property
+    def ref_load(self) -> str:
+        return str(Path(self.model_dir) / f"{self.model_name}_torch_dist")
+
+    @property
+    def checkpoint_dir(self) -> str:
+        return str(Path(self.output_dir) / self.run_id / "checkpoints")
+
+    @property
+    def traces_dir(self) -> str:
+        return str(Path(self.output_dir) / self.run_id / "details")
+
+    @property
+    def prompt_data(self) -> str:
+        return str(Path(self.rows_dir) / f"arm{self.arm}.round{self.round_index}.jsonl")
+
+    @property
+    def media_dir(self) -> str:
+        return str(Path(self.output_dir) / self.run_id / "media")
+
+
+def _checkpoint_args(args: ScriptArgs) -> str:
+    # An empty --load directory starts from --ref-load; round 2 finds round 1's checkpoint there.
+    return (
+        f"--hf-checkpoint {args.hf_checkpoint} "
+        f"--ref-load {args.ref_load} "
+        f"--load {args.checkpoint_dir} "
+        f"--save {args.checkpoint_dir} "
+        "--save-interval 1 "
+        "--megatron-to-hf-mode raw "
+        "--custom-model-provider-path miles_plugins.models.qwen3_5.qwen3_5_mm_model_provider "
+    )
+
+
+def _rollout_args(args: ScriptArgs) -> str:
+    # No --rollout-shuffle: the prompt set of a round is frozen and so is its order.
+    return (
+        f"--prompt-data {args.prompt_data} "
+        "--input-key prompt "
+        "--metadata-key metadata "
+        f"--num-rollout {args.num_rollout} "
+        f"--rollout-batch-size {args.rollout_batch_size} "
+        f"--n-samples-per-prompt {args.n_samples_per_prompt} "
+        "--rollout-temperature 1.0 "
+        f"--rollout-max-response-len {args.rollout_max_response_len} "
+        f"--max-seq-len {args.max_seq_len} "
+        f"--global-batch-size {args.global_batch_size} "
+        "--balance-data "
+    )
+
+
+def _multimodal_args(args: ScriptArgs) -> str:
+    return (
+        """--multimodal-keys '{"image": "images"}' """
+        f"--shared-media-dir {args.media_dir} "
+        "--multimodal-token-space-processing "
+        "--sglang-enable-token-space-processor "
+    )
+
+
+def _agent_args(args: ScriptArgs) -> str:
+    bind = f"--session-server-ip {args.session_server_ip} " if args.session_server_ip else ""
+    external = (
+        f"--session-server-external-host {args.session_server_external_host} "
+        if args.session_server_external_host
+        else ""
+    )
+    # A worker keeps the episode loop on a host that reaches the desktops when the trainer cannot.
+    worker = (
+        f"--custom-agent-function-mode worker --custom-agent-function-worker {args.agent_worker_url} "
+        if args.agent_worker_url
+        else ""
+    )
+    return (
+        "--custom-generate-function-path miles.rollout.generate_hub.agentic_tool_call.generate "
+        f"--custom-agent-function-path {AGENT_FUNCTION}.run "
+        f"--custom-rm-path {AGENT_FUNCTION}.reward_func "
+        "--dynamic-sampling-filter-path miles.rollout.filter_hub.dynamic_sampling_filters.check_no_aborted "
+        "--tito-model qwen38small "
+        "--use-session-server v2 "
+        f"{bind}{external}{worker}"
+        "--session-server-port 30000 "
+        "--session-server-workers 32 "
+    )
+
+
+def _grpo_args() -> str:
+    return (
+        "--advantage-estimator grpo "
+        "--kl-loss-coef 0.00 "
+        "--kl-loss-type low_var_kl "
+        "--kl-coef 0.00 "
+        "--entropy-coef 0.00 "
+        "--eps-clip 0.2 "
+        "--eps-clip-high 0.28 "
+    )
+
+
+def _optimizer_args() -> str:
+    return (
+        "--optimizer adam "
+        "--lr 1e-6 "
+        "--lr-decay-style constant "
+        "--weight-decay 0.1 "
+        "--adam-beta1 0.9 "
+        "--adam-beta2 0.98 "
+        "--optimizer-cpu-offload "
+        "--overlap-cpu-optimizer-d2h-h2d "
+        "--use-precision-aware-optimizer "
+    )
+
+
+def _sglang_args() -> str:
+    # One GPU per engine keeps the vision tower unsharded, as the trainer runs it.
+    return (
+        "--rollout-num-gpus-per-engine 1 "
+        "--sglang-mem-fraction-static 0.8 "
+        "--sglang-mm-processor-worker-num 16 "
+        "--sglang-router-port 31000 "
+    )
+
+
+def _performance_args() -> str:
+    return (
+        "--tensor-model-parallel-size 4 "
+        "--sequence-parallel "
+        "--pipeline-model-parallel-size 1 "
+        "--context-parallel-size 1 "
+        "--recompute-granularity full "
+        "--recompute-method uniform "
+        "--recompute-num-layers 1 "
+        "--use-dynamic-batch-size "
+        "--max-tokens-per-gpu 8192 "
+    )
+
+
+def _observability_args(args: ScriptArgs) -> str:
+    return (
+        f"--dump-details {args.traces_dir} "
+        "--use-rollout-entropy "
+        "--observe-training-entropy "
+        "--log-multi-turn "
+        f"{command_utils.get_default_wandb_args(__file__, run_name_prefix='cua-rl-10-5', run_id=args.run_id)}"
+    )
+
+
+def _misc_args(args: ScriptArgs) -> str:
+    debug = "--debug-rollout-only " if args.mode == "debug_rollout_only" else ""
+    return (
+        "--attention-dropout 0.0 "
+        "--hidden-dropout 0.0 "
+        "--accumulate-allreduce-grads-in-fp32 "
+        "--attention-softmax-in-fp32 "
+        "--attention-backend flash "
+        f"--actor-num-nodes {args.num_nodes} "
+        f"--actor-num-gpus-per-node {args.num_gpus_per_node} "
+        f"--num-gpus-per-node {args.num_gpus_per_node} "
+        "--colocate "
+        f"{debug}"
+    )
+
+
+def _build_train_args(args: ScriptArgs) -> str:
+    return "".join(
+        (
+            _checkpoint_args(args),
+            _rollout_args(args),
+            _multimodal_args(args),
+            _grpo_args(),
+            _optimizer_args(),
+            _observability_args(args),
+            _performance_args(),
+            _sglang_args(),
+            _agent_args(args),
+            _misc_args(args),
+        )
+    )
+
+
+def _extra_env_vars(args: ScriptArgs) -> dict[str, str]:
+    """The agent function reads its harness settings here, wherever the rollout runs."""
+    env = {
+        "PYTHONPATH": f"{command_utils.repo_base_dir}:{args.megatron_path}",
+        "OSWORLD_DIR": args.osworld_dir,
+        "CUA_RL_TASKS_DIR": args.tasks_dir,
+        "CUA_RL_MODEL": args.model_name.lower(),
+        "CUA_RL_IMAGE_MAX": str(args.image_max),
+        "CUA_RL_FOLD_SIZE": str(args.fold_size),
+        "CUA_RL_MAX_STEPS": str(args.max_steps),
+    }
+    # AgentENV credentials belong to the operator's shell, not to this file.
+    for name in (
+        "E2B_API_URL",
+        "E2B_SANDBOX_URL",
+        "E2B_API_KEY_FILE",
+        "OSWORLD_AGENTENV_TEMPLATE",
+        "OSWORLD_AGENTENV_LOCK",
+    ):
+        if value := os.environ.get(name):
+            env[name] = value
+    return env
+
+
+def prepare(args: ScriptArgs) -> None:
+    U = args.create_backend()
+    # The multimodal model keeps the text model's parameter names, so the text conversion applies.
+    U.convert_checkpoint(
+        model_name=args.model_name,
+        megatron_model_type=args.megatron_model_type,
+        num_gpus_per_node=args.num_gpus_per_node,
+        dir_dst=args.model_dir,
+        hf_checkpoint=args.hf_checkpoint,
+        megatron_path=args.megatron_path,
+    )
+
+
+def execute(args: ScriptArgs) -> None:
+    U = args.create_backend()
+    U.exec_command_cpu(f"mkdir -p {args.media_dir}")
+    U.execute_train(
+        train_args=_build_train_args(args),
+        num_gpus_per_node=args.num_gpus_per_node,
+        megatron_model_type=args.megatron_model_type,
+        megatron_path=args.megatron_path,
+        extra_env_vars=_extra_env_vars(args),
+    )
+
+
+@command_utils.dataclass_cli
+def main(args: ScriptArgs) -> None:
+    if not args.skip_prepare:
+        prepare(args)
+    execute(args)
+
+
+if __name__ == "__main__":
+    typer.run(main)
