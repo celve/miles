@@ -152,8 +152,9 @@ def _rollout_args(args: ScriptArgs) -> str:
 
 
 def _multimodal_args(args: ScriptArgs) -> str:
+    # No --multimodal-keys: the screenshots arrive from the desktop through the session server,
+    # not from a column of the prompt rows, and the dataset loader would demand that column.
     return (
-        """--multimodal-keys '{"image": "images"}' """
         f"--shared-media-dir {args.media_dir} "
         "--multimodal-token-space-processing "
         "--sglang-enable-token-space-processor "
