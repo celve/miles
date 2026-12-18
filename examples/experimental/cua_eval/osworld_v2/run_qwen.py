@@ -78,27 +78,75 @@ def record_usage(lib_run_single) -> None:
         except Exception as exc:
             _dump_rejected(kwargs, exc)
             raise
+        if kwargs.get("stream"):
+            return _UsageStream(response, t0, _current_result_dir)
         usage = getattr(response, "usage", None)
-        if _current_result_dir and usage is not None:
-            details = getattr(usage, "completion_tokens_details", None)
-            row = {
-                "t": round(t0, 3),
-                "latency_s": round(time.time() - t0, 3),
-                "model": getattr(response, "model", None),
-                "prompt_tokens": usage.prompt_tokens,
-                "completion_tokens": usage.completion_tokens,
-                "reasoning_tokens": getattr(details, "reasoning_tokens", None) if details else None,
-                "finish_reason": response.choices[0].finish_reason if response.choices else None,
-            }
-            try:
-                with open(os.path.join(_current_result_dir, "usage.jsonl"), "a") as f:
-                    f.write(json.dumps(row) + "\n")
-            except OSError as e:  # raising would make the runner retry or fail a completion that succeeded
-                logging.getLogger("desktopenv.agentenv.usage").warning("usage.jsonl write failed: %s", e)
+        finish = response.choices[0].finish_reason if response.choices else None
+        _write_usage(_current_result_dir, t0, getattr(response, "model", None), usage, finish, stream=False)
         return response
 
     lib_run_single.run_single_example = run_single_example
     Completions.create = create
+
+
+class _UsageStream:
+    """Pass a streamed completion through unchanged, writing its usage when the final chunk carries it.
+
+    A `Stream` has no `usage` attribute: with `include_usage` the counts arrive in a last chunk with no choices.
+    A stream the agent closes early (its generation timeout) never reaches that chunk and writes a row with no counts.
+    """
+
+    def __init__(self, stream, t0: float, result_dir: str | None):
+        self._stream, self._t0, self._dir = stream, t0, result_dir
+        self._model = self._usage = self._finish = None
+        self._written = False
+
+    def __iter__(self):
+        try:
+            for chunk in self._stream:
+                self._model = getattr(chunk, "model", None) or self._model
+                if getattr(chunk, "usage", None) is not None:
+                    self._usage = chunk.usage
+                for choice in getattr(chunk, "choices", None) or []:
+                    self._finish = getattr(choice, "finish_reason", None) or self._finish
+                yield chunk
+        finally:
+            self._flush()
+
+    def close(self):
+        self._flush()
+        close = getattr(self._stream, "close", None)
+        if callable(close):
+            close()
+
+    def _flush(self):
+        if not self._written:
+            self._written = True
+            _write_usage(self._dir, self._t0, self._model, self._usage, self._finish, stream=True)
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+def _write_usage(result_dir, t0, model, usage, finish, stream: bool) -> None:
+    if not result_dir:
+        return
+    details = getattr(usage, "completion_tokens_details", None) if usage is not None else None
+    row = {
+        "t": round(t0, 3),
+        "latency_s": round(time.time() - t0, 3),
+        "model": model,
+        "stream": stream,
+        "prompt_tokens": getattr(usage, "prompt_tokens", None),
+        "completion_tokens": getattr(usage, "completion_tokens", None),
+        "reasoning_tokens": getattr(details, "reasoning_tokens", None) if details else None,
+        "finish_reason": finish,
+    }
+    try:
+        with open(os.path.join(result_dir, "usage.jsonl"), "a") as f:
+            f.write(json.dumps(row) + "\n")
+    except OSError as e:  # raising would make the runner retry or fail a completion that succeeded
+        logging.getLogger("desktopenv.agentenv.usage").warning("usage.jsonl write failed: %s", e)
 
 
 def _dump_rejected(kwargs: dict, exc: Exception) -> None:
