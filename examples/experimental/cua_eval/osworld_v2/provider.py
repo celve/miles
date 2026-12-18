@@ -230,6 +230,10 @@ class AgentEnvProvider:
 
     def _start_site_proxy(self, fleet: dict) -> None:
         """Serve the fleet's sites on this sandbox's port 80, which the guest reaches as SLIRP_HOST."""
+        from e2b import Sandbox
+
+        # Read live rather than stored: the gateway answers 401 without it, and it belongs in no file.
+        token = Sandbox.connect(fleet["sandbox_id"], **api_opts()).traffic_access_token or ""
         self.sandbox.files.write(f"{ROOT}/site_proxy.py", SITE_PROXY.read_text(), user="root")
         self.sandbox.commands.run(
             f"python3 {ROOT}/site_proxy.py --port 80 >>{LOG_DIR}/site_proxy.log 2>&1",
@@ -237,6 +241,7 @@ class AgentEnvProvider:
             envs={
                 "LIN4053_FLEET_SANDBOX": fleet["sandbox_id"],
                 "LIN4053_GATEWAY_IP": os.environ["OSWORLD_V2_GATEWAY_IP"],
+                "LIN4053_TRAFFIC_TOKEN": token,
             },
         )
 

@@ -8,7 +8,11 @@ the same names at 20.20.20.1, QEMU's slirp gateway, which is this sandbox's loop
 Both forward to the fleet sandbox through the AgentENV gateway, which routes on `E2b-Sandbox-Id` and
 `E2b-Sandbox-Port` and needs the original host in `X-Forwarded-Host`, since it overwrites `Host` itself.
 
-    LIN4053_FLEET_SANDBOX=<id> LIN4053_GATEWAY_IP=<ip> python3 site_proxy.py [--port 80]
+    LIN4053_FLEET_SANDBOX=<id> LIN4053_GATEWAY_IP=<ip> LIN4053_TRAFFIC_TOKEN=<token> \
+        python3 site_proxy.py [--port 80]
+
+The gateway answers 401 without the fleet sandbox's traffic token, which `provider.py` reads live from the
+sandbox rather than storing anywhere.
 
 Ported from LIN-2392's `scripts/osw2/site_proxy.py`.
 """
@@ -24,6 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # The gateway rewrites a bare "/" to "/proxy/" and loses the original; the fleet's nginx front rewrites this back.
 ROOT_MARKER = "/__osw2_root__"
 FLEET_PORT = "8081"
+TOKEN_HEADER = "e2b-traffic-access-token"
 HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers",
               "transfer-encoding", "upgrade", "host"}
 
@@ -32,6 +37,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     sandbox_id = ""
     gateway = ""
+    token = ""
 
     def _forward(self) -> None:
         host = self.headers.get("Host", "")
@@ -43,8 +49,11 @@ class Handler(BaseHTTPRequestHandler):
         headers.update({
             "E2b-Sandbox-Id": self.sandbox_id,
             "E2b-Sandbox-Port": FLEET_PORT,
-            "X-Forwarded-Host": host,
+            # The gateway overwrites Host and X-Forwarded-Host with its own; it leaves this one alone.
+            "X-Osw2-Host": host,
         })
+        if self.token:
+            headers[TOKEN_HEADER] = self.token
         conn = http.client.HTTPConnection(self.gateway, timeout=600)
         try:
             conn.request(self.command, path, body=body, headers=headers)
@@ -79,6 +88,7 @@ def main() -> int:
     args = parser.parse_args()
     Handler.sandbox_id = os.environ["LIN4053_FLEET_SANDBOX"]
     Handler.gateway = os.environ["LIN4053_GATEWAY_IP"]
+    Handler.token = os.environ.get("LIN4053_TRAFFIC_TOKEN", "")
     print(f"site_proxy on {args.bind}:{args.port} -> {Handler.sandbox_id}:{FLEET_PORT}", flush=True)
     ThreadingHTTPServer((args.bind, args.port), Handler).serve_forever()
     return 0
