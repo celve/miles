@@ -26,7 +26,7 @@ from pathlib import Path
 _current_result_dir: str | None = None
 
 
-def _pin_thinking() -> None:
+def pin_thinking() -> None:
     from mm_agents.qwen import QwenAgent
 
     original = QwenAgent._build_payload
@@ -84,7 +84,7 @@ def record_usage(lib_run_single) -> None:
     Completions.create = create
 
 
-def _allow_agentenv_choice() -> None:
+def allow_agentenv_choice() -> None:
     import argparse
 
     original = argparse.ArgumentParser.add_argument
@@ -118,9 +118,9 @@ def main() -> None:
     # Registering the CUA-Gym / HybridCUA metric costs nothing on OSWorld's own tasks, which never
     # name it, and it has to happen before the runner forks one process per env.
     install_rl_pools()
-    _pin_thinking()
+    pin_thinking()
     record_usage(lib_run_single)
-    _allow_agentenv_choice()
+    allow_agentenv_choice()
     sys.argv = [str(runner), *sys.argv[1:]]
     runpy.run_path(str(runner), run_name="__main__")
 

@@ -110,9 +110,15 @@ def _prepare_process() -> Path:
 
     from .provider import install
     from .rl_pools import install as install_rl_pools
+    from .run_qwen import allow_agentenv_choice, pin_thinking
 
     install()
     install_rl_pools()
+    # The same two patches the screening pass ran under, from the same place, so training and
+    # evaluation cannot drift: upstream's parser has a fixed provider list that excludes agentenv,
+    # and its payload omits the chat-template kwarg the session server renders prefixes with.
+    allow_agentenv_choice()
+    pin_thinking()
     return osworld
 
 

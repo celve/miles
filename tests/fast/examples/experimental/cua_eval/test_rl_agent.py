@@ -152,6 +152,17 @@ def test_an_episode_holds_a_desktop_slot(monkeypatch):
     assert (held["name"], held["limit"]) == (rl_agent._DESKTOP_SLOTS, 3)
 
 
+def test_the_training_run_accepts_the_agentenv_provider(monkeypatch):
+    """Upstream's parser has a fixed provider list; without this patch every episode is discarded."""
+    from examples.experimental.cua_eval.osworld.run_qwen import allow_agentenv_choice
+
+    monkeypatch.setattr(argparse.ArgumentParser, "add_argument", argparse.ArgumentParser.add_argument)
+    allow_agentenv_choice()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--provider_name", choices=["docker", "aws"], default="docker")
+    assert parser.parse_args(["--provider_name", "agentenv"]).provider_name == "agentenv"
+
+
 def test_reward_func_reads_what_the_agent_left():
     sample = argparse.Namespace(metadata={rl_agent.REWARD_KEY: 0.5})
     assert rl_agent.reward_func(sample) == 0.5
