@@ -40,6 +40,7 @@ logger = logging.getLogger("desktopenv.providers.agentenv")
 
 PROVIDER_NAME = "agentenv"
 SANDBOX_TIMEOUT_S = 10 * 3600
+SCREENSHOT_READ_TIMEOUT_S = 60
 BOOT_TIMEOUT_S = int(os.environ.get("OSWORLD_V2_AGENTENV_BOOT_TIMEOUT", "900"))
 DEAD_CHECK_EVERY_S = 20
 CREATE_ATTEMPTS = 6
@@ -332,6 +333,26 @@ _installed = False
 _creating = threading.local()
 
 
+def _patient_screenshots() -> None:
+    """Give each screenshot read 60 s instead of upstream's 10 s, keeping its 3 attempts.
+
+    Through the gateway bridge a guest screenshot sometimes stalls for over 30 s and then recovers; upstream's
+    controller gives up after 3 x 10 s and the episode ends as an error. Every other request is left as it is.
+    """
+    import desktop_env.controllers.python as controller
+
+    class _Requests:
+        def __getattr__(self, name):
+            return getattr(requests, name)
+
+        def get(self, url, *args, **kwargs):
+            if str(url).endswith("/screenshot"):
+                kwargs["timeout"] = max(kwargs.get("timeout") or 0, SCREENSHOT_READ_TIMEOUT_S)
+            return requests.get(url, *args, **kwargs)
+
+    controller.requests = _Requests()
+
+
 def install() -> None:
     """Make ``DesktopEnv(provider_name="agentenv")`` work in this process."""
     global _installed
@@ -364,5 +385,6 @@ def install() -> None:
     providers.create_vm_manager_and_provider = factory
     de.create_vm_manager_and_provider = factory
     de.DesktopEnv.__init__ = init
+    _patient_screenshots()
     _install_sweep()
     _installed = True
