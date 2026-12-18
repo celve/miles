@@ -38,7 +38,8 @@ logger = logging.getLogger("desktopenv.providers.agentenv")
 
 PROVIDER_NAME = "agentenv"
 SANDBOX_TIMEOUT_S = 4 * 3600
-BOOT_TIMEOUT_S = 900
+BOOT_TIMEOUT_S = int(os.environ.get("OSWORLD_V2_AGENTENV_BOOT_TIMEOUT", "900"))
+DEAD_CHECK_EVERY_S = 20
 CREATE_ATTEMPTS = 6
 # Upstream's docker provider's own defaults (DockerProvider.__init__); prepare_volume replaces DISK_SIZE.
 VM_ENV = {"DISK_SIZE": "32G", "RAM_SIZE": "4G", "CPU_CORES": "4"}
@@ -89,7 +90,8 @@ def _pace_creates() -> None:
         f.write(str(time.time()))
 
 
-def _wait_ready(server: str, deadline: float) -> None:
+def _wait_ready(server: str, deadline: float, sandbox=None) -> None:
+    next_dead_check = time.time() + DEAD_CHECK_EVERY_S
     while True:
         try:
             r = requests.get(f"{server}/screenshot", timeout=(5, 30))
@@ -97,6 +99,16 @@ def _wait_ready(server: str, deadline: float) -> None:
                 return
         except requests.RequestException:
             pass
+        if sandbox is not None and time.time() > next_dead_check:
+            next_dead_check = time.time() + DEAD_CHECK_EVERY_S
+            dead = False
+            with contextlib.suppress(Exception):  # envd stalls under load; a missed check costs one interval
+                probe = sandbox.commands.run(
+                    f"grep -c ENTRY_EXIT {LOG_DIR}/qemu.log || true", user="root", timeout=30
+                )
+                dead = (probe.stdout or "0").strip() not in ("", "0")
+            if dead:
+                raise RuntimeError("QEMU exited before the guest server answered")
         if time.time() > deadline:
             raise TimeoutError(f"guest server at {server} not ready in {BOOT_TIMEOUT_S} s")
         time.sleep(2)
@@ -193,7 +205,9 @@ class AgentEnvProvider:
                 f"{ROOT}/vm.sh", envs=dict(self.environment), user="root", background=True, timeout=0
             )
             self.bridge = SandboxBridge(self.sandbox)
-            _wait_ready(f"http://127.0.0.1:{self.bridge.local_ports[5000]}", time.time() + BOOT_TIMEOUT_S)
+            _wait_ready(
+                f"http://127.0.0.1:{self.bridge.local_ports[5000]}", time.time() + BOOT_TIMEOUT_S, self.sandbox
+            )
         except BaseException:
             self._dump_qemu_log()
             self.stop_emulator(path_to_vm)

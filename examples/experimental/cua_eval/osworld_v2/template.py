@@ -61,11 +61,14 @@ wait
 # check from refusing a task that asks for a bigger data disk than the sandbox root, as qcow2 is sparse anyway.
 VM_SH = f"""#!/bin/bash
 set -u
-mkdir -p {LOG_DIR}
+# Docker creates the image's VOLUME [/storage] for it; a sandbox does not, and reset.sh exits on its absence.
+mkdir -p {LOG_DIR} /storage
 export NETWORK=user
 export USER_PORTS="{",".join(map(str, GUEST_PORTS))}"
 export ALLOCATE=N
-exec /run/entry.sh >>"{LOG_DIR}/qemu.log" 2>&1
+/run/entry.sh >>"{LOG_DIR}/qemu.log" 2>&1
+# Not exec: this line is how the provider learns QEMU died instead of waiting out the boot timeout.
+echo "ENTRY_EXIT=$?" >>"{LOG_DIR}/qemu.log"
 """
 
 READY_PY = f"""import socket, sys

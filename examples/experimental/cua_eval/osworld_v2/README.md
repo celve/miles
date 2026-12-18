@@ -21,6 +21,7 @@ Upstream's docker provider runs `happysixd/osworld-docker` — stock [`qemus/qem
 What that costs, measured in a sandbox built from the image:
 
 - **The sandbox kernel (`6.18.0-agentenv-nestedvirt`) has `/dev/kvm` but no TUN driver.** `mknod /dev/net/tun c 10 200` succeeds and the device then fails to open (`ip tuntap add` → `open: No such device`), so `network.sh`'s bridge, dnsmasq and iptables DNAT path cannot work. `vm.sh` therefore sets `NETWORK=user`, which selects QEMU's user-mode (slirp) networking, and `USER_PORTS=5000,9222,8080`, which `getUserPorts` turns into one `hostfwd` per port. Outbound from the guest works; ICMP does not.
+- **`/storage` is created by hand.** The image declares `VOLUME [/storage]`, which Docker creates for it and a sandbox does not; without it `reset.sh` stops at `ERROR: Storage folder (/storage) not found!` before QEMU starts.
 - **`ALLOCATE=N`.** `createDisk` otherwise refuses a data disk larger than the free space on the sandbox root, which the four tasks asking for 80–100 GB would trip. The disk is sparse qcow2 either way.
 - **The desktop is 4 vCPU and 8 GiB**, against the docker provider's `CPU_CORES=4` and `RAM_SIZE=4G` inside a container of whatever size the host gives it.
 - **`revert_to_snapshot` replaces the sandbox** rather than reverting a VM, so every task starts from the template.
