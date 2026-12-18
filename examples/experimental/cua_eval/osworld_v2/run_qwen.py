@@ -78,11 +78,12 @@ def record_usage(lib_run_single) -> None:
         except Exception as exc:
             _dump_rejected(kwargs, exc)
             raise
+        purpose = _purpose(kwargs.get("messages") or [])
         if kwargs.get("stream"):
-            return _UsageStream(response, t0, _current_result_dir)
+            return _UsageStream(response, t0, _current_result_dir, purpose)
         usage = getattr(response, "usage", None)
         finish = response.choices[0].finish_reason if response.choices else None
-        _write_usage(_current_result_dir, t0, getattr(response, "model", None), usage, finish, stream=False)
+        _write_usage(_current_result_dir, t0, getattr(response, "model", None), usage, finish, purpose)
         return response
 
     lib_run_single.run_single_example = run_single_example
@@ -96,8 +97,8 @@ class _UsageStream:
     A stream the agent closes early (its generation timeout) never reaches that chunk and writes a row with no counts.
     """
 
-    def __init__(self, stream, t0: float, result_dir: str | None):
-        self._stream, self._t0, self._dir = stream, t0, result_dir
+    def __init__(self, stream, t0: float, result_dir: str | None, purpose: str):
+        self._stream, self._t0, self._dir, self._purpose = stream, t0, result_dir, purpose
         self._model = self._usage = self._finish = None
         self._written = False
 
@@ -122,13 +123,27 @@ class _UsageStream:
     def _flush(self):
         if not self._written:
             self._written = True
-            _write_usage(self._dir, self._t0, self._model, self._usage, self._finish, stream=True)
+            _write_usage(self._dir, self._t0, self._model, self._usage, self._finish, self._purpose)
 
     def __getattr__(self, name):
         return getattr(self._stream, name)
 
 
-def _write_usage(result_dir, t0, model, usage, finish, stream: bool) -> None:
+def _purpose(messages: list) -> str:
+    """Name the agent's call by its system prompt: a context-rescue summary, the terminal-status judge, or a turn."""
+    from mm_agents.qwen import prompts
+
+    first = messages[0] if messages else {}
+    content = first.get("content")
+    text = content[0].get("text") if isinstance(content, list) and content and isinstance(content[0], dict) else content
+    if first.get("role") == "system" and text == prompts.SUMMARY_SYSTEM_PROMPT:
+        return "summary"
+    if first.get("role") == "system" and text == prompts.TERMINAL_JUDGE_SYSTEM_PROMPT:
+        return "terminal_judge"
+    return "turn"
+
+
+def _write_usage(result_dir, t0, model, usage, finish, purpose: str) -> None:
     if not result_dir:
         return
     details = getattr(usage, "completion_tokens_details", None) if usage is not None else None
@@ -136,7 +151,7 @@ def _write_usage(result_dir, t0, model, usage, finish, stream: bool) -> None:
         "t": round(t0, 3),
         "latency_s": round(time.time() - t0, 3),
         "model": model,
-        "stream": stream,
+        "purpose": purpose,
         "prompt_tokens": getattr(usage, "prompt_tokens", None),
         "completion_tokens": getattr(usage, "completion_tokens", None),
         "reasoning_tokens": getattr(details, "reasoning_tokens", None) if details else None,
