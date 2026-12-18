@@ -22,6 +22,7 @@ OSWORLD_V2_AGENTENV_LOCK (the pacing lock file).
 import atexit
 import contextlib
 import fcntl
+import json
 import logging
 import os
 import signal
@@ -43,6 +44,10 @@ DEAD_CHECK_EVERY_S = 20
 CREATE_ATTEMPTS = 6
 # Upstream's docker provider's own defaults (DockerProvider.__init__); prepare_volume replaces DISK_SIZE.
 VM_ENV = {"DISK_SIZE": "32G", "RAM_SIZE": "4G", "CPU_CORES": "4"}
+
+# QEMU's user-mode gateway, which is this sandbox's loopback as the guest sees it (VM_NET_IP is 20.20.20.21).
+SLIRP_HOST = "20.20.20.1"
+SITE_PROXY = Path(__file__).parent / "site_proxy.py"
 
 # Sandbox id -> pid of the process that created it, so whichever process holds a sandbox at exit kills it.
 _live: dict[str, int] = {}
@@ -145,6 +150,12 @@ def resolve_template() -> str:
     return os.environ.get("OSWORLD_V2_AGENTENV_TEMPLATE") or template_alias()
 
 
+def fleet_state() -> dict | None:
+    """The website fleet's `fleet.json`, or None when this run has no website tasks."""
+    path = os.environ.get("OSWORLD_V2_FLEET_STATE")
+    return json.loads(Path(path).read_text()) if path else None
+
+
 class AgentEnvProvider:
     def __init__(self, region: str | None = None):
         self.region = region
@@ -201,17 +212,48 @@ class AgentEnvProvider:
         _live[self.sandbox.sandbox_id] = os.getpid()
         logger.info("sandbox %s from %s (%s)", self.sandbox.sandbox_id, alias, self.environment)
         try:
+            fleet = fleet_state()
+            if fleet:
+                self._start_site_proxy(fleet)
             self.sandbox.commands.run(
                 f"{ROOT}/vm.sh", envs=dict(self.environment), user="root", background=True, timeout=0
             )
             self.bridge = SandboxBridge(self.sandbox)
-            _wait_ready(
-                f"http://127.0.0.1:{self.bridge.local_ports[5000]}", time.time() + BOOT_TIMEOUT_S, self.sandbox
-            )
+            server = f"http://127.0.0.1:{self.bridge.local_ports[5000]}"
+            _wait_ready(server, time.time() + BOOT_TIMEOUT_S, self.sandbox)
+            if fleet:
+                self._point_guest_at_fleet(fleet, server)
         except BaseException:
             self._dump_qemu_log()
             self.stop_emulator(path_to_vm)
             raise
+
+    def _start_site_proxy(self, fleet: dict) -> None:
+        """Serve the fleet's sites on this sandbox's port 80, which the guest reaches as SLIRP_HOST."""
+        self.sandbox.files.write(f"{ROOT}/site_proxy.py", SITE_PROXY.read_text(), user="root")
+        self.sandbox.commands.run(
+            f"python3 {ROOT}/site_proxy.py --port 80 >>{LOG_DIR}/site_proxy.log 2>&1",
+            user="root", background=True, timeout=0,
+            envs={
+                "LIN4053_FLEET_SANDBOX": fleet["sandbox_id"],
+                "LIN4053_GATEWAY_IP": os.environ["OSWORLD_V2_GATEWAY_IP"],
+            },
+        )
+
+    def _point_guest_at_fleet(self, fleet: dict, server: str) -> None:
+        """Resolve every site inside the guest to the slirp gateway, where the sandbox's proxy answers.
+
+        The names have to resolve here as well as on the runner's own host, because WEBSITE_HOST_SUFFIX is one
+        string both sides build URLs from (desktop_env/controllers/website.py:54-56).
+        """
+        hosts = " ".join(f"{site}.{fleet['suffix']}" for site in fleet["sites"])
+        password = os.environ.get("OSWORLD_V2_CLIENT_PASSWORD", "osworld-public-evaluation")
+        # sudo -S takes the password on stdin, so the lines themselves go in the inner shell's argument.
+        inner = f"printf '{SLIRP_HOST} %s\\n' {hosts} >> /etc/hosts"
+        payload = {"command": f'echo {password} | sudo -S sh -c "{inner}"', "shell": True, "timeout": 60}
+        response = requests.post(f"{server}/setup/execute", json=payload, timeout=90)
+        if response.status_code != 200:
+            raise RuntimeError(f"could not point the guest at the website fleet: {response.status_code} {response.text[:200]}")
 
     def _dump_qemu_log(self) -> None:
         """The boot log dies with the sandbox, and it is the only account of a VM that never came up."""
