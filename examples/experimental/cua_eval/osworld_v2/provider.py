@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import signal
+import struct
 import threading
 import time
 from pathlib import Path
@@ -48,6 +49,11 @@ VM_ENV = {"DISK_SIZE": "32G", "RAM_SIZE": "4G", "CPU_CORES": "4"}
 # QEMU's user-mode gateway, which is this sandbox's loopback as the guest sees it (VM_NET_IP is 20.20.20.21).
 SLIRP_HOST = "20.20.20.1"
 SITE_PROXY = Path(__file__).parent / "site_proxy.py"
+
+# The release manifest pins a "1920x1080" AMI and the runner defaults to it, but nothing in the docker path
+# pushes a mode into the guest, and QEMU's virtio display does not land on one reliably. So it is set and checked.
+SCREEN = tuple(int(n) for n in os.environ.get("OSWORLD_V2_SCREEN", "1920x1080").split("x"))
+SCREEN_TIMEOUT_S = 90
 
 # Sandbox id -> pid of the process that created it, so whichever process holds a sandbox at exit kills it.
 _live: dict[str, int] = {}
@@ -221,6 +227,7 @@ class AgentEnvProvider:
             self.bridge = SandboxBridge(self.sandbox)
             server = f"http://127.0.0.1:{self.bridge.local_ports[5000]}"
             _wait_ready(server, time.time() + BOOT_TIMEOUT_S, self.sandbox)
+            self._pin_resolution(server)
             if fleet:
                 self._point_guest_at_fleet(fleet, server)
         except BaseException:
@@ -245,6 +252,28 @@ class AgentEnvProvider:
             },
         )
 
+    def _pin_resolution(self, server: str) -> None:
+        """Put the guest at the pinned screen size and confirm it from a screenshot, which is what the agent sees."""
+        width, height = SCREEN
+        self._guest(server, f"xrandr --output Virtual-1 --mode {width}x{height}")
+        deadline = time.time() + SCREEN_TIMEOUT_S
+        while True:
+            shot = requests.get(f"{server}/screenshot", timeout=60).content
+            size = struct.unpack(">II", shot[16:24])
+            if size == (width, height):
+                return
+            if time.time() > deadline:
+                raise RuntimeError(f"guest screen is {size[0]}x{size[1]}, not the pinned {width}x{height}")
+            time.sleep(2)
+
+    @staticmethod
+    def _guest(server: str, command: str, timeout: int = 60) -> dict:
+        payload = {"command": f"export DISPLAY=:0; {command}", "shell": True, "timeout": timeout}
+        response = requests.post(f"{server}/setup/execute", json=payload, timeout=timeout + 30)
+        if response.status_code != 200:
+            raise RuntimeError(f"guest command failed: {response.status_code} {response.text[:200]}")
+        return response.json()
+
     def _point_guest_at_fleet(self, fleet: dict, server: str) -> None:
         """Resolve every site inside the guest to the slirp gateway, where the sandbox's proxy answers.
 
@@ -255,10 +284,7 @@ class AgentEnvProvider:
         password = os.environ.get("OSWORLD_V2_CLIENT_PASSWORD", "osworld-public-evaluation")
         # sudo -S takes the password on stdin, so the lines themselves go in the inner shell's argument.
         inner = f"printf '{SLIRP_HOST} %s\\n' {hosts} >> /etc/hosts"
-        payload = {"command": f'echo {password} | sudo -S sh -c "{inner}"', "shell": True, "timeout": 60}
-        response = requests.post(f"{server}/setup/execute", json=payload, timeout=90)
-        if response.status_code != 200:
-            raise RuntimeError(f"could not point the guest at the website fleet: {response.status_code} {response.text[:200]}")
+        self._guest(server, f'echo {password} | sudo -S sh -c "{inner}"')
 
     def _dump_qemu_log(self) -> None:
         """The boot log dies with the sandbox, and it is the only account of a VM that never came up."""
