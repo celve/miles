@@ -29,21 +29,27 @@ _current_result_dir: str | None = None
 
 
 def _pin_thinking() -> None:
+    """Send the agent's own per-call thinking choice in the form this SGLang build honours.
+
+    `QwenAgent._payload` sets `extra_body["enable_thinking"]`, which SGLang ignores: it reads
+    `chat_template_kwargs.enable_thinking`. Upstream turns thinking off deliberately for context-rescue
+    summaries and the terminal-status judge, so without this those calls silently run with it on.
+    """
     from mm_agents.qwen import QwenAgent
 
-    original = QwenAgent._build_payload
+    original = QwenAgent._payload
 
-    def build_payload(self, messages):
-        payload = original(self, messages)
-        extra_body = dict(payload.get("extra_body") or {})
+    def payload(self, *args, **kwargs):
+        built = original(self, *args, **kwargs)
+        extra_body = dict(built.get("extra_body") or {})
         extra_body["chat_template_kwargs"] = {
             **extra_body.get("chat_template_kwargs", {}),
-            "enable_thinking": bool(self.enable_thinking),
+            "enable_thinking": bool(extra_body.get("enable_thinking", True)),
         }
-        payload["extra_body"] = extra_body
-        return payload
+        built["extra_body"] = extra_body
+        return built
 
-    QwenAgent._build_payload = build_payload
+    QwenAgent._payload = payload
 
 
 def record_usage(lib_run_single) -> None:
@@ -100,6 +106,22 @@ def _allow_agentenv_choice() -> None:
     argparse.ArgumentParser.add_argument = add_argument
 
 
+def _assert_tree(osworld: Path) -> None:
+    """Fail loudly if the harness came from anywhere but this arm's checkout.
+
+    `pip install -e .` of one arm puts that arm on the path for both, and the two arms differ by two lines of
+    `mm_agents/qwen/prompts.py` — a silent swap would void the comparison without failing anything.
+    """
+    import desktop_env
+    import mm_agents.qwen.prompts as prompts
+
+    for module in (desktop_env, prompts):
+        path = Path(module.__file__).resolve()
+        if osworld not in path.parents:
+            raise RuntimeError(f"{module.__name__} loaded from {path}, not from {osworld}")
+    logging.getLogger("desktopenv.agentenv").info("harness tree: %s", osworld)
+
+
 def main() -> None:
     import runpy
 
@@ -114,6 +136,7 @@ def main() -> None:
 
     from .provider import install
 
+    _assert_tree(osworld)
     install()
     _pin_thinking()
     record_usage(lib_run_single)
