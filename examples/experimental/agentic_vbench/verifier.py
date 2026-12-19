@@ -112,7 +112,7 @@ async def create_agentenv_sandbox(
     return sandbox
 
 
-_UPLOAD_SLOT_COUNT = int(os.getenv("VBENCH_MAX_CONCURRENT_UPLOADS", "3"))
+_UPLOAD_SLOT_COUNT = int(os.getenv("VBENCH_MAX_CONCURRENT_UPLOADS", "2"))
 
 
 @contextlib.asynccontextmanager
@@ -202,9 +202,9 @@ async def grade_exported_output(
 
             async with upload_slot():
                 if not used_baked:
-                    await sandbox.files.write("/tmp/materials.tar", materials_tar_path.read_bytes())
-                await sandbox.files.write("/tmp/output.tar", output_tar.read_bytes())
-                await sandbox.files.write("/tmp/tests.tar", tests_tar.read_bytes())
+                    await sandbox.files.write("/tmp/materials.tar", materials_tar_path.read_bytes(), request_timeout=300)
+                await sandbox.files.write("/tmp/output.tar", output_tar.read_bytes(), request_timeout=300)
+                await sandbox.files.write("/tmp/tests.tar", tests_tar.read_bytes(), request_timeout=300)
             unpack_mat = "" if used_baked else "tar -xf /tmp/materials.tar -C /workspace/materials && "
             unpack = await sandbox.commands.run(
                 f"{unpack_mat}"
@@ -347,8 +347,12 @@ class IsolatedAgentEnvVerifier(BaseVerifier):
 
         local_tar = self.trial_paths.verifier_dir / "policy_output.tar"
         local_tar.parent.mkdir(parents=True, exist_ok=True)
-        await self.environment.download_file(remote_tar, local_tar)
-        await self.environment.exec(f"rm -f {shlex.quote(remote_tar)}", timeout_sec=15)
+        async with upload_slot():
+            await self.environment.download_file(remote_tar, local_tar)
+        try:
+            await self.environment.exec(f"rm -f {shlex.quote(remote_tar)}", timeout_sec=15)
+        except Exception:
+            pass
         files = _extract_safe_tar(local_tar, export_dir)
         local_tar.unlink(missing_ok=True)
         return files

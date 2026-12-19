@@ -238,7 +238,7 @@ def test_grade_exported_output_scores_policy_judge_crash_as_zero_and_keeps_infra
     mode_holder = {"mode": "policy_crash"}
 
     class _FakeFiles:
-        async def write(self, path: str, data: bytes):
+        async def write(self, path: str, data: bytes, **kwargs):
             return None
 
         async def read(self, path: str, format: str = "text"):
