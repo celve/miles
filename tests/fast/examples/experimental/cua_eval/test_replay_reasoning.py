@@ -1,0 +1,132 @@
+"""Upstream QwenAgent's history, rendered by Qwen3.8's template, must be the tokens the model generated.
+
+Runs where upstream OSWorld is importable: ``OSWORLD_DIR`` names the checkout (the pin is in the README).
+"""
+
+import io
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
+if os.environ.get("OSWORLD_DIR"):
+    sys.path.insert(0, os.environ["OSWORLD_DIR"])
+
+jinja2 = pytest.importorskip("jinja2")
+PIL_Image = pytest.importorskip("PIL.Image")
+qwen_client = pytest.importorskip("mm_agents.qwen.client")
+qwen_main = pytest.importorskip("mm_agents.qwen.main")
+
+from examples.experimental.cua_eval.osworld import run_qwen  # noqa: E402
+from miles.utils.chat_template_utils.message_matcher_hub import strict_message_matches  # noqa: E402
+
+_TEMPLATE = (
+    Path(__file__).resolve().parents[5]
+    / "miles/utils/chat_template_utils/templates/qwen3.8_small_and_flash_next_fixed.jinja"
+)
+# What the model writes after the generation prompt's ``<think>\n``.
+_OUTPUTS = [
+    'The OK button is at the bottom right.\n</think>\n\n<tool_call>\n{"name": "computer_use", "arguments": {"action": "left_click", "coordinate": [900, 950]}}\n</tool_call>',
+    'Now type the name.\n</think>\n\n<tool_call>\n{"name": "computer_use", "arguments": {"action": "type", "text": "report"}}\n</tool_call>',
+    'Done.\n</think>\n\n<tool_call>\n{"name": "computer_use", "arguments": {"action": "terminate", "status": "success"}}\n</tool_call>',
+]
+
+
+def _parsed(output: str) -> tuple[str, str]:
+    """SGLang's reasoning parser: everything before ``</think>`` is reasoning, unstripped."""
+    reasoning, content = output.split("</think>", 1)
+    return reasoning, content
+
+
+def _render(messages, *, add_generation_prompt):
+    def fail(message):
+        raise ValueError(message)
+
+    env = jinja2.Environment()
+    env.globals["raise_exception"] = fail
+    return env.from_string(_TEMPLATE.read_text()).render(
+        messages=messages, add_generation_prompt=add_generation_prompt, preserve_thinking=True
+    )
+
+
+def _screenshot() -> bytes:
+    out = io.BytesIO()
+    PIL_Image.new("RGB", (1920, 1080), "white").save(out, format="PNG")
+    return out.getvalue()
+
+
+class _FakeServer:
+    """SGLang with a reasoning parser: the reasoning and the reply come back as separate fields."""
+
+    def __init__(self):
+        self.requests = []
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    def __call__(self, **_):
+        return self
+
+    def _create(self, **kwargs):
+        reasoning, content = _parsed(_OUTPUTS[len(self.requests)])
+        self.requests.append(kwargs["messages"])
+        message = SimpleNamespace(content=content, reasoning_content=reasoning)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")])
+
+
+def _run_episode(monkeypatch, tmp_path, *, patched: bool):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(qwen_main, "build_messages", qwen_main.build_messages)
+    monkeypatch.setattr(qwen_client, "merge_reasoning_content", qwen_client.merge_reasoning_content)
+    server = _FakeServer()
+    monkeypatch.setattr(qwen_client.openai, "OpenAI", server)
+    if patched:
+        run_qwen.replay_reasoning_separately()
+    agent = qwen_main.QwenAgent(model="qwen3.8-27b", base_url="http://fake/v1", api_key="EMPTY")
+    agent.reset()
+    for _ in _OUTPUTS:
+        agent.predict("Save the file as report.", {"screenshot": _screenshot()})
+    return server.requests
+
+
+def _history_is_append_only(requests) -> bool:
+    for turn, output in enumerate(_OUTPUTS[:-1]):
+        generated = _render(requests[turn], add_generation_prompt=True) + output + "<|im_end|>\n"
+        if not _render(requests[turn + 1], add_generation_prompt=True).startswith(generated):
+            return False
+    return True
+
+
+def test_replayed_turns_render_as_the_tokens_the_model_generated(monkeypatch, tmp_path):
+    assert _history_is_append_only(_run_episode(monkeypatch, tmp_path, patched=True))
+
+
+def test_upstream_replay_double_wraps_the_reasoning(monkeypatch, tmp_path):
+    """Why the patch exists: every turn re-renders the previous one, so each is its own training root."""
+    requests = _run_episode(monkeypatch, tmp_path, patched=False)
+    assert not _history_is_append_only(requests)
+    assert "<think>\n\n</think>\n\n<think>\n" in _render(requests[1], add_generation_prompt=True)
+
+
+def test_the_session_server_matches_the_replayed_turn_to_the_one_it_stored(monkeypatch, tmp_path):
+    requests = _run_episode(monkeypatch, tmp_path, patched=True)
+    replayed = [m for m in requests[-1] if m["role"] == "assistant"]
+    stored = [{"role": "assistant", "content": c, "reasoning_content": r} for r, c in map(_parsed, _OUTPUTS[:-1])]
+    assert len(replayed) == len(stored)
+    assert all(strict_message_matches(s, r) for s, r in zip(stored, replayed, strict=True))
+
+
+def test_installing_twice_wraps_once(monkeypatch, tmp_path):
+    monkeypatch.setattr(qwen_main, "build_messages", qwen_main.build_messages)
+    monkeypatch.setattr(qwen_client, "merge_reasoning_content", qwen_client.merge_reasoning_content)
+    run_qwen.replay_reasoning_separately()
+    first = qwen_main.build_messages
+    run_qwen.replay_reasoning_separately()
+    assert qwen_main.build_messages is first
+
+
+def test_a_reply_keeps_upstreams_merged_text():
+    """Upstream parses the action out of, and logs, the merged text: the patch must not change it."""
+    reply = run_qwen._Reply("<think>\nR\n</think>\n\nC")
+    assert reply == "<think>\nR\n</think>\n\nC"
