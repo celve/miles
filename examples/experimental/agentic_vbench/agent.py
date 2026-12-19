@@ -168,6 +168,10 @@ def _parse_tool_args(raw: Any) -> dict[str, Any]:
     return parsed
 
 
+class ModelServiceError(RuntimeError):
+    """Raised when the model/session endpoint fails with a transport error or 5xx/rate-limit response."""
+
+
 def _is_context_limit_error(status_code: int, body: str) -> bool:
     if status_code not in (400, 413, 422):
         return False
@@ -188,7 +192,6 @@ class AgenticVBenchAgentOptions(AgentOptions):
     temperature: float | None = None
     sampling_params: dict[str, Any] = Field(default_factory=dict)
     model_info: dict[str, Any] = Field(default_factory=dict)
-    max_seq_len: int | None = None
 
 
 class AgenticVBenchAgent(BaseAgent):
@@ -248,7 +251,10 @@ class AgenticVBenchAgent(BaseAgent):
         if opts.temperature is not None:
             body["temperature"] = opts.temperature
         headers = {"Authorization": f"Bearer {opts.api_key}", "Content-Type": "application/json"}
-        resp = await client.post(url, json=body, headers=headers)
+        try:
+            resp = await client.post(url, json=body, headers=headers)
+        except httpx.HTTPError as exc:
+            raise ModelServiceError(f"Model endpoint transport error ({type(exc).__name__}): {exc}") from exc
         if resp.status_code != 200:
             return resp.status_code, None, resp.text[:2000]
         return 200, resp.json(), ""
@@ -448,106 +454,124 @@ class AgenticVBenchAgent(BaseAgent):
         }
 
         timeout = httpx.Timeout(opts.request_timeout_sec, connect=30.0)
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            for turn in range(1, opts.max_turns + 1):
-                state["turns"] = turn
-                t_model = time.monotonic()
-                status_code, data, err_body = await self._post_completion(client, messages)
-                state["model_sec"] += time.monotonic() - t_model
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                for turn in range(1, opts.max_turns + 1):
+                    state["turns"] = turn
+                    t_model = time.monotonic()
+                    status_code, data, err_body = await self._post_completion(client, messages)
+                    state["model_sec"] += time.monotonic() - t_model
 
-                if status_code != 200 or data is None:
-                    state["http_errors"].append({"turn": turn, "status": status_code, "body": err_body[:500]})
-                    if _is_context_limit_error(status_code, err_body):
-                        state["stop_reason"] = "context_limit"
+                    if status_code != 200 or data is None:
+                        state["http_errors"].append({"turn": turn, "status": status_code, "body": err_body[:500]})
+                        if _is_context_limit_error(status_code, err_body):
+                            state["stop_reason"] = "context_limit"
+                            break
+                        if status_code >= 500 or status_code in (408, 429):
+                            state["stop_reason"] = f"model_http_{status_code}"
+                            raise ModelServiceError(
+                                f"Model endpoint HTTP {status_code} at turn {turn}: {err_body[:400]}"
+                            )
+                        state["stop_reason"] = f"http_{status_code}"
+                        raise RuntimeError(f"Model endpoint HTTP {status_code} at turn {turn}: {err_body[:400]}")
+
+                    usage = data.get("usage") or {}
+                    state["input_tokens"] += int(usage.get("prompt_tokens") or 0)
+                    state["output_tokens"] += int(usage.get("completion_tokens") or 0)
+
+                    choices = data.get("choices") or []
+                    if not choices:
+                        state["stop_reason"] = "empty_choices"
                         break
-                    raise RuntimeError(f"Model endpoint HTTP {status_code} at turn {turn}: {err_body[:400]}")
+                    choice = choices[0]
+                    msg = choice.get("message") or {}
+                    content = msg.get("content")
+                    reasoning = msg.get("reasoning_content")
+                    tool_calls = msg.get("tool_calls") or []
 
-                usage = data.get("usage") or {}
-                state["input_tokens"] += int(usage.get("prompt_tokens") or 0)
-                state["output_tokens"] += int(usage.get("completion_tokens") or 0)
+                    # Keep exact assistant fields unmodified so Miles TITO extends a single trajectory root.
+                    assistant_record: dict[str, Any] = {"role": "assistant", "content": content or ""}
+                    if reasoning is not None:
+                        assistant_record["reasoning_content"] = reasoning
+                    if tool_calls:
+                        assistant_record["tool_calls"] = tool_calls
+                    messages.append(assistant_record)
 
-                choices = data.get("choices") or []
-                if not choices:
-                    state["stop_reason"] = "empty_choices"
-                    break
-                choice = choices[0]
-                msg = choice.get("message") or {}
-                content = msg.get("content")
-                reasoning = msg.get("reasoning_content")
-                tool_calls = msg.get("tool_calls") or []
+                    if not (content or "").strip() and not tool_calls:
+                        state["empty_assistant_turns"] += 1
+                        if reasoning:
+                            state["unclosed_think_turns"] += 1
 
-                # Keep exact assistant fields unmodified so Miles TITO extends a single trajectory root.
-                assistant_record: dict[str, Any] = {"role": "assistant", "content": content or ""}
-                if reasoning is not None:
-                    assistant_record["reasoning_content"] = reasoning
-                if tool_calls:
-                    assistant_record["tool_calls"] = tool_calls
-                messages.append(assistant_record)
+                    if not tool_calls:
+                        state["stop_reason"] = str(choice.get("finish_reason") or "stop")
+                        break
 
-                if not (content or "").strip() and not tool_calls:
-                    state["empty_assistant_turns"] += 1
-                    if reasoning:
-                        state["unclosed_think_turns"] += 1
+                    finished = False
+                    pending_user_images: list[dict[str, Any]] = []
+                    t_tool = time.monotonic()
+                    for idx, tc in enumerate(tool_calls):
+                        fn = tc.get("function") or {}
+                        tc_id = tc.get("id") or f"call_{turn}_{idx}"
+                        tc_name = str(fn.get("name") or "")
+                        text_payload, data_url, did_finish = await self._exec_tool(
+                            tc_name, fn.get("arguments"), environment, state
+                        )
+                        if data_url and opts.image_role == "tool":
+                            tool_content: Any = [
+                                {"type": "text", "text": text_payload},
+                                {"type": "image_url", "image_url": {"url": data_url}},
+                            ]
+                        else:
+                            tool_content = text_payload
+                            if data_url:
+                                pending_user_images.append(
+                                    {"type": "text", "text": f"Visual observation from {tc_name}:"}
+                                )
+                                pending_user_images.append({"type": "image_url", "image_url": {"url": data_url}})
+                        messages.append(
+                            {"role": "tool", "tool_call_id": tc_id, "name": tc_name, "content": tool_content}
+                        )
+                        finished = finished or did_finish
+                    if pending_user_images:
+                        messages.append({"role": "user", "content": pending_user_images})
+                    state["tool_sec"] += time.monotonic() - t_tool
 
-                if not tool_calls:
-                    state["stop_reason"] = str(choice.get("finish_reason") or "stop")
-                    break
+                    if finished:
+                        state["stop_reason"] = "finish_tool"
+                        break
+        except BaseException as exc:
+            if state["stop_reason"] == "max_turns":
+                state["stop_reason"] = type(exc).__name__
+            raise
+        finally:
+            try:
+                ls_out = await environment.exec("ls -la /workspace/output", timeout_sec=15)
+                state["output_listing"] = _truncate_text(ls_out.stdout or "", 2000)
+            except BaseException:
+                state["output_listing"] = ""
+            state["wall_sec"] = round(time.monotonic() - started, 3)
+            state["model_sec"] = round(state["model_sec"], 3)
+            state["tool_sec"] = round(state["tool_sec"], 3)
 
-                finished = False
-                pending_user_images: list[dict[str, Any]] = []
-                t_tool = time.monotonic()
-                for tc in tool_calls:
-                    fn = tc.get("function") or {}
-                    tc_id = tc.get("id") or f"call_{turn}"
-                    tc_name = str(fn.get("name") or "")
-                    text_payload, data_url, did_finish = await self._exec_tool(
-                        tc_name, fn.get("arguments"), environment, state
-                    )
-                    if data_url and opts.image_role == "tool":
-                        tool_content: Any = [
-                            {"type": "text", "text": text_payload},
-                            {"type": "image_url", "image_url": {"url": data_url}},
-                        ]
-                    else:
-                        tool_content = text_payload
-                        if data_url:
-                            pending_user_images.append({"type": "text", "text": f"Visual observation from {tc_name}:"})
-                            pending_user_images.append({"type": "image_url", "image_url": {"url": data_url}})
-                    messages.append({"role": "tool", "tool_call_id": tc_id, "name": tc_name, "content": tool_content})
-                    finished = finished or did_finish
-                if pending_user_images:
-                    messages.append({"role": "user", "content": pending_user_images})
-                state["tool_sec"] += time.monotonic() - t_tool
+            self.logs_dir.mkdir(parents=True, exist_ok=True)
+            (self.logs_dir / "diagnostics.json").write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
 
-                if finished:
-                    state["stop_reason"] = "finish_tool"
-                    break
+            # Save a text-only transcript (strip base64 image payloads so trial logs stay small).
+            compact_msgs = _strip_base64_for_log(messages)
+            (self.logs_dir / "transcript.json").write_text(json.dumps(compact_msgs, indent=2) + "\n", encoding="utf-8")
 
-        ls_out = await environment.exec("ls -la /workspace/output", timeout_sec=30)
-        state["wall_sec"] = round(time.monotonic() - started, 3)
-        state["model_sec"] = round(state["model_sec"], 3)
-        state["tool_sec"] = round(state["tool_sec"], 3)
-        state["output_listing"] = _truncate_text(ls_out.stdout or "", 2000)
-
-        self.logs_dir.mkdir(parents=True, exist_ok=True)
-        (self.logs_dir / "diagnostics.json").write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
-
-        # Save a text-only transcript (strip base64 image payloads so trial logs stay small).
-        compact_msgs = _strip_base64_for_log(messages)
-        (self.logs_dir / "transcript.json").write_text(json.dumps(compact_msgs, indent=2) + "\n", encoding="utf-8")
-
-        context.n_input_tokens = state["input_tokens"]
-        context.n_output_tokens = state["output_tokens"]
-        context.metadata = {
-            "turns": state["turns"],
-            "images_sent": state["images_sent"],
-            "image_bytes": state["image_bytes"],
-            "vision_enabled": state["vision_enabled"],
-            "stop_reason": state["stop_reason"],
-            "unclosed_think_turns": state["unclosed_think_turns"],
-            "bash_nonzero_exits": state["bash_nonzero_exits"],
-            "tool_counts": state["tool_counts"],
-        }
+            context.n_input_tokens = state["input_tokens"]
+            context.n_output_tokens = state["output_tokens"]
+            context.metadata = {
+                "turns": state["turns"],
+                "images_sent": state["images_sent"],
+                "image_bytes": state["image_bytes"],
+                "vision_enabled": state["vision_enabled"],
+                "stop_reason": state["stop_reason"],
+                "unclosed_think_turns": state["unclosed_think_turns"],
+                "bash_nonzero_exits": state["bash_nonzero_exits"],
+                "tool_counts": state["tool_counts"],
+            }
 
 
 def _strip_base64_for_log(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:

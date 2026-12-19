@@ -487,3 +487,77 @@ def test_image_cap_and_context_limit_handle_cleanly(tmp_path: Path, monkeypatch:
     assert ctx.metadata["stop_reason"] == "context_limit"
     # Second inspect_video response omits image cleanly when max_images=1 is reached.
     assert "image budget exhausted" in seen_bodies[2]["messages"][-1]["content"]
+
+
+def test_model_service_error_and_finally_diagnostics_and_distinct_tool_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    pytest.importorskip("harbor")
+    from agent import AgenticVBenchAgent, ModelServiceError
+    from harbor.models.agent.context import AgentContext
+
+    jpeg_bytes = _make_jpeg_bytes()
+    calls = 0
+    seen_bodies: list[dict[str, Any]] = []
+
+    async def _fake_post(self, url: str, *, json: dict[str, Any], headers: dict[str, str] | None = None):
+        nonlocal calls
+        calls += 1
+        seen_bodies.append(__import__("copy").deepcopy(json))
+        if calls == 1:
+            return httpx.Response(
+                status_code=200,
+                json={
+                    "choices": [
+                        {
+                            "finish_reason": "tool_calls",
+                            "message": {
+                                "role": "assistant",
+                                "content": "",
+                                "tool_calls": [
+                                    {
+                                        "type": "function",
+                                        "function": {"name": "run_bash", "arguments": '{"command": "echo a", "timeout_sec": null}'},
+                                    },
+                                    {
+                                        "type": "function",
+                                        "function": {"name": "run_bash", "arguments": '{"command": "echo b"}'},
+                                    },
+                                ],
+                            },
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 50, "completion_tokens": 10},
+                },
+            )
+        return httpx.Response(status_code=502, text="bad gateway")
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", _fake_post)
+    logs_dir = tmp_path / "logs"
+    agent = AgenticVBenchAgent(
+        logs_dir=logs_dir,
+        model_name="openai/model",
+        api_base="http://session.invalid/v1",
+        task_id="t1",
+        materials_tar_path=str(_make_materials_tar(tmp_path)),
+        max_turns=5,
+        max_images=4,
+    )
+    env = _FakeEnvironment(jpeg_bytes)
+    ctx = AgentContext()
+    with pytest.raises(ModelServiceError, match="HTTP 502"):
+        asyncio.run(agent.run("Test", env, ctx))
+
+    assert (logs_dir / "diagnostics.json").is_file()
+    assert (logs_dir / "transcript.json").is_file()
+    diag = json.loads((logs_dir / "diagnostics.json").read_text())
+    assert diag["stop_reason"] == "model_http_502"
+    tool_msgs = [m for m in seen_bodies[1]["messages"] if m.get("role") == "tool"]
+    assert [m["tool_call_id"] for m in tool_msgs] == ["call_1_0", "call_1_1"]
+
+    async def _connect_err(self, url: str, *, json: dict[str, Any], headers: dict[str, str] | None = None):
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", _connect_err)
+    with pytest.raises(ModelServiceError, match="ConnectError"):
+        asyncio.run(agent.run("Test", env, AgentContext()))

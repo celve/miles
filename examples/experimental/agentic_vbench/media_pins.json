@@ -30,7 +30,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -53,7 +53,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -76,7 +76,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -99,7 +99,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -122,7 +122,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -145,7 +145,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -168,7 +168,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -191,7 +191,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -214,7 +214,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -237,7 +237,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -260,7 +260,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -283,7 +283,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -306,7 +306,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -329,7 +329,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -352,7 +352,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -375,7 +375,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -398,7 +398,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -421,7 +421,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -444,7 +444,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -467,7 +467,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -490,7 +490,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -513,7 +513,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -536,7 +536,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -559,7 +559,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -582,7 +582,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -605,7 +605,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -628,7 +628,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -651,7 +651,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -674,7 +674,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -697,7 +697,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -720,7 +720,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -743,7 +743,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -766,7 +766,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -789,7 +789,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -812,7 +812,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -835,7 +835,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -858,7 +858,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -881,7 +881,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -904,7 +904,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -927,7 +927,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -950,7 +950,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -973,7 +973,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -996,7 +996,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -1019,7 +1019,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -1042,7 +1042,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -1065,7 +1065,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "solution.json",
@@ -1088,7 +1088,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "enhanced.wav"
@@ -1110,8 +1110,8 @@
       "cpus": 4,
       "memory_mb": 8192,
       "storage_mb": 8192,
-      "agent_timeout_sec": 1800.0,
-      "verifier_timeout_sec": 2700.0,
+      "agent_timeout_sec": 2700.0,
+      "verifier_timeout_sec": 1800.0,
       "outputs": [
         "output.mp4"
       ],
@@ -1132,8 +1132,8 @@
       "cpus": 4,
       "memory_mb": 8192,
       "storage_mb": 8192,
-      "agent_timeout_sec": 1800.0,
-      "verifier_timeout_sec": 2700.0,
+      "agent_timeout_sec": 2700.0,
+      "verifier_timeout_sec": 1800.0,
       "outputs": [
         "output.mp4"
       ],
@@ -1154,8 +1154,8 @@
       "cpus": 4,
       "memory_mb": 8192,
       "storage_mb": 8192,
-      "agent_timeout_sec": 1800.0,
-      "verifier_timeout_sec": 2700.0,
+      "agent_timeout_sec": 2700.0,
+      "verifier_timeout_sec": 1800.0,
       "outputs": [
         "output.mp4"
       ],
@@ -1176,7 +1176,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 900.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "cuts.json",
@@ -1199,7 +1199,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 900.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "cuts.json",
@@ -1222,7 +1222,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "output.mp4"
@@ -1244,7 +1244,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "output.mp4"
@@ -1266,7 +1266,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "enhanced.wav"
@@ -1288,7 +1288,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "enhanced.wav"
@@ -1310,7 +1310,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 900.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "cuts.json",
@@ -1333,7 +1333,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 900.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "cuts.json",
@@ -1356,7 +1356,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "enhanced.wav"
@@ -1378,7 +1378,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "cuts.json",
@@ -1401,8 +1401,8 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
-      "verifier_timeout_sec": 2400.0,
+      "agent_timeout_sec": 2400.0,
+      "verifier_timeout_sec": 1800.0,
       "outputs": [
         "output.json",
         "output.mp4"
@@ -1424,7 +1424,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "output.json",
@@ -1447,7 +1447,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "output.json",
@@ -1470,7 +1470,7 @@
       "cpus": 2,
       "memory_mb": 4096,
       "storage_mb": 8192,
-      "agent_timeout_sec": 600.0,
+      "agent_timeout_sec": 1800.0,
       "verifier_timeout_sec": 1800.0,
       "outputs": [
         "enhanced.wav"

@@ -31,6 +31,7 @@ PIP_PACKAGES = (
     "scipy<2",
     "opencv-python-headless==4.13.*",
     "scikit-image==0.25.*",
+    "colour-science==0.4.*",
     "soundfile==0.13.*",
     "pesq",
     "pystoi==0.4.*",
@@ -45,7 +46,7 @@ PYSEPM_PATCH = (
     "p.write_text(p.read_text().replace('np.NaN', 'np.nan'))\""
 )
 VERIFY_IMPORTS = (
-    "python3 -c 'import cv2, numpy, scipy, skimage, soundfile, pesq, pystoi, librosa, onnxruntime, pysepm, PIL, matplotlib'"
+    "python3 -c 'import cv2, numpy, scipy, skimage, colour, soundfile, pesq, pystoi, librosa, onnxruntime, pysepm, srmrpy, PIL, matplotlib'"
     " && ffmpeg -version >/dev/null && ffprobe -version >/dev/null"
 )
 

@@ -81,12 +81,25 @@ def test_reward_func_preserves_float_and_verifier_infra_maps_to_infra_abort(
     assert asyncio.run(af.reward_func(None, [s1, s2])) == [pytest.approx(0.625), pytest.approx(0.125)]
 
     exc = SimpleNamespace(exception_type="VerifierInfraError", exception_message="sandbox down")
-    result = SimpleNamespace(exception_info=exc, steps=[])
-    cause = af._is_verifier_infra_failure(result)
+    result = SimpleNamespace(exception_info=exc, step_results=[], verifier_result=None)
+    cause = af._is_infra_failure(result)
     assert cause is not None and cause[0] == "VerifierInfraError"
 
-    # Confirm run() raises InfraAbort instead of returning reward 0 on verifier infra errors.
+    model_exc = SimpleNamespace(exception_type="ModelServiceError", exception_message="502")
+    model_result = SimpleNamespace(exception_info=model_exc, step_results=[], verifier_result=SimpleNamespace(rewards={"reward": 0.0}))
+    assert af._is_infra_failure(model_result)[0] == "ModelServiceError"
+
+    timeout_exc = SimpleNamespace(
+        exception_type="AgentTimeoutError",
+        exception_message="timeout",
+        policy=SimpleNamespace(should_grade=True),
+    )
+    missing_ver = SimpleNamespace(exception_info=timeout_exc, step_results=[], verifier_result=None)
+    assert af._is_infra_failure(missing_ver)[0] == "VerifierMissing"
+
+    # Confirm run() raises InfraAbort instead of returning reward 0 on verifier/model infra errors.
     monkeypatch.setattr(af.haf, "_ensure_provider_key", lambda: None)
+    monkeypatch.setattr(af.haf, "_discard_cause", lambda r: None)
     monkeypatch.setattr(af, "build_trial_config", lambda *a, **kw: SimpleNamespace())
     monkeypatch.setenv("VBENCH_CACHE_DIR", str(tmp_path))
 
@@ -140,6 +153,7 @@ def test_launcher_builds_eval_and_train_args(tmp_path: Path, monkeypatch: pytest
     train_args = captured["train_args"]
     assert "--debug-rollout-only" in train_args
     assert "--use-session-server v2" in train_args
+    assert "--session-fit-max-seq-len" in train_args
     assert "--multimodal-token-space-processing" in train_args
     assert "--sglang-enable-token-space-processor" in train_args
     assert "--sglang-tool-call-parser qwen3_coder" in train_args
@@ -152,12 +166,126 @@ def test_launcher_builds_eval_and_train_args(tmp_path: Path, monkeypatch: pytest
     assert "--apply-chat-template " not in train_args
     assert "--apply-chat-template-kwargs" in train_args
     assert "--rollout-shuffle" not in train_args
+    assert "--dynamic-sampling-filter-path" not in train_args
+    assert "--rollout-num-gpus " not in train_args
     assert args.graceful_ray_stop is True
     assert captured["extra_env_vars"]["VBENCH_VISION_ENABLED"] == "false"
+    assert captured["extra_env_vars"]["HARBOR_VERIFIER_TIMEOUT_SEC"] == "1800"
+    assert captured["extra_env_vars"]["HARBOR_TRIALS_DIR"].endswith(f"/{args.run_id}/trials")
     assert (
         json.loads(captured["extra_env_vars"]["HARBOR_ENV_KWARGS"])["prebuilt_template_id"]
         == "lin4112-agenticvbench-v1-abc"
     )
+
+    captured.clear()
+    train_mode_args = launcher.ScriptArgs(
+        mode="train",
+        prompt_data=str(data_file),
+        harbor_tasks_dir=str(tasks_dir),
+        vbench_cache_dir=str(tmp_path / "cache"),
+        vbench_template_id="lin4112-agenticvbench-v1-abc",
+    )
+    monkeypatch.setattr(train_mode_args, "create_backend", lambda: _FakeBackend())
+    launcher.execute(train_mode_args)
+    assert "--dynamic-sampling-filter-path miles.rollout.filter_hub.dynamic_sampling_filters.check_no_aborted" in captured["train_args"]
+    assert "--rollout-shuffle" in captured["train_args"]
+    assert "--dump-details" in captured["train_args"]
+
+
+def test_grade_exported_output_scores_policy_judge_crash_as_zero_and_keeps_infra_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    pytest.importorskip("e2b")
+    import verifier
+    from e2b.sandbox.commands.command_handle import CommandExitException
+
+    mat_tar = tmp_path / "m.tar"
+    with tarfile.open(mat_tar, "w"):
+        pass
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "judge.py").write_text("# stub\n")
+    (tests_dir / "test.sh").write_text("python3 /tests/judge.py\n")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    (out_dir / "solution.json").write_text("[]")
+
+    mode_holder = {"mode": "policy_crash"}
+
+    class _FakeFiles:
+        async def write(self, path: str, data: bytes):
+            return None
+
+        async def read(self, path: str, format: str = "text"):
+            class NotFoundException(Exception):
+                pass
+
+            raise NotFoundException("missing")
+
+    class _FakeCommands:
+        async def run(self, cmd: str, **kwargs):
+            if cmd != "bash /tests/test.sh":
+                return SimpleNamespace(exit_code=0, stdout="", stderr="")
+            if mode_holder["mode"] == "policy_crash":
+                raise CommandExitException(stdout="", stderr="AttributeError: 'list' object has no attribute 'get'", exit_code=1, error="")
+            if mode_holder["mode"] == "judge_timeout":
+                raise TimeoutError("command timed out")
+            raise CommandExitException(stdout="", stderr="ModuleNotFoundError: No module named 'colour'", exit_code=1, error="")
+
+    class _FakeSandbox:
+        files = _FakeFiles()
+        commands = _FakeCommands()
+
+        async def kill(self):
+            return True
+
+    async def _fake_create(**kw):
+        return _FakeSandbox()
+
+    monkeypatch.setattr(verifier, "create_agentenv_sandbox", _fake_create)
+    monkeypatch.setattr(verifier, "install_macos_system_dns", lambda: None)
+
+    res_crash = asyncio.run(
+        verifier.grade_exported_output(
+            task_id="t1",
+            exported_output_dir=out_dir,
+            materials_tar_path=mat_tar,
+            golden_dir=None,
+            tests_dir=tests_dir,
+            template_id="tpl",
+            api_key="k",
+        )
+    )
+    assert res_crash["reward"] == 0.0 and res_crash["gradeable"] is True
+    assert res_crash["policy_failure"] == "judge_crash"
+
+    mode_holder["mode"] = "judge_timeout"
+    res_timeout = asyncio.run(
+        verifier.grade_exported_output(
+            task_id="t1",
+            exported_output_dir=out_dir,
+            materials_tar_path=mat_tar,
+            golden_dir=None,
+            tests_dir=tests_dir,
+            template_id="tpl",
+            api_key="k",
+        )
+    )
+    assert res_timeout["reward"] == 0.0 and res_timeout["policy_failure"] == "judge_timeout"
+
+    mode_holder["mode"] = "missing_pkg"
+    with pytest.raises(verifier.VerifierInfraError, match="misconfiguration"):
+        asyncio.run(
+            verifier.grade_exported_output(
+                task_id="t1",
+                exported_output_dir=out_dir,
+                materials_tar_path=mat_tar,
+                golden_dir=None,
+                tests_dir=tests_dir,
+                template_id="tpl",
+                api_key="k",
+            )
+        )
 
 
 def test_create_agentenv_sandbox_reconnects_to_reserved_sandbox_url(monkeypatch: pytest.MonkeyPatch):

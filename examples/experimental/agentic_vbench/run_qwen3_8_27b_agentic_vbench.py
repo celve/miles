@@ -68,10 +68,10 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     harbor_env_type: str = _from_env("HARBOR_ENV_TYPE", "e2b")
     harbor_env_kwargs: str = _from_env("HARBOR_ENV_KWARGS", "")
     harbor_tasks_dir: str = _from_env("HARBOR_TASKS_DIR", "/scratch/lin4112/tasks")
-    harbor_trials_dir: str = _from_env("HARBOR_TRIALS_DIR", "/scratch/lin4112/trials")
+    harbor_trials_dir: str = _from_env("HARBOR_TRIALS_DIR", "")
     agent_model_name: str = _from_env("AGENT_MODEL_NAME", "model")
     agent_timeout: int = field(default_factory=lambda: int(os.environ.get("AGENT_TIMEOUT", "1800")))
-    verifier_timeout: int = field(default_factory=lambda: int(os.environ.get("HARBOR_VERIFIER_TIMEOUT_SEC", "600")))
+    verifier_timeout: int = field(default_factory=lambda: int(os.environ.get("HARBOR_VERIFIER_TIMEOUT_SEC", "1800")))
     daytona_api_key_file: str = _from_env("DAYTONA_API_KEY_FILE", "")
     e2b_api_key_file: str = _from_env("E2B_API_KEY_FILE", "")
     modal_config_file: str = _from_env("MODAL_CONFIG_PATH", "")
@@ -109,11 +109,14 @@ def _resolved_env_kwargs(args: ScriptArgs) -> str:
 
 def _worker_env(args: ScriptArgs) -> dict[str, str]:
     orig_kwargs = args.harbor_env_kwargs
+    orig_trials = args.harbor_trials_dir
     args.harbor_env_kwargs = _resolved_env_kwargs(args)
+    args.harbor_trials_dir = orig_trials or f"{args.output_dir}/{args.run_id}/trials"
     try:
         base = launch_common.harbor_env_vars(args, agent_worker=bool(args.agent_worker))
     finally:
         args.harbor_env_kwargs = orig_kwargs
+        args.harbor_trials_dir = orig_trials
     return {
         **base,
         "VBENCH_CACHE_DIR": args.vbench_cache_dir,
@@ -179,10 +182,15 @@ def execute(args: ScriptArgs) -> None:
         "--custom-agent-function-path agent_function.run "
         "--custom-rm-path agent_function.reward_func "
         "--rollout-function-path generate.RolloutFn "
-        "--dynamic-sampling-filter-path miles.rollout.filter_hub.dynamic_sampling_filters.check_no_aborted "
-        f"--tito-model {TITO_MODEL} "
-        f"--session-server-port {args.session_server_port} "
-        f"--session-server-workers {args.session_server_workers} "
+        + (
+            "--dynamic-sampling-filter-path miles.rollout.filter_hub.dynamic_sampling_filters.check_no_aborted "
+            if args.mode == "train"
+            else ""
+        )
+        + f"--tito-model {TITO_MODEL} "
+        + "--session-fit-max-seq-len "
+        + f"--session-server-port {args.session_server_port} "
+        + f"--session-server-workers {args.session_server_workers} "
         + (
             f"--session-server-external-host {args.session_server_external_host} "
             if args.session_server_external_host
@@ -257,12 +265,12 @@ def execute(args: ScriptArgs) -> None:
         "--update-weight-buffer-size 536870912 "
         f"--actor-num-nodes {args.num_nodes} "
         f"--actor-num-gpus-per-node {args.num_gpus_per_node} "
-        f"--rollout-num-gpus {args.num_gpus_per_node} "
         "--colocate "
     )
 
     debug_args = "--debug-rollout-only " if args.mode == "debug_rollout_only" else ""
-    trace_args = f"--dump-details {args.save_traces_dir} " if args.save_traces_dir else ""
+    traces_dir = args.save_traces_dir or (f"{run_dir}/details" if args.mode == "train" else "")
+    trace_args = f"--dump-details {traces_dir} " if traces_dir else ""
 
     train_args = (
         f"{ckpt_args}{rollout_args}{eval_args}{agent_args}{session_image_args}"

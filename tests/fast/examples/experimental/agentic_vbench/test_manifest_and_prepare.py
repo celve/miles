@@ -26,6 +26,8 @@ def test_manifest_counts_pins_and_flat_ids():
         assert len(t.zip_sha256) == 64
         assert t.hf_revision in t.pinned_url
         assert "resolve/main/" not in t.pinned_url
+        assert t.agent_timeout_sec >= 1800.0
+        assert t.verifier_timeout_sec == 1800.0
     assert len(by_family["assembly"]) == 18
     assert len(by_family["sequencing"]) == 28
     assert len(by_family["repair"]) == 18
@@ -79,6 +81,20 @@ python3 /tests/judge.py \\
     assert "python3 /tests/judge.py" in rewritten
     assert "--original /tests/original.mp4" in rewritten
     assert "--reward-json /logs/verifier/reward.json" in rewritten
+
+    deblur = """#!/bin/bash
+set -euo pipefail
+WIN_ARG=()
+if [ -f /tests/gt_window.json ]; then
+    WIN_ARG=(--gt-window-json /tests/gt_window.json)
+fi
+curl --fail "$MATERIALS_URL" -o /tmp/g.zip
+python3 /tests/judge.py "${WIN_ARG[@]}" --reward-json /logs/verifier/reward.json
+"""
+    rewritten_deblur = rewrite_offline_test_sh(deblur)
+    assert "curl" not in rewritten_deblur
+    assert "WIN_ARG=()" in rewritten_deblur
+    assert '"${WIN_ARG[@]}"' in rewritten_deblur
 
 
 def test_unpack_repair_zip_separates_materials_and_golden(tmp_path: Path):

@@ -28,6 +28,20 @@ class VerifierInfraError(RuntimeError):
     """Raised when isolated grading fails for infrastructure/misconfiguration rather than bad policy output."""
 
 
+class _OutputTooLargeError(RuntimeError):
+    def __init__(self, size_bytes: int) -> None:
+        super().__init__(f"Policy output tar exceeded limit ({size_bytes} > {MAX_EXPORT_BYTES} bytes)")
+        self.size_bytes = size_bytes
+
+
+_INFRA_STDERR_MARKERS = (
+    "ModuleNotFoundError:",
+    "ImportError:",
+    "No such file or directory: '/tests/",
+    "TASK MISCONFIGURED",
+)
+
+
 def _pack_directory_tar(src_dir: Path, dest_tar: Path) -> int:
     count = 0
     with tarfile.open(dest_tar, "w") as tf:
@@ -159,28 +173,63 @@ async def grade_exported_output(
             if unpack.exit_code != 0:
                 raise VerifierInfraError(f"Verifier sandbox unpack failed: {unpack.stderr or unpack.stdout}")
 
+            judge_timed_out = False
             try:
                 res = await sandbox.commands.run("bash /tests/test.sh", cwd="/workspace", timeout=timeout_sec)
                 exit_code, stdout, stderr = res.exit_code, res.stdout or "", res.stderr or ""
             except CommandExitException as exc:
                 exit_code, stdout, stderr = exc.exit_code, exc.stdout or "", exc.stderr or ""
+            except Exception as exc:
+                if "timeout" in type(exc).__name__.lower() or "timed out" in str(exc).lower():
+                    judge_timed_out = True
+                    exit_code, stdout, stderr = 124, "", f"{type(exc).__name__}: {exc}"
+                else:
+                    raise VerifierInfraError(f"Verifier sandbox transport error for {task_id}: {exc}") from exc
+
+            if judge_timed_out:
+                return {
+                    "task_id": task_id,
+                    "gradeable": True,
+                    "reward": 0.0,
+                    "policy_failure": "judge_timeout",
+                    "judge_exit_code": exit_code,
+                    "n_output_files": n_output_files,
+                    "details": {"reason": f"judge_timeout_after_{timeout_sec}s"},
+                    "verifier_sec": round(time.monotonic() - started, 3),
+                    "stdout_tail": stdout[-2000:],
+                    "stderr_tail": stderr[-2000:],
+                }
 
             reward_raw = None
             details_raw = None
             try:
                 reward_raw = await sandbox.files.read("/logs/verifier/reward.json", format="text")
-            except Exception:
-                reward_raw = None
+            except Exception as exc:
+                if "notfound" not in type(exc).__name__.lower() and "no such file" not in str(exc).lower():
+                    raise VerifierInfraError(f"Verifier sandbox read error for {task_id}: {exc}") from exc
             try:
                 details_raw = await sandbox.files.read("/logs/verifier/details.json", format="text")
             except Exception:
                 details_raw = None
 
-            if exit_code != 0 or reward_raw is None:
+            if exit_code == 2 or any(marker in stderr for marker in _INFRA_STDERR_MARKERS):
                 raise VerifierInfraError(
-                    f"Verifier failed for {task_id} (exit={exit_code}, reward_json={'present' if reward_raw else 'missing'}): "
-                    f"{(stderr or stdout)[-800:]}"
+                    f"Verifier misconfiguration for {task_id} (exit={exit_code}): {(stderr or stdout)[-800:]}"
                 )
+
+            if exit_code != 0 or reward_raw is None:
+                return {
+                    "task_id": task_id,
+                    "gradeable": True,
+                    "reward": 0.0,
+                    "policy_failure": "judge_crash" if exit_code != 0 else "judge_missing_reward",
+                    "judge_exit_code": exit_code,
+                    "n_output_files": n_output_files,
+                    "details": json.loads(details_raw) if details_raw else {"reason": f"judge_exit_{exit_code}"},
+                    "verifier_sec": round(time.monotonic() - started, 3),
+                    "stdout_tail": stdout[-2000:],
+                    "stderr_tail": stderr[-2000:],
+                }
 
             reward_obj = json.loads(reward_raw)
             reward = float(reward_obj["reward"])
@@ -191,6 +240,8 @@ async def grade_exported_output(
                 "task_id": task_id,
                 "gradeable": True,
                 "reward": reward,
+                "policy_failure": None,
+                "judge_exit_code": exit_code,
                 "n_output_files": n_output_files,
                 "details": details,
                 "verifier_sec": round(time.monotonic() - started, 3),
@@ -226,7 +277,8 @@ class IsolatedAgentEnvVerifier(BaseVerifier):
         super().__init__(task=task, trial_paths=trial_paths, environment=environment, **kwargs)
         self.cache_dir = Path(cache_dir)
         self.template_id = template_id or default_template_name()
-        self.verifier_timeout_sec = int(verifier_timeout_sec)
+        task_timeout = int(getattr(getattr(task.config, "verifier", None), "timeout_sec", 0) or 0)
+        self.verifier_timeout_sec = int(verifier_timeout_sec) if int(verifier_timeout_sec) > 0 else (task_timeout or 1800)
 
     async def _export_policy_output(self, export_dir: Path) -> list[str]:
         remote_tar = "/tmp/vbench_policy_output.tar"
@@ -247,7 +299,8 @@ class IsolatedAgentEnvVerifier(BaseVerifier):
         size_line = (pack.stdout or "0").strip().splitlines()[-1]
         size_bytes = int(size_line) if size_line.isdigit() else 0
         if size_bytes > MAX_EXPORT_BYTES:
-            raise VerifierInfraError(f"Policy output tar too large ({size_bytes} > {MAX_EXPORT_BYTES} bytes)")
+            await self.environment.exec(f"rm -f {shlex.quote(remote_tar)}", timeout_sec=15)
+            raise _OutputTooLargeError(size_bytes)
 
         local_tar = self.trial_paths.verifier_dir / "policy_output.tar"
         local_tar.parent.mkdir(parents=True, exist_ok=True)
@@ -260,22 +313,36 @@ class IsolatedAgentEnvVerifier(BaseVerifier):
     async def verify(self) -> VerifierResult:
         task_id = self.task.name
         export_dir = self.trial_paths.verifier_dir / "exported_output"
-        exported_files = await self._export_policy_output(export_dir)
+        try:
+            exported_files = await self._export_policy_output(export_dir)
+        except _OutputTooLargeError as exc:
+            grade: dict[str, Any] = {
+                "task_id": task_id,
+                "gradeable": True,
+                "reward": 0.0,
+                "policy_failure": "output_too_large",
+                "n_output_files": 0,
+                "exported_files": [],
+                "details": {"reason": str(exc), "size_bytes": exc.size_bytes},
+                "verifier_sec": 0.0,
+                "stdout_tail": "",
+                "stderr_tail": "",
+            }
+        else:
+            materials_tar = self.cache_dir / "materials_tar" / f"{task_id}.tar"
+            golden_dir = self.cache_dir / "golden" / task_id
+            tests_dir = self.task.task_dir / "tests"
 
-        materials_tar = self.cache_dir / "materials_tar" / f"{task_id}.tar"
-        golden_dir = self.cache_dir / "golden" / task_id
-        tests_dir = self.task.task_dir / "tests"
-
-        grade = await grade_exported_output(
-            task_id=task_id,
-            exported_output_dir=export_dir,
-            materials_tar_path=materials_tar,
-            golden_dir=golden_dir if golden_dir.is_dir() else None,
-            tests_dir=tests_dir,
-            template_id=self.template_id,
-            timeout_sec=self.verifier_timeout_sec,
-        )
-        grade["exported_files"] = exported_files
+            grade = await grade_exported_output(
+                task_id=task_id,
+                exported_output_dir=export_dir,
+                materials_tar_path=materials_tar,
+                golden_dir=golden_dir if golden_dir.is_dir() else None,
+                tests_dir=tests_dir,
+                template_id=self.template_id,
+                timeout_sec=self.verifier_timeout_sec,
+            )
+            grade["exported_files"] = exported_files
 
         self.trial_paths.verifier_dir.mkdir(parents=True, exist_ok=True)
         (self.trial_paths.verifier_dir / "isolated_grade.json").write_text(

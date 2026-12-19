@@ -132,11 +132,19 @@ def unpack_task_media(pin: TaskPin, zip_path: Path, cache_dir: Path) -> tuple[Pa
 
 
 def rewrite_offline_test_sh(upstream_test_sh: str) -> str:
-    """Keep upstream's exact judge.py invocation while removing runtime curl/pip fetches."""
+    """Keep upstream's judge.py invocation and local arg setup while removing runtime curl/pip fetches."""
     m = re.search(r"(python3 /tests/judge\.py[\s\S]+)$", upstream_test_sh)
     if not m:
         raise ValueError("Cannot locate `python3 /tests/judge.py` command in upstream test.sh")
     judge_cmd = m.group(1).strip()
+    extra_setup = ""
+    if "WIN_ARG" in judge_cmd:
+        extra_setup = (
+            "WIN_ARG=()\n"
+            "if [ -f /tests/gt_window.json ]; then\n"
+            "    WIN_ARG=(--gt-window-json /tests/gt_window.json)\n"
+            "fi\n\n"
+        )
     return (
         "#!/bin/bash\n"
         "set -euo pipefail\n\n"
@@ -144,6 +152,7 @@ def rewrite_offline_test_sh(upstream_test_sh: str) -> str:
         "if [ -d /workspace/output ]; then\n"
         "    cp -a /workspace/output/. /logs/artifacts/ 2>/dev/null || true\n"
         "fi\n\n"
+        f"{extra_setup}"
         f"{judge_cmd}\n"
     )
 

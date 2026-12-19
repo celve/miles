@@ -27,7 +27,7 @@ AGENT_NAME = "agentic-vbench"
 AGENT_IMPORT_PATH = "agent:AgenticVBenchAgent"
 VERIFIER_IMPORT_PATH = "verifier:IsolatedAgentEnvVerifier"
 _API_KEY = "dummy"
-_VERIFIER_INFRA_EXCEPTIONS = frozenset({"VerifierInfraError"})
+_INFRA_EXCEPTIONS = frozenset({"VerifierInfraError", "ModelServiceError"})
 
 
 def _bool_env(var: str, default: bool) -> bool:
@@ -59,7 +59,7 @@ class Settings:
         image_role = os.getenv("VBENCH_IMAGE_ROLE", "tool").strip() or "tool"
         if image_role not in ("tool", "user"):
             raise ValueError(f"VBENCH_IMAGE_ROLE must be 'tool' or 'user', got {image_role!r}")
-        verifier_timeout = int(os.getenv("HARBOR_VERIFIER_TIMEOUT_SEC", "600"))
+        verifier_timeout = int(os.getenv("HARBOR_VERIFIER_TIMEOUT_SEC", "1800"))
         return cls(
             cache_dir=Path(raw_cache),
             template_id=template_id,
@@ -104,8 +104,6 @@ def build_trial_config(
         "sampling_params": sampling_params,
         "model_info": base.agent.kwargs["model_info"],
     }
-    if "max_seq_len" in base.agent.kwargs:
-        agent_kwargs["max_seq_len"] = base.agent.kwargs["max_seq_len"]
 
     agent = AgentConfig(
         import_path=AGENT_IMPORT_PATH,
@@ -126,11 +124,20 @@ def build_trial_config(
     return base.model_copy(update={"agent": agent, "verifier": verifier, "environment": env})
 
 
-def _is_verifier_infra_failure(result) -> tuple[str, Any] | None:
-    steps = list(getattr(result, "steps", None) or [])
-    for exc in (getattr(result, "exception_info", None), *(getattr(s, "exception_info", None) for s in steps)):
-        if exc is not None and getattr(exc, "exception_type", "") in _VERIFIER_INFRA_EXCEPTIONS:
-            return ("VerifierInfraError", exc)
+def _is_infra_failure(result) -> tuple[str, Any] | None:
+    step_results = list(getattr(result, "step_results", None) or [])
+    for exc in (getattr(result, "exception_info", None), *(getattr(s, "exception_info", None) for s in step_results)):
+        if exc is not None and getattr(exc, "exception_type", "") in _INFRA_EXCEPTIONS:
+            return (str(exc.exception_type), exc)
+    # Trial._record_exception keeps only the first exception, so a verifier infra crash after a should-grade
+    # agent exception (e.g. AgentTimeoutError) surfaces as verifier_result is None.
+    exc = getattr(result, "exception_info", None)
+    verifier_result = getattr(result, "verifier_result", None)
+    if verifier_result is None:
+        policy = getattr(exc, "policy", None) if exc is not None else None
+        should_grade = True if exc is None else bool(getattr(policy, "should_grade", False))
+        if should_grade:
+            return ("VerifierMissing", exc)
     return None
 
 
@@ -179,13 +186,14 @@ async def run(
         logger.error("AgenticVBench trial %s failed: %s", instance_id, exc, exc_info=True)
         return haf._failed("AgentError")
 
-    if (infra := _is_verifier_infra_failure(result)) is not None:
-        cause, exc = infra
-        raise InfraAbort(cause, f"AgenticVBench trial {instance_id}: {exc.exception_type}: {exc.exception_message}")
-
     if (discard := haf._discard_cause(result)) is not None:
         cause, exc = discard
         raise InfraAbort(cause, f"AgenticVBench trial {instance_id}: {exc.exception_type}: {exc.exception_message}")
+
+    if (infra := _is_infra_failure(result)) is not None:
+        cause, exc = infra
+        detail = f"{exc.exception_type}: {exc.exception_message}" if exc is not None else "verifier_result is None"
+        raise InfraAbort(cause, f"AgenticVBench trial {instance_id}: {detail}")
 
     out = haf.trial_result_to_metadata(result)
     out["trial_dir"] = str(trial.paths.trial_dir)
