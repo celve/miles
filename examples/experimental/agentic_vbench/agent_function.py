@@ -1,0 +1,202 @@
+"""Miles agent function and reward hook for isolated multimodal AgenticVBench v1 Harbor trials."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+HARBOR_DIR = HERE.parent / "harbor"
+if str(HARBOR_DIR) not in sys.path:
+    sys.path.insert(0, str(HARBOR_DIR))
+
+import harbor_agent_function as haf  # noqa: E402
+from build_template import default_template_name, install_macos_system_dns  # noqa: E402
+from miles.rollout.agentic.agent_function import InfraAbort  # noqa: E402
+from miles.rollout.agentic.session import openai_session_url  # noqa: E402
+
+logger = logging.getLogger(__name__)
+
+WORKER_ENV = ("HARBOR_*", "AGENT_*", "VBENCH_*", "E2B_*")
+AGENT_NAME = "agentic-vbench"
+AGENT_IMPORT_PATH = "agent:AgenticVBenchAgent"
+VERIFIER_IMPORT_PATH = "verifier:IsolatedAgentEnvVerifier"
+_API_KEY = "dummy"
+_VERIFIER_INFRA_EXCEPTIONS = frozenset({"VerifierInfraError"})
+
+
+def _bool_env(var: str, default: bool) -> bool:
+    raw = os.getenv(var)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in ("1", "true", "t", "yes")
+
+
+@dataclass(frozen=True)
+class Settings:
+    cache_dir: Path
+    template_id: str
+    max_turns: int
+    max_images: int
+    vision_enabled: bool
+    image_role: str
+    verifier_timeout_sec: int
+
+    @classmethod
+    def from_env(cls) -> Settings:
+        raw_cache = os.getenv("VBENCH_CACHE_DIR", "").strip()
+        if not raw_cache:
+            raise ValueError("Set VBENCH_CACHE_DIR to the local media/golden cache produced by prepare.py")
+        template_id = os.getenv("VBENCH_TEMPLATE_ID", "").strip() or default_template_name()
+        max_turns = haf._env_int("HARBOR_AGENT_MAX_ITERATIONS") or 30
+        max_images = int(os.getenv("VBENCH_MAX_IMAGES", "16"))
+        vision_enabled = _bool_env("VBENCH_VISION_ENABLED", True)
+        image_role = os.getenv("VBENCH_IMAGE_ROLE", "tool").strip() or "tool"
+        if image_role not in ("tool", "user"):
+            raise ValueError(f"VBENCH_IMAGE_ROLE must be 'tool' or 'user', got {image_role!r}")
+        verifier_timeout = int(os.getenv("HARBOR_VERIFIER_TIMEOUT_SEC", "600"))
+        return cls(
+            cache_dir=Path(raw_cache),
+            template_id=template_id,
+            max_turns=max_turns,
+            max_images=max_images,
+            vision_enabled=vision_enabled,
+            image_role=image_role,
+            verifier_timeout_sec=verifier_timeout,
+        )
+
+
+def build_trial_config(
+    metadata: dict[str, Any],
+    session_url: str,
+    request_kwargs: dict[str, Any],
+    settings: Settings,
+):
+    from harbor.models.trial.config import AgentConfig, VerifierConfig
+
+    instance_id = str(metadata.get("instance_id") or "")
+    if not instance_id:
+        raise ValueError("Sample metadata must carry `instance_id`")
+    materials_tar = settings.cache_dir / "materials_tar" / f"{instance_id}.tar"
+    if not materials_tar.is_file():
+        raise FileNotFoundError(f"Missing cached materials tar for {instance_id}: {materials_tar}")
+
+    base = haf.build_trial_config({**metadata, "agent_name": "terminus-2"}, session_url, request_kwargs)
+    env_kwargs = dict(base.environment.kwargs)
+    env_kwargs.setdefault("prebuilt_template_id", settings.template_id)
+
+    sampling_params = {k: v for k, v in request_kwargs.items() if k != "temperature"}
+    agent_kwargs: dict[str, Any] = {
+        "api_base": session_url,
+        "api_key": _API_KEY,
+        "task_id": instance_id,
+        "materials_tar_path": str(materials_tar),
+        "max_turns": settings.max_turns,
+        "max_images": settings.max_images,
+        "vision_enabled": settings.vision_enabled,
+        "image_role": settings.image_role,
+        "temperature": request_kwargs.get("temperature"),
+        "sampling_params": sampling_params,
+        "model_info": base.agent.kwargs["model_info"],
+    }
+    if "max_seq_len" in base.agent.kwargs:
+        agent_kwargs["max_seq_len"] = base.agent.kwargs["max_seq_len"]
+
+    agent = AgentConfig(
+        import_path=AGENT_IMPORT_PATH,
+        model_name=base.agent.model_name,
+        override_timeout_sec=base.agent.override_timeout_sec,
+        kwargs=agent_kwargs,
+    )
+    verifier = VerifierConfig(
+        import_path=VERIFIER_IMPORT_PATH,
+        override_timeout_sec=float(settings.verifier_timeout_sec),
+        kwargs={
+            "cache_dir": str(settings.cache_dir),
+            "template_id": settings.template_id,
+            "verifier_timeout_sec": settings.verifier_timeout_sec,
+        },
+    )
+    env = base.environment.model_copy(update={"kwargs": env_kwargs})
+    return base.model_copy(update={"agent": agent, "verifier": verifier, "environment": env})
+
+
+def _is_verifier_infra_failure(result) -> tuple[str, Any] | None:
+    steps = list(getattr(result, "steps", None) or [])
+    for exc in (getattr(result, "exception_info", None), *(getattr(s, "exception_info", None) for s in steps)):
+        if exc is not None and getattr(exc, "exception_type", "") in _VERIFIER_INFRA_EXCEPTIONS:
+            return ("VerifierInfraError", exc)
+    return None
+
+
+async def preflight(args) -> None:
+    install_macos_system_dns()
+    await asyncio.to_thread(_check_setup)
+
+
+def _check_setup() -> None:
+    import harbor.trial.trial  # noqa: F401
+
+    haf._ensure_provider_key()
+    settings = Settings.from_env()
+    stand_in = {"instance_id": haf._stand_in_task_id(haf._tasks_dir())}
+    build_trial_config(stand_in, "http://preflight.invalid/v1", {}, settings)
+    if haf.resolve_provider(haf._harbor_env_type()) == "e2b":
+        haf._check_e2b_api()
+
+
+async def run(
+    base_url: str,
+    prompt: Any,
+    request_kwargs: dict[str, Any] | None = None,
+    metadata: dict[str, Any] | None = None,
+    **kwargs,
+) -> dict[str, Any]:
+    """Run one isolated multimodal AgenticVBench Harbor trial and return score + diagnostics."""
+    install_macos_system_dns()
+    from harbor.trial.trial import Trial
+
+    metadata = metadata or {}
+    instance_id = metadata.get("instance_id")
+    trial_timeout_s = haf._trial_timeout_s()
+
+    haf._ensure_provider_key()
+    settings = Settings.from_env()
+    config = build_trial_config(metadata, openai_session_url(base_url), request_kwargs or {}, settings)
+
+    try:
+        trial = await Trial.create(config)
+        result = await asyncio.wait_for(trial.run(), timeout=trial_timeout_s)
+    except asyncio.TimeoutError:
+        logger.error("AgenticVBench trial %s exceeded %ss; scoring 0", instance_id, trial_timeout_s)
+        return haf._failed("TimeLimitExceeded")
+    except Exception as exc:
+        logger.error("AgenticVBench trial %s failed: %s", instance_id, exc, exc_info=True)
+        return haf._failed("AgentError")
+
+    if (infra := _is_verifier_infra_failure(result)) is not None:
+        cause, exc = infra
+        raise InfraAbort(cause, f"AgenticVBench trial {instance_id}: {exc.exception_type}: {exc.exception_message}")
+
+    if (discard := haf._discard_cause(result)) is not None:
+        cause, exc = discard
+        raise InfraAbort(cause, f"AgenticVBench trial {instance_id}: {exc.exception_type}: {exc.exception_message}")
+
+    out = haf.trial_result_to_metadata(result)
+    out["trial_dir"] = str(trial.paths.trial_dir)
+    out["instance_id"] = instance_id
+    out["family"] = metadata.get("family", "")
+    logger.info("AgenticVBench trial %s: exit_status=%s reward=%.4f", instance_id, out["exit_status"], out["reward"])
+    return out
+
+
+async def reward_func(args, sample_or_samples, **kwargs):
+    """Preserve the exact floating-point partial-credit reward from isolated verification."""
+    if isinstance(sample_or_samples, list):
+        return [float((s.metadata or {}).get("reward", 0.0)) for s in sample_or_samples]
+    return float((sample_or_samples.metadata or {}).get("reward", 0.0))

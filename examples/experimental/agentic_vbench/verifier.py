@@ -1,0 +1,287 @@
+"""Isolated Harbor BaseVerifier: exports only /workspace/output and grades in a fresh no-network sandbox."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import shlex
+import tarfile
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+from harbor.environments.base import BaseEnvironment
+from harbor.models.task.task import Task
+from harbor.models.trial.paths import TrialPaths
+from harbor.models.verifier.result import VerifierResult
+from harbor.verifier.base import BaseVerifier
+
+from build_template import default_template_name, install_macos_system_dns
+from miles.rollout.agentic.credentials import PROVIDER_CREDENTIALS, resolve_provider_api_key
+
+MAX_EXPORT_BYTES = 512 * 1024 * 1024
+
+
+class VerifierInfraError(RuntimeError):
+    """Raised when isolated grading fails for infrastructure/misconfiguration rather than bad policy output."""
+
+
+def _pack_directory_tar(src_dir: Path, dest_tar: Path) -> int:
+    count = 0
+    with tarfile.open(dest_tar, "w") as tf:
+        if src_dir.is_dir():
+            for p in sorted(x for x in src_dir.rglob("*") if x.is_file() and not x.is_symlink()):
+                tf.add(p, arcname=p.relative_to(src_dir).as_posix())
+                count += 1
+    return count
+
+
+def _extract_safe_tar(tar_path: Path, dest_dir: Path) -> list[str]:
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    root = dest_dir.resolve()
+    extracted: list[str] = []
+    with tarfile.open(tar_path, "r") as tf:
+        for member in tf.getmembers():
+            if not member.isfile():
+                continue
+            target = (root / member.name.lstrip("/")).resolve()
+            if not str(target).startswith(str(root) + os.sep):
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            src = tf.extractfile(member)
+            if src is not None:
+                target.write_bytes(src.read())
+                extracted.append(target.relative_to(root).as_posix())
+    return sorted(extracted)
+
+
+def _resolve_e2b_api_key() -> str:
+    spec = PROVIDER_CREDENTIALS["e2b"]
+    (key_var,) = spec["key_env_vars"]
+    return resolve_provider_api_key(key_var, spec["file_env_var"], spec["default_path"])
+
+
+async def create_agentenv_sandbox(
+    *,
+    template_id: str,
+    timeout: int,
+    allow_internet_access: bool,
+    metadata: dict[str, str],
+    api_key: str,
+):
+    """Create an E2B/AgentENV sandbox and reconnect to its reserved ``_sandbox_url`` when provided."""
+    install_macos_system_dns()
+    from e2b import AsyncSandbox
+
+    sandbox = await AsyncSandbox.create(
+        template=template_id,
+        timeout=timeout,
+        allow_internet_access=allow_internet_access,
+        metadata=metadata,
+        api_key=api_key,
+    )
+    info = await sandbox.get_info()
+    sandbox_url = (getattr(info, "metadata", None) or {}).get("_sandbox_url")
+    if sandbox_url and sandbox_url != sandbox.envd_api_url:
+        sandbox = await AsyncSandbox.connect(
+            sandbox.sandbox_id,
+            timeout=timeout,
+            sandbox_url=sandbox_url,
+            api_key=api_key,
+        )
+    return sandbox
+
+
+async def grade_exported_output(
+    *,
+    task_id: str,
+    exported_output_dir: Path,
+    materials_tar_path: Path,
+    golden_dir: Path | None,
+    tests_dir: Path,
+    template_id: str,
+    timeout_sec: int = 600,
+    api_key: str | None = None,
+) -> dict[str, Any]:
+    """Grade ``exported_output_dir`` inside a fresh no-network verifier sandbox against pristine cached references."""
+    install_macos_system_dns()
+    from e2b import AsyncSandbox
+    from e2b.sandbox.commands.command_handle import CommandExitException
+
+    if not materials_tar_path.is_file():
+        raise VerifierInfraError(f"Missing pristine materials tar: {materials_tar_path}")
+    if not (tests_dir / "judge.py").is_file() or not (tests_dir / "test.sh").is_file():
+        raise VerifierInfraError(f"Missing pinned judge.py/test.sh in {tests_dir}")
+
+    key = api_key or _resolve_e2b_api_key()
+    started = time.monotonic()
+
+    with tempfile.TemporaryDirectory(prefix=f"vbench_grade_{task_id}_") as tmp:
+        tmp_path = Path(tmp)
+        output_tar = tmp_path / "output.tar"
+        n_output_files = _pack_directory_tar(exported_output_dir, output_tar)
+
+        tests_tar = tmp_path / "tests.tar"
+        with tarfile.open(tests_tar, "w") as tf:
+            tf.add(tests_dir / "judge.py", arcname="judge.py")
+            tf.add(tests_dir / "test.sh", arcname="test.sh")
+            if golden_dir is not None and golden_dir.is_dir():
+                for gfile in sorted(p for p in golden_dir.rglob("*") if p.is_file()):
+                    tf.add(gfile, arcname=gfile.relative_to(golden_dir).as_posix())
+
+        sandbox = None
+        try:
+            sandbox = await create_agentenv_sandbox(
+                template_id=template_id,
+                timeout=max(timeout_sec + 120, 300),
+                allow_internet_access=False,
+                metadata={"owner": "lin4112-verifier", "task_id": task_id},
+                api_key=key,
+            )
+            await sandbox.commands.run(
+                "rm -rf /workspace/materials /workspace/output /tests /logs && "
+                "mkdir -p /workspace/materials /workspace/output /tests /logs/verifier /logs/artifacts",
+                timeout=60,
+            )
+
+            await sandbox.files.write("/tmp/materials.tar", materials_tar_path.read_bytes())
+            await sandbox.files.write("/tmp/output.tar", output_tar.read_bytes())
+            await sandbox.files.write("/tmp/tests.tar", tests_tar.read_bytes())
+            unpack = await sandbox.commands.run(
+                "tar -xf /tmp/materials.tar -C /workspace/materials && "
+                "tar -xf /tmp/output.tar -C /workspace/output && "
+                "tar -xf /tmp/tests.tar -C /tests && "
+                "chmod +x /tests/test.sh && rm -f /tmp/materials.tar /tmp/output.tar /tmp/tests.tar",
+                timeout=120,
+            )
+            if unpack.exit_code != 0:
+                raise VerifierInfraError(f"Verifier sandbox unpack failed: {unpack.stderr or unpack.stdout}")
+
+            try:
+                res = await sandbox.commands.run("bash /tests/test.sh", cwd="/workspace", timeout=timeout_sec)
+                exit_code, stdout, stderr = res.exit_code, res.stdout or "", res.stderr or ""
+            except CommandExitException as exc:
+                exit_code, stdout, stderr = exc.exit_code, exc.stdout or "", exc.stderr or ""
+
+            reward_raw = None
+            details_raw = None
+            try:
+                reward_raw = await sandbox.files.read("/logs/verifier/reward.json", format="text")
+            except Exception:
+                reward_raw = None
+            try:
+                details_raw = await sandbox.files.read("/logs/verifier/details.json", format="text")
+            except Exception:
+                details_raw = None
+
+            if exit_code != 0 or reward_raw is None:
+                raise VerifierInfraError(
+                    f"Verifier failed for {task_id} (exit={exit_code}, reward_json={'present' if reward_raw else 'missing'}): "
+                    f"{(stderr or stdout)[-800:]}"
+                )
+
+            reward_obj = json.loads(reward_raw)
+            reward = float(reward_obj["reward"])
+            if not math.isfinite(reward):
+                raise VerifierInfraError(f"Non-finite reward {reward!r} for {task_id}")
+            details = json.loads(details_raw) if details_raw else {}
+            return {
+                "task_id": task_id,
+                "gradeable": True,
+                "reward": reward,
+                "n_output_files": n_output_files,
+                "details": details,
+                "verifier_sec": round(time.monotonic() - started, 3),
+                "stdout_tail": stdout[-2000:],
+                "stderr_tail": stderr[-2000:],
+            }
+        except VerifierInfraError:
+            raise
+        except Exception as exc:
+            raise VerifierInfraError(f"Isolated verifier sandbox error for {task_id}: {exc}") from exc
+        finally:
+            if sandbox is not None:
+                try:
+                    await sandbox.kill()
+                except Exception:
+                    pass
+
+
+class IsolatedAgentEnvVerifier(BaseVerifier):
+    """Exports only /workspace/output from the policy sandbox, then runs isolated grading in a fresh sandbox."""
+
+    def __init__(
+        self,
+        *,
+        task: Task,
+        trial_paths: TrialPaths,
+        environment: BaseEnvironment,
+        cache_dir: str,
+        template_id: str = "",
+        verifier_timeout_sec: int = 600,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(task=task, trial_paths=trial_paths, environment=environment, **kwargs)
+        self.cache_dir = Path(cache_dir)
+        self.template_id = template_id or default_template_name()
+        self.verifier_timeout_sec = int(verifier_timeout_sec)
+
+    async def _export_policy_output(self, export_dir: Path) -> list[str]:
+        remote_tar = "/tmp/vbench_policy_output.tar"
+        # Dereference nothing: omit symlinks so a policy cannot exfiltrate paths outside /workspace/output.
+        pack = await self.environment.exec(
+            "mkdir -p /workspace/output && "
+            f'python3 -c "import os, tarfile; '
+            f"tf = tarfile.open({remote_tar!r}, 'w'); "
+            "root = '/workspace/output'; "
+            "[(tf.add(os.path.join(dp, fn), arcname=os.path.relpath(os.path.join(dp, fn), root)) "
+            "if not os.path.islink(os.path.join(dp, fn)) else None) "
+            'for dp, _, fns in os.walk(root) for fn in sorted(fns)]; tf.close()" && '
+            f"stat -c '%s' {remote_tar}",
+            timeout_sec=120,
+        )
+        if pack.return_code != 0:
+            raise VerifierInfraError(f"Failed to pack policy /workspace/output: {pack.stderr or pack.stdout}")
+        size_line = (pack.stdout or "0").strip().splitlines()[-1]
+        size_bytes = int(size_line) if size_line.isdigit() else 0
+        if size_bytes > MAX_EXPORT_BYTES:
+            raise VerifierInfraError(f"Policy output tar too large ({size_bytes} > {MAX_EXPORT_BYTES} bytes)")
+
+        local_tar = self.trial_paths.verifier_dir / "policy_output.tar"
+        local_tar.parent.mkdir(parents=True, exist_ok=True)
+        await self.environment.download_file(remote_tar, local_tar)
+        await self.environment.exec(f"rm -f {shlex.quote(remote_tar)}", timeout_sec=15)
+        files = _extract_safe_tar(local_tar, export_dir)
+        local_tar.unlink(missing_ok=True)
+        return files
+
+    async def verify(self) -> VerifierResult:
+        task_id = self.task.name
+        export_dir = self.trial_paths.verifier_dir / "exported_output"
+        exported_files = await self._export_policy_output(export_dir)
+
+        materials_tar = self.cache_dir / "materials_tar" / f"{task_id}.tar"
+        golden_dir = self.cache_dir / "golden" / task_id
+        tests_dir = self.task.task_dir / "tests"
+
+        grade = await grade_exported_output(
+            task_id=task_id,
+            exported_output_dir=export_dir,
+            materials_tar_path=materials_tar,
+            golden_dir=golden_dir if golden_dir.is_dir() else None,
+            tests_dir=tests_dir,
+            template_id=self.template_id,
+            timeout_sec=self.verifier_timeout_sec,
+        )
+        grade["exported_files"] = exported_files
+
+        self.trial_paths.verifier_dir.mkdir(parents=True, exist_ok=True)
+        (self.trial_paths.verifier_dir / "isolated_grade.json").write_text(
+            json.dumps(grade, indent=2) + "\n", encoding="utf-8"
+        )
+        (self.trial_paths.verifier_dir / "reward.json").write_text(
+            json.dumps({"reward": grade["reward"]}) + "\n", encoding="utf-8"
+        )
+        return VerifierResult(rewards={"reward": float(grade["reward"]), "gradeable": 1.0})
