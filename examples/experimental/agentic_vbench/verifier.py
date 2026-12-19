@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import fcntl
 import json
 import math
 import os
@@ -9,6 +12,7 @@ import shlex
 import tarfile
 import tempfile
 import time
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -108,6 +112,37 @@ async def create_agentenv_sandbox(
     return sandbox
 
 
+_UPLOAD_SLOT_COUNT = int(os.getenv("VBENCH_MAX_CONCURRENT_UPLOADS", "3"))
+
+
+@contextlib.asynccontextmanager
+async def upload_slot(max_slots: int = _UPLOAD_SLOT_COUNT) -> AsyncIterator[None]:
+    """Serialize large materials.tar uploads across worker subprocesses to avoid tunnel congestion."""
+    slots = max(1, max_slots)
+    lock_dir = Path(tempfile.gettempdir())
+    fd: int | None = None
+    try:
+        while fd is None:
+            for idx in range(slots):
+                path = lock_dir / f"vbench_upload_slot_{idx}.lock"
+                cand = os.open(path, os.O_CREAT | os.O_RDWR, 0o666)
+                try:
+                    fcntl.flock(cand, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fd = cand
+                    break
+                except BlockingIOError:
+                    os.close(cand)
+            if fd is None:
+                await asyncio.sleep(0.25)
+        yield
+    finally:
+        if fd is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
+
 async def grade_exported_output(
     *,
     task_id: str,
@@ -160,9 +195,10 @@ async def grade_exported_output(
                 timeout=60,
             )
 
-            await sandbox.files.write("/tmp/materials.tar", materials_tar_path.read_bytes())
-            await sandbox.files.write("/tmp/output.tar", output_tar.read_bytes())
-            await sandbox.files.write("/tmp/tests.tar", tests_tar.read_bytes())
+            async with upload_slot():
+                await sandbox.files.write("/tmp/materials.tar", materials_tar_path.read_bytes())
+                await sandbox.files.write("/tmp/output.tar", output_tar.read_bytes())
+                await sandbox.files.write("/tmp/tests.tar", tests_tar.read_bytes())
             unpack = await sandbox.commands.run(
                 "tar -xf /tmp/materials.tar -C /workspace/materials && "
                 "tar -xf /tmp/output.tar -C /workspace/output && "

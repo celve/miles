@@ -18,6 +18,7 @@ from harbor.agents.options import AgentOptions
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 from pydantic import Field
+from verifier import upload_slot
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +87,7 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
                         "description": "Frames per clip in multi-clip mode (1 or 2, default 1).",
                     },
                     "cols": {"type": "integer", "description": "Grid column count (optional)."},
-                    "tile_width": {"type": "integer", "description": "Tile width in pixels (160-640, default 448)."},
+                    "tile_width": {"type": "integer", "description": "Tile width in pixels (160-512, default 360)."},
                 },
                 "required": ["paths"],
             },
@@ -117,7 +118,7 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "Path to image file under /workspace."},
-                    "max_width": {"type": "integer", "description": "Max width in pixels (128-1600, default 1024)."},
+                    "max_width": {"type": "integer", "description": "Max width in pixels (128-1024, default 896)."},
                 },
                 "required": ["path"],
             },
@@ -184,7 +185,7 @@ class AgenticVBenchAgentOptions(AgentOptions):
     api_key: str = "dummy"
     task_id: str = ""
     materials_tar_path: str = ""
-    max_turns: int = 30
+    max_turns: int = 45
     max_images: int = 16
     vision_enabled: bool = True
     image_role: str = "tool"
@@ -228,7 +229,8 @@ class AgenticVBenchAgent(BaseAgent):
         if prep.return_code != 0:
             raise RuntimeError(f"Workspace reset failed ({prep.return_code}): {prep.stderr or prep.stdout}")
 
-        await environment.upload_file(tar_path, "/tmp/materials.tar")
+        async with upload_slot():
+            await environment.upload_file(tar_path, "/tmp/materials.tar")
         unpack = await environment.exec(
             "tar -xf /tmp/materials.tar -C /workspace/materials && rm -f /tmp/materials.tar",
             timeout_sec=120,
@@ -288,12 +290,27 @@ class AgenticVBenchAgent(BaseAgent):
 
         if name == "finish":
             ls = await environment.exec("ls -la /workspace/output", timeout_sec=30)
+            has_file = await environment.exec("find /workspace/output -maxdepth 3 -type f | head -n 1", timeout_sec=15)
+            listing = _truncate_text(ls.stdout or ls.stderr or "", 2000)
+            if not (has_file.stdout or "").strip() and state.get("empty_finish_warnings", 0) == 0:
+                state["empty_finish_warnings"] = 1
+                return (
+                    json.dumps(
+                        {
+                            "status": "not_finished",
+                            "error": "/workspace/output/ is currently empty. Render and verify all required deliverables in /workspace/output/ before calling finish.",
+                            "output_listing": listing,
+                        }
+                    ),
+                    None,
+                    False,
+                )
             return (
                 json.dumps(
                     {
                         "status": "finished",
                         "summary": str(args.get("summary", ""))[:500],
-                        "output_listing": _truncate_text(ls.stdout or ls.stderr or "", 2000),
+                        "output_listing": listing,
                     }
                 ),
                 None,
@@ -343,8 +360,8 @@ class AgenticVBenchAgent(BaseAgent):
                         cmd_parts.extend(["--frames-per-clip", str(int(args["frames_per_clip"]))])
                     if args.get("cols") is not None:
                         cmd_parts.extend(["--cols", str(int(args["cols"]))])
-                    if args.get("tile_width") is not None:
-                        cmd_parts.extend(["--tile-width", str(int(args["tile_width"]))])
+                    tw = int(args["tile_width"]) if args.get("tile_width") is not None else 360
+                    cmd_parts.extend(["--tile-width", str(max(160, min(tw, 512)))])
                 elif name == "inspect_audio":
                     path = str(args.get("path", "")).strip()
                     if not path:
@@ -375,8 +392,8 @@ class AgenticVBenchAgent(BaseAgent):
                         "--out",
                         remote_out,
                     ]
-                    if args.get("max_width") is not None:
-                        cmd_parts.extend(["--max-width", str(int(args["max_width"]))])
+                    mw = int(args["max_width"]) if args.get("max_width") is not None else 896
+                    cmd_parts.extend(["--max-width", str(max(128, min(mw, 1024)))])
             except (TypeError, ValueError) as exc:
                 return json.dumps({"error": f"invalid numeric argument for {name}: {exc}"}), None, False
 
@@ -446,6 +463,7 @@ class AgenticVBenchAgent(BaseAgent):
             "image_bytes": 0,
             "tool_counts": {},
             "bash_nonzero_exits": 0,
+            "empty_finish_warnings": 0,
             "unclosed_think_turns": 0,
             "empty_assistant_turns": 0,
             "model_sec": 0.0,
@@ -519,6 +537,18 @@ class AgenticVBenchAgent(BaseAgent):
                         text_payload, data_url, did_finish = await self._exec_tool(
                             tc_name, fn.get("arguments"), environment, state
                         )
+                        if not did_finish:
+                            img_note = (
+                                f"images {state['images_sent']}/{opts.max_images}"
+                                if opts.vision_enabled
+                                else "vision disabled"
+                            )
+                            warn = (
+                                " — finalize and verify /workspace/output/ deliverables soon"
+                                if turn >= max(1, opts.max_turns - 4)
+                                else ""
+                            )
+                            text_payload = f"{text_payload}\n[budget: turn {turn}/{opts.max_turns}, {img_note}{warn}]"
                         if data_url and opts.image_role == "tool":
                             tool_content: Any = [
                                 {"type": "text", "text": text_payload},

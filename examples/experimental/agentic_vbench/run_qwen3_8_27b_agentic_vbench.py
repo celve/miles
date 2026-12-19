@@ -47,8 +47,8 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     n_samples_per_prompt: int = 8
     num_steps_per_rollout: int = 2
     max_response_len: int = 2048
-    max_seq_len: int = 32768
-    max_turns: int = 30
+    max_seq_len: int = 49152
+    max_turns: int = 45
     max_images: int = 16
     vision_enabled: bool = True
     image_role: str = "tool"

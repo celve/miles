@@ -28,7 +28,19 @@ AGENT_NAME = "agentic-vbench"
 AGENT_IMPORT_PATH = "agent:AgenticVBenchAgent"
 VERIFIER_IMPORT_PATH = "verifier:IsolatedAgentEnvVerifier"
 _API_KEY = "dummy"
-_INFRA_EXCEPTIONS = frozenset({"VerifierInfraError", "ModelServiceError"})
+_INFRA_EXCEPTIONS = frozenset(
+    {
+        "VerifierInfraError",
+        "ModelServiceError",
+        "SandboxUnreachableException",
+        "SandboxNotFoundException",
+        "TimeoutException",
+        "ReadTimeout",
+        "ConnectError",
+        "ConnectTimeout",
+        "RemoteProtocolError",
+    }
+)
 
 
 def _bool_env(var: str, default: bool) -> bool:
@@ -54,7 +66,7 @@ class Settings:
         if not raw_cache:
             raise ValueError("Set VBENCH_CACHE_DIR to the local media/golden cache produced by prepare.py")
         template_id = os.getenv("VBENCH_TEMPLATE_ID", "").strip() or default_template_name()
-        max_turns = haf._env_int("HARBOR_AGENT_MAX_ITERATIONS") or 30
+        max_turns = haf._env_int("HARBOR_AGENT_MAX_ITERATIONS") or 45
         max_images = int(os.getenv("VBENCH_MAX_IMAGES", "16"))
         vision_enabled = _bool_env("VBENCH_VISION_ENABLED", True)
         image_role = os.getenv("VBENCH_IMAGE_ROLE", "tool").strip() or "tool"

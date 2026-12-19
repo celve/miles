@@ -106,6 +106,10 @@ def test_reward_func_preserves_float_and_verifier_infra_maps_to_infra_abort(
     missing_ver = SimpleNamespace(exception_info=timeout_exc, step_results=[], verifier_result=None)
     assert af._is_infra_failure(missing_ver)[0] == "VerifierMissing"
 
+    sb_exc = SimpleNamespace(exception_type="SandboxUnreachableException", exception_message="tunnel closed")
+    sb_res = SimpleNamespace(exception_info=sb_exc, step_results=[], verifier_result=SimpleNamespace(rewards={"reward": 0.0}))
+    assert af._is_infra_failure(sb_res)[0] == "SandboxUnreachableException"
+
     # Confirm run() raises InfraAbort instead of returning reward 0 on verifier/model infra errors.
     monkeypatch.setattr(af.haf, "_ensure_provider_key", lambda: None)
     monkeypatch.setattr(af.haf, "_discard_cause", lambda r: None)
@@ -174,6 +178,7 @@ def test_launcher_builds_eval_and_train_args(tmp_path: Path, monkeypatch: pytest
     assert "--debug-rollout-only" in train_args
     assert "--use-session-server v2" in train_args
     assert "--session-fit-max-seq-len" in train_args
+    assert "--max-seq-len 49152" in train_args
     assert "--multimodal-token-space-processing" in train_args
     assert "--sglang-enable-token-space-processor" in train_args
     assert "--sglang-tool-call-parser qwen3_coder" in train_args
