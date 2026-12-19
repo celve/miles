@@ -200,6 +200,9 @@ class AgenticVBenchAgent(BaseAgent):
     MODEL_CONNECTION: ClassVar[ModelConnectionSpec | None] = ModelConnectionSpec()
     options_model: ClassVar[type[AgentOptions] | None] = AgenticVBenchAgentOptions
 
+    def __init__(self, *args: Any, skip_model_parsing: bool = True, **kwargs: Any) -> None:
+        super().__init__(*args, skip_model_parsing=skip_model_parsing, **kwargs)
+
     @staticmethod
     def name() -> str:
         return "agentic-vbench"

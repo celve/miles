@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -108,6 +109,7 @@ def build_trial_config(
     agent = AgentConfig(
         import_path=AGENT_IMPORT_PATH,
         model_name=base.agent.model_name,
+        skip_model_parsing=True,
         override_timeout_sec=base.agent.override_timeout_sec,
         kwargs=agent_kwargs,
     )
@@ -148,11 +150,15 @@ async def preflight(args) -> None:
 
 def _check_setup() -> None:
     import harbor.trial.trial  # noqa: F401
+    from harbor.agents.factory import AgentFactory
+    import verifier  # noqa: F401
 
     haf._ensure_provider_key()
     settings = Settings.from_env()
     stand_in = {"instance_id": haf._stand_in_task_id(haf._tasks_dir())}
-    build_trial_config(stand_in, "http://preflight.invalid/v1", {}, settings)
+    cfg = build_trial_config(stand_in, "http://preflight.invalid/v1", {}, settings)
+    with tempfile.TemporaryDirectory(prefix="vbench_preflight_") as tmp_dir:
+        AgentFactory.create_agent_from_config(cfg.agent, logs_dir=Path(tmp_dir))
     if haf.resolve_provider(haf._harbor_env_type()) == "e2b":
         haf._check_e2b_api()
 
@@ -178,6 +184,10 @@ async def run(
 
     try:
         trial = await Trial.create(config)
+    except Exception as exc:
+        raise InfraAbort("TrialCreateFailed", f"AgenticVBench trial {instance_id}: {type(exc).__name__}: {exc}") from exc
+
+    try:
         result = await asyncio.wait_for(trial.run(), timeout=trial_timeout_s)
     except asyncio.TimeoutError:
         logger.error("AgenticVBench trial %s exceeded %ss; scoring 0", instance_id, trial_timeout_s)

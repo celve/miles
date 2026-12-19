@@ -62,11 +62,20 @@ def test_build_trial_config_wires_custom_agent_and_isolated_verifier(tmp_path: P
         settings,
     )
     assert cfg.agent.import_path == "agent:AgenticVBenchAgent"
+    assert cfg.agent.skip_model_parsing is True
     assert cfg.verifier.import_path == "verifier:IsolatedAgentEnvVerifier"
     assert cfg.environment.kwargs["prebuilt_template_id"] == "lin4112-agenticvbench-v1-test"
     assert cfg.agent.kwargs["vision_enabled"] is False
     assert cfg.agent.kwargs["max_turns"] == 20
     assert cfg.verifier.kwargs["cache_dir"] == str(cache_dir)
+
+    import sys
+    from harbor.agents.factory import AgentFactory
+
+    monkeypatch.setitem(sys.modules, "litellm", None)
+    agent = AgentFactory.create_agent_from_config(cfg.agent, logs_dir=tmp_path / "agent_logs")
+    assert agent.name() == "agentic-vbench"
+    assert agent.to_agent_info().name == "agentic-vbench"
 
 
 def test_reward_func_preserves_float_and_verifier_infra_maps_to_infra_abort(
@@ -119,6 +128,16 @@ def test_reward_func_preserves_float_and_verifier_infra_maps_to_infra_abort(
     with pytest.raises(InfraAbort, match="VerifierInfraError"):
         asyncio.run(af.run("http://127.0.0.1:30100/sessions/x", "p", metadata={"instance_id": "t1"}))
 
+    class _BoomCreateTrial:
+        @classmethod
+        async def create(cls, config):
+            raise ModuleNotFoundError("no litellm")
+
+    monkeypatch.setattr(trial_mod, "Trial", _BoomCreateTrial)
+    with pytest.raises(InfraAbort) as exc_info:
+        asyncio.run(af.run("http://127.0.0.1:30100/sessions/x", "p", metadata={"instance_id": "t1"}))
+    assert exc_info.value.exit_status == "TrialCreateFailed"
+
 
 def test_launcher_builds_eval_and_train_args(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     pytest.importorskip("harbor")
@@ -137,6 +156,7 @@ def test_launcher_builds_eval_and_train_args(tmp_path: Path, monkeypatch: pytest
     data_file.write_text(json.dumps({"prompt": "p", "metadata": {"instance_id": "t1"}}) + "\n")
 
     monkeypatch.setenv("E2B_API_KEY", "e2b_test_key")
+    monkeypatch.delenv("HARBOR_TRIALS_DIR", raising=False)
     monkeypatch.setattr(launcher.launch_common, "preflight_task_dirs", lambda *a, **kw: None)
 
     args = launcher.ScriptArgs(
