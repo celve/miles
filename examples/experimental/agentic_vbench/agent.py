@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -173,6 +174,10 @@ class ModelServiceError(RuntimeError):
     """Raised when the model/session endpoint fails with a transport error or 5xx/rate-limit response."""
 
 
+def _is_cmd_timeout(exc: BaseException) -> bool:
+    return isinstance(exc, (TimeoutError, asyncio.TimeoutError)) or type(exc).__name__ == "TimeoutException"
+
+
 def _is_context_limit_error(status_code: int, body: str) -> bool:
     if status_code not in (400, 413, 422):
         return False
@@ -269,7 +274,10 @@ class AgenticVBenchAgent(BaseAgent):
             local = Path(tmp_dir) / "obs.jpg"
             await environment.download_file(remote_path, local)
             raw = local.read_bytes()
-        await environment.exec(f"rm -f {shlex.quote(remote_path)}", timeout_sec=15)
+        try:
+            await environment.exec(f"rm -f {shlex.quote(remote_path)}", timeout_sec=15)
+        except Exception:
+            pass
         b64 = base64.b64encode(raw).decode("ascii")
         return f"data:image/jpeg;base64,{b64}", len(raw)
 
@@ -289,10 +297,16 @@ class AgenticVBenchAgent(BaseAgent):
             return json.dumps({"error": f"invalid JSON arguments for {name}: {exc}"}), None, False
 
         if name == "finish":
-            ls = await environment.exec("ls -la /workspace/output", timeout_sec=30)
-            has_file = await environment.exec("find /workspace/output -maxdepth 3 -type f | head -n 1", timeout_sec=15)
-            listing = _truncate_text(ls.stdout or ls.stderr or "", 2000)
-            if not (has_file.stdout or "").strip() and state.get("empty_finish_warnings", 0) == 0:
+            listing = ""
+            has_file_out = "unknown"
+            try:
+                ls = await environment.exec("ls -la /workspace/output", timeout_sec=30)
+                has_file = await environment.exec("find /workspace/output -maxdepth 3 -type f | head -n 1", timeout_sec=15)
+                listing = _truncate_text(ls.stdout or ls.stderr or "", 2000)
+                has_file_out = (has_file.stdout or "").strip()
+            except Exception:
+                pass
+            if not has_file_out and state.get("empty_finish_warnings", 0) == 0:
                 state["empty_finish_warnings"] = 1
                 return (
                     json.dumps(
@@ -326,7 +340,22 @@ class AgenticVBenchAgent(BaseAgent):
                 timeout_sec = max(10, min(int(raw_timeout if raw_timeout is not None else 120), 300))
             except (TypeError, ValueError) as exc:
                 return json.dumps({"error": f"invalid timeout_sec for run_bash: {exc}"}), None, False
-            res = await environment.exec(f"bash -lc {shlex.quote(cmd)}", cwd="/workspace", timeout_sec=timeout_sec)
+            try:
+                res = await environment.exec(f"bash -lc {shlex.quote(cmd)}", cwd="/workspace", timeout_sec=timeout_sec)
+            except Exception as exc:
+                if _is_cmd_timeout(exc):
+                    state["bash_nonzero_exits"] += 1
+                    return (
+                        json.dumps(
+                            {
+                                "exit_code": 124,
+                                "error": f"command timed out after {timeout_sec}s; split or optimize the command (e.g. faster ffmpeg preset, stream copy, or subsampled frames) and retry",
+                            }
+                        ),
+                        None,
+                        False,
+                    )
+                raise
             if res.return_code != 0:
                 state["bash_nonzero_exits"] += 1
             payload = {
@@ -397,9 +426,14 @@ class AgenticVBenchAgent(BaseAgent):
             except (TypeError, ValueError) as exc:
                 return json.dumps({"error": f"invalid numeric argument for {name}: {exc}"}), None, False
 
-            res = await environment.exec(
-                " ".join(shlex.quote(c) for c in cmd_parts), cwd="/workspace", timeout_sec=120
-            )
+            try:
+                res = await environment.exec(
+                    " ".join(shlex.quote(c) for c in cmd_parts), cwd="/workspace", timeout_sec=120
+                )
+            except Exception as exc:
+                if _is_cmd_timeout(exc):
+                    return json.dumps({"error": f"{name} timed out after 120s; reduce clip count or range and retry"}), None, False
+                raise
             if res.return_code != 0:
                 return (
                     json.dumps(
