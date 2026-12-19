@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import logging
 import shlex
@@ -269,7 +270,9 @@ class AgenticVBenchAgent(BaseAgent):
             return resp.status_code, None, resp.text[:2000]
         return 200, resp.json(), ""
 
-    async def _download_jpeg_data_url(self, environment: BaseEnvironment, remote_path: str) -> tuple[str, int]:
+    async def _download_jpeg_data_url(
+        self, environment: BaseEnvironment, remote_path: str
+    ) -> tuple[str | None, int, str | None]:
         with tempfile.TemporaryDirectory(prefix="vbench_img_") as tmp_dir:
             local = Path(tmp_dir) / "obs.jpg"
             await environment.download_file(remote_path, local)
@@ -278,8 +281,17 @@ class AgenticVBenchAgent(BaseAgent):
             await environment.exec(f"rm -f {shlex.quote(remote_path)}", timeout_sec=15)
         except Exception:
             pass
+        try:
+            from PIL import Image
+
+            with Image.open(io.BytesIO(raw)) as im:
+                w, h = im.size
+            if w < 28 or h < 28 or max(w / max(h, 1), h / max(w, 1)) >= 100.0:
+                return None, 0, f"invalid dimensions {w}x{h} for vision encoder (need >=28px and aspect ratio <100)"
+        except Exception:
+            pass
         b64 = base64.b64encode(raw).decode("ascii")
-        return f"data:image/jpeg;base64,{b64}", len(raw)
+        return f"data:image/jpeg;base64,{b64}", len(raw), None
 
     async def _exec_tool(
         self,
@@ -449,17 +461,25 @@ class AgenticVBenchAgent(BaseAgent):
 
             meta_text = _truncate_text((res.stdout or "").strip(), 4000)
             if not opts.vision_enabled:
-                await environment.exec(f"rm -f {shlex.quote(remote_out)}", timeout_sec=15)
+                try:
+                    await environment.exec(f"rm -f {shlex.quote(remote_out)}", timeout_sec=15)
+                except Exception:
+                    pass
                 return f"{meta_text}\n[vision disabled: image omitted]", None, False
             if state["images_sent"] >= opts.max_images:
-                await environment.exec(f"rm -f {shlex.quote(remote_out)}", timeout_sec=15)
+                try:
+                    await environment.exec(f"rm -f {shlex.quote(remote_out)}", timeout_sec=15)
+                except Exception:
+                    pass
                 return (
                     f"{meta_text}\n[image budget exhausted ({opts.max_images}/{opts.max_images}); image omitted]",
                     None,
                     False,
                 )
 
-            data_url, nbytes = await self._download_jpeg_data_url(environment, remote_out)
+            data_url, nbytes, reject_reason = await self._download_jpeg_data_url(environment, remote_out)
+            if reject_reason is not None or data_url is None:
+                return f"{meta_text}\n[image omitted: {reject_reason}]", None, False
             state["images_sent"] += 1
             state["image_bytes"] += nbytes
             return meta_text, data_url, False
