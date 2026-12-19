@@ -227,13 +227,19 @@ class AgenticVBenchAgent(BaseAgent):
         if not tar_path.is_file():
             raise FileNotFoundError(f"Cached materials tar not found: {tar_path}")
 
+        baked = f"/opt/vbench_materials/{opts.task_id}.tar"
         prep = await environment.exec(
             "rm -rf /workspace/materials /workspace/output /workspace/work /tests && "
-            "mkdir -p /workspace/materials /workspace/output /workspace/work",
-            timeout_sec=60,
+            "mkdir -p /workspace/materials /workspace/output /workspace/work && "
+            f"if [ -f {shlex.quote(baked)} ]; then "
+            f"tar -xf {shlex.quote(baked)} -C /workspace/materials && rm -rf /opt/vbench_materials && echo VBENCH_BAKED_OK; "
+            "else rm -rf /opt/vbench_materials && echo VBENCH_BAKED_MISSING; fi",
+            timeout_sec=120,
         )
         if prep.return_code != 0:
             raise RuntimeError(f"Workspace reset failed ({prep.return_code}): {prep.stderr or prep.stdout}")
+        if "VBENCH_BAKED_OK" in (prep.stdout or ""):
+            return
 
         async with upload_slot():
             await environment.upload_file(tar_path, "/tmp/materials.tar")

@@ -189,18 +189,25 @@ async def grade_exported_output(
                 metadata={"owner": "lin4112-verifier", "task_id": task_id},
                 api_key=key,
             )
-            await sandbox.commands.run(
+            baked = f"/opt/vbench_materials/{task_id}.tar"
+            prep = await sandbox.commands.run(
                 "rm -rf /workspace/materials /workspace/output /tests /logs && "
-                "mkdir -p /workspace/materials /workspace/output /tests /logs/verifier /logs/artifacts",
-                timeout=60,
+                "mkdir -p /workspace/materials /workspace/output /tests /logs/verifier /logs/artifacts && "
+                f"if [ -f {shlex.quote(baked)} ]; then "
+                f"tar -xf {shlex.quote(baked)} -C /workspace/materials && rm -rf /opt/vbench_materials && echo VBENCH_BAKED_OK; "
+                "else rm -rf /opt/vbench_materials && echo VBENCH_BAKED_MISSING; fi",
+                timeout=120,
             )
+            used_baked = "VBENCH_BAKED_OK" in (prep.stdout or "")
 
             async with upload_slot():
-                await sandbox.files.write("/tmp/materials.tar", materials_tar_path.read_bytes())
+                if not used_baked:
+                    await sandbox.files.write("/tmp/materials.tar", materials_tar_path.read_bytes())
                 await sandbox.files.write("/tmp/output.tar", output_tar.read_bytes())
                 await sandbox.files.write("/tmp/tests.tar", tests_tar.read_bytes())
+            unpack_mat = "" if used_baked else "tar -xf /tmp/materials.tar -C /workspace/materials && "
             unpack = await sandbox.commands.run(
-                "tar -xf /tmp/materials.tar -C /workspace/materials && "
+                f"{unpack_mat}"
                 "tar -xf /tmp/output.tar -C /workspace/output && "
                 "tar -xf /tmp/tests.tar -C /tests && "
                 "chmod +x /tests/test.sh && rm -f /tmp/materials.tar /tmp/output.tar /tmp/tests.tar",

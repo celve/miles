@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import gzip
 import hashlib
 import json
 import sys
@@ -68,17 +69,89 @@ def install_macos_system_dns() -> None:
         ca._miles_dns_patched = True
 
 
-def recipe_digest() -> str:
+_BAKE_MATERIALS_SCRIPT = r"""
+import concurrent.futures, gzip, hashlib, json, os, shutil, tarfile, tempfile, urllib.request, zipfile
+from pathlib import Path
+
+pins = json.loads(gzip.decompress(Path('/tmp/media_pins.json.gz').read_bytes()).decode('utf-8'))['tasks']
+out_dir = Path('/opt/vbench_materials')
+out_dir.mkdir(parents=True, exist_ok=True)
+
+def bake_one(pin):
+    tid = pin['task_id']
+    url = pin['pinned_url']
+    expected = pin['zip_sha256']
+    has_golden = bool(pin.get('has_golden_subdir'))
+    with tempfile.TemporaryDirectory(prefix='bake_') as tmp:
+        zpath = Path(tmp) / f'{tid}.zip'
+        for attempt in range(4):
+            try:
+                req = urllib.request.Request(url, headers={'User-Agent': 'miles-agentic-vbench/1.0'})
+                with urllib.request.urlopen(req, timeout=180) as resp, zpath.open('wb') as f:
+                    shutil.copyfileobj(resp, f, length=1024 * 1024)
+                break
+            except Exception:
+                if attempt == 3:
+                    raise
+        h = hashlib.sha256()
+        with zpath.open('rb') as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b''):
+                h.update(chunk)
+        got = h.hexdigest()
+        if got != expected:
+            raise ValueError(f'SHA256 mismatch for {tid}: expected {expected}, got {got}')
+        mat_dir = Path(tmp) / 'materials'
+        mat_dir.mkdir()
+        with zipfile.ZipFile(zpath, 'r') as zf:
+            for info in sorted(zf.infolist(), key=lambda i: i.filename):
+                name = info.filename.lstrip('/')
+                if not name or name.endswith('/') or name.startswith('__MACOSX/') or Path(name).name == '.DS_Store':
+                    continue
+                if has_golden:
+                    if not name.startswith('input/'):
+                        continue
+                    rel = name.removeprefix('input/')
+                else:
+                    rel = name
+                if not rel or rel.startswith('golden/') or '/golden/' in rel:
+                    continue
+                dst = (mat_dir / rel).resolve()
+                if not str(dst).startswith(str(mat_dir.resolve()) + os.sep):
+                    raise ValueError(f'Unsafe zip path {info.filename!r}')
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info, 'r') as src, dst.open('wb') as out:
+                    shutil.copyfileobj(src, out)
+        tar_path = out_dir / f'{tid}.tar'
+        with tarfile.open(tar_path, 'w') as tf:
+            for p in sorted(p for p in mat_dir.rglob('*') if p.is_file()):
+                arc = p.relative_to(mat_dir).as_posix()
+                assert 'golden' not in arc.split('/'), f'golden leaked in {tid}: {arc}'
+                tf.add(p, arcname=arc)
+        return tid, tar_path.stat().st_size
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+    results = list(ex.map(bake_one, pins))
+assert len(results) == len(pins) == 64, f'expected 64 tars, got {len(results)}'
+total_mb = sum(sz for _, sz in results) / (1024 * 1024)
+print(f'Baked {len(results)} verified materials tars ({total_mb:.1f} MiB total), 0 golden files')
+""".strip()
+
+
+def recipe_digest(bake_materials: bool = False) -> str:
     h = hashlib.sha256()
     for part in (BASE_IMAGE, " ".join(APT_PACKAGES), " ".join(PIP_PACKAGES), PYSEPM_PATCH):
         h.update(part.encode("utf-8"))
         h.update(b"\0")
     h.update((HERE / "inspect_media.py").read_bytes())
+    if bake_materials:
+        h.update(b"bake_materials:v1\0")
+        h.update((HERE / "media_pins.json").read_bytes())
     return h.hexdigest()[:10]
 
 
-def default_template_name(prefix: str = "lin4112-agenticvbench-v1") -> str:
-    return f"{prefix}-{recipe_digest()}"
+def default_template_name(prefix: str = "lin4112-agenticvbench-v1", *, bake_materials: bool = False) -> str:
+    tag = f"{prefix}-mat" if bake_materials else prefix
+    return f"{tag}-{recipe_digest(bake_materials=bake_materials)}"
 
 
 def _put_cmd(dest: str, data: bytes, mode: str) -> str:
@@ -86,13 +159,13 @@ def _put_cmd(dest: str, data: bytes, mode: str) -> str:
     return f"mkdir -p $(dirname {dest}) && echo '{b64}' | base64 -d > {dest} && chmod {mode} {dest}"
 
 
-def build_e2b_template():
+def build_e2b_template(*, bake_materials: bool = False):
     from e2b import Template
 
     apt_line = " ".join(APT_PACKAGES)
     pip_line = " ".join(f'"{p}"' for p in PIP_PACKAGES)
     inspect_bytes = (HERE / "inspect_media.py").read_bytes()
-    return (
+    tpl = (
         Template()
         .from_image(BASE_IMAGE)
         .run_cmd(
@@ -106,8 +179,15 @@ def build_e2b_template():
             "mkdir -p /workspace/materials /workspace/output /workspace/work && chmod -R a+rX /opt/vbench", user="root"
         )
         .run_cmd(VERIFY_IMPORTS, user="root")
-        .set_workdir("/workspace")
     )
+    if bake_materials:
+        pins_gz = gzip.compress((HERE / "media_pins.json").read_bytes(), compresslevel=9)
+        tpl = (
+            tpl.run_cmd(_put_cmd("/tmp/media_pins.json.gz", pins_gz, "0644"), user="root")
+            .run_cmd(_put_cmd("/tmp/bake_materials.py", _BAKE_MATERIALS_SCRIPT.encode("utf-8"), "0755"), user="root")
+            .run_cmd("python3 /tmp/bake_materials.py && rm -f /tmp/bake_materials.py /tmp/media_pins.json.gz", user="root")
+        )
+    return tpl.set_workdir("/workspace")
 
 
 def _status_str(status) -> str:
@@ -117,10 +197,13 @@ def _status_str(status) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--name", default=default_template_name())
+    parser.add_argument("--name", default="")
+    parser.add_argument("--bake-materials", action="store_true", help="Pre-cache SHA256-verified policy input tars (never golden/tests) in /opt/vbench_materials.")
     parser.add_argument("--cpu", type=int, default=4)
     parser.add_argument("--memory-mb", type=int, default=8192)
     args = parser.parse_args(argv)
+    if not args.name:
+        args.name = default_template_name(bake_materials=args.bake_materials)
 
     install_macos_system_dns()
     from e2b import Template
@@ -136,7 +219,11 @@ def main(argv: list[str] | None = None) -> int:
     print(f"building AgentENV template {args.name} ({args.cpu} vCPU, {args.memory_mb} MiB)...", flush=True)
     started = time.time()
     info = Template.build_in_background(
-        build_e2b_template(), args.name, cpu_count=args.cpu, memory_mb=args.memory_mb, api_key=api_key
+        build_e2b_template(bake_materials=args.bake_materials),
+        args.name,
+        cpu_count=args.cpu,
+        memory_mb=args.memory_mb,
+        api_key=api_key,
     )
     print(f"template={info.template_id} build={info.build_id}", flush=True)
     offset, status = 0, None
