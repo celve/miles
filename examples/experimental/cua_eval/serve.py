@@ -10,6 +10,7 @@ request leaves unset come from the model's generation_config.json (`--sampling-d
 
 import argparse
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -69,6 +70,8 @@ def main():
     parser.add_argument("--engine-arg", action="append", default=[], help="extra sglang.launch_server arg; repeatable")
     parser.add_argument("--log-dir", type=Path, default=Path("logs"))
     args = parser.parse_args()
+    # SIGTERM would otherwise end the process without the finally below, leaving the engines holding their GPUs.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 
     args.log_dir.mkdir(parents=True, exist_ok=True)
     procs: list[subprocess.Popen] = []
