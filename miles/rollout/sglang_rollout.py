@@ -447,6 +447,15 @@ async def generate_and_rm_group(
     return group
 
 
+async def _abort_workers(urls: list[str]) -> None:
+    logger.info(f"Abort request for {urls}")
+    abort_tasks = [post(f"{url}/abort_request", {"abort_all": True}) for url in urls]
+    abort_results = await asyncio.gather(*abort_tasks, return_exceptions=True)
+    for url, result in zip(urls, abort_results, strict=True):
+        if isinstance(result, Exception):
+            logger.warning(f"Failed to abort worker at {url}: {result}")
+
+
 async def abort(args: Namespace, rollout_id: int) -> list[list[Sample]]:
     aborted_samples = []
 
@@ -457,12 +466,7 @@ async def abort(args: Namespace, rollout_id: int) -> list[list[Sample]]:
     response = await get(f"http://{args.sglang_router_ip}:{args.sglang_router_port}/workers")
     urls = router_worker_base_urls([worker["url"] for worker in response["workers"]])
 
-    logger.info(f"Abort request for {urls}")
-    abort_tasks = [post(f"{url}/abort_request", {"abort_all": True}) for url in urls]
-    abort_results = await asyncio.gather(*abort_tasks, return_exceptions=True)
-    for url, result in zip(urls, abort_results, strict=True):
-        if isinstance(result, Exception):
-            logger.warning(f"Failed to abort worker at {url}: {result}")
+    await _abort_workers(urls)
 
     # Let the agent integration tear down its in-flight trials so they stop hitting
     # SGLang, instead of running on until their own max_seq_len / timeout.
@@ -490,6 +494,9 @@ async def abort(args: Namespace, rollout_id: int) -> list[list[Sample]]:
 
     if args.partial_rollout:
         logger.info(f"Collected {count} partial samples into the data buffer")
+    elif getattr(args, "custom_agent_function_path", None):
+        # Worker calls can send one last turn before session deletion closes their session; abort any survivor before offload.
+        await _abort_workers(urls)
 
     return aborted_samples
 

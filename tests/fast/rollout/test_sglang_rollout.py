@@ -166,6 +166,52 @@ class TestAbort:
         assert sample.metadata["start_rollout_id"] == 23
         assert "Failed to abort worker at http://unresponsive: worker cannot answer" in caplog.text
 
+    async def test_abort_reaborts_workers_after_agent_sessions_drain(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Agentic rollouts must abort workers again after sessions close so late worker turns cannot wedge flush_cache."""
+        args = Namespace(
+            partial_rollout=False,
+            sglang_router_ip="router",
+            sglang_router_port=30000,
+            custom_agent_function_path="examples.experimental.cua_eval.osworld.rl_agent.run",
+            enable_sample_ownership_checker=False,
+        )
+        state = SimpleNamespace(args=args, aborted=False)
+        events: list[str] = []
+        hook_finished = asyncio.Event()
+
+        async def fake_get(url: str) -> dict[str, list[dict[str, str]]]:
+            return {"workers": [{"url": "http://w0"}]}
+
+        async def fake_post(url: str, payload: dict[str, bool]) -> None:
+            events.append(f"post:{url}")
+
+        async def fake_agent_abort_hook(hook_args: Namespace) -> None:
+            events.append("agent_hook")
+            hook_finished.set()
+
+        async def finish_group() -> list[SimpleNamespace]:
+            await hook_finished.wait()
+            events.append("session_closed")
+            return []
+
+        state.pendings = {asyncio.create_task(finish_group())}
+        await asyncio.sleep(0)
+        monkeypatch.setattr(sglang_rollout, "GenerateState", lambda state_args: state)
+        monkeypatch.setattr(sglang_rollout, "get", fake_get)
+        monkeypatch.setattr(sglang_rollout, "post", fake_post)
+        monkeypatch.setattr(sglang_rollout, "call_agent_abort_hook", fake_agent_abort_hook)
+
+        await sglang_rollout.abort(args, rollout_id=3)
+
+        assert events == [
+            "post:http://w0/abort_request",
+            "agent_hook",
+            "session_closed",
+            "post:http://w0/abort_request",
+        ]
+
 
 class TestGenerationStateReuse:
     def test_changed_configuration_is_rejected_without_replacing_the_active_state(

@@ -68,6 +68,7 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     model_dir: str = "/root/models"
     model_name: str = MODEL_NAME
     rows_dir: str = "/root/rows"
+    prompt_data_path: str = ""
     tasks_dir: str = "/root/cua_rl_tasks"
     osworld_dir: str = "/root/OSWorld"
     # Every arm's rounds share one run id so that round N loads what round N-1 saved.
@@ -75,8 +76,10 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
 
     num_rollout: int = 1
     rollout_batch_size: int = 12
+    over_sampling_batch_size: int | None = None
     n_samples_per_prompt: int = 4
     global_batch_size: int = 48
+    save_interval: int = 1
     # A 10/5 root measured p90 85,751 tokens; the next power of two leaves room for the tail.
     max_seq_len: int = 131072
     rollout_max_response_len: int = 32768
@@ -93,6 +96,9 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
 
     session_server_ip: str = field(default_factory=lambda: os.environ.get("MILES_SESSION_SERVER_IP", ""))
     session_server_external_host: str = ""
+    session_server_port: int = 30000
+    session_server_workers: int = 32
+    sglang_router_port: int = 31000
     agent_worker_url: str = ""
 
     def __post_init__(self) -> None:
@@ -119,6 +125,8 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
 
     @property
     def prompt_data(self) -> str:
+        if self.prompt_data_path:
+            return self.prompt_data_path
         return str(Path(self.rows_dir) / f"arm{self.arm}.round{self.round_index}.jsonl")
 
     @property
@@ -133,7 +141,7 @@ def _checkpoint_args(args: ScriptArgs) -> str:
         f"--ref-load {args.ref_load} "
         f"--load {args.checkpoint_dir} "
         f"--save {args.checkpoint_dir} "
-        "--save-interval 1 "
+        f"--save-interval {args.save_interval} "
         "--megatron-to-hf-mode raw "
         "--custom-model-provider-path miles_plugins.models.qwen3_5.qwen3_5_mm_model_provider "
     )
@@ -142,12 +150,18 @@ def _checkpoint_args(args: ScriptArgs) -> str:
 def _rollout_args(args: ScriptArgs) -> str:
     # No --rollout-shuffle: the prompt set of a round is frozen and so is its order.
     # Miles counts --num-rollout from the start of the run, and a resumed round starts after the rounds before it.
+    over_sampling = (
+        f"--over-sampling-batch-size {args.over_sampling_batch_size} "
+        if args.over_sampling_batch_size is not None
+        else ""
+    )
     return (
         f"--prompt-data {args.prompt_data} "
         "--input-key prompt "
         "--metadata-key metadata "
         f"--num-rollout {args.round_index * args.num_rollout} "
         f"--rollout-batch-size {args.rollout_batch_size} "
+        f"{over_sampling}"
         f"--n-samples-per-prompt {args.n_samples_per_prompt} "
         "--rollout-temperature 1.0 "
         f"--rollout-max-response-len {args.rollout_max_response_len} "
@@ -188,8 +202,8 @@ def _agent_args(args: ScriptArgs) -> str:
         "--tito-model qwen38small "
         "--use-session-server v2 "
         f"{bind}{external}{worker}"
-        "--session-server-port 30000 "
-        "--session-server-workers 32 "
+        f"--session-server-port {args.session_server_port} "
+        f"--session-server-workers {args.session_server_workers} "
     )
 
 
@@ -222,13 +236,13 @@ def _optimizer_args() -> str:
     )
 
 
-def _sglang_args() -> str:
+def _sglang_args(args: ScriptArgs) -> str:
     # One GPU per engine keeps the vision tower unsharded, as the trainer runs it.
     return (
         "--rollout-num-gpus-per-engine 1 "
         "--sglang-mem-fraction-static 0.8 "
         "--sglang-mm-processor-worker-num 16 "
-        "--sglang-router-port 31000 "
+        f"--sglang-router-port {args.sglang_router_port} "
     )
 
 
@@ -284,7 +298,7 @@ def _build_train_args(args: ScriptArgs) -> str:
             _optimizer_args(),
             _observability_args(args),
             _performance_args(args),
-            _sglang_args(),
+            _sglang_args(args),
             _agent_args(args),
             _misc_args(args),
         )

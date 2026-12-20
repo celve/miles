@@ -195,3 +195,43 @@ def test_the_session_url_gains_exactly_one_v1_suffix(monkeypatch):
     monkeypatch.setattr(rl_agent, "_run_episode", capture)
     asyncio.run(rl_agent.run("http://host:9/sessions/x", metadata={"example": {"id": "t", "instruction": "i"}}))
     assert seen["url"] == "http://host:9/sessions/x/v1"
+
+
+def test_cua_rl_launcher_supports_multistep_scaled_overrides():
+    """Scaled continuous runs override prompt data, save cadence, oversampling, and server worker count."""
+    from examples.experimental.cua_eval.osworld import run_cua_rl_qwen3_8_27b as launcher
+
+    default_args = launcher.ScriptArgs(arm="B", round_index=1)
+    default_cli = launcher._build_train_args(default_args)
+    assert "--save-interval 1 " in default_cli
+    assert "--over-sampling-batch-size" not in default_cli
+    assert "--session-server-workers 32 " in default_cli
+    assert "--prompt-data /root/rows/armB.round1.jsonl " in default_cli
+
+    scaled_args = launcher.ScriptArgs(
+        arm="B",
+        round_index=1,
+        run_id="cua-rl-scaled-armB",
+        prompt_data_path="/scratch/lin4168/rows/armB.5050.jsonl",
+        num_rollout=25,
+        rollout_batch_size=16,
+        n_samples_per_prompt=4,
+        global_batch_size=64,
+        max_desktops=64,
+        save_interval=5,
+        over_sampling_batch_size=4,
+        session_server_workers=64,
+        session_server_port=30010,
+        sglang_router_port=31010,
+    )
+    scaled_cli = launcher._build_train_args(scaled_args)
+    assert "--prompt-data /scratch/lin4168/rows/armB.5050.jsonl " in scaled_cli
+    assert "--num-rollout 25 " in scaled_cli
+    assert "--rollout-batch-size 16 " in scaled_cli
+    assert "--global-batch-size 64 " in scaled_cli
+    assert "--save-interval 5 " in scaled_cli
+    assert "--over-sampling-batch-size 4 " in scaled_cli
+    assert "--session-server-workers 64 " in scaled_cli
+    assert "--session-server-port 30010 " in scaled_cli
+    assert "--sglang-router-port 31010 " in scaled_cli
+    assert launcher._extra_env_vars(scaled_args)["CUA_RL_MAX_DESKTOPS"] == "64"
