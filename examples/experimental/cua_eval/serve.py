@@ -38,6 +38,8 @@ def router_command(args, worker_urls: list[str]) -> list[str]:
         "--balance-abs-threshold", "1", "--balance-rel-threshold", "1.0",
         "--worker-urls", *worker_urls,
         "--request-timeout-secs", "3600", "--max-payload-size", str(512 * 1024 * 1024),
+        # The metrics port defaults to 29000 for every router, so a second serve on the host would fail to bind it.
+        "--prometheus-port", str(args.port + len(worker_urls) + 1),
     ]  # fmt: skip
 
 
