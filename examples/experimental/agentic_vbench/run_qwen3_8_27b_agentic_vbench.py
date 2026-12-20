@@ -42,6 +42,8 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
 
     prompt_data: str = "/scratch/lin4112/data/grpo12_train.jsonl"
     eval_prompt_data: str = ""
+    lr: float = 1e-6
+    eval_seed: int = 414900
     num_rollout: int = 6
     rollout_batch_size: int = 12
     n_samples_per_prompt: int = 8
@@ -136,6 +138,12 @@ def execute(args: ScriptArgs) -> None:
     run_dir = f"{args.output_dir}/{args.run_id}"
     model_path = f"{args.model_dir}/{MODEL_NAME}"
 
+    # Native eval enumerates each task once without the training scheduler's aborted-group refills.
+    paired = args.mode == "debug_rollout_only"
+    eval_data = args.prompt_data if paired else args.eval_prompt_data
+    eval_count = args.n_samples_per_prompt if paired else args.n_samples_per_eval_prompt
+    generator = "paired_eval.generate" if paired else "miles.rollout.generate_hub.agentic_tool_call.generate"
+
     ckpt_args = (
         f"--hf-checkpoint {model_path} "
         f"--ref-load {model_path}_torch_dist "
@@ -152,7 +160,7 @@ def execute(args: ScriptArgs) -> None:
         "--input-key prompt "
         f"--metadata-key {launch_common.METADATA_KEY} "
         f"{_chat_template_kwargs(args)}"
-        f"--num-rollout {args.num_rollout} "
+        f"--num-rollout {0 if paired else args.num_rollout} "
         f"--rollout-batch-size {args.rollout_batch_size} "
         f"--n-samples-per-prompt {args.n_samples_per_prompt} "
         f"--num-steps-per-rollout {args.num_steps_per_rollout} "
@@ -168,17 +176,17 @@ def execute(args: ScriptArgs) -> None:
     eval_args = (
         (
             f"--eval-interval {args.eval_interval} "
-            f"--eval-prompt-data heldout {args.eval_prompt_data} "
-            f"--n-samples-per-eval-prompt {args.n_samples_per_eval_prompt} "
+            f"--eval-prompt-data heldout {eval_data} "
+            f"--n-samples-per-eval-prompt {eval_count} "
             "--eval-temperature 1.0 "
             "--eval-top-p 1.0 "
         )
-        if args.eval_prompt_data
+        if eval_data
         else ""
     )
 
     agent_args = (
-        "--custom-generate-function-path miles.rollout.generate_hub.agentic_tool_call.generate "
+        f"--custom-generate-function-path {generator} "
         "--custom-agent-function-path agent_function.run "
         "--custom-rm-path agent_function.reward_func "
         "--rollout-function-path generate.RolloutFn "
@@ -224,7 +232,7 @@ def execute(args: ScriptArgs) -> None:
 
     optimizer_args = (
         "--optimizer adam "
-        "--lr 1e-6 "
+        f"--lr {args.lr} "
         "--lr-decay-style constant "
         "--weight-decay 0.1 "
         "--adam-beta1 0.9 "
@@ -235,6 +243,7 @@ def execute(args: ScriptArgs) -> None:
     )
 
     sglang_args = (
+        """--sglang-mm-process-config '{"image_decoder":"pil"}' """
         "--rollout-num-gpus-per-engine 1 "
         "--sglang-mem-fraction-static 0.6 "
         "--sglang-mm-processor-worker-num 16 "
@@ -268,8 +277,12 @@ def execute(args: ScriptArgs) -> None:
         "--colocate "
     )
 
-    debug_args = "--debug-rollout-only " if args.mode == "debug_rollout_only" else ""
-    traces_dir = args.save_traces_dir or (f"{run_dir}/details" if args.mode == "train" else "")
+    debug_args = (
+        f"--debug-rollout-only --sglang-enable-deterministic-inference --rollout-seed {args.eval_seed} "
+        if paired
+        else ""
+    )
+    traces_dir = args.save_traces_dir or f"{run_dir}/details"
     trace_args = f"--dump-details {traces_dir} " if traces_dir else ""
 
     train_args = (
