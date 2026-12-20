@@ -141,11 +141,12 @@ def _checkpoint_args(args: ScriptArgs) -> str:
 
 def _rollout_args(args: ScriptArgs) -> str:
     # No --rollout-shuffle: the prompt set of a round is frozen and so is its order.
+    # Miles counts --num-rollout from the start of the run, and a resumed round starts after the rounds before it.
     return (
         f"--prompt-data {args.prompt_data} "
         "--input-key prompt "
         "--metadata-key metadata "
-        f"--num-rollout {args.num_rollout} "
+        f"--num-rollout {args.round_index * args.num_rollout} "
         f"--rollout-batch-size {args.rollout_batch_size} "
         f"--n-samples-per-prompt {args.n_samples_per_prompt} "
         "--rollout-temperature 1.0 "
