@@ -26,6 +26,16 @@ from miles.utils.types import Sample
 logger = logging.getLogger(__name__)
 
 
+async def _abort_workers(urls: list[str]) -> None:
+    logger.info(f"Abort request for {urls}")
+    results = await asyncio.gather(
+        *[post(f"{url}/abort_request", {"abort_all": True}) for url in urls], return_exceptions=True
+    )
+    for url, result in zip(urls, results, strict=True):
+        if isinstance(result, Exception):
+            logger.warning(f"Failed to abort worker at {url}: {result}")
+
+
 async def abort(state: GenerateState, pendings: set, rollout_id: int) -> list[list[Sample]]:
     args = state.args
 
@@ -54,13 +64,7 @@ async def abort(state: GenerateState, pendings: set, rollout_id: int) -> list[li
         urls = []
     else:
         urls = await get_worker_urls(args)
-    logger.info(f"Abort request for {urls}")
-    results = await asyncio.gather(
-        *[post(f"{url}/abort_request", {"abort_all": True}) for url in urls], return_exceptions=True
-    )
-    for url, result in zip(urls, results, strict=True):
-        if isinstance(result, Exception):
-            logger.warning(f"Failed to abort worker at {url}: {result}")
+    await _abort_workers(urls)
 
     # Let the agent integration tear down its in-flight trials so they stop hitting
     # SGLang, instead of running on until their own max_seq_len / timeout.
@@ -86,6 +90,9 @@ async def abort(state: GenerateState, pendings: set, rollout_id: int) -> list[li
 
     if args.partial_rollout:
         logger.info(f"Collected {sum(len(x) for x in aborted_samples)} partial samples into the data buffer")
+    elif urls and getattr(args, "custom_agent_function_path", None):
+        # Worker calls can send one last turn before session deletion closes their session; abort any survivor before offload.
+        await _abort_workers(urls)
 
     return aborted_samples
 

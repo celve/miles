@@ -124,6 +124,52 @@ class TestAbort:
         assert sample.metadata["start_rollout_id"] == 17
         assert "Failed to abort worker at http://unresponsive: worker cannot answer" in caplog.text
 
+    async def test_abort_reaborts_sglang_workers_after_agent_sessions_drain(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Default SGLang agentic rollouts re-abort workers after sessions close so late worker turns cannot wedge flush_cache."""
+        args = Namespace(
+            partial_rollout=False,
+            dynamo_config=None,
+            sglang_router_ip="router",
+            sglang_router_port=30000,
+            custom_agent_function_path="examples.experimental.cua_eval.osworld.rl_agent.run",
+            enable_sample_ownership_checker=False,
+        )
+        state = SimpleNamespace(args=args, aborted=False, inference_controller_provider=None)
+        events: list[str] = []
+        hook_finished = asyncio.Event()
+
+        async def fake_get(url: str) -> dict[str, list[dict[str, str]]]:
+            return {"workers": [{"url": "http://w0"}]}
+
+        async def fake_post(url: str, payload: dict[str, bool]) -> None:
+            events.append(f"post:{url}")
+
+        async def fake_agent_abort_hook(hook_args: Namespace) -> None:
+            events.append("agent_hook")
+            hook_finished.set()
+
+        async def finish_group() -> list[SimpleNamespace]:
+            await hook_finished.wait()
+            events.append("session_closed")
+            return []
+
+        pending = asyncio.create_task(finish_group())
+        await asyncio.sleep(0)
+        monkeypatch.setattr(inference_rollout_train, "get", fake_get)
+        monkeypatch.setattr(inference_rollout_train, "post", fake_post)
+        monkeypatch.setattr(inference_rollout_train, "call_agent_abort_hook", fake_agent_abort_hook)
+
+        await inference_rollout_train.abort(state, {pending}, rollout_id=3)
+
+        assert events == [
+            "post:http://w0/abort_request",
+            "agent_hook",
+            "session_closed",
+            "post:http://w0/abort_request",
+        ]
+
 
 class TestGroupErrors:
     async def test_a_non_retryable_group_error_stops_the_rollout(self, monkeypatch: pytest.MonkeyPatch) -> None:
