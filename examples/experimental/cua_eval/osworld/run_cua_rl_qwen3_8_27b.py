@@ -28,6 +28,7 @@ Args:
     --num-rollout: GRPO steps this invocation runs (default 1, one round).
     --agent-worker-url: run the agent function in a worker there instead of a subprocess,
         for when the trainer's node cannot reach the desktops.
+    --train-saved-rollout: train on the rollout this round already dumped instead of running it again.
 
 Example:
     python examples/experimental/cua_eval/osworld/run_cua_rl_qwen3_8_27b.py \
@@ -85,6 +86,10 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     max_steps: int = 100
     # AgentENV is shared with the other CUA rows, so a round queues rather than asking for 48 desktops.
     max_desktops: int = 16
+    # Every 10/5 sample is longer than 8,192 tokens, so a lower cap leaves one sample per micro-batch and an odd
+    # sample count cannot be split evenly over the 2 data-parallel ranks; the longest sample still trains alone.
+    max_tokens_per_gpu: int = 65536
+    train_saved_rollout: bool = False
 
     session_server_ip: str = field(default_factory=lambda: os.environ.get("MILES_SESSION_SERVER_IP", ""))
     session_server_external_host: str = ""
@@ -223,7 +228,7 @@ def _sglang_args() -> str:
     )
 
 
-def _performance_args() -> str:
+def _performance_args(args: ScriptArgs) -> str:
     return (
         "--tensor-model-parallel-size 4 "
         "--sequence-parallel "
@@ -233,7 +238,7 @@ def _performance_args() -> str:
         "--recompute-method uniform "
         "--recompute-num-layers 1 "
         "--use-dynamic-batch-size "
-        "--max-tokens-per-gpu 8192 "
+        f"--max-tokens-per-gpu {args.max_tokens_per_gpu} "
     )
 
 
@@ -249,6 +254,8 @@ def _observability_args(args: ScriptArgs) -> str:
 
 def _misc_args(args: ScriptArgs) -> str:
     debug = "--debug-rollout-only " if args.mode == "debug_rollout_only" else ""
+    if args.train_saved_rollout:
+        debug += f"--load-debug-rollout-data {args.traces_dir}/rollout_data/{{rollout_id}}.pt "
     return (
         "--attention-dropout 0.0 "
         "--hidden-dropout 0.0 "
@@ -272,7 +279,7 @@ def _build_train_args(args: ScriptArgs) -> str:
             _grpo_args(),
             _optimizer_args(),
             _observability_args(args),
-            _performance_args(),
+            _performance_args(args),
             _sglang_args(),
             _agent_args(args),
             _misc_args(args),
