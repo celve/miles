@@ -206,10 +206,13 @@ def _grpo_args() -> str:
 
 
 def _optimizer_args() -> str:
+    # A resumed round's iteration total grows with --num-rollout, which Megatron would refuse against the
+    # checkpoint's; both schedules are constant, so this round's values replacing the checkpoint's change nothing.
     return (
         "--optimizer adam "
         "--lr 1e-6 "
         "--lr-decay-style constant "
+        "--override-opt-param-scheduler "
         "--weight-decay 0.1 "
         "--adam-beta1 0.9 "
         "--adam-beta2 0.98 "
