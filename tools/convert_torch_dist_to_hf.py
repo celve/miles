@@ -1,4 +1,5 @@
 import argparse
+import io
 import json
 import os
 import pickle
@@ -13,6 +14,7 @@ import torch
 import torch.distributed.checkpoint as dist_cp
 from typing_extensions import override
 
+from miles.backends.megatron_utils.checkpoint import LINEAR_ATTN_LAYOUT_KEY
 from miles.backends.megatron_utils.megatron_to_hf import convert_to_hf, remove_padding
 from miles.backends.training_utils.model_companion import ModelCompanionInstallationUtils
 from miles.utils.args.enhanced_argparse_namespace import EnhancedArgparseNamespace
@@ -57,7 +59,12 @@ class EmptyStateDictLoadPlanner(dist_cp.default_planner.DefaultLoadPlanner):
         is_coordinator: bool = False,
     ) -> None:
         for k, v in metadata.state_dict_metadata.items():
-            if "optimizer" in k or "_state" in k or ModelCompanionInstallationUtils.is_companion_parameter(k):
+            if (
+                "optimizer" in k
+                or "_state" in k
+                or k.endswith(LINEAR_ATTN_LAYOUT_KEY)
+                or ModelCompanionInstallationUtils.is_companion_parameter(k)
+            ):
                 continue
             print(f"find {k} in torch_dist ckpt")
             if isinstance(v, dist_cp.metadata.TensorStorageMetadata):
@@ -158,6 +165,16 @@ def copy_assets(origin_hf_dir, output_dir):
         shutil.copy(src, dst)
 
 
+def _load_megatron_args(input_dir):
+    common_pt = os.path.join(input_dir, "common.pt")
+    if os.path.exists(common_pt):
+        return torch.load(common_pt, weights_only=False)["args"]
+    # A checkpoint saved without common.pt keeps the same common dict inside the DCP files.
+    state_dict = {"common_state/shard_0_1": io.BytesIO()}
+    dist_cp.load(state_dict, storage_reader=dist_cp.FileSystemReader(input_dir), no_dist=True)
+    return state_dict["common_state/shard_0_1"][0]["args"]
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--model-name", type=str, default=None)
@@ -201,7 +218,7 @@ if __name__ == "__main__":
     state_dict = {}
     print(f"loading model from {args.input_dir}")
     t = time.time()
-    megatron_args = torch.load(os.path.join(args.input_dir, "common.pt"), weights_only=False)["args"]
+    megatron_args = _load_megatron_args(args.input_dir)
     if args.origin_hf_dir:
         with (
             megatron_args.force_all_mutable()
