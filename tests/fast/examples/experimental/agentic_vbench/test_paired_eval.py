@@ -60,3 +60,28 @@ def test_slot_retries_only_aborted_attempts(tmp_path, aborts):
     records = [json.loads(p.read_text()) for p in (tmp_path / "slots").glob("*.json")]
     assert len(records) == len(calls)
     assert sum(r["reward"] == 0 for r in records) == (aborts < 3)
+
+
+def test_paired_command_registers_agent_options(monkeypatch):
+    import argparse
+
+    from miles.utils.args.custom_function import (
+        CustomFunctionConfig,
+        add_user_provided_function_arguments,
+        resolve_custom_function_configs,
+    )
+    from miles.utils.args.schema import BaseConfig
+
+    class GeneratorConfig(BaseConfig):
+        custom_generate_function_path: CustomFunctionConfig
+
+    argv = command(monkeypatch, "debug_rollout_only")
+    monkeypatch.setattr("sys.argv", ["train.py", *argv])
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--custom-generate-function-path")
+    add_user_provided_function_arguments(parser, config_class=GeneratorConfig)
+    args, _ = parser.parse_known_args()
+    resolve_custom_function_configs(args, config_class=GeneratorConfig)
+    options = args.custom_generate_function_path.config
+    assert options.custom_agent_function_mode == "subproc"
+    assert options.custom_agent_function_worker is None

@@ -52,3 +52,13 @@ async def run_slot(request, generate_episode, aborted_status):
         if status not in _RETRYABLE:
             raise RuntimeError(f"Non-infrastructure abort for {task} seed {seed}: {status}")
     raise RuntimeError(f"Retries exhausted for {task} seed {seed}: {status}")
+
+
+def _add_arguments(parser):
+    from miles.rollout.generate_hub.agentic_tool_call import generate as generate_episode
+
+    generate_episode.add_arguments(parser)
+
+
+generate.add_arguments = _add_arguments
+generate.reads_sample_agent_fields = True
