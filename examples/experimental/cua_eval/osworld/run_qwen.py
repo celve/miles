@@ -34,6 +34,8 @@ _current_result_dir: str | None = None
 def pin_thinking() -> None:
     from mm_agents.qwen import QwenAgent
 
+    if getattr(QwenAgent._build_payload, "_pins_thinking", False):
+        return
     original = QwenAgent._build_payload
 
     def build_payload(self, messages):
@@ -46,6 +48,7 @@ def pin_thinking() -> None:
         payload["extra_body"] = extra_body
         return payload
 
+    build_payload._pins_thinking = True
     QwenAgent._build_payload = build_payload
 
 
@@ -118,11 +121,10 @@ def replay_reasoning_separately() -> None:
                 continue
             reply = next(replies)
             if isinstance(reply, _Reply):
-                messages[i] = {
-                    "role": "assistant",
-                    "content": reply.content,
-                    "reasoning_content": reply.reasoning_content,
-                }
+                replayed = {"role": "assistant", "content": reply.content}
+                if reply.reasoning_content is not None:
+                    replayed["reasoning_content"] = reply.reasoning_content
+                messages[i] = replayed
         return messages
 
     build_messages._replays_reasoning = True

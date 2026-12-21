@@ -42,7 +42,13 @@ def _run_args(**overrides):
 
 
 def test_harness_argv_trains_at_ten_five(monkeypatch):
-    for name in ("CUA_RL_IMAGE_MAX", "CUA_RL_FOLD_SIZE", "CUA_RL_MAX_STEPS", "CUA_RL_MODEL"):
+    for name in (
+        "CUA_RL_IMAGE_MAX",
+        "CUA_RL_FOLD_SIZE",
+        "CUA_RL_MAX_STEPS",
+        "CUA_RL_MODEL",
+        "CUA_RL_ENABLE_THINKING",
+    ):
         monkeypatch.delenv(name, raising=False)
     argv = rl_agent._harness_argv()
     assert argv[argv.index("--image_max") + 1] == "10"
@@ -58,6 +64,19 @@ def test_harness_argv_is_overridable(monkeypatch):
     argv = rl_agent._harness_argv()
     assert argv[argv.index("--image_max") + 1] == "20"
     assert argv[argv.index("--fold_size") + 1] == "10"
+
+
+def test_harness_argv_disables_thinking_via_env(monkeypatch):
+    assert "CUA_RL_ENABLE_THINKING" in rl_agent.WORKER_ENV
+    monkeypatch.setenv("CUA_RL_ENABLE_THINKING", "0")
+    assert "--enable_thinking" not in rl_agent._harness_argv()
+    monkeypatch.setenv("CUA_RL_ENABLE_THINKING", "false")
+    assert "--enable_thinking" not in rl_agent._harness_argv()
+    monkeypatch.setenv("CUA_RL_ENABLE_THINKING", "1")
+    assert "--enable_thinking" in rl_agent._harness_argv()
+    monkeypatch.setenv("CUA_RL_ENABLE_THINKING", "maybe")
+    with pytest.raises(ValueError, match="CUA_RL_ENABLE_THINKING"):
+        rl_agent._harness_argv()
 
 
 def test_agent_kwargs_take_the_fold_window_from_upstream():
@@ -235,3 +254,16 @@ def test_cua_rl_launcher_supports_multistep_scaled_overrides():
     assert "--session-server-port 30010 " in scaled_cli
     assert "--sglang-router-port 31010 " in scaled_cli
     assert launcher._extra_env_vars(scaled_args)["CUA_RL_MAX_DESKTOPS"] == "64"
+
+
+def test_cua_rl_launcher_supports_thinking_off_override():
+    from examples.experimental.cua_eval.osworld import run_cua_rl_qwen3_8_27b as launcher
+
+    default_args = launcher.ScriptArgs(arm="B", round_index=1)
+    assert "--apply-chat-template-kwargs" not in launcher._build_train_args(default_args)
+    assert launcher._extra_env_vars(default_args)["CUA_RL_ENABLE_THINKING"] == "1"
+
+    nothink_args = launcher.ScriptArgs(arm="B", round_index=1, enable_thinking=False)
+    nothink_cli = launcher._build_train_args(nothink_args)
+    assert """--apply-chat-template-kwargs '{"enable_thinking": false}' """ in nothink_cli
+    assert launcher._extra_env_vars(nothink_args)["CUA_RL_ENABLE_THINKING"] == "0"

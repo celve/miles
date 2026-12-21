@@ -87,6 +87,7 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     image_max: int = 10
     fold_size: int = 5
     max_steps: int = 100
+    enable_thinking: bool = True
     # AgentENV is shared with the other CUA rows, so a round queues rather than asking for 48 desktops.
     max_desktops: int = 16
     # Every 10/5 sample is longer than 8,192 tokens, so a lower cap leaves one sample per micro-batch and an odd
@@ -194,12 +195,18 @@ def _agent_args(args: ScriptArgs) -> str:
         if args.agent_worker_url
         else ""
     )
+    template_kwargs = (
+        """--apply-chat-template-kwargs '{"enable_thinking": false}' """
+        if not args.enable_thinking
+        else ""
+    )
     return (
         "--custom-generate-function-path miles.rollout.generate_hub.agentic_tool_call.generate "
         f"--custom-agent-function-path {AGENT_FUNCTION}.run "
         f"--custom-rm-path {AGENT_FUNCTION}.reward_func "
         "--dynamic-sampling-filter-path miles.rollout.filter_hub.dynamic_sampling_filters.check_no_aborted "
         "--tito-model qwen38small "
+        f"{template_kwargs}"
         "--use-session-server v2 "
         f"{bind}{external}{worker}"
         f"--session-server-port {args.session_server_port} "
@@ -316,6 +323,7 @@ def _extra_env_vars(args: ScriptArgs) -> dict[str, str]:
         "CUA_RL_FOLD_SIZE": str(args.fold_size),
         "CUA_RL_MAX_STEPS": str(args.max_steps),
         "CUA_RL_MAX_DESKTOPS": str(args.max_desktops),
+        "CUA_RL_ENABLE_THINKING": "1" if args.enable_thinking else "0",
     }
     # AgentENV credentials belong to the operator's shell, not to this file. The worker client
     # withholds credentials from the worker by design, so under --agent-worker-url these matter

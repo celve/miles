@@ -33,6 +33,11 @@ _OUTPUTS = [
     'Now type the name.\n</think>\n\n<tool_call>\n{"name": "computer_use", "arguments": {"action": "type", "text": "report"}}\n</tool_call>',
     'Done.\n</think>\n\n<tool_call>\n{"name": "computer_use", "arguments": {"action": "terminate", "status": "success"}}\n</tool_call>',
 ]
+_NOTHINK_OUTPUTS = [
+    '<tool_call>\n{"name": "computer_use", "arguments": {"action": "left_click", "coordinate": [900, 950]}}\n</tool_call>',
+    '<tool_call>\n{"name": "computer_use", "arguments": {"action": "type", "text": "report"}}\n</tool_call>',
+    '<tool_call>\n{"name": "computer_use", "arguments": {"action": "terminate", "status": "success"}}\n</tool_call>',
+]
 
 
 def _parsed(output: str) -> tuple[str, str]:
@@ -41,14 +46,17 @@ def _parsed(output: str) -> tuple[str, str]:
     return reasoning, content
 
 
-def _render(messages, *, add_generation_prompt):
+def _render(messages, *, add_generation_prompt, enable_thinking=True):
     def fail(message):
         raise ValueError(message)
 
     env = jinja2.Environment()
     env.globals["raise_exception"] = fail
     return env.from_string(_TEMPLATE.read_text()).render(
-        messages=messages, add_generation_prompt=add_generation_prompt, preserve_thinking=True
+        messages=messages,
+        add_generation_prompt=add_generation_prompt,
+        preserve_thinking=True,
+        enable_thinking=enable_thinking,
     )
 
 
@@ -130,3 +138,68 @@ def test_a_reply_keeps_upstreams_merged_text():
     """Upstream parses the action out of, and logs, the merged text: the patch must not change it."""
     reply = run_qwen._Reply("<think>\nR\n</think>\n\nC")
     assert reply == "<think>\nR\n</think>\n\nC"
+
+
+class _FakeNoThinkServer:
+    def __init__(self):
+        self.requests = []
+        self.extra_bodies = []
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    def __call__(self, **_):
+        return self
+
+    def _create(self, **kwargs):
+        content = _NOTHINK_OUTPUTS[len(self.requests)]
+        self.requests.append(kwargs["messages"])
+        self.extra_bodies.append(kwargs.get("extra_body"))
+        message = SimpleNamespace(content=content, reasoning_content=None)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")])
+
+
+def _run_nothink_episode(monkeypatch, tmp_path, *, patched: bool):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(qwen_main, "build_messages", qwen_main.build_messages)
+    monkeypatch.setattr(qwen_client, "merge_reasoning_content", qwen_client.merge_reasoning_content)
+    monkeypatch.setattr(qwen_main.QwenAgent, "_build_payload", qwen_main.QwenAgent._build_payload)
+    server = _FakeNoThinkServer()
+    monkeypatch.setattr(qwen_client.openai, "OpenAI", server)
+    run_qwen.pin_thinking()
+    if patched:
+        run_qwen.replay_reasoning_separately()
+    agent = qwen_main.QwenAgent(
+        model="qwen3.8-27b", base_url="http://fake/v1", api_key="EMPTY", enable_thinking=False
+    )
+    agent.reset()
+    for _ in _NOTHINK_OUTPUTS:
+        agent.predict("Save the file as report.", {"screenshot": _screenshot()})
+    return server
+
+
+def test_thinking_off_replayed_turns_stay_append_only_and_pin_flag(monkeypatch, tmp_path):
+    server = _run_nothink_episode(monkeypatch, tmp_path, patched=True)
+    assert all(body["chat_template_kwargs"]["enable_thinking"] is False for body in server.extra_bodies)
+    first_prompt = _render(server.requests[0], add_generation_prompt=True, enable_thinking=False)
+    assert "Reasoning effort is set to" not in first_prompt
+    assert first_prompt.endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n")
+    for turn, output in enumerate(_NOTHINK_OUTPUTS[:-1]):
+        generated = _render(server.requests[turn], add_generation_prompt=True, enable_thinking=False) + output + "<|im_end|>\n"
+        assert _render(server.requests[turn + 1], add_generation_prompt=True, enable_thinking=False).startswith(generated)
+    replayed = [m for m in server.requests[-1] if m["role"] == "assistant"]
+    stored = [{"role": "assistant", "content": c, "reasoning_content": None} for c in _NOTHINK_OUTPUTS[:-1]]
+    assert all("reasoning_content" not in m for m in replayed)
+    assert all(strict_message_matches(s, r) for s, r in zip(stored, replayed, strict=True))
+
+
+def test_thinking_off_upstream_without_patch_double_wraps_empty_think(monkeypatch, tmp_path):
+    server = _run_nothink_episode(monkeypatch, tmp_path, patched=False)
+    rendered = _render(server.requests[1], add_generation_prompt=True, enable_thinking=False)
+    assert "<think>\n\n</think>\n\n<think>\n\n</think>\n\n" in rendered
+
+
+def test_pin_thinking_installing_twice_wraps_once(monkeypatch):
+    monkeypatch.setattr(qwen_main.QwenAgent, "_build_payload", qwen_main.QwenAgent._build_payload)
+    run_qwen.pin_thinking()
+    first = qwen_main.QwenAgent._build_payload
+    run_qwen.pin_thinking()
+    assert qwen_main.QwenAgent._build_payload is first

@@ -22,6 +22,7 @@ Env vars, read wherever the rollout runs:
   CUA_RL_FOLD_SIZE         screenshots folded away at a time (default 5)
   CUA_RL_MAX_STEPS         steps per episode (default 100, upstream's)
   CUA_RL_MAX_DESKTOPS      episodes holding a desktop at once (default 16)
+  CUA_RL_ENABLE_THINKING   whether to pass --enable_thinking (default 1; 0/false turns thinking off)
   E2B_API_URL, E2B_SANDBOX_URL, E2B_API_KEY_FILE, OSWORLD_AGENTENV_TEMPLATE, OSWORLD_AGENTENV_LOCK
 """
 
@@ -56,6 +57,7 @@ WORKER_ENV = (
     "CUA_RL_FOLD_SIZE",
     "CUA_RL_MAX_STEPS",
     "CUA_RL_MAX_DESKTOPS",
+    "CUA_RL_ENABLE_THINKING",
     "E2B_API_URL",
     "E2B_SANDBOX_URL",
     "E2B_API_KEY_FILE",
@@ -64,22 +66,33 @@ WORKER_ENV = (
 )
 
 
+def _enable_thinking() -> bool:
+    raw = os.environ.get("CUA_RL_ENABLE_THINKING", "").strip().lower()
+    if not raw or raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"invalid CUA_RL_ENABLE_THINKING={raw!r}; expected 1/0 or true/false")
+
+
 def _harness_argv() -> list[str]:
     """The flags LIN-4047's screening pass ran under, plus the training fold window.
 
     Everything absent here keeps upstream's own default. `--image_max` and `--fold_size` are
     upstream's own flags, so 10/5 is this harness configured differently, not a second harness.
     """
-    return [
+    argv = [
         "--provider_name", "agentenv",
         "--headless",
         "--no-enable_proxy",
-        "--enable_thinking",
         "--model", os.environ.get("CUA_RL_MODEL", "qwen3.8-27b"),
         "--max_steps", os.environ.get("CUA_RL_MAX_STEPS", "100"),
         "--image_max", os.environ.get("CUA_RL_IMAGE_MAX", "10"),
         "--fold_size", os.environ.get("CUA_RL_FOLD_SIZE", "5"),
     ]
+    if _enable_thinking():
+        argv.append("--enable_thinking")
+    return argv
 
 
 def _max_desktops() -> int:
