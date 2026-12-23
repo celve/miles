@@ -35,7 +35,9 @@ python examples/experimental/agentic_vbench/prepare.py --subset pilot2 --agent-n
     --upstream-repo /path/to/agentic-vbench --cache-dir ... --tasks-dir ... --data-dir ...
 ```
 
-4. Run isolated evaluation (`--mode debug_rollout_only`) or 12-task GRPO (`--mode train`):
+4. For Claude Code, launch with `--extra-args "--session-message-matcher session_matcher.claude_code_message_matches"`: it rewrites tool inputs before replaying them, and the default strict matcher would then split one episode into several training samples.
+
+5. Run isolated evaluation (`--mode debug_rollout_only`) or 12-task GRPO (`--mode train`):
 ```bash
 python examples/experimental/agentic_vbench/run_qwen3_8_27b_agentic_vbench.py \
     --mode debug_rollout_only \
