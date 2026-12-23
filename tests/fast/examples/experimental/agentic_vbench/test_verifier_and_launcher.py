@@ -78,6 +78,48 @@ def test_build_trial_config_wires_custom_agent_and_isolated_verifier(tmp_path: P
     assert agent.to_agent_info().name == "agentic-vbench"
 
 
+def test_claude_code_rows_run_claude_code_over_the_bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    pytest.importorskip("harbor")
+    import agent_function as af
+
+    task = "agentic-vbench-sequencing-task1"
+    tasks_dir = tmp_path / "tasks"
+    (tasks_dir / task).mkdir(parents=True)
+    (tasks_dir / task / "task.toml").write_text('version = "1.0"\n[environment]\nnetwork_mode = "no-network"\n')
+    cache_dir = tmp_path / "cache"
+    (cache_dir / "materials_tar").mkdir(parents=True)
+    (cache_dir / "materials_tar" / f"{task}.tar").write_bytes(b"tar")
+    monkeypatch.setenv("HARBOR_ENV_TYPE", "e2b")
+    monkeypatch.setenv("HARBOR_TASKS_DIR", str(tasks_dir))
+    monkeypatch.setenv("VBENCH_CACHE_DIR", str(cache_dir))
+    monkeypatch.setenv("VBENCH_TEMPLATE_ID", "vbench-claude-test")
+    monkeypatch.setenv("HARBOR_AGENT_MAX_ITERATIONS", "20")
+    monkeypatch.setenv("AGENT_MAX_OUTPUT_TOKENS", "4096")
+
+    cfg = af.build_trial_config(
+        {"instance_id": task, "agent_name": "claude-code"},
+        "http://10.220.71.11:30100/sessions/abc/v1",
+        {"temperature": 1.0},
+        af.Settings.from_env(),
+    )
+    assert cfg.agent.import_path == "claude_agent:ClaudeCodeVBenchAgent"
+    assert cfg.agent.env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:18080/sessions/abc"
+    assert cfg.agent.env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "4096"
+    assert cfg.agent.env["DISABLE_AUTO_COMPACT"] == "1"
+    assert cfg.agent.kwargs["session_url"] == "http://10.220.71.11:30100/sessions/abc"
+    assert cfg.verifier.import_path == "verifier:IsolatedAgentEnvVerifier"
+
+    from harbor.agents.factory import AgentFactory
+
+    agent = AgentFactory.create_agent_from_config(cfg.agent, logs_dir=tmp_path / "agent_logs")
+    flags = agent.build_cli_flags()
+    assert "--tools Bash,Read,Write,Edit" in flags
+    assert "--disallowedTools WebSearch,WebFetch" in flags
+    assert "--max-turns 20" in flags
+    assert "--append-system-prompt" in flags and "open it with the Read tool" in flags
+    assert agent.model_connection.inference_base_url == "http://127.0.0.1:18080/sessions/abc"
+
+
 def test_reward_func_preserves_float_and_verifier_infra_maps_to_infra_abort(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -95,7 +137,9 @@ def test_reward_func_preserves_float_and_verifier_infra_maps_to_infra_abort(
     assert cause is not None and cause[0] == "VerifierInfraError"
 
     model_exc = SimpleNamespace(exception_type="ModelServiceError", exception_message="502")
-    model_result = SimpleNamespace(exception_info=model_exc, step_results=[], verifier_result=SimpleNamespace(rewards={"reward": 0.0}))
+    model_result = SimpleNamespace(
+        exception_info=model_exc, step_results=[], verifier_result=SimpleNamespace(rewards={"reward": 0.0})
+    )
     assert af._is_infra_failure(model_result)[0] == "ModelServiceError"
 
     timeout_exc = SimpleNamespace(
@@ -107,7 +151,9 @@ def test_reward_func_preserves_float_and_verifier_infra_maps_to_infra_abort(
     assert af._is_infra_failure(missing_ver)[0] == "VerifierMissing"
 
     sb_exc = SimpleNamespace(exception_type="SandboxUnreachableException", exception_message="tunnel closed")
-    sb_res = SimpleNamespace(exception_info=sb_exc, step_results=[], verifier_result=SimpleNamespace(rewards={"reward": 0.0}))
+    sb_res = SimpleNamespace(
+        exception_info=sb_exc, step_results=[], verifier_result=SimpleNamespace(rewards={"reward": 0.0})
+    )
     assert af._is_infra_failure(sb_res)[0] == "SandboxUnreachableException"
 
     # Confirm run() raises InfraAbort instead of returning reward 0 on verifier/model infra errors.
@@ -212,7 +258,10 @@ def test_launcher_builds_eval_and_train_args(tmp_path: Path, monkeypatch: pytest
     )
     monkeypatch.setattr(train_mode_args, "create_backend", lambda: _FakeBackend())
     launcher.execute(train_mode_args)
-    assert "--dynamic-sampling-filter-path miles.rollout.filter_hub.dynamic_sampling_filters.check_no_aborted" in captured["train_args"]
+    assert (
+        "--dynamic-sampling-filter-path miles.rollout.filter_hub.dynamic_sampling_filters.check_no_aborted"
+        in captured["train_args"]
+    )
     assert "--rollout-shuffle" in captured["train_args"]
     assert "--dump-details" in captured["train_args"]
 
@@ -252,10 +301,14 @@ def test_grade_exported_output_scores_policy_judge_crash_as_zero_and_keeps_infra
             if cmd != "bash /tests/test.sh":
                 return SimpleNamespace(exit_code=0, stdout="", stderr="")
             if mode_holder["mode"] == "policy_crash":
-                raise CommandExitException(stdout="", stderr="AttributeError: 'list' object has no attribute 'get'", exit_code=1, error="")
+                raise CommandExitException(
+                    stdout="", stderr="AttributeError: 'list' object has no attribute 'get'", exit_code=1, error=""
+                )
             if mode_holder["mode"] == "judge_timeout":
                 raise TimeoutError("command timed out")
-            raise CommandExitException(stdout="", stderr="ModuleNotFoundError: No module named 'colour'", exit_code=1, error="")
+            raise CommandExitException(
+                stdout="", stderr="ModuleNotFoundError: No module named 'colour'", exit_code=1, error=""
+            )
 
     class _FakeSandbox:
         files = _FakeFiles()

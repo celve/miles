@@ -18,6 +18,8 @@ if str(HARBOR_DIR) not in sys.path:
 
 import harbor_agent_function as haf  # noqa: E402
 from build_template import default_template_name, install_macos_system_dns  # noqa: E402
+from session_bridge import local_session_url  # noqa: E402
+
 from miles.rollout.agentic.agent_function import InfraAbort  # noqa: E402
 from miles.rollout.agentic.session import openai_session_url  # noqa: E402
 
@@ -26,6 +28,19 @@ logger = logging.getLogger(__name__)
 WORKER_ENV = ("HARBOR_*", "AGENT_*", "VBENCH_*", "E2B_*")
 AGENT_NAME = "agentic-vbench"
 AGENT_IMPORT_PATH = "agent:AgenticVBenchAgent"
+CLAUDE_AGENT_NAME = "claude-code"
+CLAUDE_IMPORT_PATH = "claude_agent:ClaudeCodeVBenchAgent"
+# One history per episode and no calls but the policy's turns: no compaction, memory or background tasks.
+CLAUDE_ENV = {
+    "API_TIMEOUT_MS": "900000",
+    "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
+    "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+    "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+    "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK": "1",
+    "CLAUDE_CODE_MAX_RETRIES": "3",
+    "DISABLE_AUTO_COMPACT": "1",
+    "DISABLE_COMPACT": "1",
+}
 VERIFIER_IMPORT_PATH = "verifier:IsolatedAgentEnvVerifier"
 _API_KEY = "dummy"
 _INFRA_EXCEPTIONS = frozenset(
@@ -90,7 +105,7 @@ def build_trial_config(
     request_kwargs: dict[str, Any],
     settings: Settings,
 ):
-    from harbor.models.trial.config import AgentConfig, VerifierConfig
+    from harbor.models.trial.config import VerifierConfig
 
     instance_id = str(metadata.get("instance_id") or "")
     if not instance_id:
@@ -99,32 +114,13 @@ def build_trial_config(
     if not materials_tar.is_file():
         raise FileNotFoundError(f"Missing cached materials tar for {instance_id}: {materials_tar}")
 
-    base = haf.build_trial_config({**metadata, "agent_name": "terminus-2"}, session_url, request_kwargs)
+    if metadata.get("agent_name") == CLAUDE_AGENT_NAME:
+        base, agent = _claude_agent_config(metadata, session_url, request_kwargs, materials_tar)
+    else:
+        base, agent = _tool_loop_agent_config(metadata, session_url, request_kwargs, settings, materials_tar)
     env_kwargs = dict(base.environment.kwargs)
     env_kwargs.setdefault("prebuilt_template_id", settings.template_id)
 
-    sampling_params = {k: v for k, v in request_kwargs.items() if k != "temperature"}
-    agent_kwargs: dict[str, Any] = {
-        "api_base": session_url,
-        "api_key": _API_KEY,
-        "task_id": instance_id,
-        "materials_tar_path": str(materials_tar),
-        "max_turns": settings.max_turns,
-        "max_images": settings.max_images,
-        "vision_enabled": settings.vision_enabled,
-        "image_role": settings.image_role,
-        "temperature": request_kwargs.get("temperature"),
-        "sampling_params": sampling_params,
-        "model_info": base.agent.kwargs["model_info"],
-    }
-
-    agent = AgentConfig(
-        import_path=AGENT_IMPORT_PATH,
-        model_name=base.agent.model_name,
-        skip_model_parsing=True,
-        override_timeout_sec=base.agent.override_timeout_sec,
-        kwargs=agent_kwargs,
-    )
     verifier = VerifierConfig(
         import_path=VERIFIER_IMPORT_PATH,
         override_timeout_sec=float(settings.verifier_timeout_sec),
@@ -136,6 +132,61 @@ def build_trial_config(
     )
     env = base.environment.model_copy(update={"kwargs": env_kwargs})
     return base.model_copy(update={"agent": agent, "verifier": verifier, "environment": env})
+
+
+def _claude_agent_config(
+    metadata: dict[str, Any], session_url: str, request_kwargs: dict[str, Any], materials_tar: Path
+):
+    from harbor.models.trial.config import AgentConfig
+
+    # The CLI calls the bridge inside its sandbox; the bridge forwards to the session from this host.
+    base = haf.build_trial_config(metadata, local_session_url(session_url), request_kwargs)
+    return base, AgentConfig(
+        import_path=CLAUDE_IMPORT_PATH,
+        model_name=base.agent.model_name,
+        override_timeout_sec=base.agent.override_timeout_sec,
+        env={**base.agent.env, **CLAUDE_ENV},
+        kwargs={
+            **base.agent.kwargs,
+            "skip_install": True,
+            "task_id": str(metadata["instance_id"]),
+            "materials_tar_path": str(materials_tar),
+            "session_url": session_url.removesuffix("/v1"),
+        },
+    )
+
+
+def _tool_loop_agent_config(
+    metadata: dict[str, Any],
+    session_url: str,
+    request_kwargs: dict[str, Any],
+    settings: Settings,
+    materials_tar: Path,
+):
+    from harbor.models.trial.config import AgentConfig
+
+    base = haf.build_trial_config({**metadata, "agent_name": "terminus-2"}, session_url, request_kwargs)
+    sampling_params = {k: v for k, v in request_kwargs.items() if k != "temperature"}
+    agent_kwargs: dict[str, Any] = {
+        "api_base": session_url,
+        "api_key": _API_KEY,
+        "task_id": str(metadata["instance_id"]),
+        "materials_tar_path": str(materials_tar),
+        "max_turns": settings.max_turns,
+        "max_images": settings.max_images,
+        "vision_enabled": settings.vision_enabled,
+        "image_role": settings.image_role,
+        "temperature": request_kwargs.get("temperature"),
+        "sampling_params": sampling_params,
+        "model_info": base.agent.kwargs["model_info"],
+    }
+    return base, AgentConfig(
+        import_path=AGENT_IMPORT_PATH,
+        model_name=base.agent.model_name,
+        skip_model_parsing=True,
+        override_timeout_sec=base.agent.override_timeout_sec,
+        kwargs=agent_kwargs,
+    )
 
 
 def _is_infra_failure(result) -> tuple[str, Any] | None:
@@ -157,13 +208,14 @@ def _is_infra_failure(result) -> tuple[str, Any] | None:
 
 async def preflight(args) -> None:
     install_macos_system_dns()
-    await asyncio.to_thread(_check_setup)
+    # In worker mode the sandbox API is the worker's to reach, not this rollout host's.
+    await asyncio.to_thread(_check_setup, reach_api=args.custom_agent_function_mode != "worker")
 
 
-def _check_setup() -> None:
+def _check_setup(*, reach_api: bool) -> None:
     import harbor.trial.trial  # noqa: F401
-    from harbor.agents.factory import AgentFactory
     import verifier  # noqa: F401
+    from harbor.agents.factory import AgentFactory
 
     haf._ensure_provider_key()
     settings = Settings.from_env()
@@ -171,7 +223,7 @@ def _check_setup() -> None:
     cfg = build_trial_config(stand_in, "http://preflight.invalid/v1", {}, settings)
     with tempfile.TemporaryDirectory(prefix="vbench_preflight_") as tmp_dir:
         AgentFactory.create_agent_from_config(cfg.agent, logs_dir=Path(tmp_dir))
-    if haf.resolve_provider(haf._harbor_env_type()) == "e2b":
+    if reach_api and haf.resolve_provider(haf._harbor_env_type()) == "e2b":
         haf._check_e2b_api()
 
 
@@ -197,7 +249,9 @@ async def run(
     try:
         trial = await Trial.create(config)
     except Exception as exc:
-        raise InfraAbort("TrialCreateFailed", f"AgenticVBench trial {instance_id}: {type(exc).__name__}: {exc}") from exc
+        raise InfraAbort(
+            "TrialCreateFailed", f"AgenticVBench trial {instance_id}: {type(exc).__name__}: {exc}"
+        ) from exc
 
     try:
         result = await asyncio.wait_for(trial.run(), timeout=trial_timeout_s)

@@ -21,6 +21,9 @@ SMOKE_6_TASKS: tuple[str, ...] = (
     "exp-codec-restore-task01",
 )
 
+# The Claude Code integration pilot's two training tasks.
+PILOT_2_TASKS: tuple[str, ...] = ("agentic-vbench-assembly-task1", "agentic-vbench-sequencing-task1")
+
 # Pre-registered 12 training tasks (4 per family), each from a unique single-task source production.
 GRPO_12_TRAIN_TASKS: tuple[str, ...] = (
     "agentic-vbench-assembly-task1",

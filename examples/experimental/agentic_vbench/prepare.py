@@ -19,6 +19,7 @@ from typing import Iterable
 from manifest import (
     GRPO_12_TRAIN_TASKS,
     NOFRAMES_18_TASKS,
+    PILOT_2_TASKS,
     SMOKE_6_TASKS,
     UPSTREAM_COMMIT,
     TaskPin,
@@ -206,7 +207,7 @@ def stage_harbor_task(pin: TaskPin, upstream_repo: Path, tasks_dir: Path) -> Pat
     return dst
 
 
-def write_jsonl(pins: Iterable[TaskPin], upstream_repo: Path, out_path: Path) -> int:
+def write_jsonl(pins: Iterable[TaskPin], upstream_repo: Path, out_path: Path, agent_name: str = AGENT_NAME) -> int:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     rows = []
     for pin in pins:
@@ -219,7 +220,7 @@ def write_jsonl(pins: Iterable[TaskPin], upstream_repo: Path, out_path: Path) ->
                 "metadata": {
                     "instance_id": pin.task_id,
                     "family": pin.family,
-                    "agent_name": AGENT_NAME,
+                    "agent_name": agent_name,
                     "source_group": pin.source_group,
                     "outputs": list(pin.outputs),
                 },
@@ -235,7 +236,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cache-dir", type=Path, required=True, help="Local media/golden cache directory")
     parser.add_argument("--tasks-dir", type=Path, required=True, help="Flat Harbor tasks directory to write")
     parser.add_argument("--data-dir", type=Path, required=True, help="Directory to write Miles JSONL datasets")
-    parser.add_argument("--subset", choices=("smoke6", "all64"), default="all64")
+    parser.add_argument("--subset", choices=("pilot2", "smoke6", "all64"), default="all64")
+    parser.add_argument(
+        "--agent-name", default=AGENT_NAME, help="pilot2 rows' agent: agentic-vbench, or claude-code for Claude Code."
+    )
     parser.add_argument(
         "--skip-download", action="store_true", help="Stage Harbor tasks/JSONL without fetching HF zips"
     )
@@ -244,7 +248,8 @@ def main(argv: list[str] | None = None) -> int:
     verify_upstream_commit(args.upstream_repo)
     all_pins = load_manifest()
     by_id = {p.task_id: p for p in all_pins}
-    selected = tuple(by_id[tid] for tid in SMOKE_6_TASKS) if args.subset == "smoke6" else all_pins
+    subsets = {"pilot2": PILOT_2_TASKS, "smoke6": SMOKE_6_TASKS}
+    selected = tuple(by_id[tid] for tid in subsets[args.subset]) if args.subset in subsets else all_pins
 
     for idx, pin in enumerate(selected, 1):
         stage_harbor_task(pin, args.upstream_repo, args.tasks_dir)
@@ -253,11 +258,18 @@ def main(argv: list[str] | None = None) -> int:
             unpack_task_media(pin, zpath, args.cache_dir)
         print(f"[{idx}/{len(selected)}] staged {pin.task_id} ({pin.family})", flush=True)
 
-    counts = {
-        "smoke6.jsonl": write_jsonl(
-            [by_id[tid] for tid in SMOKE_6_TASKS], args.upstream_repo, args.data_dir / "smoke6.jsonl"
-        ),
-    }
+    if args.subset == "pilot2":
+        counts = {
+            "pilot2.jsonl": write_jsonl(
+                selected, args.upstream_repo, args.data_dir / "pilot2.jsonl", agent_name=args.agent_name
+            )
+        }
+    else:
+        counts = {
+            "smoke6.jsonl": write_jsonl(
+                [by_id[tid] for tid in SMOKE_6_TASKS], args.upstream_repo, args.data_dir / "smoke6.jsonl"
+            ),
+        }
     if args.subset == "all64":
         counts["eval64.jsonl"] = write_jsonl(all_pins, args.upstream_repo, args.data_dir / "eval64.jsonl")
         counts["noframes18.jsonl"] = write_jsonl(

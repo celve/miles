@@ -186,6 +186,35 @@ def _is_context_limit_error(status_code: int, body: str) -> bool:
     return any(hint in low for hint in _CONTEXT_LIMIT_HINTS)
 
 
+async def stage_materials(environment: BaseEnvironment, task_id: str, materials_tar_path: Path) -> None:
+    """Reset /workspace and unpack the task's materials: baked into the template, else uploaded from the cache."""
+    if not materials_tar_path.is_file():
+        raise FileNotFoundError(f"Cached materials tar not found: {materials_tar_path}")
+
+    baked = f"/opt/vbench_materials/{task_id}.tar"
+    prep = await environment.exec(
+        "rm -rf /workspace/materials /workspace/output /workspace/work /tests && "
+        "mkdir -p /workspace/materials /workspace/output /workspace/work && "
+        f"if [ -f {shlex.quote(baked)} ]; then "
+        f"tar -xf {shlex.quote(baked)} -C /workspace/materials && rm -rf /opt/vbench_materials && echo VBENCH_BAKED_OK; "
+        "else rm -rf /opt/vbench_materials && echo VBENCH_BAKED_MISSING; fi",
+        timeout_sec=120,
+    )
+    if prep.return_code != 0:
+        raise RuntimeError(f"Workspace reset failed ({prep.return_code}): {prep.stderr or prep.stdout}")
+    if "VBENCH_BAKED_OK" in (prep.stdout or ""):
+        return
+
+    async with upload_slot():
+        await environment.upload_file(materials_tar_path, "/tmp/materials.tar")
+    unpack = await environment.exec(
+        "tar -xf /tmp/materials.tar -C /workspace/materials && rm -f /tmp/materials.tar",
+        timeout_sec=120,
+    )
+    if unpack.return_code != 0:
+        raise RuntimeError(f"Materials unpack failed ({unpack.return_code}): {unpack.stderr or unpack.stdout}")
+
+
 class AgenticVBenchAgentOptions(AgentOptions):
     api_base: str = ""
     api_key: str = "dummy"
@@ -223,32 +252,7 @@ class AgenticVBenchAgent(BaseAgent):
 
     async def setup(self, environment: BaseEnvironment) -> None:
         opts = self._opts()
-        tar_path = Path(opts.materials_tar_path)
-        if not tar_path.is_file():
-            raise FileNotFoundError(f"Cached materials tar not found: {tar_path}")
-
-        baked = f"/opt/vbench_materials/{opts.task_id}.tar"
-        prep = await environment.exec(
-            "rm -rf /workspace/materials /workspace/output /workspace/work /tests && "
-            "mkdir -p /workspace/materials /workspace/output /workspace/work && "
-            f"if [ -f {shlex.quote(baked)} ]; then "
-            f"tar -xf {shlex.quote(baked)} -C /workspace/materials && rm -rf /opt/vbench_materials && echo VBENCH_BAKED_OK; "
-            "else rm -rf /opt/vbench_materials && echo VBENCH_BAKED_MISSING; fi",
-            timeout_sec=120,
-        )
-        if prep.return_code != 0:
-            raise RuntimeError(f"Workspace reset failed ({prep.return_code}): {prep.stderr or prep.stdout}")
-        if "VBENCH_BAKED_OK" in (prep.stdout or ""):
-            return
-
-        async with upload_slot():
-            await environment.upload_file(tar_path, "/tmp/materials.tar")
-        unpack = await environment.exec(
-            "tar -xf /tmp/materials.tar -C /workspace/materials && rm -f /tmp/materials.tar",
-            timeout_sec=120,
-        )
-        if unpack.return_code != 0:
-            raise RuntimeError(f"Materials unpack failed ({unpack.return_code}): {unpack.stderr or unpack.stdout}")
+        await stage_materials(environment, opts.task_id, Path(opts.materials_tar_path))
 
     async def _post_completion(
         self,
@@ -319,7 +323,9 @@ class AgenticVBenchAgent(BaseAgent):
             has_file_out = "unknown"
             try:
                 ls = await environment.exec("ls -la /workspace/output", timeout_sec=30)
-                has_file = await environment.exec("find /workspace/output -maxdepth 3 -type f | head -n 1", timeout_sec=15)
+                has_file = await environment.exec(
+                    "find /workspace/output -maxdepth 3 -type f | head -n 1", timeout_sec=15
+                )
                 listing = _truncate_text(ls.stdout or ls.stderr or "", 2000)
                 has_file_out = (has_file.stdout or "").strip()
             except Exception:
@@ -450,7 +456,11 @@ class AgenticVBenchAgent(BaseAgent):
                 )
             except Exception as exc:
                 if _is_cmd_timeout(exc):
-                    return json.dumps({"error": f"{name} timed out after 120s; reduce clip count or range and retry"}), None, False
+                    return (
+                        json.dumps({"error": f"{name} timed out after 120s; reduce clip count or range and retry"}),
+                        None,
+                        False,
+                    )
                 raise
             if res.return_code != 0:
                 return (

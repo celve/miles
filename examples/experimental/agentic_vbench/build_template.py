@@ -46,6 +46,16 @@ PYSEPM_PATCH = (
     "python3 -c \"import pathlib; p = pathlib.Path('/usr/local/lib/python3.12/site-packages/pysepm/qualityMeasures.py'); "
     "p.write_text(p.read_text().replace('np.NaN', 'np.nan'))\""
 )
+CLAUDE_CODE_VERSION = "2.1.352"
+# The linux-x64 checksum in the release's manifest.json.
+CLAUDE_CODE_SHA256 = "8bc94a846d365351c589c3e249b3c15de0f4fa7b17e32b903ad137d9cfdfa2fa"
+CLAUDE_CODE_INSTALL = (
+    "apt-get update && apt-get install -y --no-install-recommends procps && rm -rf /var/lib/apt/lists/* && "
+    "curl -fsSL -o /usr/local/bin/claude "
+    f"https://downloads.claude.ai/claude-code-releases/{CLAUDE_CODE_VERSION}/linux-x64/claude && "
+    f"echo '{CLAUDE_CODE_SHA256}  /usr/local/bin/claude' | sha256sum -c - && "
+    "chmod 755 /usr/local/bin/claude && claude --version"
+)
 VERIFY_IMPORTS = (
     "python3 -c 'import cv2, numpy, scipy, skimage, colour, soundfile, pesq, pystoi, librosa, onnxruntime, pysepm, srmrpy, PIL, matplotlib'"
     " && ffmpeg -version >/dev/null && ffprobe -version >/dev/null"
@@ -137,7 +147,7 @@ print(f'Baked {len(results)} verified materials tars ({total_mb:.1f} MiB total),
 """.strip()
 
 
-def recipe_digest(bake_materials: bool = False) -> str:
+def recipe_digest(bake_materials: bool = False, claude_code: bool = False) -> str:
     h = hashlib.sha256()
     for part in (BASE_IMAGE, " ".join(APT_PACKAGES), " ".join(PIP_PACKAGES), PYSEPM_PATCH):
         h.update(part.encode("utf-8"))
@@ -146,12 +156,17 @@ def recipe_digest(bake_materials: bool = False) -> str:
     if bake_materials:
         h.update(b"bake_materials:v1\0")
         h.update((HERE / "media_pins.json").read_bytes())
+    if claude_code:
+        h.update(CLAUDE_CODE_INSTALL.encode("utf-8"))
     return h.hexdigest()[:10]
 
 
-def default_template_name(prefix: str = "lin4112-agenticvbench-v1", *, bake_materials: bool = False) -> str:
+def default_template_name(
+    prefix: str = "lin4112-agenticvbench-v1", *, bake_materials: bool = False, claude_code: bool = False
+) -> str:
     tag = f"{prefix}-mat" if bake_materials else prefix
-    return f"{tag}-{recipe_digest(bake_materials=bake_materials)}"
+    tag = f"{tag}-cc" if claude_code else tag
+    return f"{tag}-{recipe_digest(bake_materials=bake_materials, claude_code=claude_code)}"
 
 
 def _put_cmd(dest: str, data: bytes, mode: str) -> str:
@@ -159,7 +174,7 @@ def _put_cmd(dest: str, data: bytes, mode: str) -> str:
     return f"mkdir -p $(dirname {dest}) && echo '{b64}' | base64 -d > {dest} && chmod {mode} {dest}"
 
 
-def build_e2b_template(*, bake_materials: bool = False):
+def build_e2b_template(*, bake_materials: bool = False, claude_code: bool = False):
     from e2b import Template
 
     apt_line = " ".join(APT_PACKAGES)
@@ -180,12 +195,16 @@ def build_e2b_template(*, bake_materials: bool = False):
         )
         .run_cmd(VERIFY_IMPORTS, user="root")
     )
+    if claude_code:
+        tpl = tpl.run_cmd(CLAUDE_CODE_INSTALL, user="root")
     if bake_materials:
         pins_gz = gzip.compress((HERE / "media_pins.json").read_bytes(), compresslevel=9)
         tpl = (
             tpl.run_cmd(_put_cmd("/tmp/media_pins.json.gz", pins_gz, "0644"), user="root")
             .run_cmd(_put_cmd("/tmp/bake_materials.py", _BAKE_MATERIALS_SCRIPT.encode("utf-8"), "0755"), user="root")
-            .run_cmd("python3 /tmp/bake_materials.py && rm -f /tmp/bake_materials.py /tmp/media_pins.json.gz", user="root")
+            .run_cmd(
+                "python3 /tmp/bake_materials.py && rm -f /tmp/bake_materials.py /tmp/media_pins.json.gz", user="root"
+            )
         )
     return tpl.set_workdir("/workspace")
 
@@ -198,12 +217,17 @@ def _status_str(status) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--name", default="")
-    parser.add_argument("--bake-materials", action="store_true", help="Pre-cache SHA256-verified policy input tars (never golden/tests) in /opt/vbench_materials.")
+    parser.add_argument(
+        "--bake-materials",
+        action="store_true",
+        help="Pre-cache SHA256-verified policy input tars (never golden/tests) in /opt/vbench_materials.",
+    )
+    parser.add_argument("--claude-code", action="store_true", help="Bake the pinned Claude Code CLI.")
     parser.add_argument("--cpu", type=int, default=4)
     parser.add_argument("--memory-mb", type=int, default=8192)
     args = parser.parse_args(argv)
     if not args.name:
-        args.name = default_template_name(bake_materials=args.bake_materials)
+        args.name = default_template_name(bake_materials=args.bake_materials, claude_code=args.claude_code)
 
     install_macos_system_dns()
     from e2b import Template
@@ -219,7 +243,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"building AgentENV template {args.name} ({args.cpu} vCPU, {args.memory_mb} MiB)...", flush=True)
     started = time.time()
     info = Template.build_in_background(
-        build_e2b_template(bake_materials=args.bake_materials),
+        build_e2b_template(bake_materials=args.bake_materials, claude_code=args.claude_code),
         args.name,
         cpu_count=args.cpu,
         memory_mb=args.memory_mb,
