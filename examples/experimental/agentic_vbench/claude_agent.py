@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shlex
+from collections.abc import Awaitable
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import urlsplit
 
 from agent import ModelServiceError, stage_materials
 from harbor.agents.installed.claude_code import ClaudeCode, ClaudeCodeOptions
@@ -36,22 +39,58 @@ class ClaudeCodeVBenchOptions(ClaudeCodeOptions):
     append_system_prompt: Annotated[str | None, Cli("--append-system-prompt")] = SYSTEM_PROMPT
 
 
+# Runs in the policy sandbox: a TCP connect to each blocked target, and one GET through the bridge.
+_PROBE = """
+import json, socket, sys, urllib.error, urllib.request
+report = {}
+for name, host, port in json.loads(sys.argv[1]):
+    try:
+        socket.create_connection((host, port), timeout=8).close()
+        report[name] = "connected"
+    except OSError as exc:
+        report[name] = type(exc).__name__
+try:
+    urllib.request.urlopen(sys.argv[2], timeout=60)
+    report["bridge"] = "200"
+except urllib.error.HTTPError as exc:
+    report["bridge"] = str(exc.code)
+except OSError as exc:
+    report["bridge"] = type(exc).__name__
+print(json.dumps(report))
+"""
+
+
 async def probe_isolation(environment: BaseEnvironment, session_url: str) -> dict[str, str]:
-    """curl's exit code per target: the bridge must answer; the internet and the session server must not."""
-    targets = {
-        "bridge": f"http://127.0.0.1:{BRIDGE_PORT}/",
-        "public_name": "https://api.anthropic.com",
-        "public_ip": "http://1.1.1.1",
-        "session_server": session_url,
-    }
-    script = "; ".join(
-        f"curl -s -o /dev/null -m 8 {shlex.quote(url)}; echo {name}=$?" for name, url in targets.items()
-    )
-    result = await environment.exec(script, timeout_sec=60)
-    codes = dict(word.split("=", 1) for word in (result.stdout or "").split() if "=" in word)
-    if codes.get("bridge") != "0" or any(codes.get(name, "0") == "0" for name in targets if name != "bridge"):
-        raise RuntimeError(f"the policy sandbox's network is not isolated as intended: {codes}")
-    return codes
+    """The bridge must answer with its refusal; no blocked target may accept a connection."""
+    session = urlsplit(session_url)
+    blocked = [
+        ("public_name", "api.anthropic.com", 443),
+        ("public_ip", "1.1.1.1", 80),
+        ("session_server", session.hostname, session.port),
+    ]
+    command = f"python3 -c {shlex.quote(_PROBE)} {shlex.quote(json.dumps(blocked))} http://127.0.0.1:{BRIDGE_PORT}/"
+    result = await environment.exec(command, timeout_sec=120)
+    report = json.loads((result.stdout or "{}").strip().splitlines()[-1])
+    if report.get("bridge") != "404" or any(report.get(name, "connected") == "connected" for name, _, _ in blocked):
+        raise RuntimeError(f"the policy sandbox's network is not isolated as intended: {report}")
+    return report
+
+
+async def run_through_bridge(bridge: SessionBridge, cli: Awaitable[None]) -> None:
+    """Await the CLI's run; a model service that failed it, or a broken bridge, fails the run as infrastructure."""
+    run, broken = asyncio.ensure_future(cli), asyncio.ensure_future(bridge.broken.wait())
+    try:
+        await asyncio.wait({run, broken}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        broken.cancel()
+        if not run.done():
+            run.cancel()
+            await asyncio.gather(run, return_exceptions=True)
+    error = None if run.cancelled() else run.exception()
+    if bridge.broken.is_set() or bridge.last_call_failed or (error and bridge.stats["infra_errors"]):
+        raise ModelServiceError(f"model service failed: {bridge.stats['infra_errors'][-1]}") from error
+    if error:
+        raise error
 
 
 class ClaudeCodeVBenchAgent(ClaudeCode):
@@ -70,11 +109,7 @@ class ClaudeCodeVBenchAgent(ClaudeCode):
         try:
             async with bridge:
                 self._report["isolation"] = await probe_isolation(environment, self.options.session_url)
-                await super().run(instruction, environment, context)
-        except Exception as exc:
-            if bridge.stats["infra_errors"]:
-                raise ModelServiceError(f"model service failed: {bridge.stats['infra_errors'][0]}") from exc
-            raise
+                await run_through_bridge(bridge, super().run(instruction, environment, context))
         finally:
             self.logs_dir.mkdir(parents=True, exist_ok=True)
             (self.logs_dir / "session_bridge.json").write_text(json.dumps(self._report) + "\n", encoding="utf-8")

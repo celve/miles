@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 import io
 import json
 import uuid
@@ -146,8 +147,10 @@ class TokenSpaceChatBackend:
 
     def _reply(self, payload: dict) -> dict:
         index = len(self.calls) - 1
-        output_ids = self.vlm.tokenizer.encode(f"reply {index}", add_special_tokens=False)
         scripted = self.replies[index] if index < len(self.replies) else None
+        text = scripted["_tokens"] if scripted else f"reply {index}"
+        output_ids = self.vlm.tokenizer.encode(text, add_special_tokens=False)
+        scripted = scripted and {key: value for key, value in scripted.items() if key != "_tokens"}
         choice = {
             "index": 0,
             "message": scripted or {"role": "assistant", "content": f"reply {index}"},
@@ -156,7 +159,9 @@ class TokenSpaceChatBackend:
                 "id": f"chat-{index}",
                 "completion_tokens": len(output_ids),
                 "weight_version": "w0",
-                "output_token_logprobs": [[-0.1, token_id, None] for token_id in output_ids],
+                "output_token_logprobs": [
+                    [-(index + 1) - position / 1000, token_id, None] for position, token_id in enumerate(output_ids)
+                ],
             },
         }
         if payload.get("return_prompt_token_ids"):
@@ -417,22 +422,45 @@ class TestRunMediaDir:
 
 def _read_call(call_id: str, path: str) -> dict:
     function = {"name": "Read", "arguments": json.dumps({"file_path": path})}
-    return {
-        "role": "assistant",
-        "content": "",
-        "tool_calls": [{"id": call_id, "type": "function", "function": function}],
-    }
+    tokens = f"<tool_call>\n<function=Read>\n<parameter=file_path>\n{path}\n</parameter>\n</function>\n</tool_call>"
+    call = {"id": call_id, "type": "function", "function": function}
+    return {"role": "assistant", "content": "", "tool_calls": [call], "_tokens": tokens}
 
 
-def _post_messages(url: str, session_id: str, messages: list[dict]) -> requests.Response:
+def _streamed_tool_use(url: str, session_id: str, messages: list[dict]) -> list[dict]:
+    """Post as Claude Code does, streaming, and rebuild the reply's content blocks from the events."""
     tool = {"name": "Read", "input_schema": {"type": "object", "properties": {"file_path": {"type": "string"}}}}
-    payload = {"model": "model", "max_tokens": 16, "system": "s", "tools": [tool], "messages": messages}
-    return requests.post(f"{url}/sessions/{session_id}/v1/messages", json=payload, timeout=20.0)
+    payload = {
+        "model": "model",
+        "max_tokens": 64,
+        "system": "s",
+        "tools": [tool],
+        "messages": messages,
+        "stream": True,
+    }
+    response = requests.post(f"{url}/sessions/{session_id}/v1/messages?beta=true", json=payload, timeout=20.0)
+    assert response.status_code == 200, response.content
+    blocks: dict[int, dict] = {}
+    for line in response.text.splitlines():
+        if not line.startswith("data: "):
+            continue
+        event = json.loads(line[len("data: ") :])
+        if event["type"] == "content_block_start":
+            blocks[event["index"]] = dict(event["content_block"])
+        elif event["type"] == "content_block_delta" and event["delta"]["type"] == "input_json_delta":
+            blocks[event["index"]]["partial"] = (
+                blocks[event["index"]].get("partial", "") + event["delta"]["partial_json"]
+            )
+    for block in blocks.values():
+        if block["type"] == "tool_use":
+            block["input"] = json.loads(block.pop("partial"))
+    return [blocks[index] for index in sorted(blocks)]
 
 
 @pytest.mark.parametrize("media", [{}, INLINE], ids=["shared", "inline"])
 def test_claude_code_read_images_are_recorded_in_token_space(qwen38, tmp_path, media):
     replies = [_read_call("call_a", "/workspace/a.png"), _read_call("call_b", "/workspace/b.png")]
+    sent_replies = [reply["_tokens"] for reply in replies] + ["reply 2"]
     with session_server(qwen38, tmp_path, replies=replies, **QWEN38, **media) as env:
         session_id = _create_session(env.url)
         # Claude Code 2.1.352's shape: an inline system message whose cache_control block turns into a plain
@@ -441,16 +469,15 @@ def test_claude_code_read_images_are_recorded_in_token_space(qwen38, tmp_path, m
         inline_system = {"type": "text", "text": "# Environment", "cache_control": {"type": "ephemeral"}}
         messages = [{"role": "user", "content": prompt}, {"role": "system", "content": [inline_system]}]
         for image, note in ((SHOT1, []), (SHOT2, [{"type": "text", "text": "frame grid"}])):
-            response = _post_messages(env.url, session_id, messages)
-            assert response.status_code == 200, response.content
-            (call,) = [block for block in response.json()["content"] if block["type"] == "tool_use"]
+            (call,) = [
+                block for block in _streamed_tool_use(env.url, session_id, messages) if block["type"] == "tool_use"
+            ]
             source = {"type": "base64", "media_type": "image/png", "data": base64.b64encode(image).decode("ascii")}
             content = [*note, {"type": "image", "source": source}]
             result = {"type": "tool_result", "tool_use_id": call["id"], "content": content}
             messages[1] = {"role": "system", "content": inline_system["text"]}
             messages += [{"role": "assistant", "content": [call]}, {"role": "user", "content": [result]}]
-        response = _post_messages(env.url, session_id, messages)
-        assert response.status_code == 200, response.content
+        _streamed_tool_use(env.url, session_id, messages)
 
         tool_messages = [message for message in env.backend.calls[-1]["messages"] if message["role"] == "tool"]
         assert [message["tool_call_id"] for message in tool_messages] == ["call_a", "call_b"]
@@ -458,9 +485,24 @@ def test_claude_code_read_images_are_recorded_in_token_space(qwen38, tmp_path, m
         assert kinds == [["image_url"], ["text", "image_url"]]
 
         (sample,) = collect(env, session_id)
-        images = sample.multimodal_inputs["images"]
-        assert len(images) == 2
-        assert sample.tokens.count(qwen38.pad_id) == sum(env.backend._count(ref) for ref in images)
-        sampled = sum(len(qwen38.tokenizer.encode(f"reply {i}", add_special_tokens=False)) for i in range(3))
-        assert sum(sample.loss_mask) == sampled
+        refs = sample.multimodal_inputs["images"]
+        stored = [
+            base64.b64decode(ref.partition(",")[2]) if ref.startswith("data:") else Path(ref).read_bytes()
+            for ref in refs
+        ]
+        assert stored == [SHOT1, SHOT2], "each image, byte for byte, in the order it was read"
+        assert sample.tokens.count(qwen38.pad_id) == sum(env.backend._count(ref) for ref in refs)
+
+        encode = functools.partial(qwen38.tokenizer.encode, add_special_tokens=False)
+        outputs = [encode(text) for text in sent_replies]
+        response = sample.tokens[-sample.response_length :]
+        sampled = [
+            (token, lp)
+            for token, lp, mask in zip(response, sample.rollout_log_probs, sample.loss_mask, strict=True)
+            if mask
+        ]
+        assert [token for token, _ in sampled] == [token for ids in outputs for token in ids]
+        assert [lp for _, lp in sampled] == pytest.approx(
+            [-(turn + 1) - position / 1000 for turn, ids in enumerate(outputs) for position in range(len(ids))]
+        )
         assert len(sample.loss_mask) == len(sample.rollout_log_probs) == sample.response_length

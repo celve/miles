@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import socket
+import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,8 +20,8 @@ from miles.utils.http_utils import find_available_port
 
 
 class _LocalSandbox:
-    def __init__(self, root: Path, port: int) -> None:
-        self.root, self.port = root, port
+    def __init__(self, root: Path, port: int, *, lose_replies: bool = False) -> None:
+        self.root, self.port, self.lose_replies = root, port, lose_replies
         self.files = SimpleNamespace(write=self._write)
         self.commands = SimpleNamespace(run=self._run, send_stdin=self._send_stdin, kill=self._kill)
 
@@ -41,19 +44,28 @@ class _LocalSandbox:
                 on_stdout(chunk.decode())
 
         self.pump = asyncio.create_task(pump())
-        return SimpleNamespace(pid=self.process.pid)
+        return SimpleNamespace(pid=self.process.pid, wait=self.process.wait)
 
     async def _send_stdin(self, pid: int, data: str) -> None:
+        if self.lose_replies:
+            raise ConnectionError("envd dropped the stream")
         self.process.stdin.write(data.encode())
         await self.process.stdin.drain()
 
     async def _kill(self, pid: int) -> None:
-        self.process.kill()
+        if self.process.returncode is None:
+            self.process.kill()
         await self.process.wait()
 
 
 class _Upstream(BaseHTTPRequestHandler):
     seen: list[tuple[str, bytes]] = []
+    failures = {
+        b"boom": (500, "server error"),
+        b"toolong": (400, "This model's maximum context length is 9 tokens."),
+        b"cut": (409, "cannot extend a truncated generation"),
+        b"badimage": (400, "image content blocks must carry base64 data"),
+    }
 
     def log_message(self, *args):
         pass
@@ -61,8 +73,8 @@ class _Upstream(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers["content-length"]))
         self.seen.append((self.path, body))
-        status = 500 if b"boom" in body else 200
-        reply = b"event: message_stop\ndata: {}\n\n"
+        status, text = self.failures.get(body, (200, "event: message_stop\ndata: {}\n\n"))
+        reply = text.encode()
         self.send_response(status)
         self.send_header("content-type", "text/event-stream")
         self.send_header("content-length", str(len(reply)))
@@ -79,54 +91,121 @@ def upstream():
     server.shutdown()
 
 
+def _client(port: int) -> httpx.AsyncClient:
+    return httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=30)
+
+
 def test_the_bridge_carries_only_its_sessions_messages_calls(tmp_path: Path, upstream: str):
     port = find_available_port(18100)
-    local = f"http://127.0.0.1:{port}"
     image = b'{"messages": "' + b"A" * 200_000 + b'"}'
 
     async def calls():
         bridge = SessionBridge(_LocalSandbox(tmp_path, port), upstream)
-        async with bridge, httpx.AsyncClient(base_url=local, trust_env=False, timeout=30) as client:
+        async with bridge, _client(port) as client:
             sent = await client.post("/sessions/s1/v1/messages?beta=true", content=image)
             refused = [
                 await client.post("/sessions/s2/v1/messages", content=b"{}"),
                 await client.get("/sessions/s1"),
                 await client.post("/sessions/s1/v1/chat/completions", content=b"{}"),
             ]
-            failed = await client.post("/sessions/s1/v1/messages", content=b"boom")
-        return bridge, sent, refused, failed
+        return bridge, sent, refused
 
-    bridge, sent, refused, failed = asyncio.run(calls())
+    bridge, sent, refused = asyncio.run(calls())
 
     assert (sent.status_code, sent.headers["content-type"]) == (200, "text/event-stream")
     assert sent.content == b"event: message_stop\ndata: {}\n\n"
-    assert _Upstream.seen[0] == ("/sessions/s1/v1/messages?beta=true", image)
+    assert _Upstream.seen == [("/sessions/s1/v1/messages?beta=true", image)]
     assert [reply.status_code for reply in refused] == [404, 404, 404]
-    assert failed.status_code == 500
-    assert [path for path, _ in _Upstream.seen] == ["/sessions/s1/v1/messages?beta=true", "/sessions/s1/v1/messages"]
-    assert (bridge.stats["messages_calls"], bridge.stats["refused_calls"]) == (2, 3)
-    assert len(bridge.stats["infra_errors"]) == 1 and not bridge.stats["upstream_errors"]
+    assert (bridge.stats["messages_calls"], bridge.stats["refused_calls"]) == (1, 3)
+    assert not bridge.broken.is_set() and not bridge.stats["infra_errors"]
 
 
 @pytest.mark.parametrize(
-    "codes,isolated",
+    "body,kind",
+    [(b"toolong", "upstream_errors"), (b"cut", "upstream_errors"), (b"boom", "infra_errors")]
+    + [(b"badimage", "infra_errors")],
+)
+def test_only_the_policys_own_refusals_are_not_infrastructure(tmp_path: Path, upstream: str, body: bytes, kind: str):
+    port = find_available_port(18100)
+
+    async def call():
+        bridge = SessionBridge(_LocalSandbox(tmp_path, port), upstream)
+        async with bridge, _client(port) as client:
+            reply = await client.post("/sessions/s1/v1/messages", content=body)
+        return bridge, reply
+
+    bridge, reply = asyncio.run(call())
+
+    assert reply.status_code == _Upstream.failures[body][0]
+    assert len(bridge.stats[kind]) == 1 and bridge.last_call_failed == (kind == "infra_errors")
+
+
+@pytest.mark.parametrize("fault", ["reply lost", "bridge killed"])
+def test_a_reply_the_cli_cannot_receive_fails_the_run_as_infrastructure(tmp_path: Path, upstream: str, fault: str):
+    pytest.importorskip("harbor")
+    from agent import ModelServiceError
+    from claude_agent import run_through_bridge
+
+    port = find_available_port(18100)
+    sandbox = _LocalSandbox(tmp_path, port, lose_replies=fault == "reply lost")
+
+    async def cli():
+        async with _client(port) as client:
+            if fault == "bridge killed":
+                sandbox.process.kill()
+            else:
+                await client.post("/sessions/s1/v1/messages", content=b"{}")
+        await asyncio.sleep(3600)
+
+    async def run():
+        async with SessionBridge(sandbox, upstream) as bridge:
+            await asyncio.wait_for(run_through_bridge(bridge, cli()), timeout=20)
+
+    with pytest.raises(ModelServiceError, match="did not reach the CLI" if fault == "reply lost" else "bridge"):
+        asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "report,isolated",
     [
-        ("bridge=0 public_name=6 public_ip=7 session_server=7", True),
-        ("bridge=0 public_name=0 public_ip=7 session_server=7", False),
-        ("bridge=0 public_name=6 public_ip=7 session_server=0", False),
-        ("bridge=7 public_name=6 public_ip=7 session_server=7", False),
+        ({"bridge": "404", "public_name": "gaierror", "public_ip": "OSError", "session_server": "TimeoutError"}, True),
+        ({"bridge": "404", "public_name": "connected", "public_ip": "OSError", "session_server": "OSError"}, False),
+        ({"bridge": "404", "public_name": "OSError", "public_ip": "OSError", "session_server": "connected"}, False),
+        ({"bridge": "URLError", "public_name": "OSError", "public_ip": "OSError", "session_server": "OSError"}, False),
+        ({"bridge": "404", "public_name": "OSError", "public_ip": "OSError"}, False),
     ],
 )
-def test_the_isolation_probe_requires_the_bridge_and_nothing_else(codes: str, isolated: bool):
+def test_the_isolation_probe_requires_the_bridge_and_nothing_else(report: dict, isolated: bool):
     pytest.importorskip("harbor")
     from claude_agent import probe_isolation
 
     class Environment:
         async def exec(self, command: str, timeout_sec: int):
-            return SimpleNamespace(stdout=codes.replace(" ", "\n"))
+            return SimpleNamespace(stdout=json.dumps(report) + "\n")
 
     if isolated:
-        assert asyncio.run(probe_isolation(Environment(), "http://10.0.0.1:30100/sessions/s1"))["bridge"] == "0"
+        assert asyncio.run(probe_isolation(Environment(), "http://10.0.0.1:30100/sessions/s1")) == report
     else:
         with pytest.raises(RuntimeError, match="not isolated"):
             asyncio.run(probe_isolation(Environment(), "http://10.0.0.1:30100/sessions/s1"))
+
+
+def test_the_probe_script_tells_a_connection_from_a_block(upstream: str):
+    pytest.importorskip("harbor")
+    from claude_agent import _PROBE
+
+    listener = socket.create_server(("127.0.0.1", 0))
+    closed = find_available_port(18300)
+    targets = [("open", "127.0.0.1", listener.getsockname()[1]), ("closed", "127.0.0.1", closed)]
+    server = upstream.rsplit("/sessions", 1)[0]
+    output = subprocess.run(
+        [sys.executable, "-c", _PROBE, json.dumps(targets), server],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=120,
+    ).stdout
+    listener.close()
+
+    report = json.loads(output)
+    assert (report["open"], report["closed"], report["bridge"]) == ("connected", "ConnectionRefusedError", "501")

@@ -18,6 +18,8 @@ BRIDGE_PORT = 18080
 _SCRIPT = Path(__file__).resolve().parent / "sandbox_bridge.py"
 _REMOTE_SCRIPT = "/tmp/sandbox_bridge.py"
 _UPSTREAM_TIMEOUT_S = 900.0
+# The session server's wording when the prompt leaves no room for a reply within --max-seq-len.
+_CONTEXT_LIMIT = "maximum context length"
 
 
 def local_session_url(session_url: str) -> str:
@@ -27,6 +29,11 @@ def local_session_url(session_url: str) -> str:
 
 def _error_body(kind: str, message: str) -> bytes:
     return json.dumps({"type": "error", "error": {"type": kind, "message": message}}).encode()
+
+
+def _policy_caused(status: int, body: str) -> bool:
+    """Refusals the policy brought on itself: a history too long, or one extending a length-cut reply."""
+    return status == 409 or (status == 400 and _CONTEXT_LIMIT in body)
 
 
 class SessionBridge:
@@ -42,12 +49,16 @@ class SessionBridge:
             "upstream_errors": [],
             "infra_errors": [],
         }
+        # Set once a reply cannot reach the CLI: the session may hold a turn the CLI never saw.
+        self.broken = asyncio.Event()
+        self.last_call_failed = False
         self._buffer = ""
         self._ready = asyncio.Event()
         self._tasks: set[asyncio.Task] = set()
         self._stdin_lock = asyncio.Lock()
         self._client = httpx.AsyncClient(timeout=httpx.Timeout(_UPSTREAM_TIMEOUT_S, connect=30.0), trust_env=False)
         self._process: Any = None
+        self._watcher: asyncio.Task | None = None
 
     async def __aenter__(self) -> SessionBridge:
         await self.sandbox.files.write(_REMOTE_SCRIPT, _SCRIPT.read_text(encoding="utf-8"), user="root")
@@ -60,9 +71,12 @@ class SessionBridge:
             on_stdout=self._on_stdout,
         )
         await asyncio.wait_for(self._ready.wait(), timeout=60)
+        self._watcher = asyncio.create_task(self._watch_process())
         return self
 
     async def __aexit__(self, *exc_info: object) -> None:
+        if self._watcher is not None:
+            self._watcher.cancel()
         for task in list(self._tasks):
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
@@ -78,16 +92,32 @@ class SessionBridge:
             if line == "ready":
                 self._ready.set()
                 continue
-            task = asyncio.create_task(self._answer(json.loads(line)))
+            task = asyncio.create_task(self._answer(line))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
 
-    async def _answer(self, call: dict[str, Any]) -> None:
-        status, content_type, data = await self._forward(call)
-        reply = {"id": call["id"], "status": status, "content_type": content_type}
-        reply["body"] = base64.b64encode(data).decode("ascii")
-        async with self._stdin_lock:
-            await self.sandbox.commands.send_stdin(self._process.pid, json.dumps(reply) + "\n")
+    def _fail(self, reason: str) -> None:
+        self.stats["infra_errors"].append(reason[:400])
+        self.broken.set()
+
+    async def _watch_process(self) -> None:
+        try:
+            await self._process.wait()
+        except Exception as exc:
+            self._fail(f"the sandbox bridge's stream failed: {type(exc).__name__}: {exc}")
+        else:
+            self._fail("the sandbox bridge exited")
+
+    async def _answer(self, line: str) -> None:
+        try:
+            call = json.loads(line)
+            status, content_type, data = await self._forward(call)
+            reply = {"id": call["id"], "status": status, "content_type": content_type}
+            reply["body"] = base64.b64encode(data).decode("ascii")
+            async with self._stdin_lock:
+                await self.sandbox.commands.send_stdin(self._process.pid, json.dumps(reply) + "\n")
+        except Exception as exc:
+            self._fail(f"a reply did not reach the CLI: {type(exc).__name__}: {exc}")
 
     async def _forward(self, call: dict[str, Any]) -> tuple[int, str, bytes]:
         path = urlsplit(call["path"])
@@ -102,13 +132,13 @@ class SessionBridge:
             response = await self._client.post(url, content=base64.b64decode(call["body"]), headers=headers)
         except httpx.HTTPError as exc:
             self.stats["infra_errors"].append(f"{type(exc).__name__}: {exc}"[:400])
+            self.last_call_failed = True
             return 502, "application/json", _error_body("api_error", "the session server did not answer")
+        self.last_call_failed = False
         if response.status_code != 200:
-            # A refused request (a context limit, say) is the policy's; a failing server is not.
-            kind = (
-                "infra_errors"
-                if response.status_code >= 500 or response.status_code in (408, 429)
-                else "upstream_errors"
-            )
+            # Anything else, a request this route refuses included, is the harness failing and not the policy.
+            policy = _policy_caused(response.status_code, response.text)
+            self.last_call_failed = not policy
+            kind = "upstream_errors" if policy else "infra_errors"
             self.stats[kind].append(f"HTTP {response.status_code}: {response.text}"[:400])
         return response.status_code, response.headers.get("content-type", "application/json"), response.content
