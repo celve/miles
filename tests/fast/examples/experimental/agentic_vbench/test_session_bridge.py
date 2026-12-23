@@ -60,6 +60,7 @@ class _LocalSandbox:
 
 class _Upstream(BaseHTTPRequestHandler):
     seen: list[tuple[str, bytes]] = []
+    late_system: list[str] = []
     failures = {
         b"boom": (500, "server error"),
         b"toolong": (400, "This model's maximum context length is 9 tokens."),
@@ -72,8 +73,11 @@ class _Upstream(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["content-length"]))
+        first = body not in [seen for _, seen in self.seen]
         self.seen.append((self.path, body))
-        status, text = self.failures.get(body, (200, "event: message_stop\ndata: {}\n\n"))
+        self.late_system.append(self.headers["x-miles-late-system-messages"])
+        ok = (200, "event: message_stop\ndata: {}\n\n")
+        status, text = (500, "server error") if body == b"flaky" and first else self.failures.get(body, ok)
         reply = text.encode()
         self.send_response(status)
         self.send_header("content-type", "text/event-stream")
@@ -84,7 +88,7 @@ class _Upstream(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def upstream():
-    _Upstream.seen = []
+    _Upstream.seen, _Upstream.late_system = [], []
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_address[1]}/sessions/s1"
@@ -115,6 +119,7 @@ def test_the_bridge_carries_only_its_sessions_messages_calls(tmp_path: Path, ups
     assert (sent.status_code, sent.headers["content-type"]) == (200, "text/event-stream")
     assert sent.content == b"event: message_stop\ndata: {}\n\n"
     assert _Upstream.seen == [("/sessions/s1/v1/messages?beta=true", image)]
+    assert _Upstream.late_system == ["in-place"]
     assert [reply.status_code for reply in refused] == [404, 404, 404]
     assert (bridge.stats["messages_calls"], bridge.stats["refused_calls"]) == (1, 3)
     assert not bridge.broken.is_set() and not bridge.stats["infra_errors"]
@@ -137,7 +142,27 @@ def test_only_the_policys_own_refusals_are_not_infrastructure(tmp_path: Path, up
     bridge, reply = asyncio.run(call())
 
     assert reply.status_code == _Upstream.failures[body][0]
-    assert len(bridge.stats[kind]) == 1 and bridge.last_call_failed == (kind == "infra_errors")
+    assert [name for name in ("upstream_errors", "infra_errors") if bridge.stats[name]] == [kind]
+
+
+def test_a_retry_that_succeeds_does_not_excuse_a_failed_model_call(tmp_path: Path, upstream: str):
+    pytest.importorskip("harbor")
+    from agent import ModelServiceError
+    from claude_agent import run_through_bridge
+
+    port = find_available_port(18100)
+
+    async def cli():
+        async with _client(port) as client:
+            replies = [await client.post("/sessions/s1/v1/messages", content=b"flaky") for _ in range(2)]
+        assert [reply.status_code for reply in replies] == [500, 200]
+
+    async def run():
+        async with SessionBridge(_LocalSandbox(tmp_path, port), upstream) as bridge:
+            await run_through_bridge(bridge, cli())
+
+    with pytest.raises(ModelServiceError, match="HTTP 500"):
+        asyncio.run(run())
 
 
 @pytest.mark.parametrize("fault", ["reply lost", "bridge killed"])

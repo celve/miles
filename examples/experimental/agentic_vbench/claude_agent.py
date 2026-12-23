@@ -77,7 +77,8 @@ async def probe_isolation(environment: BaseEnvironment, session_url: str) -> dic
 
 
 async def run_through_bridge(bridge: SessionBridge, cli: Awaitable[None]) -> None:
-    """Await the CLI's run; a model service that failed it, or a broken bridge, fails the run as infrastructure."""
+    """Await the CLI's run; a failed model call or a broken bridge fails the run as infrastructure, even if the CLI
+    retried past it: the session may have recorded the turn whose reply was lost."""
     run, broken = asyncio.ensure_future(cli), asyncio.ensure_future(bridge.broken.wait())
     try:
         await asyncio.wait({run, broken}, return_when=asyncio.FIRST_COMPLETED)
@@ -87,8 +88,8 @@ async def run_through_bridge(bridge: SessionBridge, cli: Awaitable[None]) -> Non
             run.cancel()
             await asyncio.gather(run, return_exceptions=True)
     error = None if run.cancelled() else run.exception()
-    if bridge.broken.is_set() or bridge.last_call_failed or (error and bridge.stats["infra_errors"]):
-        raise ModelServiceError(f"model service failed: {bridge.stats['infra_errors'][-1]}") from error
+    if bridge.stats["infra_errors"]:
+        raise ModelServiceError(f"model service failed: {bridge.stats['infra_errors'][0]}") from error
     if error:
         raise error
 

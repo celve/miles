@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from miles.rollout.session.anthropic_adapter import LATE_SYSTEM_HEADER
+
 logger = logging.getLogger(__name__)
 
 BRIDGE_PORT = 18080
@@ -51,7 +53,6 @@ class SessionBridge:
         }
         # Set once a reply cannot reach the CLI: the session may hold a turn the CLI never saw.
         self.broken = asyncio.Event()
-        self.last_call_failed = False
         self._buffer = ""
         self._ready = asyncio.Event()
         self._tasks: set[asyncio.Task] = set()
@@ -127,18 +128,15 @@ class SessionBridge:
             return 404, "application/json", body
         self.stats["messages_calls"] += 1
         url = f"{self.session_url}/v1/messages" + (f"?{path.query}" if path.query else "")
-        headers = {"content-type": "application/json"}
+        # Claude Code adds system notes mid-conversation; in the leading prompt they would branch the session.
+        headers = {"content-type": "application/json", LATE_SYSTEM_HEADER: "in-place"}
         try:
             response = await self._client.post(url, content=base64.b64decode(call["body"]), headers=headers)
         except httpx.HTTPError as exc:
             self.stats["infra_errors"].append(f"{type(exc).__name__}: {exc}"[:400])
-            self.last_call_failed = True
             return 502, "application/json", _error_body("api_error", "the session server did not answer")
-        self.last_call_failed = False
         if response.status_code != 200:
             # Anything else, a request this route refuses included, is the harness failing and not the policy.
-            policy = _policy_caused(response.status_code, response.text)
-            self.last_call_failed = not policy
-            kind = "upstream_errors" if policy else "infra_errors"
+            kind = "upstream_errors" if _policy_caused(response.status_code, response.text) else "infra_errors"
             self.stats[kind].append(f"HTTP {response.status_code}: {response.text}"[:400])
         return response.status_code, response.headers.get("content-type", "application/json"), response.content

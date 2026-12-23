@@ -427,7 +427,7 @@ def _read_call(call_id: str, path: str) -> dict:
     return {"role": "assistant", "content": "", "tool_calls": [call], "_tokens": tokens}
 
 
-def _streamed_tool_use(url: str, session_id: str, messages: list[dict]) -> list[dict]:
+def _streamed_tool_use(url: str, session_id: str, messages: list[dict], headers: dict | None = None) -> list[dict]:
     """Post as Claude Code does, streaming, and rebuild the reply's content blocks from the events."""
     tool = {"name": "Read", "input_schema": {"type": "object", "properties": {"file_path": {"type": "string"}}}}
     payload = {
@@ -438,7 +438,8 @@ def _streamed_tool_use(url: str, session_id: str, messages: list[dict]) -> list[
         "messages": messages,
         "stream": True,
     }
-    response = requests.post(f"{url}/sessions/{session_id}/v1/messages?beta=true", json=payload, timeout=20.0)
+    url = f"{url}/sessions/{session_id}/v1/messages?beta=true"
+    response = requests.post(url, json=payload, headers=headers, timeout=20.0)
     assert response.status_code == 200, response.content
     blocks: dict[int, dict] = {}
     for line in response.text.splitlines():
@@ -508,20 +509,23 @@ def test_claude_code_read_images_are_recorded_in_token_space(qwen38, tmp_path, m
         assert len(sample.loss_mask) == len(sample.rollout_log_probs) == sample.response_length
 
 
-def test_a_note_claude_code_adds_after_a_tool_result_keeps_one_history(qwen38, tmp_path):
-    # Qwen3.8 has no inline system role, so the converter would merge a later system note into the first message.
+@pytest.mark.parametrize("headers,in_place", [({"x-miles-late-system-messages": "in-place"}, True), (None, False)])
+def test_a_later_system_note_stays_in_place_only_when_the_request_asks(qwen38, tmp_path, headers, in_place):
+    # Qwen3.8 has no inline system role, so by default the converter merges a later system note into the first message.
     replies = [_read_call("call_a", "/workspace/output/solution.json")]
     with session_server(qwen38, tmp_path, replies=replies, **QWEN38) as env:
         session_id = _create_session(env.url)
         messages = [{"role": "user", "content": "look"}, {"role": "system", "content": "# Environment"}]
-        (call,) = [block for block in _streamed_tool_use(env.url, session_id, messages) if block["type"] == "tool_use"]
+        first = _streamed_tool_use(env.url, session_id, messages, headers)
+        (call,) = [block for block in first if block["type"] == "tool_use"]
         result = {"type": "tool_result", "tool_use_id": call["id"], "content": "{}"}
         note = {"role": "system", "content": "Note: solution.json changed on disk since you last read it."}
         messages += [{"role": "assistant", "content": [call]}, {"role": "user", "content": [result]}, note]
-        _streamed_tool_use(env.url, session_id, messages)
+        _streamed_tool_use(env.url, session_id, messages, headers)
 
         sent = env.backend.calls[-1]["messages"]
         assert [message["role"] for message in sent] == ["system", "user", "assistant", "tool"]
-        assert sent[0]["content"] == "s\n# Environment"
-        assert sent[-1]["content"] == f"{{}}\n\n<system-reminder>\n{note['content']}\n</system-reminder>"
-        assert len(collect(env, session_id)) == 1
+        reminder = f"\n\n<system-reminder>\n{note['content']}\n</system-reminder>"
+        assert sent[0]["content"] == "s\n# Environment" + ("" if in_place else f"\n{note['content']}")
+        assert sent[-1]["content"] == "{}" + (reminder if in_place else "")
+        assert len(collect(env, session_id)) == (1 if in_place else 2)

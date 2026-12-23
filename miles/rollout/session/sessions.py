@@ -29,6 +29,7 @@ from miles.rollout.session.anthropic_adapter import (
     _ANTHROPIC_ERROR_HEADER_PREFIXES as _ANTHROPIC_ERROR_HEADER_PREFIXES,
 )
 from miles.rollout.session.anthropic_adapter import (
+    LATE_SYSTEM_HEADER,
     _anthropic_error_response,
     _anthropic_sse_body,
     _anthropic_wire_json,
@@ -223,7 +224,7 @@ def setup_session_routes(app, backend, config: SessionServerConfig, *, use_addit
             _validate_anthropic_features(anthropic_request)
             try:
                 conversion_request, reasoning_history = _strip_anthropic_reasoning_history(anthropic_request)
-                if merge_inline_system:
+                if merge_inline_system and request.headers.get(LATE_SYSTEM_HEADER) == "in-place":
                     conversion_request = _keep_inline_system_in_place(conversion_request)
                 openai_request = convert_to_chat_completion_request(
                     conversion_request, merge_inline_system=merge_inline_system

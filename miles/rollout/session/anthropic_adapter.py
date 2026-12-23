@@ -26,6 +26,9 @@ def anthropic_adapter_available() -> bool:
 # Preserve end-to-end error metadata; drop headers tied to the replaced body.
 _ANTHROPIC_ERROR_HEADER_ALLOWLIST = ("www-authenticate", "retry-after", "x-request-id", NO_RETRY_HEADER)
 _ANTHROPIC_ERROR_HEADER_PREFIXES = ("x-ratelimit-", "anthropic-ratelimit-")
+# A request sending this as ``in-place`` keeps its later system messages where they are, for a template that would
+# otherwise take them into the leading prompt. For harnesses that add such notes as the conversation goes.
+LATE_SYSTEM_HEADER = "x-miles-late-system-messages"
 
 
 def _anthropic_wire_json(model) -> bytes:
