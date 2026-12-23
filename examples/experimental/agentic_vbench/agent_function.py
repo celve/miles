@@ -33,6 +33,9 @@ CLAUDE_IMPORT_PATH = "claude_agent:ClaudeCodeVBenchAgent"
 # One history per episode and no calls but the policy's turns: no compaction, memory or background tasks.
 CLAUDE_ENV = {
     "API_TIMEOUT_MS": "900000",
+    # A `cd` would add a mid-conversation system note, which Qwen's template folds into the leading prompt,
+    # so every later turn would start a new session branch.
+    "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1",
     "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
     "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",

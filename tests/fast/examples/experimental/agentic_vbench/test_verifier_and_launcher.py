@@ -106,6 +106,7 @@ def test_claude_code_rows_run_claude_code_over_the_bridge(tmp_path: Path, monkey
     assert cfg.agent.env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:18080/sessions/abc"
     assert cfg.agent.env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "4096"
     assert cfg.agent.env["DISABLE_AUTO_COMPACT"] == "1"
+    assert cfg.agent.env["CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"] == "1"
     assert cfg.agent.kwargs["session_url"] == "http://10.220.71.11:30100/sessions/abc"
     assert cfg.verifier.import_path == "verifier:IsolatedAgentEnvVerifier"
 
