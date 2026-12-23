@@ -32,6 +32,7 @@ from miles.rollout.session.anthropic_adapter import (
     _anthropic_error_response,
     _anthropic_sse_body,
     _anthropic_wire_json,
+    _keep_inline_system_in_place,
     _parse_anthropic_request,
     _restore_anthropic_reasoning_history,
     _strip_anthropic_reasoning_history,
@@ -222,6 +223,8 @@ def setup_session_routes(app, backend, config: SessionServerConfig, *, use_addit
             _validate_anthropic_features(anthropic_request)
             try:
                 conversion_request, reasoning_history = _strip_anthropic_reasoning_history(anthropic_request)
+                if merge_inline_system:
+                    conversion_request = _keep_inline_system_in_place(conversion_request)
                 openai_request = convert_to_chat_completion_request(
                     conversion_request, merge_inline_system=merge_inline_system
                 )

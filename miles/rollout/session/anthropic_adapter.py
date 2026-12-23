@@ -7,10 +7,11 @@ from starlette.responses import Response
 
 try:
     from sglang.srt.entrypoints.anthropic import utils as anthropic_utils
-    from sglang.srt.entrypoints.anthropic.protocol import AnthropicMessagesRequest, is_server_tool
+    from sglang.srt.entrypoints.anthropic.protocol import AnthropicMessagesRequest, TextBlock, is_server_tool
 except ImportError:
     anthropic_utils = None
     AnthropicMessagesRequest = None
+    TextBlock = None
     is_server_tool = None
 
 from miles.rollout.session.core import JSON_MEDIA_TYPE, _render_json
@@ -134,6 +135,38 @@ def _strip_anthropic_reasoning_history(
             )
         conversion_messages.append(message)
     return anthropic_request.model_copy(update={"messages": conversion_messages}), reasoning_history
+
+
+def _with_note(message, note: str):
+    """``message`` with ``note`` at its end, inside its last tool result, where Claude Code puts it itself."""
+    if isinstance(message.content, str):
+        return message.model_copy(update={"content": f"{message.content}\n\n{note}"})
+    *head, last = message.content
+    if last.type != "tool_result":
+        return message.model_copy(update={"content": [*head, last, TextBlock(text=note)]})
+    if isinstance(last.content, list):
+        content = [*last.content, TextBlock(text=note)]
+    else:
+        content = f"{last.content}\n\n{note}" if last.content else note
+    return message.model_copy(update={"content": [*head, last.model_copy(update={"content": content})]})
+
+
+def _keep_inline_system_in_place(anthropic_request: AnthropicMessagesRequest) -> AnthropicMessagesRequest:
+    """For a template with no inline system role: put each system message added after the first assistant turn
+    into the user turn it follows. The converter would merge it into the leading prompt, rewriting the start of
+    the history, and the session would branch."""
+    messages, answered = [], False
+    for message in anthropic_request.messages:
+        if message.role == "system" and answered and messages[-1].role == "user":
+            content = message.content
+            if not isinstance(content, str):
+                content = "\n".join(block.text for block in content if block.type == "text" and block.text)
+            if content:
+                messages[-1] = _with_note(messages[-1], f"<system-reminder>\n{content}\n</system-reminder>")
+            continue
+        answered = answered or message.role == "assistant"
+        messages.append(message)
+    return anthropic_request.model_copy(update={"messages": messages})
 
 
 def _restore_anthropic_reasoning_history(openai_body: dict, reasoning_history: list[str | None]) -> None:

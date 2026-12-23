@@ -506,3 +506,22 @@ def test_claude_code_read_images_are_recorded_in_token_space(qwen38, tmp_path, m
             [-(turn + 1) - position / 1000 for turn, ids in enumerate(outputs) for position in range(len(ids))]
         )
         assert len(sample.loss_mask) == len(sample.rollout_log_probs) == sample.response_length
+
+
+def test_a_note_claude_code_adds_after_a_tool_result_keeps_one_history(qwen38, tmp_path):
+    # Qwen3.8 has no inline system role, so the converter would merge a later system note into the first message.
+    replies = [_read_call("call_a", "/workspace/output/solution.json")]
+    with session_server(qwen38, tmp_path, replies=replies, **QWEN38) as env:
+        session_id = _create_session(env.url)
+        messages = [{"role": "user", "content": "look"}, {"role": "system", "content": "# Environment"}]
+        (call,) = [block for block in _streamed_tool_use(env.url, session_id, messages) if block["type"] == "tool_use"]
+        result = {"type": "tool_result", "tool_use_id": call["id"], "content": "{}"}
+        note = {"role": "system", "content": "Note: solution.json changed on disk since you last read it."}
+        messages += [{"role": "assistant", "content": [call]}, {"role": "user", "content": [result]}, note]
+        _streamed_tool_use(env.url, session_id, messages)
+
+        sent = env.backend.calls[-1]["messages"]
+        assert [message["role"] for message in sent] == ["system", "user", "assistant", "tool"]
+        assert sent[0]["content"] == "s\n# Environment"
+        assert sent[-1]["content"] == f"{{}}\n\n<system-reminder>\n{note['content']}\n</system-reminder>"
+        assert len(collect(env, session_id)) == 1
