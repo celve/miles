@@ -207,12 +207,14 @@ def _is_infra_failure(result) -> tuple[str, Any] | None:
 
 
 async def preflight(args) -> None:
+    # In worker mode trials start on the worker; this rollout host needs neither Harbor nor the sandbox API.
+    if args.custom_agent_function_mode == "worker":
+        return
     install_macos_system_dns()
-    # In worker mode the sandbox API is the worker's to reach, not this rollout host's.
-    await asyncio.to_thread(_check_setup, reach_api=args.custom_agent_function_mode != "worker")
+    await asyncio.to_thread(_check_setup)
 
 
-def _check_setup(*, reach_api: bool) -> None:
+def _check_setup() -> None:
     import harbor.trial.trial  # noqa: F401
     import verifier  # noqa: F401
     from harbor.agents.factory import AgentFactory
@@ -223,7 +225,7 @@ def _check_setup(*, reach_api: bool) -> None:
     cfg = build_trial_config(stand_in, "http://preflight.invalid/v1", {}, settings)
     with tempfile.TemporaryDirectory(prefix="vbench_preflight_") as tmp_dir:
         AgentFactory.create_agent_from_config(cfg.agent, logs_dir=Path(tmp_dir))
-    if reach_api and haf.resolve_provider(haf._harbor_env_type()) == "e2b":
+    if haf.resolve_provider(haf._harbor_env_type()) == "e2b":
         haf._check_e2b_api()
 
 

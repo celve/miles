@@ -120,6 +120,18 @@ def test_claude_code_rows_run_claude_code_over_the_bridge(tmp_path: Path, monkey
     assert agent.model_connection.inference_base_url == "http://127.0.0.1:18080/sessions/abc"
 
 
+@pytest.mark.parametrize("mode,checks_this_host", [("worker", False), ("subproc", True)])
+def test_preflight_leaves_a_worker_runs_harbor_checks_to_the_worker(
+    monkeypatch: pytest.MonkeyPatch, mode: str, checks_this_host: bool
+):
+    import agent_function as af
+
+    checked = []
+    monkeypatch.setattr(af, "_check_setup", lambda: checked.append(True))
+    asyncio.run(af.preflight(SimpleNamespace(custom_agent_function_mode=mode)))
+    assert bool(checked) == checks_this_host
+
+
 def test_reward_func_preserves_float_and_verifier_infra_maps_to_infra_abort(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
