@@ -68,7 +68,7 @@ def _parse_anthropic_request(body: bytes) -> AnthropicMessagesRequest:
         raise ValueError(str(exc)) from exc
 
 
-def _validate_anthropic_content_block(block, *, allow_thinking: bool = False) -> None:
+def _validate_anthropic_content_block(block, *, allow_thinking: bool = False, allow_image: bool = False) -> None:
     if block.type == "thinking":
         if allow_thinking:
             return
@@ -76,7 +76,13 @@ def _validate_anthropic_content_block(block, *, allow_thinking: bool = False) ->
     if block.type == "redacted_thinking":
         raise ValueError("redacted_thinking content blocks are not supported by this endpoint")
     if block.type == "image":
-        raise ValueError("image content blocks are not enabled for this deployment")
+        if not allow_image:
+            raise ValueError("image content blocks are only supported in user messages and their tool results")
+        # The converter passes a url on for this server to read, and drops a source without data.
+        source = block.source if isinstance(block.source, dict) else {}
+        if source.get("type") != "base64" or not source.get("data"):
+            raise ValueError("image content blocks must carry base64 data")
+        return
     if block.type == "tool_reference":
         raise ValueError("tool_reference content blocks are not enabled for this deployment")
     if block.type == "search_result":
@@ -97,11 +103,12 @@ def _validate_anthropic_features(request: AnthropicMessagesRequest) -> None:
     for message in request.messages:
         if isinstance(message.content, str):
             continue
+        is_user = message.role == "user"
         for block in message.content:
-            _validate_anthropic_content_block(block, allow_thinking=message.role == "assistant")
+            _validate_anthropic_content_block(block, allow_thinking=message.role == "assistant", allow_image=is_user)
             if block.type == "tool_result" and isinstance(block.content, list):
                 for nested_block in block.content:
-                    _validate_anthropic_content_block(nested_block)
+                    _validate_anthropic_content_block(nested_block, allow_image=is_user)
 
 
 def _strip_anthropic_reasoning_history(

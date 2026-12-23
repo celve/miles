@@ -80,8 +80,16 @@ def user_turn(payload: bytes | None, text: str, mime_type: str = "image/png") ->
 class TokenSpaceChatBackend:
     """An engine that expands each image placeholder after mm_token_expansion_start_len as its processor does."""
 
-    def __init__(self, vlm, *, count_bias_on_call: dict[int, int] | None = None, image_kwargs: dict | None = None):
+    def __init__(
+        self,
+        vlm,
+        *,
+        count_bias_on_call: dict[int, int] | None = None,
+        image_kwargs: dict | None = None,
+        replies: list[dict] | None = None,
+    ):
         self.vlm = vlm
+        self.replies = replies or []
         self.image_kwargs = image_kwargs or {}
         self.count_bias_on_call = count_bias_on_call or {}
         self.calls: list[dict[str, Any]] = []
@@ -139,10 +147,11 @@ class TokenSpaceChatBackend:
     def _reply(self, payload: dict) -> dict:
         index = len(self.calls) - 1
         output_ids = self.vlm.tokenizer.encode(f"reply {index}", add_special_tokens=False)
+        scripted = self.replies[index] if index < len(self.replies) else None
         choice = {
             "index": 0,
-            "message": {"role": "assistant", "content": f"reply {index}"},
-            "finish_reason": "stop",
+            "message": scripted or {"role": "assistant", "content": f"reply {index}"},
+            "finish_reason": "tool_calls" if scripted else "stop",
             "meta_info": {
                 "id": f"chat-{index}",
                 "completion_tokens": len(output_ids),
@@ -152,7 +161,9 @@ class TokenSpaceChatBackend:
         }
         if payload.get("return_prompt_token_ids"):
             choice["prompt_token_ids"] = self._expand(payload)
-        return {"id": f"chat-{index}", "object": "chat.completion", "created": 0, "model": "m", "choices": [choice]}
+        usage = {"prompt_tokens": 1, "completion_tokens": len(output_ids), "total_tokens": 1 + len(output_ids)}
+        reply = {"id": f"chat-{index}", "object": "chat.completion", "created": 0, "model": "m", "choices": [choice]}
+        return reply | {"usage": usage}
 
 
 def server_args(shared_media_dir: Path, **extra) -> dict[str, Any]:
@@ -203,9 +214,12 @@ def session_server(
     *,
     count_bias_on_call: dict[int, int] | None = None,
     engine_image_kwargs: dict | None = None,
+    replies: list[dict] | None = None,
     **extra,
 ):
-    backend = TokenSpaceChatBackend(vlm, count_bias_on_call=count_bias_on_call, image_kwargs=engine_image_kwargs)
+    backend = TokenSpaceChatBackend(
+        vlm, count_bias_on_call=count_bias_on_call, image_kwargs=engine_image_kwargs, replies=replies
+    )
     backend.start()
     args = SimpleNamespace(**server_args(shared_media_dir, **extra))
     try:
@@ -399,3 +413,54 @@ class TestRunMediaDir:
             assert Path(path).is_relative_to((tmp_path / "run0").resolve())
             release_run_media(env.args)
             assert not Path(path).exists()
+
+
+def _read_call(call_id: str, path: str) -> dict:
+    function = {"name": "Read", "arguments": json.dumps({"file_path": path})}
+    return {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [{"id": call_id, "type": "function", "function": function}],
+    }
+
+
+def _post_messages(url: str, session_id: str, messages: list[dict]) -> requests.Response:
+    tool = {"name": "Read", "input_schema": {"type": "object", "properties": {"file_path": {"type": "string"}}}}
+    payload = {"model": "model", "max_tokens": 16, "system": "s", "tools": [tool], "messages": messages}
+    return requests.post(f"{url}/sessions/{session_id}/v1/messages", json=payload, timeout=20.0)
+
+
+@pytest.mark.parametrize("media", [{}, INLINE], ids=["shared", "inline"])
+def test_claude_code_read_images_are_recorded_in_token_space(qwen38, tmp_path, media):
+    replies = [_read_call("call_a", "/workspace/a.png"), _read_call("call_b", "/workspace/b.png")]
+    with session_server(qwen38, tmp_path, replies=replies, **QWEN38, **media) as env:
+        session_id = _create_session(env.url)
+        # Claude Code 2.1.352's shape: an inline system message whose cache_control block turns into a plain
+        # string on the next request, and an image-only tool_result per Read. The second adds text before its image.
+        prompt = [{"type": "text", "text": "<system-reminder>r</system-reminder>"}, {"type": "text", "text": "look"}]
+        inline_system = {"type": "text", "text": "# Environment", "cache_control": {"type": "ephemeral"}}
+        messages = [{"role": "user", "content": prompt}, {"role": "system", "content": [inline_system]}]
+        for image, note in ((SHOT1, []), (SHOT2, [{"type": "text", "text": "frame grid"}])):
+            response = _post_messages(env.url, session_id, messages)
+            assert response.status_code == 200, response.content
+            (call,) = [block for block in response.json()["content"] if block["type"] == "tool_use"]
+            source = {"type": "base64", "media_type": "image/png", "data": base64.b64encode(image).decode("ascii")}
+            content = [*note, {"type": "image", "source": source}]
+            result = {"type": "tool_result", "tool_use_id": call["id"], "content": content}
+            messages[1] = {"role": "system", "content": inline_system["text"]}
+            messages += [{"role": "assistant", "content": [call]}, {"role": "user", "content": [result]}]
+        response = _post_messages(env.url, session_id, messages)
+        assert response.status_code == 200, response.content
+
+        tool_messages = [message for message in env.backend.calls[-1]["messages"] if message["role"] == "tool"]
+        assert [message["tool_call_id"] for message in tool_messages] == ["call_a", "call_b"]
+        kinds = [[part["type"] for part in message["content"]] for message in tool_messages]
+        assert kinds == [["image_url"], ["text", "image_url"]]
+
+        (sample,) = collect(env, session_id)
+        images = sample.multimodal_inputs["images"]
+        assert len(images) == 2
+        assert sample.tokens.count(qwen38.pad_id) == sum(env.backend._count(ref) for ref in images)
+        sampled = sum(len(qwen38.tokenizer.encode(f"reply {i}", add_special_tokens=False)) for i in range(3))
+        assert sum(sample.loss_mask) == sampled
+        assert len(sample.loss_mask) == len(sample.rollout_log_probs) == sample.response_length

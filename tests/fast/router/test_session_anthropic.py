@@ -621,20 +621,29 @@ class TestAnthropicRoute:
                 "redacted_thinking content blocks are not supported by this endpoint",
             ),
             (
+                _payload([{"role": "user", "content": [{"type": "image", "source": {"url": "/etc/passwd"}}]}]),
+                "image content blocks must carry base64 data",
+            ),
+            (
                 _payload(
                     [
                         {
                             "role": "user",
                             "content": [
                                 {
-                                    "type": "image",
-                                    "source": {"type": "base64", "data": "eA=="},
+                                    "type": "tool_result",
+                                    "tool_use_id": "t",
+                                    "content": [{"type": "image", "source": {"type": "url", "url": "https://x"}}],
                                 }
                             ],
                         }
                     ]
                 ),
-                "image content blocks are not enabled for this deployment",
+                "image content blocks must carry base64 data",
+            ),
+            (
+                _payload([{"role": "assistant", "content": [{"type": "image", "source": {"url": "https://x"}}]}]),
+                "image content blocks are only supported in user messages and their tool results",
             ),
             (
                 _payload([{"role": "user", "content": [{"type": "tool_reference", "tool_name": "f"}]}]),
@@ -663,7 +672,7 @@ class TestAnthropicRoute:
             ),
             (
                 _payload(messages, system=[{"type": "image", "source": {"url": "https://x"}}]),
-                "image content blocks are not enabled for this deployment",
+                "image content blocks are only supported in user messages and their tool results",
             ),
         ]
         session_id = _create_session(anthropic_env.url)
@@ -733,7 +742,7 @@ class TestAnthropicRoute:
             ),
             (
                 _payload(messages, system=[{"type": "image", "source": {"url": "https://x"}}]),
-                "image content blocks are not enabled for this deployment",
+                "image content blocks are only supported in user messages and their tool results",
             ),
         ]
         for payload, message in payloads:
