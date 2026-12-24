@@ -370,14 +370,15 @@ def test_session_tree_counts_each_session_once_and_ignores_single_turn_sessions_
         _session_member("split", roots=3, leaves=3, turns=3),
         _session_member("clean", roots=1, leaves=1, turns=3),
         _session_member("one-call", roots=1, leaves=1, turns=1),
+        _session_member("retried", roots=1, leaves=2, turns=1),
     ]
 
     out = _compute_session_tree_metrics(samples)
 
     assert out == {
-        "session/roots_per_episode": pytest.approx(5 / 3),
-        "session/leaves_per_episode": pytest.approx(5 / 3),
-        "session/split_episode_ratio": pytest.approx(1 / 3),
+        "session/roots_per_episode": 1.5,
+        "session/leaves_per_episode": 1.75,
+        "session/split_episode_ratio": 0.25,
         "session/one_turn_per_root_ratio": 0.5,
     }
     assert "opened a new root on every turn" not in caplog.text

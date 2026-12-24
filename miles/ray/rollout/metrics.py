@@ -1,4 +1,5 @@
 import logging
+from collections import Counter
 from collections.abc import Callable
 from numbers import Number
 from typing import Any
@@ -391,17 +392,18 @@ def _compute_spec_metrics(args, all_samples: list[Sample]):
 
 
 def _compute_session_tree_metrics(all_samples: list[Sample]) -> dict[str, float]:
-    trees = {
-        carrier["session_id"]: carrier["metrics"]["tree"]
-        for sample in all_samples
-        if (carrier := sample.metadata.get(SESSION_ROLLOUT_METRICS_KEY)) is not None
-    }
-    if not trees:
+    carriers = [
+        carrier for sample in all_samples if (carrier := sample.metadata.get(SESSION_ROLLOUT_METRICS_KEY)) is not None
+    ]
+    if not carriers:
         return {}
+    trees = {carrier["session_id"]: carrier["metrics"]["tree"] for carrier in carriers}
+    samples_per_episode = Counter(carrier["session_id"] for carrier in carriers)
     log_dict = {
         "session/roots_per_episode": np.mean([tree["roots"] for tree in trees.values()]).item(),
         "session/leaves_per_episode": np.mean([tree["leaves"] for tree in trees.values()]).item(),
-        "session/split_episode_ratio": np.mean([tree["leaves"] > 1 for tree in trees.values()]).item(),
+        # leaves also counts abandoned retries, which never become samples
+        "session/split_episode_ratio": np.mean([count > 1 for count in samples_per_episode.values()]).item(),
     }
     multi_turn = [tree for tree in trees.values() if tree["turns"] > 1]
     if multi_turn:
