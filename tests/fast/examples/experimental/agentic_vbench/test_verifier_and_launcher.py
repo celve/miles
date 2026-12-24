@@ -7,6 +7,9 @@ from types import SimpleNamespace
 import pytest
 
 from miles.rollout.agentic.agent_function import InfraAbort
+from miles.utils.args.custom_function import CustomFunctionConfig
+from miles.utils.args.custom_view import ImmutableNamespace
+from miles.utils.misc import call_agent_preflight_hook
 from miles.utils.types import Sample
 
 
@@ -121,16 +124,15 @@ def test_claude_code_rows_run_claude_code_over_the_bridge(tmp_path: Path, monkey
     assert agent.model_connection.inference_base_url == "http://127.0.0.1:18080/sessions/abc"
 
 
-@pytest.mark.parametrize("mode,checks_this_host", [("worker", False), ("subproc", True)])
-def test_preflight_leaves_a_worker_runs_harbor_checks_to_the_worker(
-    monkeypatch: pytest.MonkeyPatch, mode: str, checks_this_host: bool
-):
+def test_preflight_checks_this_host_when_the_run_starts_its_agents_here(monkeypatch: pytest.MonkeyPatch):
     import agent_function as af
 
     checked = []
     monkeypatch.setattr(af, "_check_setup", lambda: checked.append(True))
-    asyncio.run(af.preflight(SimpleNamespace(custom_agent_function_mode=mode)))
-    assert bool(checked) == checks_this_host
+    agent = CustomFunctionConfig(path="agent_function.run")
+    args = ImmutableNamespace(custom_agent_function_path=agent, rollout_dataset_agent_functions=[])
+    asyncio.run(call_agent_preflight_hook(args))
+    assert checked == [True]
 
 
 def test_reward_func_preserves_float_and_verifier_infra_maps_to_infra_abort(

@@ -210,9 +210,6 @@ def _is_infra_failure(result) -> tuple[str, Any] | None:
 
 
 async def preflight(args) -> None:
-    # In worker mode trials start on the worker; this rollout host needs neither Harbor nor the sandbox API.
-    if args.custom_agent_function_mode == "worker":
-        return
     install_macos_system_dns()
     await asyncio.to_thread(_check_setup)
 
