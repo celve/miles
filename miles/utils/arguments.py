@@ -2716,6 +2716,15 @@ def _trainer_args(args) -> list[argparse.Namespace]:
     ]
 
 
+def _custom_model_may_add_loss(args) -> bool:
+    """Whether a custom provider's model may train on terms the loss does not hold: any may, unless its provider
+    function is marked ``adds_no_loss``."""
+    if args.custom_model_provider_path is None:
+        return False
+    provider = load_function(args.custom_model_provider_path)
+    return not getattr(provider, "adds_no_loss", False)  # config-access-exempt: model provider protocol discovery
+
+
 def _sample_without_loss_has_no_gradient(args) -> bool:
     """Whether a sample whose loss is identically zero contributes exactly nothing to the update, so the trainer
     can leave it out. Each condition below names something outside the loss that the sample's forward feeds, or
@@ -2724,7 +2733,7 @@ def _sample_without_loss_has_no_gradient(args) -> bool:
         # the MTP heads train on every forwarded token, whatever its advantage or loss mask
         args.enable_mtp_training
         # a custom model or loss may add such terms
-        or args.custom_model_provider_path is not None
+        or _custom_model_may_add_loss(args)
         or args.loss_type == "custom_loss"
         # the per-token loss is normalized by the tokens the trainer sees, and a fully masked sample counts as one
         or args.calculate_per_token_loss

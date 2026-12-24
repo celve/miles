@@ -17,4 +17,8 @@ def qwen3_5_mm_model_provider(
     return provider(pre_process, post_process, vp_stage, args=args)
 
 
+# A plain GPTModel without MTP layers, and a frozen vision tower: a sample without loss gets no gradient.
+qwen3_5_mm_model_provider.adds_no_loss = True
+
+
 __all__ = ["get_qwen3_5_spec", "qwen3_5_mm_model_provider"]

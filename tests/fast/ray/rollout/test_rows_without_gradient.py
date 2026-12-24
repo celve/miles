@@ -10,6 +10,7 @@ from miles.ray.rollout.train_data_conversion import (
 )
 from miles.utils.arguments import _sample_without_loss_has_no_gradient, _trainer_args, _zero_advantage_has_no_gradient
 from miles.utils.dp_schedule import TrainParallelConfig
+from miles.utils.function_registry import function_registry
 
 
 def _policy_gradient_args(**overrides) -> SimpleNamespace:
@@ -44,6 +45,16 @@ _MEGATRON_ROUTER_ARGS = dict(
 )
 
 
+_TWO_RANKS = TrainParallelConfig(
+    dp_size=2,
+    cp_size=1,
+    vpp_size=1,
+    microbatch_group_size_per_vp_stage=1,
+    independent_dp=False,
+    supports_precomputed_schedule=True,
+)
+
+
 class TestSampleWithoutLossHasNoGradient:
     @pytest.mark.parametrize("override", [{}, _MEGATRON_ROUTER_ARGS, {"delay_split_train_data_by_dp": True}])
     def test_a_sample_the_loss_ignores_gets_no_gradient_from_a_plain_forward(self, override: dict) -> None:
@@ -53,7 +64,7 @@ class TestSampleWithoutLossHasNoGradient:
         "override",
         [
             {"enable_mtp_training": True},
-            {"custom_model_provider_path": "pkg.fn"},
+            {"custom_model_provider_path": "pkg.unmarked_provider"},
             {"loss_type": "custom_loss"},
             {"calculate_per_token_loss": True},
             {"delay_split_train_data_by_dp": True, "enable_witness": True},
@@ -70,8 +81,35 @@ class TestSampleWithoutLossHasNoGradient:
         and each also keeps a zero-advantage sample."""
         args = _policy_gradient_args(**override)
 
-        assert not _sample_without_loss_has_no_gradient(args)
-        assert not _zero_advantage_has_no_gradient(args)
+        with function_registry.temporary("pkg.unmarked_provider", lambda: None):
+            assert not _sample_without_loss_has_no_gradient(args)
+            assert not _zero_advantage_has_no_gradient(args)
+
+    def test_a_split_episode_trains_with_the_multimodal_qwen_provider(self) -> None:
+        """Eight episodes, one split in two by a rewritten history: nine samples that each fill a micro-batch on two
+        ranks. The provider's model adds no loss of its own, so a repeated row without its loss evens them out."""
+        provider = "miles_plugins.models.qwen3_5.qwen3_5_mm_model_provider"
+        args = _policy_gradient_args(**{**_MEGATRON_ROUTER_ARGS, "custom_model_provider_path": provider})
+        args.sample_without_loss_has_no_gradient = _sample_without_loss_has_no_gradient(args)
+        args.zero_advantage_has_no_gradient = _zero_advantage_has_no_gradient(args)
+        split_args = dict(global_batch_size=8, use_dynamic_batch_size=True, max_tokens_per_gpu=4, balance_data=False)
+        split_args |= dict(balance_by_flops=False, allow_partial_train_step=False, score_untrained_samples=False)
+        vars(args).update(split_args, multi_lora=False)
+        episodes = [0, 1, 2, 3, 3, 4, 5, 6, 7]
+        data = {
+            "tokens": [[1] * 8 for _ in episodes],
+            "response_lengths": [4] * 9,
+            "loss_masks": [[1] * 4 for _ in episodes],
+            "rewards": [1.0 if episode % 2 else -1.0 for episode in episodes],
+            "rollout_ids": episodes,
+        }
+
+        shards = split_train_data_by_dp(args, data, _TWO_RANKS)
+
+        assert [shard["num_microbatches"] for shard in shards] == [[5], [5]]
+        assert [shard["num_rollouts"] for shard in shards] == [[8], [8]]
+        assert sum(sum(mask) for shard in shards for mask in shard["loss_masks"]) == 9 * 4
+        assert sum(len(shard.get("filler_rows", ())) for shard in shards) == 1
 
     def test_an_expert_bias_that_never_updates_counts_no_tokens(self) -> None:
         args = _policy_gradient_args(
