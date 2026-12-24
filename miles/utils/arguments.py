@@ -2762,6 +2762,8 @@ def _zero_advantage_has_no_gradient(args) -> bool:
     term of the loss; each condition below names a term or a rescaling that would break it."""
     return (
         _sample_without_loss_has_no_gradient(args)
+        # a custom provider's run keeps these rows, so its logged per-rollout means still count every rollout
+        and args.custom_model_provider_path is None
         and args.loss_type == "policy_loss"
         # the advantage of every token is the sample's normalized reward
         and args.advantage_estimator in ("grpo", "gspo")

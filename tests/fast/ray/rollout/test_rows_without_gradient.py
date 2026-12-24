@@ -87,7 +87,8 @@ class TestSampleWithoutLossHasNoGradient:
 
     def test_a_split_episode_trains_with_the_multimodal_qwen_provider(self) -> None:
         """Eight episodes, one split in two by a rewritten history: nine samples that each fill a micro-batch on two
-        ranks. The provider's model adds no loss of its own, so a repeated row without its loss evens them out."""
+        ranks. The provider's model adds no loss of its own, so a repeated row without its loss evens them out, and
+        the episode without an advantage still trains."""
         provider = "miles_plugins.models.qwen3_5.qwen3_5_mm_model_provider"
         args = _policy_gradient_args(**{**_MEGATRON_ROUTER_ARGS, "custom_model_provider_path": provider})
         args.sample_without_loss_has_no_gradient = _sample_without_loss_has_no_gradient(args)
@@ -100,7 +101,7 @@ class TestSampleWithoutLossHasNoGradient:
             "tokens": [[1] * 8 for _ in episodes],
             "response_lengths": [4] * 9,
             "loss_masks": [[1] * 4 for _ in episodes],
-            "rewards": [1.0 if episode % 2 else -1.0 for episode in episodes],
+            "rewards": [0.0, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0, -1.0, 1.0],
             "rollout_ids": episodes,
         }
 
