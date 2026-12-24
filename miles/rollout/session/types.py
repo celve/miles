@@ -13,6 +13,7 @@ class CreateSessionRequest(StrictBaseModel):
     temperature: StrictFloat | None = None
     top_p: StrictFloat | None = None
     top_k: StrictInt | None = None
+    seed: StrictInt | None = None
 
     @field_validator("top_k", mode="before")
     @classmethod

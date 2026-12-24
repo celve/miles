@@ -529,3 +529,12 @@ def test_a_later_system_note_stays_in_place_only_when_the_request_asks(qwen38, t
         assert sent[0]["content"] == "s\n# Environment" + ("" if in_place else f"\n{note['content']}")
         assert sent[-1]["content"] == "{}" + (reminder if in_place else "")
         assert len(collect(env, session_id)) == (1 if in_place else 2)
+
+
+def test_every_messages_call_carries_the_sessions_seed(qwen38, tmp_path):
+    with session_server(qwen38, tmp_path, **QWEN38) as env:
+        created = requests.post(f"{env.url}/sessions", json={"evaluation": True, "seed": 414900}, timeout=20.0)
+        assert created.status_code == 200, created.content
+        _streamed_tool_use(env.url, created.json()["session_id"], [{"role": "user", "content": "look"}])
+
+        assert env.backend.calls[-1]["seed"] == 414900

@@ -253,6 +253,22 @@ class TestOpenAIEndpointTracerCreate:
         assert bodies == [expected_body]
 
     @pytest.mark.asyncio
+    async def test_the_sampling_seed_becomes_a_session_default(self, monkeypatch):
+        """An in-sandbox CLI that speaks Messages cannot send the seed of a fixed evaluation slot itself."""
+        bodies = self._capture_session_posts(monkeypatch)
+        args = SimpleNamespace(
+            session_server_instances=[SessionServerInstance(addr="127.0.0.1:12345")],
+            use_sampling_support_replay=False,
+            use_session_server=False,
+            rollout_temperature=1.0,
+        )
+
+        params = {"temperature": 1.0, "sampling_seed": 414900, "max_new_tokens": 16}
+        await OpenAIEndpointTracer.create(args, evaluation=True, sampling_params=params)
+
+        assert bodies == [{"evaluation": True, "temperature": 1.0, "seed": 414900}]
+
+    @pytest.mark.asyncio
     async def test_agent_url_names_the_same_instance_from_outside_the_cluster(self, monkeypatch):
         """The agent's URL and the driver's URL are the chosen record's two views of one
         instance, so a session is never opened on one instance and dialed on another."""

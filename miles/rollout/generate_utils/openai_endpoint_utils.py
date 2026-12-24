@@ -76,6 +76,9 @@ class OpenAIEndpointTracer:
         session_params = {
             key: value for key, value in (sampling_params or {}).items() if key in CreateSessionRequest.model_fields
         }
+        # Chat completions call it ``seed``, and an agent that speaks Messages cannot send one.
+        if (seed := (sampling_params or {}).get("sampling_seed")) is not None:
+            session_params["seed"] = seed
         # Under --session-fit-max-seq-len the session fits each turn to the sample's limit.
         fit_max_seq_len = max_seq_len if max_seq_len is not None and args.session_fit_max_seq_len else None
         body = CreateSessionRequest.model_validate(
