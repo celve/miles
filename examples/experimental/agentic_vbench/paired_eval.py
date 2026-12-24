@@ -32,8 +32,8 @@ async def run_slot(request, generate_episode, aborted_status):
     directory.mkdir(parents=True, exist_ok=True)
     for attempt in range(3):
         result = await generate_episode(request)
-        # A rewritten history splits an episode into several samples; they share its one verdict.
-        sample = result.samples[-1]
+        # A rewritten history splits an episode into samples that share its verdict; the longest holds its end.
+        sample = max(result.samples, key=lambda part: len(part.tokens))
         metadata = sample.metadata
         aborted = sample.status == aborted_status
         status = metadata["exit_status"]
