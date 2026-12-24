@@ -401,6 +401,7 @@ def _compute_session_tree_metrics(all_samples: list[Sample]) -> dict[str, float]
     log_dict = {
         "session/roots_per_episode": np.mean([tree["roots"] for tree in trees.values()]).item(),
         "session/leaves_per_episode": np.mean([tree["leaves"] for tree in trees.values()]).item(),
+        "session/split_episode_ratio": np.mean([tree["leaves"] > 1 for tree in trees.values()]).item(),
     }
     multi_turn = [tree for tree in trees.values() if tree["turns"] > 1]
     if multi_turn:
