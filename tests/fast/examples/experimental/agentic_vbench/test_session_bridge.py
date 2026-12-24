@@ -21,7 +21,7 @@ from miles.utils.http_utils import find_available_port
 
 class _LocalSandbox:
     def __init__(self, root: Path, port: int, *, lose_replies: bool = False) -> None:
-        self.root, self.port, self.lose_replies = root, port, lose_replies
+        self.root, self.port, self.lose_replies, self.carried = root, port, lose_replies, 0
         self.files = SimpleNamespace(write=self._write)
         self.commands = SimpleNamespace(run=self._run, send_stdin=self._send_stdin, kill=self._kill)
 
@@ -41,6 +41,7 @@ class _LocalSandbox:
 
         async def pump():
             while chunk := await self.process.stdout.read(4096):
+                self.carried += len(chunk)
                 on_stdout(chunk.decode())
 
         self.pump = asyncio.create_task(pump())
@@ -123,6 +124,49 @@ def test_the_bridge_carries_only_its_sessions_messages_calls(tmp_path: Path, ups
     assert [reply.status_code for reply in refused] == [404, 404, 404]
     assert (bridge.stats["messages_calls"], bridge.stats["refused_calls"]) == (1, 3)
     assert not bridge.broken.is_set() and not bridge.stats["infra_errors"]
+
+
+def test_a_request_carries_only_what_the_last_one_did_not(tmp_path: Path, upstream: str):
+    """Every Messages call repeats the conversation with all its images; the session server still gets all of it."""
+    port = find_available_port(18100)
+    sandbox = _LocalSandbox(tmp_path, port)
+    image = b"A" * 200_000
+    turns = [
+        b'{"messages": ["' + image + b'", "cached"], "tools": []}',
+        b'{"messages": ["' + image + b'", "", "second"], "tools": []}',
+        b'{"messages": ["compacted"], "tools": []}',
+        b'{"messages": ["compacted", "' + image + b'"], "tools": []}',
+    ]
+
+    async def calls():
+        carried = []
+        async with SessionBridge(sandbox, upstream) as bridge, _client(port) as client:
+            for body in turns:
+                before = sandbox.carried
+                await client.get("/sessions/s1")
+                await client.post("/sessions/s1/v1/messages", content=body)
+                carried.append(sandbox.carried - before)
+        return bridge, carried
+
+    bridge, carried = asyncio.run(calls())
+
+    assert [body for _, body in _Upstream.seen] == turns
+    assert carried[0] > len(image) and carried[3] > len(image) and max(carried[1:3]) < 1000
+    assert not bridge.stats["infra_errors"]
+
+
+def test_a_request_that_cannot_be_rebuilt_fails_the_run(upstream: str):
+    call = {"id": 0, "method": "POST", "path": "/sessions/s1/v1/messages", "keep": 5, "body": "", "sha256": "0"}
+
+    async def feed():
+        bridge = SessionBridge(SimpleNamespace(), upstream)
+        bridge._on_stdout(json.dumps(call) + "\n")
+        return bridge
+
+    bridge = asyncio.run(feed())
+
+    assert bridge.broken.is_set() and "checksum" in bridge.stats["infra_errors"][0]
+    assert not _Upstream.seen
 
 
 @pytest.mark.parametrize(

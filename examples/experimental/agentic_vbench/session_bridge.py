@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -54,6 +55,7 @@ class SessionBridge:
         # Set once a reply cannot reach the CLI: the session may hold a turn the CLI never saw.
         self.broken = asyncio.Event()
         self._buffer = ""
+        self._last_body = b""
         self._ready = asyncio.Event()
         self._tasks: set[asyncio.Task] = set()
         self._stdin_lock = asyncio.Lock()
@@ -93,9 +95,23 @@ class SessionBridge:
             if line == "ready":
                 self._ready.set()
                 continue
-            task = asyncio.create_task(self._answer(line))
+            try:
+                call = self._read_call(line)
+            except (KeyError, ValueError) as exc:
+                self._fail(f"a call from the sandbox could not be read: {type(exc).__name__}: {exc}")
+                continue
+            task = asyncio.create_task(self._answer(call))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
+
+    def _read_call(self, line: str) -> dict[str, Any]:
+        """One call with its whole body: the start it shares with the last call's, then what the sandbox sent."""
+        call = json.loads(line)
+        body = self._last_body[: call["keep"]] + base64.b64decode(call["body"])
+        if hashlib.sha256(body).hexdigest() != call["sha256"]:
+            raise ValueError("the rebuilt body does not match its checksum")
+        self._last_body = body or self._last_body
+        return {**call, "body": body}
 
     def _fail(self, reason: str) -> None:
         self.stats["infra_errors"].append(reason[:400])
@@ -109,9 +125,8 @@ class SessionBridge:
         else:
             self._fail("the sandbox bridge exited")
 
-    async def _answer(self, line: str) -> None:
+    async def _answer(self, call: dict[str, Any]) -> None:
         try:
-            call = json.loads(line)
             status, content_type, data = await self._forward(call)
             reply = {"id": call["id"], "status": status, "content_type": content_type}
             reply["body"] = base64.b64encode(data).decode("ascii")
@@ -131,7 +146,7 @@ class SessionBridge:
         # Claude Code adds system notes mid-conversation; in the leading prompt they would branch the session.
         headers = {"content-type": "application/json", LATE_SYSTEM_HEADER: "in-place"}
         try:
-            response = await self._client.post(url, content=base64.b64decode(call["body"]), headers=headers)
+            response = await self._client.post(url, content=call["body"], headers=headers)
         except httpx.HTTPError as exc:
             self.stats["infra_errors"].append(f"{type(exc).__name__}: {exc}"[:400])
             return 502, "application/json", _error_body("api_error", "the session server did not answer")

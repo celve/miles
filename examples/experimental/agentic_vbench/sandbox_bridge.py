@@ -1,10 +1,12 @@
 """Carry HTTP calls out of a sandbox with no network: requests leave on stdout, replies arrive on stdin.
 
 Runs inside the sandbox. ``session_bridge.SessionBridge`` on the host reads the requests and writes the replies.
-Request bodies need a Content-Length.
+Request bodies need a Content-Length. Each one repeats the conversation, images included, over a slow stream, so a
+request leaves out the start it shares with the last one, and the host puts it back.
 """
 
 import base64
+import hashlib
 import itertools
 import json
 import queue
@@ -15,6 +17,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 _ids = itertools.count()
 _pending: dict[int, queue.Queue] = {}
 _stdout_lock = threading.Lock()
+_last_body = b""
+
+
+def _shared_start(a: bytes, b: bytes) -> int:
+    low, high = 0, min(len(a), len(b))
+    while low < high:
+        middle = (low + high + 1) // 2
+        if a[low:middle] == b[low:middle]:
+            low = middle
+        else:
+            high = middle - 1
+    return low
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -24,12 +38,16 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
     def _relay(self):
+        global _last_body
         body = self.rfile.read(int(self.headers.get("content-length") or 0))
         call_id = next(_ids)
         reply = _pending[call_id] = queue.Queue(1)
-        call = {"id": call_id, "method": self.command, "path": self.path, "body": base64.b64encode(body).decode()}
+        call = {"id": call_id, "method": self.command, "path": self.path, "sha256": hashlib.sha256(body).hexdigest()}
         with _stdout_lock:
+            call["keep"] = _shared_start(_last_body, body)
+            call["body"] = base64.b64encode(body[call["keep"] :]).decode()
             print(json.dumps(call), flush=True)
+            _last_body = body or _last_body
         message = reply.get()
         data = base64.b64decode(message["body"])
         self.send_response(message["status"])
