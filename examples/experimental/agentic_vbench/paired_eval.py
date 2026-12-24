@@ -1,6 +1,7 @@
 """Record fixed evaluation slots separately from aborted Harbor attempts."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 from agent_function import _INFRA_EXCEPTIONS
@@ -31,7 +32,8 @@ async def run_slot(request, generate_episode, aborted_status):
     directory.mkdir(parents=True, exist_ok=True)
     for attempt in range(3):
         result = await generate_episode(request)
-        (sample,) = result.samples
+        # A rewritten history splits an episode into several samples; they share its one verdict.
+        sample = result.samples[-1]
         metadata = sample.metadata
         aborted = sample.status == aborted_status
         status = metadata["exit_status"]
@@ -44,11 +46,12 @@ async def run_slot(request, generate_episode, aborted_status):
             "reward": None if aborted else metadata["reward"],
             "trial_dir": metadata.get("trial_dir"),
             "session_id": metadata.get("session_id"),
+            "samples": len(result.samples),
         }
         with (directory / f"{task}-{seed}-{attempt}.json").open("x") as out:
             json.dump(row, out, allow_nan=False)
         if not aborted:
-            return result
+            return replace(result, samples=[sample])
         if status not in _RETRYABLE:
             raise RuntimeError(f"Non-infrastructure abort for {task} seed {seed}: {status}")
     raise RuntimeError(f"Retries exhausted for {task} seed {seed}: {status}")

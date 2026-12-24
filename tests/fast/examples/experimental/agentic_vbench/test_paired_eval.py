@@ -5,6 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from miles.rollout.base_types import GenerateFnOutput
+
 
 def command(monkeypatch, mode):
     import run_qwen3_8_27b_agentic_vbench as runner
@@ -44,7 +46,7 @@ def test_slot_retries_only_aborted_attempts(tmp_path, aborts):
         failed = len(calls) <= aborts
         metadata = {"exit_status": "VerifierInfraError"} if failed else {"exit_status": "Submitted", "reward": 0.0}
         sample = SimpleNamespace(status="aborted" if failed else "completed", metadata=metadata)
-        return SimpleNamespace(samples=[sample])
+        return GenerateFnOutput(samples=[sample])
 
     request = SimpleNamespace(
         args=SimpleNamespace(dump_details=str(tmp_path)),
@@ -60,6 +62,25 @@ def test_slot_retries_only_aborted_attempts(tmp_path, aborts):
     records = [json.loads(p.read_text()) for p in (tmp_path / "slots").glob("*.json")]
     assert len(records) == len(calls)
     assert sum(r["reward"] == 0 for r in records) == (aborts < 3)
+
+
+def test_a_split_episode_fills_its_slot_once(tmp_path):
+    from paired_eval import run_slot
+
+    async def fake_generate(request):
+        metadata = {"exit_status": "Submitted", "reward": 0.25}
+        return GenerateFnOutput(samples=[SimpleNamespace(status="completed", metadata=metadata) for _ in range(2)])
+
+    request = SimpleNamespace(
+        args=SimpleNamespace(dump_details=str(tmp_path)),
+        sample=SimpleNamespace(metadata={"instance_id": "a"}),
+        sampling_params={"sampling_seed": 42},
+    )
+    result = asyncio.run(run_slot(request, fake_generate, "aborted"))
+
+    (record,) = [json.loads(p.read_text()) for p in (tmp_path / "slots").glob("*.json")]
+    assert (record["reward"], record["samples"]) == (0.25, 2)
+    assert len(result.samples) == 1
 
 
 def test_paired_command_registers_agent_options(monkeypatch):
