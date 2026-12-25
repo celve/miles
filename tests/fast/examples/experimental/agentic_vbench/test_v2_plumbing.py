@@ -539,7 +539,7 @@ def test_verifier_classifies_missing_policy_output_distinct_from_judge_crash(tmp
 
     class _FakeCommands:
         async def run(self, cmd, **kwargs):
-            if "test.sh" in cmd:
+            if cmd == "bash /tests/test.sh":
                 raise CommandExitException(
                     stdout="",
                     stderr="FileNotFoundError: [Errno 2] No such file or directory: '/workspace/output/cuts.json'",
