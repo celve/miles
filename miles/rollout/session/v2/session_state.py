@@ -27,6 +27,7 @@ from typing import Any
 
 from miles.rollout.session.config import SessionServerConfig
 from miles.rollout.session.errors import MessageValidationError, TokenizationError
+from miles.rollout.session.image_expansion import ImageTokenCounter, new_image_tokens
 from miles.rollout.session.linear_trajectory import (
     SessionRegistry,
     assert_continuation_roles,
@@ -115,6 +116,7 @@ def prepare_token_ids_and_request_args(
     config: SessionServerConfig,
     tito_tokenizer: TITOTokenizer,
     message_matcher: SessionMessageMatcher | None = None,
+    image_token_counter: ImageTokenCounter | None = None,
 ) -> tuple[PreparedChatRequest, TrajectoryNode | None]:
     """Return the prepared request with `body["input_ids"]` and its parent for `commit_generation`."""
     request_messages = client_args.get("messages", [])
@@ -140,7 +142,10 @@ def prepare_token_ids_and_request_args(
             tito_tokenizer=tito_tokenizer,
             allow_truncated_continuation=config.allow_truncated_continuation,
         )
-    fit_reply_to_max_seq_len(prepared.body, prompt_len=len(prepared.body["input_ids"]), max_seq_len=state.max_seq_len)
+    if state.max_seq_len is not None:
+        checkpoint = parent.token_ids if parent is not None else []
+        prompt_len = len(prepared.body["input_ids"]) + new_image_tokens(prepared.body, checkpoint, image_token_counter)
+        fit_reply_to_max_seq_len(prepared.body, prompt_len=prompt_len, max_seq_len=state.max_seq_len)
     return prepared, parent
 
 

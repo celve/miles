@@ -7,7 +7,7 @@ from PIL import Image
 
 from miles.rollout.session.config import SessionServerConfig
 from miles.rollout.session.errors import UpstreamResponseError
-from miles.rollout.session.token_space import MM_PLACEHOLDER_SUFFIX, MM_TOKEN_EXPANSION_START_LEN
+from miles.rollout.session.token_space import MM_PLACEHOLDER_SUFFIX, MM_TOKEN_EXPANSION_START_LEN, lcp_len
 from miles.utils.chat_template_utils.tito_tokenizer import TITOTokenizerType
 from miles.utils.media_refs import stored_media_refs
 from miles.utils.processing_utils import load_processor
@@ -99,6 +99,23 @@ def expected_expansion(request_body: dict[str, Any], counter: ImageTokenCounter)
         )
     counts = [counter.count(ref) for ref in images[len(images) - new_placeholders :]]
     return expand_input_ids(suffix, counts, counter.placeholder_id)
+
+
+def new_image_tokens(
+    request_body: dict[str, Any], checkpoint_token_ids: list[int], counter: ImageTokenCounter | None
+) -> int:
+    """How many tokens the engine adds to the rendered prompt when it expands the images this turn appends.
+
+    0 where they cannot be counted; ``assert_engine_expansion_matches`` reports a prompt whose images do not add up.
+    """
+    if counter is None or not carries_only_images(request_body):
+        return 0
+    input_ids = request_body["input_ids"]
+    placeholders = input_ids[lcp_len(checkpoint_token_ids, input_ids) :].count(counter.placeholder_id)
+    images = (stored_media_refs(request_body["messages"]) or {}).get("images", [])
+    if not 0 < placeholders <= len(images):
+        return 0
+    return sum(counter.count(ref) for ref in images[-placeholders:]) - placeholders
 
 
 def assert_engine_expansion_matches(request_body: dict[str, Any], counter: ImageTokenCounter) -> None:
