@@ -214,21 +214,8 @@ def _status_str(status) -> str:
     return str(getattr(val, "value", val))
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--name", default="")
-    parser.add_argument(
-        "--bake-materials",
-        action="store_true",
-        help="Pre-cache SHA256-verified policy input tars (never golden/tests) in /opt/vbench_materials.",
-    )
-    parser.add_argument("--claude-code", action="store_true", help="Bake the pinned Claude Code CLI.")
-    parser.add_argument("--cpu", type=int, default=4)
-    parser.add_argument("--memory-mb", type=int, default=8192)
-    args = parser.parse_args(argv)
-    if not args.name:
-        args.name = default_template_name(bake_materials=args.bake_materials, claude_code=args.claude_code)
-
+def build_and_wait(template, name: str, *, cpu: int, memory_mb: int) -> int:
+    """Build ``template`` as ``name`` unless it exists, following the log; returns a process exit code."""
     install_macos_system_dns()
     from e2b import Template
 
@@ -236,17 +223,17 @@ def main(argv: list[str] | None = None) -> int:
     (key_var,) = spec["key_env_vars"]
     api_key = resolve_provider_api_key(key_var, spec["file_env_var"], spec["default_path"])
 
-    if Template.exists(args.name, api_key=api_key):
-        print(json.dumps({"name": args.name, "status": "already_exists"}), flush=True)
+    if Template.exists(name, api_key=api_key):
+        print(json.dumps({"name": name, "status": "already_exists"}), flush=True)
         return 0
 
-    print(f"building AgentENV template {args.name} ({args.cpu} vCPU, {args.memory_mb} MiB)...", flush=True)
+    print(f"building AgentENV template {name} ({cpu} vCPU, {memory_mb} MiB)...", flush=True)
     started = time.time()
     info = Template.build_in_background(
-        build_e2b_template(bake_materials=args.bake_materials, claude_code=args.claude_code),
-        args.name,
-        cpu_count=args.cpu,
-        memory_mb=args.memory_mb,
+        template,
+        name,
+        cpu_count=cpu,
+        memory_mb=memory_mb,
         api_key=api_key,
     )
     print(f"template={info.template_id} build={info.build_id}", flush=True)
@@ -267,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
             time.sleep(5)
 
     out = {
-        "name": args.name,
+        "name": name,
         "template_id": info.template_id,
         "status": _status_str(status),
         "reason": getattr(status, "reason", None),
@@ -275,6 +262,25 @@ def main(argv: list[str] | None = None) -> int:
     }
     print(json.dumps(out), flush=True)
     return 0 if _status_str(status) == "ready" else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--name", default="")
+    parser.add_argument(
+        "--bake-materials",
+        action="store_true",
+        help="Pre-cache SHA256-verified policy input tars (never golden/tests) in /opt/vbench_materials.",
+    )
+    parser.add_argument("--claude-code", action="store_true", help="Bake the pinned Claude Code CLI.")
+    parser.add_argument("--cpu", type=int, default=4)
+    parser.add_argument("--memory-mb", type=int, default=8192)
+    args = parser.parse_args(argv)
+    if not args.name:
+        args.name = default_template_name(bake_materials=args.bake_materials, claude_code=args.claude_code)
+
+    template = build_e2b_template(bake_materials=args.bake_materials, claude_code=args.claude_code)
+    return build_and_wait(template, args.name, cpu=args.cpu, memory_mb=args.memory_mb)
 
 
 if __name__ == "__main__":

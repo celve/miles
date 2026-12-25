@@ -67,6 +67,7 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
 
     vbench_cache_dir: str = _from_env("VBENCH_CACHE_DIR", "/scratch/lin4112/cache")
     vbench_template_id: str = _from_env("VBENCH_TEMPLATE_ID", default_template_name())
+    vbench_grader_template_id: str = _from_env("VBENCH_GRADER_TEMPLATE_ID", "")
     harbor_env_type: str = _from_env("HARBOR_ENV_TYPE", "e2b")
     harbor_env_kwargs: str = _from_env("HARBOR_ENV_KWARGS", "")
     harbor_tasks_dir: str = _from_env("HARBOR_TASKS_DIR", "/scratch/lin4112/tasks")
@@ -123,6 +124,7 @@ def _worker_env(args: ScriptArgs) -> dict[str, str]:
         **base,
         "VBENCH_CACHE_DIR": args.vbench_cache_dir,
         "VBENCH_TEMPLATE_ID": args.vbench_template_id,
+        "VBENCH_GRADER_TEMPLATE_ID": args.vbench_grader_template_id,
         "VBENCH_MAX_IMAGES": str(args.max_images),
         "VBENCH_VISION_ENABLED": "true" if args.vision_enabled else "false",
         "VBENCH_IMAGE_ROLE": args.image_role,

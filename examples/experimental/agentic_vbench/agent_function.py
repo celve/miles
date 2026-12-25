@@ -18,6 +18,7 @@ if str(HARBOR_DIR) not in sys.path:
 
 import harbor_agent_function as haf  # noqa: E402
 from build_template import default_template_name, install_macos_system_dns  # noqa: E402
+from kdenlive_template import TASK_ID as KDENLIVE_TASK_ID  # noqa: E402
 from session_bridge import local_session_url  # noqa: E402
 
 from miles.rollout.agentic.agent_function import InfraAbort  # noqa: E402
@@ -45,10 +46,13 @@ CLAUDE_ENV = {
     "DISABLE_COMPACT": "1",
 }
 VERIFIER_IMPORT_PATH = "verifier:IsolatedAgentEnvVerifier"
+KDENLIVE_IMPORT_PATH = "desktop_agent:KdenliveDesktopAgent"
+KDENLIVE_VERIFIER_IMPORT_PATH = "kdenlive_verifier:KdenliveVerifier"
 _API_KEY = "dummy"
 _INFRA_EXCEPTIONS = frozenset(
     {
         "VerifierInfraError",
+        "UngradeableError",
         "ModelServiceError",
         "SandboxUnreachableException",
         "SandboxNotFoundException",
@@ -77,6 +81,7 @@ class Settings:
     vision_enabled: bool
     image_role: str
     verifier_timeout_sec: int
+    grader_template_id: str = ""
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -99,6 +104,7 @@ class Settings:
             vision_enabled=vision_enabled,
             image_role=image_role,
             verifier_timeout_sec=verifier_timeout,
+            grader_template_id=os.getenv("VBENCH_GRADER_TEMPLATE_ID", "").strip(),
         )
 
 
@@ -113,6 +119,8 @@ def build_trial_config(
     instance_id = str(metadata.get("instance_id") or "")
     if not instance_id:
         raise ValueError("Sample metadata must carry `instance_id`")
+    if instance_id == KDENLIVE_TASK_ID:
+        return _kdenlive_trial_config(metadata, session_url, request_kwargs, settings)
     materials_tar = settings.cache_dir / "materials_tar" / f"{instance_id}.tar"
     if not materials_tar.is_file():
         raise FileNotFoundError(f"Missing cached materials tar for {instance_id}: {materials_tar}")
@@ -133,6 +141,33 @@ def build_trial_config(
             "verifier_timeout_sec": settings.verifier_timeout_sec,
         },
     )
+    env = base.environment.model_copy(update={"kwargs": env_kwargs})
+    return base.model_copy(update={"agent": agent, "verifier": verifier, "environment": env})
+
+
+def _kdenlive_trial_config(
+    metadata: dict[str, Any], session_url: str, request_kwargs: dict[str, Any], settings: Settings
+):
+    """Pro's Kdenlive task: the desktop agent, and Pro's grader in the template that alone holds the answer key."""
+    from harbor.models.trial.config import VerifierConfig
+
+    if not settings.grader_template_id or settings.grader_template_id == settings.template_id:
+        raise ValueError("Set VBENCH_GRADER_TEMPLATE_ID to the grader template, apart from the policy template")
+    base, agent = _tool_loop_agent_config(metadata, session_url, request_kwargs, settings, None)
+    agent.import_path = KDENLIVE_IMPORT_PATH
+    agent.kwargs["time_limit_sec"] = base.agent.override_timeout_sec
+    # The agent ends itself at the limit; Harbor's own timeout only catches a hang.
+    agent.override_timeout_sec = base.agent.override_timeout_sec + 600
+    verifier = VerifierConfig(
+        import_path=KDENLIVE_VERIFIER_IMPORT_PATH,
+        override_timeout_sec=float(2 * settings.verifier_timeout_sec + 1200),
+        kwargs={
+            "cache_dir": str(settings.cache_dir),
+            "template_id": settings.grader_template_id,
+            "verifier_timeout_sec": settings.verifier_timeout_sec,
+        },
+    )
+    env_kwargs = {"prebuilt_template_id": settings.template_id, **base.environment.kwargs}
     env = base.environment.model_copy(update={"kwargs": env_kwargs})
     return base.model_copy(update={"agent": agent, "verifier": verifier, "environment": env})
 
@@ -164,7 +199,7 @@ def _tool_loop_agent_config(
     session_url: str,
     request_kwargs: dict[str, Any],
     settings: Settings,
-    materials_tar: Path,
+    materials_tar: Path | None,
 ):
     from harbor.models.trial.config import AgentConfig
 
@@ -174,7 +209,7 @@ def _tool_loop_agent_config(
         "api_base": session_url,
         "api_key": _API_KEY,
         "task_id": str(metadata["instance_id"]),
-        "materials_tar_path": str(materials_tar),
+        "materials_tar_path": str(materials_tar or ""),
         "max_turns": settings.max_turns,
         "max_images": settings.max_images,
         "vision_enabled": settings.vision_enabled,

@@ -228,6 +228,8 @@ class AgenticVBenchAgentOptions(AgentOptions):
     temperature: float | None = None
     sampling_params: dict[str, Any] = Field(default_factory=dict)
     model_info: dict[str, Any] = Field(default_factory=dict)
+    # Wall clock after which no further turn starts; 0 leaves the end to Harbor's own timeout.
+    time_limit_sec: float = 0.0
 
 
 class AgenticVBenchAgent(BaseAgent):
@@ -235,6 +237,8 @@ class AgenticVBenchAgent(BaseAgent):
 
     MODEL_CONNECTION: ClassVar[ModelConnectionSpec | None] = ModelConnectionSpec()
     options_model: ClassVar[type[AgentOptions] | None] = AgenticVBenchAgentOptions
+    system_prompt: ClassVar[str] = _SYSTEM_PROMPT
+    tools: list[dict[str, Any]] = TOOLS_SCHEMA
 
     def __init__(self, *args: Any, skip_model_parsing: bool = True, **kwargs: Any) -> None:
         super().__init__(*args, skip_model_parsing=skip_model_parsing, **kwargs)
@@ -265,7 +269,7 @@ class AgenticVBenchAgent(BaseAgent):
         body: dict[str, Any] = {
             "model": model,
             "messages": messages,
-            "tools": TOOLS_SCHEMA,
+            "tools": self.tools,
             "tool_choice": "auto",
             **opts.sampling_params,
         }
@@ -280,8 +284,8 @@ class AgenticVBenchAgent(BaseAgent):
             return resp.status_code, None, resp.text[:2000]
         return 200, resp.json(), ""
 
-    async def _download_jpeg_data_url(
-        self, environment: BaseEnvironment, remote_path: str
+    async def _download_image_data_url(
+        self, environment: BaseEnvironment, remote_path: str, mime: str = "image/jpeg"
     ) -> tuple[str | None, int, str | None]:
         with tempfile.TemporaryDirectory(prefix="vbench_img_") as tmp_dir:
             local = Path(tmp_dir) / "obs.jpg"
@@ -301,7 +305,7 @@ class AgenticVBenchAgent(BaseAgent):
         except Exception:
             pass
         b64 = base64.b64encode(raw).decode("ascii")
-        return f"data:image/jpeg;base64,{b64}", len(raw), None
+        return f"data:{mime};base64,{b64}", len(raw), None
 
     async def _exec_tool(
         self,
@@ -493,7 +497,7 @@ class AgenticVBenchAgent(BaseAgent):
                     False,
                 )
 
-            data_url, nbytes, reject_reason = await self._download_jpeg_data_url(environment, remote_out)
+            data_url, nbytes, reject_reason = await self._download_image_data_url(environment, remote_out)
             if reject_reason is not None or data_url is None:
                 return f"{meta_text}\n[image omitted: {reject_reason}]", None, False
             state["images_sent"] += 1
@@ -514,7 +518,7 @@ class AgenticVBenchAgent(BaseAgent):
         mat_listing = _truncate_text(ls_mat.stdout or "(empty)", 3000)
 
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": _SYSTEM_PROMPT},
+            {"role": "system", "content": self.system_prompt},
             {
                 "role": "user",
                 "content": f"{instruction.strip()}\n\nCurrent `/workspace/materials/` listing:\n```\n{mat_listing}\n```",
@@ -548,6 +552,9 @@ class AgenticVBenchAgent(BaseAgent):
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
                 for turn in range(1, opts.max_turns + 1):
+                    if opts.time_limit_sec and time.monotonic() - started >= opts.time_limit_sec:
+                        state["stop_reason"] = "time_limit"
+                        break
                     state["turns"] = turn
                     t_model = time.monotonic()
                     status_code, data, err_body = await self._post_completion(client, messages)
