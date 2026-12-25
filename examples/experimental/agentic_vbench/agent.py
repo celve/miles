@@ -228,7 +228,7 @@ class AgenticVBenchAgentOptions(AgentOptions):
     temperature: float | None = None
     sampling_params: dict[str, Any] = Field(default_factory=dict)
     model_info: dict[str, Any] = Field(default_factory=dict)
-    # Wall clock after which no further turn starts; 0 leaves the end to Harbor's own timeout.
+    # Wall clock after which no further reply or tool call starts; 0 leaves the end to Harbor's own timeout.
     time_limit_sec: float = 0.0
 
 
@@ -608,6 +608,8 @@ class AgenticVBenchAgent(BaseAgent):
                     pending_user_images: list[dict[str, Any]] = []
                     t_tool = time.monotonic()
                     for idx, tc in enumerate(tool_calls):
+                        if opts.time_limit_sec and time.monotonic() - started >= opts.time_limit_sec:
+                            break  # the next turn's check ends the episode
                         fn = tc.get("function") or {}
                         tc_id = tc.get("id") or f"call_{turn}_{idx}"
                         tc_name = str(fn.get("name") or "")

@@ -44,6 +44,7 @@ Look at a screenshot before you click, and check the result after each step. Do 
         shared = [t for t in TOOLS_SCHEMA if t["function"]["name"] in ("run_bash", "finish")]
         self.tools = [{"type": "function", "function": json.loads(schema.stdout)}, *shared]
         self._deadline_ts = time.time() + _BRIEF_MINUTES * 60
+        self._hard_stop = time.monotonic() + self._opts().time_limit_sec
 
     async def _computer(self, environment: BaseEnvironment, call: str):
         command = f"rm -f {_SHOT}; /opt/avb/venv/bin/python -W ignore {COMPUTER_CALL} {call} --out {_SHOT}"
@@ -52,11 +53,22 @@ Look at a screenshot before you click, and check the result after each step. Do 
             f"bash -lc '{command}'", timeout_sec=120, user="root", env={"AVB_DEADLINE_TS": str(deadline)}
         )
 
+    def _within_limit(self, name: str, raw_args: Any) -> Any:
+        """Shorten a shell command's timeout to what is left of the episode."""
+        if name != "run_bash" or not self._opts().time_limit_sec:
+            return raw_args
+        try:
+            args = _parse_tool_args(raw_args)
+            asked = int(args.get("timeout_sec") or 120)
+        except (TypeError, ValueError):
+            return raw_args  # the shared tool reports the bad argument
+        return {**args, "timeout_sec": min(asked, int(self._hard_stop - time.monotonic()))}
+
     async def _exec_tool(
         self, name: str, raw_args: Any, environment: BaseEnvironment, state: dict[str, Any]
     ) -> tuple[str, str | None, bool]:
         if name in ("run_bash", "finish"):
-            return await super()._exec_tool(name, raw_args, environment, state)
+            return await super()._exec_tool(name, self._within_limit(name, raw_args), environment, state)
         state["tool_counts"][name] = state["tool_counts"].get(name, 0) + 1
         if name != "computer":
             return json.dumps({"error": f"unknown tool {name!r}"}), None, False

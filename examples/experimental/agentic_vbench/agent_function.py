@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import sys
 import tempfile
@@ -244,6 +245,15 @@ def _is_infra_failure(result) -> tuple[str, Any] | None:
     return None
 
 
+def _require_grade(instance_id: str | None, rewards: dict[str, Any] | None, cause: Any) -> None:
+    """Pro's Kdenlive task scores 0 only when its grader said so: its agent ends itself, so any other end is a fault."""
+    if instance_id != KDENLIVE_TASK_ID:
+        return
+    rewards = rewards or {}
+    if rewards.get("gradeable") != 1.0 or not math.isfinite(rewards.get("reward", math.nan)):
+        raise InfraAbort("Ungraded", f"AgenticVBench trial {instance_id}: no verified grade ({cause!r})")
+
+
 async def preflight(args) -> None:
     install_macos_system_dns()
     await asyncio.to_thread(_check_setup)
@@ -292,10 +302,12 @@ async def run(
 
     try:
         result = await asyncio.wait_for(trial.run(), timeout=trial_timeout_s)
-    except asyncio.TimeoutError:
+    except asyncio.TimeoutError as exc:
+        _require_grade(instance_id, None, exc)
         logger.error("AgenticVBench trial %s exceeded %ss; scoring 0", instance_id, trial_timeout_s)
         return haf._failed("TimeLimitExceeded")
     except Exception as exc:
+        _require_grade(instance_id, None, exc)
         logger.error("AgenticVBench trial %s failed: %s", instance_id, exc, exc_info=True)
         return haf._failed("AgentError")
 
@@ -309,6 +321,7 @@ async def run(
         raise InfraAbort(cause, f"AgenticVBench trial {instance_id}: {detail}")
 
     out = haf.trial_result_to_metadata(result)
+    _require_grade(instance_id, out["eval_report"], getattr(result, "exception_info", None))
     out["trial_dir"] = str(trial.paths.trial_dir)
     out["instance_id"] = instance_id
     out["family"] = metadata.get("family", "")

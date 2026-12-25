@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -149,3 +150,54 @@ def test_ungradeable_is_retried_once_and_never_becomes_a_zero(tmp_path: Path, mo
         assert asyncio.run(verifier.verify()).rewards == {"reward": reward, "gradeable": 1.0}
     record = json.loads((tmp_path / "isolated_grade.json").read_text())
     assert (record["attempts"], record["reward"]) == (tries, reward)
+
+
+def _trial(outcome):
+    class Trial:
+        paths = SimpleNamespace(trial_dir="trial")
+
+        @classmethod
+        async def create(cls, config):
+            return cls()
+
+        async def run(self):
+            if isinstance(outcome, BaseException):
+                raise outcome
+            if outcome == "stall":  # the grader hangs after the policy's turns
+                await asyncio.sleep(3600)
+            ran = SimpleNamespace(started_at=None, finished_at=None)
+            return SimpleNamespace(agent_execution=ran, verifier_result=SimpleNamespace(rewards=outcome))
+
+    return Trial
+
+
+@pytest.mark.parametrize(
+    "outcome", ["stall", OSError("sandbox gone"), {"reward": 0.0}, {"reward": 0.0, "gradeable": 0.0}]
+)
+def test_an_episode_without_a_verified_grade_is_discarded(monkeypatch: pytest.MonkeyPatch, outcome):
+    _patch_run(monkeypatch, outcome)
+    with pytest.raises(af.InfraAbort, match="no verified grade"):
+        asyncio.run(af.run("http://127.0.0.1:1/sessions/a", "", metadata={"instance_id": kt.TASK_ID}))
+
+
+def test_a_graded_zero_is_a_zero(monkeypatch: pytest.MonkeyPatch):
+    _patch_run(monkeypatch, {"reward": 0.0, "gradeable": 1.0})
+    out = asyncio.run(af.run("http://127.0.0.1:1/sessions/a", "", metadata={"instance_id": kt.TASK_ID}))
+    assert (out["reward"], out["exit_status"]) == (0.0, "Submitted")
+
+
+def _patch_run(monkeypatch, outcome):
+    import harbor.trial.trial as harbor_trial
+
+    monkeypatch.setattr(harbor_trial, "Trial", _trial(outcome))
+    monkeypatch.setattr(af.haf, "_ensure_provider_key", lambda: None)
+    monkeypatch.setattr(af.haf, "_trial_timeout_s", lambda: 0.05)
+    monkeypatch.setattr(af.Settings, "from_env", classmethod(lambda cls: None))
+    monkeypatch.setattr(af, "build_trial_config", lambda *args: None)
+
+
+def test_the_hard_cap_stops_tool_calls_and_shortens_the_shell(tmp_path: Path):
+    agent = KdenliveDesktopAgent(logs_dir=tmp_path, model_name="openai/model", time_limit_sec=3900)
+    agent._hard_stop = time.monotonic() + 42
+    assert agent._within_limit("run_bash", '{"command": "x", "timeout_sec": 300}')["timeout_sec"] <= 42
+    assert agent._within_limit("run_bash", "{bad") == "{bad"
