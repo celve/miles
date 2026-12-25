@@ -23,6 +23,8 @@ class DesktopToolError(RuntimeError):
 class KdenliveDesktopAgent(AgenticVBenchAgent):
     """Drives the already-open Kdenlive; every `computer` call runs Pro's MCP server code inside the sandbox."""
 
+    closing_turns: ClassVar[int] = 20  # saving and rendering through the interface takes about ten
+
     system_prompt: ClassVar[
         str
     ] = """You are a video editor working on a Linux desktop where Kdenlive is already open.

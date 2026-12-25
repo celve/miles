@@ -238,6 +238,7 @@ class AgenticVBenchAgent(BaseAgent):
     MODEL_CONNECTION: ClassVar[ModelConnectionSpec | None] = ModelConnectionSpec()
     options_model: ClassVar[type[AgentOptions] | None] = AgenticVBenchAgentOptions
     system_prompt: ClassVar[str] = _SYSTEM_PROMPT
+    closing_turns: ClassVar[int] = 4
     tools: list[dict[str, Any]] = TOOLS_SCHEMA
 
     def __init__(self, *args: Any, skip_model_parsing: bool = True, **kwargs: Any) -> None:
@@ -625,7 +626,7 @@ class AgenticVBenchAgent(BaseAgent):
                             )
                             warn = (
                                 " — finalize and verify /workspace/output/ deliverables soon"
-                                if turn >= max(1, opts.max_turns - 4)
+                                if turn >= max(1, opts.max_turns - self.closing_turns)
                                 else ""
                             )
                             text_payload = f"{text_payload}\n[budget: turn {turn}/{opts.max_turns}, {img_note}{warn}]"
