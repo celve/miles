@@ -105,4 +105,6 @@ class TestBackendOwnedSpecs:
         assert result.layer_specs[0].submodules.self_attention.module is (
             module.Qwen38NextLinearAttention if family.startswith("qwen3_8") else module.Attention
         )
+        if family.startswith("qwen3_8"):
+            assert {spec.module for spec in result.layer_specs} == {module.Qwen38NextTransformerLayer}
         assert args.model_dump() == original
