@@ -117,13 +117,16 @@ def test_computer_calls_pass_arguments_through_and_return_png(tmp_path: Path):
 
 
 @pytest.mark.parametrize(
-    "verdicts, reward, tries", [([False, True], 0.25, 2), ([True], 0.25, 1), ([False, False], None, 2)]
+    "verdicts, reward, tries",
+    [([False, True], 0.25, 2), ([True], 0.25, 1), ([False, False], None, 2), (["fault", "fault", True], 0.25, 3)],
 )
 def test_ungradeable_is_retried_once_and_never_becomes_a_zero(tmp_path: Path, monkeypatch, verdicts, reward, tries):
     queue = list(verdicts)
 
     async def grade_once(output_dir, **kwargs):
         ok = queue.pop(0)
+        if ok == "fault":
+            raise OSError("sandbox gone")
         return {
             "gradeable": ok,
             "reward": 0.25 if ok else None,
@@ -165,8 +168,11 @@ def _trial(outcome):
                 raise outcome
             if outcome == "stall":  # the grader hangs after the policy's turns
                 await asyncio.sleep(3600)
+            now = outcome.pop(0) if isinstance(outcome, list) else outcome
+            if not isinstance(now, dict):
+                return now
             ran = SimpleNamespace(started_at=None, finished_at=None)
-            return SimpleNamespace(agent_execution=ran, verifier_result=SimpleNamespace(rewards=outcome))
+            return SimpleNamespace(agent_execution=ran, verifier_result=SimpleNamespace(rewards=now))
 
     return Trial
 
@@ -178,6 +184,33 @@ def test_an_episode_without_a_verified_grade_is_discarded(monkeypatch: pytest.Mo
     _patch_run(monkeypatch, outcome)
     with pytest.raises(af.InfraAbort, match="no verified grade"):
         asyncio.run(af.run("http://127.0.0.1:1/sessions/a", "", metadata={"instance_id": kt.TASK_ID}))
+
+
+def test_an_episode_lost_before_its_first_turn_starts_again(monkeypatch: pytest.MonkeyPatch):
+    lost = SimpleNamespace(
+        agent_execution=None,
+        agent_setup=object(),
+        exception_info=SimpleNamespace(exception_type="RuntimeError", exception_message="Kdenlive did not come up"),
+    )
+    outcomes = [lost, {"reward": 0.5, "gradeable": 1.0}]
+    _patch_run(monkeypatch, outcomes)
+    out = asyncio.run(af.run("http://127.0.0.1:1/sessions/a", "", metadata={"instance_id": kt.TASK_ID}))
+    assert out["reward"] == 0.5 and not outcomes
+
+
+def test_a_dropped_group_ends_the_run_instead_of_being_refilled():
+    from capped_data_source import CappedRolloutDataSource
+
+    from miles.utils.retry_utils import NonRetryableError
+    from miles.utils.types import Sample
+
+    source = object.__new__(CappedRolloutDataSource)
+    source.args = SimpleNamespace(num_rollout=1, rollout_batch_size=1, n_samples_per_prompt=8, rollout_shuffle=False)
+    source.dataset = type("OneRow", (), {"samples": [Sample()], "__len__": lambda self: 1})()
+    source.sample_offset = source.sample_group_index = source.sample_index = source.epoch_id = 0
+    assert [len(group) for group in source.get_samples(1)] == [8]
+    with pytest.raises(NonRetryableError, match="dropped"):
+        source.get_samples(1)
 
 
 def test_a_graded_zero_is_a_zero(monkeypatch: pytest.MonkeyPatch):

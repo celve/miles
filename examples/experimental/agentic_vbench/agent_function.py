@@ -161,7 +161,7 @@ def _kdenlive_trial_config(
     agent.override_timeout_sec = base.agent.override_timeout_sec + 600
     verifier = VerifierConfig(
         import_path=KDENLIVE_VERIFIER_IMPORT_PATH,
-        override_timeout_sec=float(2 * settings.verifier_timeout_sec + 1200),
+        override_timeout_sec=float(3 * settings.verifier_timeout_sec + 1200),
         kwargs={
             "cache_dir": str(settings.cache_dir),
             "template_id": settings.grader_template_id,
@@ -293,15 +293,23 @@ async def run(
     settings = Settings.from_env()
     config = build_trial_config(metadata, openai_session_url(base_url), request_kwargs or {}, settings)
 
+    # A Kdenlive episode lost before its first model call left nothing in the session, so it can start again.
+    starts = 3 if instance_id == KDENLIVE_TASK_ID else 1
     try:
-        trial = await Trial.create(config)
-    except Exception as exc:
-        raise InfraAbort(
-            "TrialCreateFailed", f"AgenticVBench trial {instance_id}: {type(exc).__name__}: {exc}"
-        ) from exc
-
-    try:
-        result = await asyncio.wait_for(trial.run(), timeout=trial_timeout_s)
+        for start in range(1, starts + 1):
+            try:
+                trial = await Trial.create(config)
+            except Exception as exc:
+                raise InfraAbort(
+                    "TrialCreateFailed", f"AgenticVBench trial {instance_id}: {type(exc).__name__}: {exc}"
+                ) from exc
+            result = await asyncio.wait_for(trial.run(), timeout=trial_timeout_s)
+            lost = haf._discard_cause(result)
+            if start == starts or lost is None or lost[0] not in ("SandboxUnavailable", "AgentSetupFailed"):
+                break
+            logger.warning("AgenticVBench trial %s: %s before its first turn, starting again", instance_id, lost[0])
+    except InfraAbort:
+        raise
     except asyncio.TimeoutError as exc:
         _require_grade(instance_id, None, exc)
         logger.error("AgenticVBench trial %s exceeded %ss; scoring 0", instance_id, trial_timeout_s)

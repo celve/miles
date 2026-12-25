@@ -202,9 +202,7 @@ async def grade_exported_output(
 
             async with upload_slot():
                 if not used_baked:
-                    await sandbox.files.write(
-                        "/tmp/materials.tar", materials_tar_path.read_bytes(), request_timeout=300
-                    )
+                    await sandbox.files.write("/tmp/materials.tar", materials_tar_path.read_bytes(), request_timeout=300)
                 await sandbox.files.write("/tmp/output.tar", output_tar.read_bytes(), request_timeout=300)
                 await sandbox.files.write("/tmp/tests.tar", tests_tar.read_bytes(), request_timeout=300)
             unpack_mat = "" if used_baked else "tar -xf /tmp/materials.tar -C /workspace/materials && "
@@ -323,9 +321,7 @@ class IsolatedAgentEnvVerifier(BaseVerifier):
         self.cache_dir = Path(cache_dir)
         self.template_id = template_id or default_template_name()
         task_timeout = int(getattr(getattr(task.config, "verifier", None), "timeout_sec", 0) or 0)
-        self.verifier_timeout_sec = (
-            int(verifier_timeout_sec) if int(verifier_timeout_sec) > 0 else (task_timeout or 1800)
-        )
+        self.verifier_timeout_sec = int(verifier_timeout_sec) if int(verifier_timeout_sec) > 0 else (task_timeout or 1800)
 
     async def _export_policy_output(self, export_dir: Path) -> list[str]:
         remote_tar = "/tmp/vbench_policy_output.tar"

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
+import logging
 import math
 import tempfile
 import time
@@ -20,6 +20,8 @@ from verifier import (
     create_agentenv_sandbox,
     upload_slot,
 )
+
+logger = logging.getLogger(__name__)
 
 LOGS = "/logs/verifier"
 
@@ -79,30 +81,44 @@ async def grade_once(output_dir: Path, *, template_id: str, timeout_sec: int, pr
         await sandbox.kill()
 
 
+async def grade(output_dir: Path, *, template_id: str, timeout_sec: int) -> dict[str, Any]:
+    """Grade until Pro gives a score, at most three sandboxes and at most two ``gradeable: 0`` answers."""
+    ungradeable, faults = [], []
+    while len(ungradeable) < 2 and len(ungradeable) + len(faults) < 3:
+        try:
+            result = await grade_once(output_dir, template_id=template_id, timeout_sec=timeout_sec)
+        except Exception as exc:
+            logger.warning("Kdenlive grading sandbox failed: %r", exc)
+            faults.append(repr(exc))
+            continue
+        if result["gradeable"]:
+            return {**result, "faults": faults, "attempts": len(ungradeable) + len(faults) + 1}
+        ungradeable.append(result)
+    if not ungradeable:
+        raise VerifierInfraError(f"Kdenlive grading sandbox failed: {faults}")
+    return {**ungradeable[-1], "faults": faults, "attempts": len(ungradeable) + len(faults)}
+
+
 class KdenliveVerifier(IsolatedAgentEnvVerifier):
     """Exports only /workspace/output, grades it apart, and never turns ``gradeable: 0`` into a reward."""
 
     async def verify(self) -> VerifierResult:
         export_dir = self.trial_paths.verifier_dir / "exported_output"
-        attempts: list[dict[str, Any]] = []
         try:
             exported = await self._export_policy_output(export_dir)
-            for _ in range(2):
-                attempts.append(
-                    await grade_once(export_dir, template_id=self.template_id, timeout_sec=self.verifier_timeout_sec)
-                )
-                if attempts[-1]["gradeable"]:
-                    break
-            grade = {**attempts[-1], "exported_files": exported}
         except _OutputTooLargeError as exc:
-            grade = {"gradeable": True, "reward": 0.0, "exported_files": [], "policy_failure": str(exc)}
-        except (VerifierInfraError, asyncio.CancelledError):
-            raise
-        except Exception as exc:
-            raise VerifierInfraError(f"Kdenlive grading sandbox failed: {type(exc).__name__}: {exc}") from exc
-        grade["attempts"] = len(attempts)
+            verdict = {
+                "gradeable": True,
+                "reward": 0.0,
+                "exported_files": [],
+                "policy_failure": str(exc),
+                "attempts": 0,
+            }
+        else:
+            verdict = await grade(export_dir, template_id=self.template_id, timeout_sec=self.verifier_timeout_sec)
+            verdict["exported_files"] = exported
         self.trial_paths.verifier_dir.mkdir(parents=True, exist_ok=True)
-        (self.trial_paths.verifier_dir / "isolated_grade.json").write_text(json.dumps(grade, indent=2) + "\n")
-        if not grade["gradeable"]:
-            raise UngradeableError(json.dumps(grade["grading_error"] or grade["pro_reward_json"]))
-        return VerifierResult(rewards={"reward": grade["reward"], "gradeable": 1.0})
+        (self.trial_paths.verifier_dir / "isolated_grade.json").write_text(json.dumps(verdict, indent=2) + "\n")
+        if not verdict["gradeable"]:
+            raise UngradeableError(json.dumps(verdict["grading_error"] or verdict["pro_reward_json"]))
+        return VerifierResult(rewards={"reward": verdict["reward"], "gradeable": 1.0})
