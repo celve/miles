@@ -216,6 +216,7 @@ class SessionCoreV2(SessionCore):
                 config=self.config,
                 tito_tokenizer=self.registry.tito_tokenizer,
                 message_matcher=self.registry.message_matcher,
+                image_token_counter=self.image_token_counter,
             )
             request_body, tito_tokenizer = prepared.body, self.registry.tito_tokenizer
             response_intent = prepared.response_intent

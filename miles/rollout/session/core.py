@@ -632,6 +632,7 @@ class SessionCore:
             token_space=self.config.multimodal_token_space_processing,
             media_dir=self.config.shared_media_dir,
             inline=self.config.inline_media,
+            order_every_tool_run=self.registry.tito_tokenizer.renders_tool_results_in_call_order,
         )
 
     async def _proxy_turn(

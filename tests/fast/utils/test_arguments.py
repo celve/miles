@@ -3208,6 +3208,7 @@ class TestTitoFixedTemplateConfiguration:
         [
             ("qwen3", ("qwen3", "qwen")),
             ("qwen38small", ("qwen3", "qwen3_coder")),
+            ("qwen4", ("qwen4", "qwen4")),
             ("glm47", ("glm45", "glm47")),
             ("deepseekv41", ("deepseek-v41", "deepseekv41")),
         ],

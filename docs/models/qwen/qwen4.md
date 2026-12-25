@@ -121,6 +121,30 @@ during rollout, SGLang flags) is the [Qwen3.8-Flash-Next recipe](/models/qwen/qw
   '{"enable_thinking":true}'`. The Qwen4 tokenizer rejects `thinking_mode`.
 - **Reasoning effort** for serving and evaluation takes `xhigh`, `high`, `low` or `off`.
 
+### 5.3 Training on pictures
+
+Pictures go through the frozen vision tower that Qwen3.5 to 3.8 use, on top of the Qwen4 decoder:
+
+```bash
+--custom-model-provider-path miles_plugins.models.qwen3_8_next.model_provider.qwen4_mm_model_provider
+--multimodal-token-space-processing --sglang-enable-token-space-processor
+--megatron-to-hf-mode raw --qkv-format thd --context-parallel-size 1
+```
+
+Every weight sync re-sends the tower, so `--check-weight-update-skip-list` needs `ple_embedding.` only.
+
+### 5.4 Agent sessions
+
+Use `--tito-model qwen4`, which also sets both SGLang parsers to `qwen4`. The checkpoint has no Jinja template: its
+tokenizer renders the chat in Python and keeps control tokens quoted in a message as plain text, so the session server
+takes its token IDs rather than its text. A system message may appear anywhere in the chat and stays where it was sent.
+Tool results are put in the order of their calls, whatever order they arrived in.
+
+An agent resends its history on every call, so leave the prefix cache on: drop the launcher's
+`--sglang-disable-radix-cache`. For attempts far longer than the launcher's 4k responses, add
+`--log-probs-backend fused_lm_head`, which never holds a sequence's logits whole, and `--tensor-model-parallel-size 2`,
+which splits its four residual streams over two GPUs. `examples/experimental/agentic_vbench` runs Claude Code this way.
+
 ## 6. Results
 
 DAPO on DAPO-Math-17k, 4 × H200, 4k response cap, 16 prompts × 8 samples per step,

@@ -1,4 +1,4 @@
-"""Qwen-family TITO tokenizers: Qwen3, Qwen3.5, Qwen3.6, Qwen3.8 Small, Qwen3-Next, and Qwen3-VL."""
+"""Qwen-family TITO tokenizers: Qwen3, Qwen3.5, Qwen3.6, Qwen3.8 Small, Qwen4, Qwen3-Next, and Qwen3-VL."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ from typing import Any
 
 from miles.utils.chat_template_utils.message_matcher_hub import assert_messages_append_only_with_allowed_role
 from miles.utils.chat_template_utils.tito_tokenizer.base import FixedTemplate, TITOTokenizer
+from miles.utils.chat_template_utils.token_seq_comparator import TokenSeqComparator
 from miles.utils.chat_template_utils.truncation import MarkerPair, TruncationGrammar
 from miles.utils.reasoning import REASONING_DELIMITERS
 
@@ -130,6 +131,48 @@ class Qwen38SmallTITOTokenizer(Qwen3TITOTokenizer):
         consistant_kwargs=["add_vision_id", "enable_thinking", "reasoning_effort"],
         truncation_closer=_QWEN35_TRUNCATION,
     )
+
+
+# Qwen4 closes an empty think block with no line breaks around it.
+_QWEN4_TRUNCATION = TruncationGrammar(
+    think=MarkerPair(_THINK_OPEN, _THINK_CLOSE),
+    tool_blocks=_QWEN35_TRUNCATION.tool_blocks,
+    end_of_turn="<|im_end|>",
+)
+# Written inside an assistant turn, though Qwen4's tokenizer flags them special.
+_QWEN4_IN_TURN_MARKERS = (_THINK_OPEN, _THINK_CLOSE, "<tool_call>", "</tool_call>")
+
+
+class Qwen4TITOTokenizer(Qwen3TITOTokenizer):
+    """Qwen4: the checkpoint's own Python encoder with the Qwen3 token boundary.
+
+    The checkpoint ships no Jinja template: its tokenizer's ``apply_chat_template`` (``encoding_qwen4``) renders the
+    chat. It tokenizes each piece of a message by itself and keeps marker-like text in a message as plain text, so
+    appended messages are diffed as token IDs. It keeps a system message where it stands and sorts tool results into
+    the order of their calls.
+    """
+
+    reasoning_parser = "qwen4"
+    tool_call_parser = "qwen4"
+    renders_inline_system = True
+    diffs_token_ids = True
+    renders_tool_results_in_call_order = True
+
+    FIXED_TEMPLATE = FixedTemplate(
+        extra_kwargs={"preserve_thinking": True},
+        consistant_kwargs=["enable_thinking", "reasoning_effort"],
+        truncation_closer=_QWEN4_TRUNCATION,
+    )
+
+    def __init__(
+        self,
+        tokenizer: Any,
+        chat_template_kwargs: dict[str, Any] | None = None,
+        assistant_start_str: str | None = None,
+    ):
+        super().__init__(tokenizer, chat_template_kwargs, assistant_start_str)
+        in_turn = set(tokenizer.convert_tokens_to_ids(list(_QWEN4_IN_TURN_MARKERS)))
+        self.special_token_ids = TokenSeqComparator.collect_special_ids(tokenizer) - in_turn
 
 
 class QwenNextTITOTokenizer(Qwen3TITOTokenizer):
