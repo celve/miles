@@ -1,6 +1,6 @@
 # AgenticVBench v1: Isolated Multimodal Evaluation & GRPO in Miles
 
-This example runs the 64 programmatic-reward [AgenticVBench v1](https://github.com/PhiloLabs/agentic-vbench/tree/e9519fb76bff77e5eba934355151448792ae0cd1) video/audio editing tasks (Assembly 18, Sequencing 28, Repair 18) on Miles's Harbor 0.28 + AgentENV + SGLang token-space multimodal stack (`Qwen/Qwen3.8-27B`).
+This example runs the 64 programmatic-reward [AgenticVBench v1](https://github.com/PhiloLabs/agentic-vbench/tree/e9519fb76bff77e5eba934355151448792ae0cd1) video/audio editing tasks (Assembly 18, Sequencing 28, Repair 18) on Miles's Harbor 0.28 + AgentENV + SGLang token-space multimodal stack (`Qwen/Qwen3.8-27B` or `Qwen/Qwen4-35B-A3B`).
 
 ## Design
 
@@ -44,3 +44,5 @@ python examples/experimental/agentic_vbench/run_qwen3_8_27b_agentic_vbench.py \
     --prompt-data /scratch/lin4112/data/smoke6.jsonl \
     --num-rollout 1 --rollout-batch-size 6 --n-samples-per-prompt 2
 ```
+
+6. To run Qwen4-35B-A3B instead, add `--model-name Qwen4-35B-A3B`. On an 8-GPU node, 4 GPUs train (TP 2, EP 4) and 4 serve (two engines of 2 GPUs) without sharing memory, so rollout and training do not take turns loading. Routing replay is on, as in Miles's [Qwen4 recipe](../../../docs/models/qwen/qwen4.md), and so is the prefix cache, which that recipe turns off: Claude Code resends its whole history on every call. `--no-skip-prepare` converts the checkpoint first. Reasoning takes `--enable-thinking --reasoning-effort xhigh` (or `high`, `low`).

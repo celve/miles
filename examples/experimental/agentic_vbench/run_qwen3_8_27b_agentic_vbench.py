@@ -1,4 +1,4 @@
-"""Miles launcher for AgenticVBench v1: isolated eval (debug_rollout_only) and GRPO training on Qwen3.8-27B."""
+"""Miles launcher for AgenticVBench v1: isolated eval (debug_rollout_only) and GRPO training on Qwen3.8-27B or Qwen4-35B-A3B."""
 
 from __future__ import annotations
 
@@ -22,9 +22,72 @@ if str(HARBOR_DIR) not in sys.path:
 import launch_common  # noqa: E402
 from build_template import default_template_name  # noqa: E402
 
-MODEL_NAME = "Qwen3.8-27B"
-MEGATRON_MODEL_TYPE = "qwen3.8-27B"
-TITO_MODEL = "qwen38small"
+
+@dataclass(frozen=True)
+class ModelSetup:
+    megatron_model_type: str
+    tito_model: str
+    model_provider: str
+    reasoning_parser: str
+    tool_call_parser: str
+    parallel_args: str
+    engine_args: str
+    gpu_args: str
+    convert_num_gpus: int | None = None  # the whole node
+    convert_args: str = ""
+    convert_env_vars: dict[str, str] | None = None
+    env_vars: dict[str, str] = field(default_factory=dict)
+
+
+MODELS = {
+    "Qwen3.8-27B": ModelSetup(
+        megatron_model_type="qwen3.8-27B",
+        tito_model="qwen38small",
+        model_provider="miles_plugins.models.qwen3_5.qwen3_5_mm_model_provider",
+        reasoning_parser="qwen3",
+        tool_call_parser="qwen3_coder",
+        parallel_args="--tensor-model-parallel-size 4 ",
+        engine_args="--rollout-num-gpus-per-engine 1 --sglang-mem-fraction-static 0.6 ",
+        gpu_args="--actor-num-gpus-per-node {num_gpus_per_node} --colocate ",
+    ),
+    # Half of the node trains and half serves. A 65,536-token attempt fits on the trainers because TP 2 splits its
+    # residual streams and fused_lm_head never holds its logits whole.
+    "Qwen4-35B-A3B": ModelSetup(
+        megatron_model_type="qwen4-35B-A3B",
+        tito_model="qwen4",
+        model_provider="miles_plugins.models.qwen3_8_next.model_provider.qwen4_mm_model_provider",
+        reasoning_parser="qwen4",
+        tool_call_parser="qwen4",
+        parallel_args=(
+            "--tensor-model-parallel-size 2 "
+            "--expert-model-parallel-size {half_num_gpus_per_node} "
+            "--expert-tensor-parallel-size 1 "
+            "--model-name qwen4_exp "
+            "--qkv-format thd "
+            "--linear-attention-backend flashqla "
+            "--log-probs-backend fused_lm_head "
+            "--use-rollout-routing-replay "
+        ),
+        engine_args=(
+            "--rollout-num-gpus-per-engine 2 "
+            "--sglang-ep-size 2 "
+            "--sglang-mem-fraction-static 0.7 "
+            "--sglang-linear-attn-prefill-backend flashinfer "
+            "--sglang-moe-runner-backend triton "
+            "--sglang-chunked-prefill-size 8192 "
+        ),
+        gpu_args="--actor-num-gpus-per-node {half_num_gpus_per_node} --rollout-num-gpus {half_num_gpus_per_node} ",
+        convert_num_gpus=2,
+        convert_args="--tensor-model-parallel-size 2 ",
+        convert_env_vars={"CUDA_DEVICE_MAX_CONNECTIONS": "1"},  # Megatron requires it above TP 1
+        env_vars={
+            "SGLANG_DISABLE_MULTIMEM_AG": "1",
+            "SGLANG_HEALTH_CHECK_TIMEOUT": "120",
+            # inductor's compile pool deadlocks under the torch_memory_saver LD_PRELOAD
+            "TORCHINDUCTOR_COMPILE_THREADS": "1",
+        },
+    ),
+}
 
 
 def _from_env(var: str, default: str):
@@ -34,6 +97,7 @@ def _from_env(var: str, default: str):
 @dataclass
 class ScriptArgs(command_utils.ExecuteTrainConfig):
     mode: Literal["train", "debug_rollout_only"] = "train"
+    model_name: Literal["Qwen3.8-27B", "Qwen4-35B-A3B"] = "Qwen3.8-27B"
     graceful_ray_stop: bool = True
     num_gpus_per_node: int = 8
     model_dir: str = "/scratch/lin4112/models"
@@ -135,8 +199,10 @@ def _worker_env(args: ScriptArgs) -> dict[str, str]:
 
 def execute(args: ScriptArgs) -> None:
     U = args.create_backend()
+    model = MODELS[args.model_name]
     run_dir = f"{args.output_dir}/{args.run_id}"
-    model_path = f"{args.model_dir}/{MODEL_NAME}"
+    model_path = f"{args.model_dir}/{args.model_name}"
+    gpus = {"num_gpus_per_node": args.num_gpus_per_node, "half_num_gpus_per_node": args.num_gpus_per_node // 2}
 
     # Native eval enumerates each task once without the training scheduler's aborted-group refills.
     paired = args.mode == "debug_rollout_only"
@@ -152,7 +218,7 @@ def execute(args: ScriptArgs) -> None:
         f"--save-interval {args.save_interval} "
         f"--save-hf {run_dir}/hf/iter_{{rollout_id}} "
         "--megatron-to-hf-mode raw "
-        "--custom-model-provider-path miles_plugins.models.qwen3_5.qwen3_5_mm_model_provider "
+        f"--custom-model-provider-path {model.model_provider} "
     )
 
     rollout_args = (
@@ -195,7 +261,7 @@ def execute(args: ScriptArgs) -> None:
             if args.mode == "train"
             else ""
         )
-        + f"--tito-model {TITO_MODEL} "
+        + f"--tito-model {model.tito_model} "
         + "--session-fit-max-seq-len "
         + f"--session-server-port {args.session_server_port} "
         + f"--session-server-workers {args.session_server_workers} "
@@ -244,16 +310,15 @@ def execute(args: ScriptArgs) -> None:
 
     sglang_args = (
         """--sglang-mm-process-config '{"image_decoder":"pil"}' """
-        "--rollout-num-gpus-per-engine 1 "
-        "--sglang-mem-fraction-static 0.6 "
+        f"{model.engine_args}"
         "--sglang-mm-processor-worker-num 16 "
-        "--sglang-tool-call-parser qwen3_coder "
-        "--sglang-reasoning-parser qwen3 "
+        f"--sglang-tool-call-parser {model.tool_call_parser} "
+        f"--sglang-reasoning-parser {model.reasoning_parser} "
         f"--sglang-router-port {args.sglang_router_port} "
     )
 
     perf_args = (
-        "--tensor-model-parallel-size 4 "
+        f"{model.parallel_args.format(**gpus)}"
         "--sequence-parallel "
         "--pipeline-model-parallel-size 1 "
         "--context-parallel-size 1 "
@@ -273,8 +338,7 @@ def execute(args: ScriptArgs) -> None:
         "--distributed-timeout-minutes 60 "
         "--update-weight-buffer-size 536870912 "
         f"--actor-num-nodes {args.num_nodes} "
-        f"--actor-num-gpus-per-node {args.num_gpus_per_node} "
-        "--colocate "
+        f"{model.gpu_args.format(**gpus)}"
     )
 
     debug_args = (
@@ -299,21 +363,24 @@ def execute(args: ScriptArgs) -> None:
         train_args=train_args,
         config=args,
         num_gpus_per_node=args.num_gpus_per_node,
-        megatron_model_type=MEGATRON_MODEL_TYPE,
+        megatron_model_type=model.megatron_model_type,
         megatron_path=args.megatron_path,
-        extra_env_vars=_worker_env(args),
+        extra_env_vars=model.env_vars | _worker_env(args),
         extra_python_paths=[str(HERE), *launch_common.agentic_pythonpath_dirs()],
     )
 
 
 def prepare(args: ScriptArgs) -> None:
     U = args.create_backend()
+    model = MODELS[args.model_name]
     U.convert_checkpoint(
-        model_name=MODEL_NAME,
-        megatron_model_type=MEGATRON_MODEL_TYPE,
-        num_gpus_per_node=args.num_gpus_per_node,
+        model_name=args.model_name,
+        megatron_model_type=model.megatron_model_type,
+        num_gpus_per_node=model.convert_num_gpus or args.num_gpus_per_node,
+        extra_args=model.convert_args,
+        command_env_vars=model.convert_env_vars,
         dir_dst=args.model_dir,
-        hf_checkpoint=f"{args.model_dir}/{MODEL_NAME}",
+        hf_checkpoint=f"{args.model_dir}/{args.model_name}",
         megatron_path=args.megatron_path,
     )
 

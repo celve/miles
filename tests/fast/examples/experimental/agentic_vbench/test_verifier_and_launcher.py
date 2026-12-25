@@ -1,5 +1,6 @@
 import asyncio
 import json
+import shlex
 import tarfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -279,6 +280,68 @@ def test_launcher_builds_eval_and_train_args(tmp_path: Path, monkeypatch: pytest
     )
     assert "--rollout-shuffle" in captured["train_args"]
     assert "--dump-details" in captured["train_args"]
+
+
+def _launched(launcher, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **overrides) -> dict:
+    """What the launcher hands to the training backend, with the flags parsed into a dict."""
+    calls: dict = {}
+
+    class _FakeBackend:
+        def execute_train(self, **kwargs):
+            calls["train"] = kwargs
+
+        def convert_checkpoint(self, **kwargs):
+            calls["convert"] = kwargs
+
+    monkeypatch.setenv("E2B_API_KEY", "e2b_test_key")
+    monkeypatch.setattr(launcher.launch_common, "preflight_task_dirs", lambda *a, **kw: None)
+    args = launcher.ScriptArgs(prompt_data=str(tmp_path / "train.jsonl"), **overrides)
+    monkeypatch.setattr(args, "create_backend", lambda: _FakeBackend())
+    launcher.prepare(args)
+    launcher.execute(args)
+    words = shlex.split(calls["train"]["train_args"])
+    flags: dict[str, str | None] = {}
+    for word, value in zip(words, [*words[1:], "--"], strict=True):
+        if word.startswith("--"):
+            assert word not in flags, f"{word} is passed twice"
+            flags[word] = None if value.startswith("--") else value
+    return calls | {"flags": flags}
+
+
+def test_qwen4_trains_on_half_the_node_and_serves_on_the_other(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    pytest.importorskip("harbor")
+    import run_qwen3_8_27b_agentic_vbench as launcher
+
+    launched = _launched(launcher, tmp_path, monkeypatch, model_name="Qwen4-35B-A3B", max_seq_len=65536)
+    flags = launched["flags"]
+    assert launched["train"]["megatron_model_type"] == "qwen4-35B-A3B"
+    assert launched["train"]["num_gpus_per_node"] == 8
+    assert flags["--actor-num-gpus-per-node"] == flags["--rollout-num-gpus"] == "4"
+    assert "--colocate" not in flags
+    assert (flags["--tensor-model-parallel-size"], flags["--expert-model-parallel-size"]) == ("2", "4")
+    assert flags["--rollout-num-gpus-per-engine"] == flags["--sglang-ep-size"] == "2"
+    assert flags["--hf-checkpoint"].endswith("/Qwen4-35B-A3B")
+    assert flags["--custom-model-provider-path"].endswith("qwen3_8_next.model_provider.qwen4_mm_model_provider")
+    assert flags["--tito-model"] == flags["--sglang-reasoning-parser"] == flags["--sglang-tool-call-parser"] == "qwen4"
+    assert flags["--log-probs-backend"] == "fused_lm_head"
+    assert "--use-rollout-routing-replay" in flags
+    assert "--sglang-disable-radix-cache" not in flags, "Claude Code resends its whole history every call"
+    assert launched["train"]["extra_env_vars"]["TORCHINDUCTOR_COMPILE_THREADS"] == "1"
+    assert launched["convert"]["num_gpus_per_node"] == 2
+    assert launched["convert"]["command_env_vars"] == {"CUDA_DEVICE_MAX_CONNECTIONS": "1"}
+
+
+def test_qwen38_keeps_its_colocated_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    pytest.importorskip("harbor")
+    import run_qwen3_8_27b_agentic_vbench as launcher
+
+    launched = _launched(launcher, tmp_path, monkeypatch)
+    flags = launched["flags"]
+    assert launched["train"]["megatron_model_type"] == "qwen3.8-27B"
+    assert (flags["--actor-num-gpus-per-node"], flags["--tensor-model-parallel-size"]) == ("8", "4")
+    assert "--colocate" in flags and "--rollout-num-gpus" not in flags
+    assert not flags.keys() & {"--log-probs-backend", "--use-rollout-routing-replay", "--model-name"}
+    assert launched["convert"]["num_gpus_per_node"] == 8
 
 
 def test_grade_exported_output_scores_policy_judge_crash_as_zero_and_keeps_infra_errors(
