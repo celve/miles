@@ -23,7 +23,7 @@ from tests.fast.fixtures.session_fixtures import make_session_server_config
 
 from miles.rollout.session.core import SessionCore
 from miles.rollout.session.errors import MessageValidationError, UpstreamResponseError
-from miles.rollout.session.image_expansion import build_image_token_counter
+from miles.rollout.session.image_expansion import ImageTokenCounter, build_image_token_counter
 from miles.rollout.session.linear_trajectory import SessionRegistry
 from miles.rollout.session.samples.codec import (
     COMPUTED_FIELDS,
@@ -34,10 +34,16 @@ from miles.rollout.session.token_space import rebuild_placeholder_token_ids
 from miles.rollout.session.types import SessionRecord
 from miles.rollout.session.v2.core import SessionCoreV2
 from miles.rollout.session.v2.session_state import SessionRegistryV2
-from miles.utils.chat_template_utils import get_tito_tokenizer
+from miles.utils.chat_template_utils import get_tito_tokenizer, resolve_fixed_chat_template
+from miles.utils.processing_utils import load_processor, load_tokenizer
 from miles.utils.types import Sample
 
 MODEL = "Qwen/Qwen3.8-27B"
+FAMILIES = {
+    "qwen38small": {"model": MODEL, "tito_model": "qwen38small"},
+    "qwen4": {"model": "Qwen/Qwen4-35B-A3B", "tito_model": "qwen4"},
+}
+both_families = pytest.mark.parametrize("family", list(FAMILIES), indirect=True)
 IMAGE_PAD = "<|image_pad|>"
 
 
@@ -46,7 +52,7 @@ def _model_files(model: str) -> str:
     from huggingface_hub import snapshot_download
 
     try:
-        return snapshot_download(model, allow_patterns=["*.json", "*.jinja", "*.txt", "*.model"])
+        return snapshot_download(model, allow_patterns=["*.json", "*.jinja", "*.txt", "*.model", "*.py"])
     except Exception as e:  # noqa: BLE001 - no network and no cache
         pytest.skip(f"cannot fetch {model}'s tokenizer and processor files: {e}")
 
@@ -71,20 +77,21 @@ def _engine_args(model_path: str):
 
 
 @pytest.fixture(scope="module")
-def model_path():
-    return _model_files(MODEL)
+def family(request) -> dict[str, str]:
+    """The model under test: Qwen3.8 unless a test runs ``both_families``."""
+    return FAMILIES[getattr(request, "param", "qwen38small")]
 
 
 @pytest.fixture(scope="module")
-def tokenizer(model_path):
-    """The Qwen3.8 tokenizer with the qwen38small fixed template, as ``--chat-template-path`` installs it."""
-    from transformers import AutoTokenizer
+def model_path(family):
+    return _model_files(family["model"])
 
-    from miles.utils.chat_template_utils.tito_tokenizer import TEMPLATE_DIR, Qwen38SmallTITOTokenizer
 
-    tok = AutoTokenizer.from_pretrained(model_path)
-    tok.chat_template = (TEMPLATE_DIR / Qwen38SmallTITOTokenizer.FIXED_TEMPLATE.template).read_text(encoding="utf-8")
-    return tok
+@pytest.fixture(scope="module")
+def tokenizer(model_path, family):
+    """The model's tokenizer with its family's fixed template, as ``--chat-template-path`` installs it."""
+    chat_template_path, _ = resolve_fixed_chat_template(family["tito_model"])
+    return load_tokenizer(model_path, chat_template_path=chat_template_path, trust_remote_code=True)
 
 
 @pytest.fixture(scope="module")
@@ -235,10 +242,11 @@ def _samples(core, session_id: str, version: str) -> list[Sample]:
     return decode_samples_and_merge_input_sample(reply.body, Sample(), fields=fields).samples
 
 
+@both_families
 @pytest.mark.parametrize("inline", [False, True], ids=["shared", "inline"])
 @pytest.mark.parametrize("version", ["v1", "v2"])
 def test_images_flow_through_the_session_server_in_token_space(
-    version, inline, tokenizer, processor_core, trainer_processor, tmp_path
+    version, inline, family, tokenizer, processor_core, trainer_processor, tmp_path
 ):
     from miles.backends.training_utils.data.token_space_media_process import (
         compute_multimodal_train_inputs,
@@ -248,7 +256,7 @@ def test_images_flow_through_the_session_server_in_token_space(
     pad_id = tokenizer.convert_tokens_to_ids(IMAGE_PAD)
     engine = TokenSpaceEngine(processor_core, tokenizer)
     media = {"shared_media_dir": None, "inline_media": True} if inline else {}
-    core, registry = _make_core(version, tokenizer, engine, tmp_path, **media)
+    core, registry = _make_core(version, tokenizer, engine, tmp_path, **family, **media)
     session_id = registry.create_session()
     first, second = _data_url(64, 64, (200, 10, 10)), _data_url(96, 64, (5, 5, 5))
 
@@ -298,12 +306,13 @@ def test_images_flow_through_the_session_server_in_token_space(
     assert train_inputs["image_grid_thw"].shape[0] == 2
 
 
+@both_families
 @pytest.mark.parametrize("version", ["v1", "v2"])
-def test_a_retry_resends_the_checkpoint_it_continues(version, tokenizer, processor_core, tmp_path):
+def test_a_retry_resends_the_checkpoint_it_continues(version, family, tokenizer, processor_core, tmp_path):
     """The agent retries turn 2 with another screenshot: v1 rolls back to turn 1, v2 branches under it.
     Both send turn 1's expanded checkpoint again and expand only the new image."""
     engine = TokenSpaceEngine(processor_core, tokenizer)
-    core, registry = _make_core(version, tokenizer, engine, tmp_path)
+    core, registry = _make_core(version, tokenizer, engine, tmp_path, **family)
     session_id = registry.create_session()
     first, second, retry = (_data_url(64, 64, c) for c in ((200, 10, 10), (5, 5, 5), (9, 90, 9)))
 
@@ -346,11 +355,12 @@ def _non_assistant_mismatches(core, session_id: str) -> list[dict]:
     return [m for m in metadata["tito_session_mismatch"] if m["type"] != "assistant_text"]
 
 
+@both_families
 @pytest.mark.parametrize("version", ["v1", "v2"])
-def test_a_turn_with_an_image_cut_by_length_can_be_continued(version, tokenizer, processor_core, tmp_path):
+def test_a_turn_with_an_image_cut_by_length_can_be_continued(version, family, tokenizer, processor_core, tmp_path):
     pad_id = tokenizer.convert_tokens_to_ids(IMAGE_PAD)
     engine = CutFirstTurnEngine(processor_core, tokenizer, reply="<think>\nlet me look")
-    core, registry = _make_core(version, tokenizer, engine, tmp_path, allow_truncated_continuation=True)
+    core, registry = _make_core(version, tokenizer, engine, tmp_path, allow_truncated_continuation=True, **family)
     session_id = registry.create_session()
     messages = [_user("look", _data_url(640, 480, (200, 10, 10)))]
     for text in ("next", "and then"):
@@ -370,13 +380,14 @@ def test_a_turn_with_an_image_cut_by_length_can_be_continued(version, tokenizer,
     assert _non_assistant_mismatches(core, session_id) == []
 
 
+@both_families
 @pytest.mark.parametrize("version", ["v1", "v2"])
 def test_the_tito_mismatch_compares_the_render_with_one_placeholder_per_image(
-    version, tokenizer, processor_core, tmp_path
+    version, family, tokenizer, processor_core, tmp_path
 ):
     pad_id = tokenizer.convert_tokens_to_ids(IMAGE_PAD)
     engine = CutFirstTurnEngine(processor_core, tokenizer)
-    core, registry = _make_core(version, tokenizer, engine, tmp_path, allow_truncated_continuation=True)
+    core, registry = _make_core(version, tokenizer, engine, tmp_path, allow_truncated_continuation=True, **family)
     session_id = registry.create_session()
     messages = [_user("look", _data_url(64, 64, (200, 10, 10)))]
     for message in (_user("text only"), _user("next", _data_url(96, 64, (5, 5, 5)))):
@@ -661,8 +672,8 @@ class RoutedExpertsEngine(TokenSpaceEngine):
         return result
 
 
-def _r3_core(version, tokenizer, engine, media_dir, *, replay: bool = True, picker: str | None = None):
-    overrides = {"session_sample_picker_path": picker} if picker else {}
+def _r3_core(version, tokenizer, engine, media_dir, *, replay: bool = True, picker: str | None = None, **overrides):
+    overrides |= {"session_sample_picker_path": picker} if picker else {}
     return _make_core(
         version,
         tokenizer,
@@ -677,14 +688,17 @@ def _r3_core(version, tokenizer, engine, media_dir, *, replay: bool = True, pick
     )
 
 
-def test_addition_r3_rows_follow_the_expanded_media_across_turns_and_branches(tokenizer, processor_core, tmp_path):
+@both_families
+def test_addition_r3_rows_follow_the_expanded_media_across_turns_and_branches(
+    family, tokenizer, processor_core, tmp_path
+):
     """Every turn asks for the rows after the checkpoint's expanded length; a branch off an earlier node
     (a fold rewrites the second user turn) starts at that node's expanded length; each leaf's sample
     reassembles exactly len(tokens) - 1 rows whose positions match its tokens."""
     engine = RoutedExpertsEngine(processor_core, tokenizer)
     # The fold picker keeps both leaves: a sibling with another prompt is a branch, not a retry.
     picker = "miles.rollout.session.v2.picker_hub.drop_same_prompt_retries"
-    core, registry = _r3_core("v2", tokenizer, engine, tmp_path, picker=picker)
+    core, registry = _r3_core("v2", tokenizer, engine, tmp_path, picker=picker, **family)
     session_id = registry.create_session()
     turn1 = [_user("look", _data_url(64, 64, (200, 10, 10)))]
     response = asyncio.run(_chat(core, session_id, turn1))
@@ -774,16 +788,16 @@ def test_the_image_count_follows_the_engines_image_settings(tokenizer, small_ima
     pad_id = tokenizer.convert_tokens_to_ids(IMAGE_PAD)
     (path,) = _image_urls(engine.bodies[0]["messages"])
     assert engine.prompts[0].count(pad_id) == counter.count(path)
-    assert (
-        counter.count(path)
-        < counter.processor._get_num_multimodal_tokens(image_sizes=[(1080, 1920)]).num_image_tokens[0]
-    )
+    assert counter.count(path) < ImageTokenCounter(load_processor(MODEL), pad_id, {}).count(path)
 
 
+@both_families
 @pytest.mark.parametrize("version", ["v1", "v2"])
-def test_the_session_servers_image_count_matches_the_engines_expansion(version, tokenizer, processor_core, tmp_path):
+def test_the_session_servers_image_count_matches_the_engines_expansion(
+    version, family, tokenizer, processor_core, tmp_path
+):
     engine = TokenSpaceEngine(processor_core, tokenizer)
-    core, registry = _make_core(version, tokenizer, engine, tmp_path)
+    core, registry = _make_core(version, tokenizer, engine, tmp_path, **family)
     counter = build_image_token_counter(core.config, tokenizer)
     core.image_token_counter = counter
     session_id = registry.create_session()

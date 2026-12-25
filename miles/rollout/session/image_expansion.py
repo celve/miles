@@ -12,7 +12,9 @@ from miles.utils.chat_template_utils.tito_tokenizer import TITOTokenizerType
 from miles.utils.media_refs import stored_media_refs
 from miles.utils.processing_utils import load_processor
 
-COUNTED_TITO_MODELS = frozenset({TITOTokenizerType.QWEN3_VL.value, TITOTokenizerType.QWEN38_SMALL.value})
+COUNTED_TITO_MODELS = frozenset(
+    {TITOTokenizerType.QWEN3_VL.value, TITOTokenizerType.QWEN38_SMALL.value, TITOTokenizerType.QWEN4.value}
+)
 COUNTED_IMAGE_SETTINGS = frozenset({"min_pixels", "max_pixels", "size"})
 
 
@@ -26,7 +28,7 @@ def count_kwargs(image_kwargs: dict[str, Any]) -> dict[str, Any]:
 
 class ImageTokenCounter:
     def __init__(self, processor: Any, placeholder_id: int, image_kwargs: dict[str, Any]) -> None:
-        self.processor = processor
+        self.image_processor = processor.image_processor
         self.placeholder_id = placeholder_id
         self.image_kwargs = count_kwargs(image_kwargs)
         self._counts: dict[str, int] = {}
@@ -40,9 +42,9 @@ class ImageTokenCounter:
         source = io.BytesIO(base64.b64decode(ref.partition(",")[2])) if inline else ref
         with Image.open(source) as handle:
             size = (handle.height, handle.width)
-        count = int(
-            self.processor._get_num_multimodal_tokens(image_sizes=[size], **self.image_kwargs).num_image_tokens[0]
-        )
+        # Asked of the image processor: Qwen4's remote-code processor has no count of its own.
+        patches = self.image_processor.get_number_of_image_patches(*size, dict(self.image_kwargs))
+        count = int(patches // self.image_processor.merge_size**2)
         if count <= 0:
             name = "an inline image" if inline else ref
             raise ValueError(f"{name} ({size[1]}x{size[0]}) expands into {count} tokens")

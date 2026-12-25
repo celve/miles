@@ -153,6 +153,14 @@ class TITOTokenizer:
     reasoning_parser: str | None = None
     tool_call_parser: str | None = None
 
+    # Whether the family's renderer keeps a later system message where it is. ``None`` reads it off the chat template,
+    # which a checkpoint that renders in Python does not have.
+    renders_inline_system: bool | None = None
+
+    # Whether appended messages are diffed as the renderer's token IDs. Needed where the renderer tokenizes a message
+    # piece by piece, so re-encoding its text gives other tokens.
+    diffs_token_ids: bool = False
+
     # Keys ``postprocess_completion`` adds to a stored assistant message for later
     # renders; a client replaying that turn does not send them back.
     SERVER_MESSAGE_KEYS: tuple[str, ...] = ()
@@ -403,18 +411,20 @@ class TITOTokenizer:
         When *add_generation_prompt* is True and *appended_messages* is empty,
         this computes the generation-prompt suffix (the assistant opener tokens).
         """
-        text_without = self.apply_chat_template(
-            base_messages, add_generation_prompt=False, template_args=template_args
+        without = self.apply_chat_template(
+            base_messages, add_generation_prompt=False, tokenize=self.diffs_token_ids, template_args=template_args
         )
-        text_with = self.apply_chat_template(
+        with_appended = self.apply_chat_template(
             base_messages + appended_messages,
             add_generation_prompt=add_generation_prompt,
+            tokenize=self.diffs_token_ids,
             template_args=template_args,
         )
-        if not text_with.startswith(text_without):
+        if with_appended[: len(without)] != without:
             roles = [msg["role"] for msg in appended_messages] if appended_messages else ["generation_prompt"]
             raise ValueError(f"rendered suffix diff failed for {roles}")
-        return self._encode_text(text_with[len(text_without) :])
+        suffix = with_appended[len(without) :]
+        return suffix if self.diffs_token_ids else self._encode_text(suffix)
 
     def tokenize_additional_messages(
         self,

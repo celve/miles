@@ -37,7 +37,7 @@ def _setup_tokenizer_with_registered_template(
     A fresh tokenizer instance per call avoids state-mutation hazards from
     overwriting ``chat_template``.
     """
-    tokenizer = AutoTokenizer.from_pretrained(model_id)
+    tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
     fixed_path, extra_kwargs = resolve_fixed_chat_template(family)
     if fixed_path is not None:
         with open(fixed_path) as f:
@@ -56,6 +56,7 @@ _PASS_PARAMS = [
     pytest.param(TITOTokenizerType.QWEN36, "Qwen/Qwen3.6-35B-A3B", id="qwen36"),
     pytest.param(TITOTokenizerType.QWEN38_SMALL, "Qwen/Qwen3.8-27B", id="qwen38small"),
     pytest.param(TITOTokenizerType.QWEN4_EXP, "Qwen/Qwen3.8-Flash-Next", id="qwen4exp"),
+    pytest.param(TITOTokenizerType.QWEN4, "Qwen/Qwen4-35B-A3B", id="qwen4"),
     pytest.param(TITOTokenizerType.QWENNEXT, "Qwen/Qwen3-4B-Thinking-2507", id="qwennext"),
     pytest.param(TITOTokenizerType.QWEN3_VL, "Qwen/Qwen3-VL-2B-Instruct", id="qwen3_vl"),
     pytest.param(TITOTokenizerType.GLM47, "zai-org/GLM-4.7-Flash", id="glm47"),

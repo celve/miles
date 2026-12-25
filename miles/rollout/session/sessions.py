@@ -137,9 +137,12 @@ def setup_session_routes(
     logger.info(
         "[session] tito_model=%r allow_stop_token_replace=%s", config.tito_model, config.allow_stop_token_replace
     )
-    merge_inline_system = not detect_inline_system_support(
-        getattr(tokenizer, "chat_template", None)
-    )  # config-access-exempt: custom tokenizers may omit a chat template
+    renders_inline_system = tito_tokenizer.renders_inline_system
+    if renders_inline_system is None:
+        renders_inline_system = detect_inline_system_support(
+            getattr(tokenizer, "chat_template", None)
+        )  # config-access-exempt: custom tokenizers may omit a chat template
+    merge_inline_system = not renders_inline_system
     output_store = (
         None
         if config.output_store_backend_config is None
