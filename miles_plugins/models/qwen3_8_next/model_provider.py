@@ -82,3 +82,7 @@ def qwen4_mm_model_provider(
     model = build_qwen_mm_model(args, get_qwen3_8_next_spec, pre_process, post_process, vp_stage)
     _install_ple_context_hooks(model)
     return model
+
+
+# The n-gram table and the vision tower are frozen and there is no MTP head: a sample without loss gets no gradient.
+qwen4_mm_model_provider.adds_no_loss = True
