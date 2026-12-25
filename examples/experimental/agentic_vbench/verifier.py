@@ -456,7 +456,7 @@ async def grade_repurpose_output(
                     f"Repurpose offline prep failed for {task_id} (exit={exit_code}): {(stderr or stdout)[-800:]}"
                 )
             async with upload_slot():
-                prep_raw = await sandbox.files.read("/logs/verifier/prep.json", format="text")
+                prep_raw = await sandbox.files.read("/logs/verifier/prep.json", format="text", request_timeout=300)
             prep = json.loads(prep_raw)
         except VerifierInfraError:
             raise
