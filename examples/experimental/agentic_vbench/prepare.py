@@ -207,6 +207,73 @@ def stage_harbor_task(pin: TaskPin, upstream_repo: Path, tasks_dir: Path) -> Pat
     return dst
 
 
+_REPURPOSE_OLD_ENV_LINE = (
+    '- The container has `ffmpeg`, `python3`, and a pre-cached Whisper "base" model. Internet is available for `pip install`.'
+)
+_REPURPOSE_OFFLINE_ENV_LINE = (
+    "- The container has `ffmpeg`, `python3`, `librosa`, `cv2`, `PIL`, offline Piper TTS "
+    "(`/opt/vbench/voices/en_US-lessac-medium.onnx`), and the fast built-in GPU speech-to-text CLI `transcribe FILE`. "
+    "The container has no internet access; do not run `pip install`."
+)
+
+
+def load_repurpose_pins(path: Path | None = None) -> list[dict]:
+    pins_path = path or (Path(__file__).resolve().parent / "repurpose_pins.json")
+    raw = json.loads(pins_path.read_text(encoding="utf-8"))
+    if raw.get("upstream_commit") != UPSTREAM_COMMIT:
+        raise ValueError(f"Expected upstream commit {UPSTREAM_COMMIT}, got {raw.get('upstream_commit')!r}")
+    return list(raw["tasks"])
+
+
+def rewrite_repurpose_instruction(text: str) -> str:
+    return text.replace(_REPURPOSE_OLD_ENV_LINE, _REPURPOSE_OFFLINE_ENV_LINE)
+
+
+def stage_repurpose_task(pin: dict, upstream_repo: Path, tasks_dir: Path) -> Path:
+    """Stage one Repurpose Harbor task with offline instructions and rubric/config/judge assets."""
+    tid = str(pin["task_id"])
+    src_task = upstream_repo / pin["upstream_rel_dir"]
+    src_solve = src_task / "steps" / "solve"
+    if not src_solve.is_dir():
+        raise FileNotFoundError(f"Missing upstream repurpose dir {src_solve}")
+
+    dst = tasks_dir / tid
+    if dst.exists():
+        shutil.rmtree(dst)
+    (dst / "environment").mkdir(parents=True, exist_ok=True)
+    (dst / "tests").mkdir(parents=True, exist_ok=True)
+    (dst / "solution").mkdir(parents=True, exist_ok=True)
+
+    task_toml = (
+        'version = "1.0"\n\n'
+        "[metadata]\n"
+        'family = "repurpose"\n'
+        f'source_group = "{pin["source_group"]}"\n'
+        f'upstream_commit = "{UPSTREAM_COMMIT}"\n'
+        f'source_sha256 = "{pin["sha256"]}"\n\n'
+        "[environment]\n"
+        "build_timeout_sec = 600.0\n"
+        "cpus = 4\n"
+        "memory_mb = 8192\n"
+        "storage_mb = 16384\n"
+        'network_mode = "no-network"\n\n'
+        "[agent]\n"
+        "timeout_sec = 1800.0\n\n"
+        "[verifier]\n"
+        "timeout_sec = 1800.0\n"
+    )
+    (dst / "task.toml").write_text(task_toml, encoding="utf-8")
+    instr = rewrite_repurpose_instruction((src_solve / "instruction.md").read_text(encoding="utf-8"))
+    (dst / "instruction.md").write_text(instr, encoding="utf-8")
+    for fname in ("judge.py", "rubric.json", "config.yaml"):
+        shutil.copy2(src_solve / "tests" / fname, dst / "tests" / fname)
+    (dst / "environment" / "Dockerfile").write_text(
+        "FROM mirror.gcr.io/library/python:3.12-slim\nWORKDIR /workspace\n",
+        encoding="utf-8",
+    )
+    return dst
+
+
 def write_jsonl(pins: Iterable[TaskPin], upstream_repo: Path, out_path: Path, agent_name: str = AGENT_NAME) -> int:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     rows = []

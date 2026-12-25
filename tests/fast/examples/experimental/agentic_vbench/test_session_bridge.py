@@ -278,3 +278,92 @@ def test_the_probe_script_tells_a_connection_from_a_block(upstream: str):
 
     report = json.loads(output)
     assert (report["open"], report["closed"], report["bridge"]) == ("connected", "ConnectionRefusedError", "501")
+
+
+class _WhisperUpstream(BaseHTTPRequestHandler):
+    seen: list[bytes] = []
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["content-length"]))
+        self.seen.append(body)
+        req = json.loads(body.decode("utf-8"))
+        if req.get("mode") == "error500":
+            status, payload = 500, {"error": "gpu oom"}
+        elif req.get("mode") == "bad400":
+            status, payload = 400, {"error": "not audio"}
+        elif req.get("mode") == "check":
+            status, payload = 200, {"hit": True, "language": "en", "segments": [{"start": 0.0, "end": 1.0, "text": "hi"}]}
+        else:
+            status, payload = 200, {"hit": False, "language": "en", "segments": [{"start": 0.0, "end": 2.0, "text": "ok"}]}
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
+def test_transcribe_route_is_isolated_from_messages_prefix_state(tmp_path: Path, upstream: str):
+    _WhisperUpstream.seen = []
+    w_server = ThreadingHTTPServer(("127.0.0.1", 0), _WhisperUpstream)
+    threading.Thread(target=w_server.serve_forever, daemon=True).start()
+    whisper_url = f"http://127.0.0.1:{w_server.server_address[1]}"
+    port = find_available_port(18200)
+    sandbox = _LocalSandbox(tmp_path, port)
+    image = b"B" * 200_000
+    turn1 = b'{"messages": ["' + image + b'", "t1"]}'
+    turn2 = b'{"messages": ["' + image + b'", "t1", "t2"]}'
+
+    async def calls():
+        async with SessionBridge(sandbox, upstream, whisper_url=whisper_url) as bridge, _client(port) as client:
+            r1 = await client.post("/sessions/s1/v1/messages", content=turn1)
+            wt = await client.post("/v1/transcribe", content=b'{"mode":"check","sha256":"abc"}')
+            bad = await client.post("/v1/transcribe", content=b'{"mode":"bad400"}')
+            before = sandbox.carried
+            r2 = await client.post("/sessions/s1/v1/messages", content=turn2)
+            delta = sandbox.carried - before
+            refused = await client.get("/v1/transcribe")
+        return bridge, r1, wt, bad, r2, delta, refused
+
+    try:
+        bridge, r1, wt, bad, r2, delta, refused = asyncio.run(calls())
+    finally:
+        w_server.shutdown()
+
+    assert (r1.status_code, wt.status_code, bad.status_code, r2.status_code, refused.status_code) == (200, 200, 400, 200, 404)
+    assert [body for _, body in _Upstream.seen] == [turn1, turn2]
+    assert delta < 1000
+    assert (bridge.stats["transcribe_calls"], bridge.stats["transcribe_cache_hits"]) == (1, 1)
+    assert not bridge.stats["infra_errors"]
+
+
+def test_transcribe_route_is_404_without_whisper_url_and_marks_500_as_infra(tmp_path: Path, upstream: str):
+    port1 = find_available_port(18220)
+
+    async def call_disabled():
+        async with SessionBridge(_LocalSandbox(tmp_path, port1), upstream, whisper_url="") as bridge, _client(port1) as client:
+            r = await client.post("/v1/transcribe", content=b'{"mode":"check","sha256":"abc"}')
+        return bridge, r
+
+    bridge1, r_disabled = asyncio.run(call_disabled())
+    assert r_disabled.status_code == 404 and bridge1.stats["refused_calls"] == 1
+
+    w_server = ThreadingHTTPServer(("127.0.0.1", 0), _WhisperUpstream)
+    threading.Thread(target=w_server.serve_forever, daemon=True).start()
+    whisper_url = f"http://127.0.0.1:{w_server.server_address[1]}"
+    port2 = find_available_port(18240)
+
+    async def call_500():
+        async with SessionBridge(_LocalSandbox(tmp_path, port2), upstream, whisper_url=whisper_url) as bridge, _client(port2) as client:
+            r = await client.post("/v1/transcribe", content=b'{"mode":"error500"}')
+        return bridge, r
+
+    try:
+        bridge2, r_err = asyncio.run(call_500())
+    finally:
+        w_server.shutdown()
+    assert r_err.status_code == 500 and bridge2.stats["infra_errors"]
+

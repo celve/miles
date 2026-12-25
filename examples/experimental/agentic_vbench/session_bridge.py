@@ -7,6 +7,7 @@ import base64
 import hashlib
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -18,6 +19,7 @@ from miles.rollout.session.anthropic_adapter import LATE_SYSTEM_HEADER
 logger = logging.getLogger(__name__)
 
 BRIDGE_PORT = 18080
+TRANSCRIBE_PATH = "/v1/transcribe"
 _SCRIPT = Path(__file__).resolve().parent / "sandbox_bridge.py"
 _REMOTE_SCRIPT = "/tmp/sandbox_bridge.py"
 _UPSTREAM_TIMEOUT_S = 900.0
@@ -42,12 +44,16 @@ def _policy_caused(status: int, body: str) -> bool:
 class SessionBridge:
     """Runs ``sandbox_bridge.py`` in an E2B sandbox and answers its calls from the host."""
 
-    def __init__(self, sandbox: Any, session_url: str) -> None:
+    def __init__(self, sandbox: Any, session_url: str, *, whisper_url: str | None = None) -> None:
         self.sandbox = sandbox
         self.session_url = session_url.rstrip("/")
         self.messages_path = f"{urlsplit(self.session_url).path}/v1/messages"
+        raw_whisper = whisper_url if whisper_url is not None else os.getenv("VBENCH_WHISPER_URL", "")
+        self.whisper_url = raw_whisper.strip().rstrip("/")
         self.stats: dict[str, Any] = {
             "messages_calls": 0,
+            "transcribe_calls": 0,
+            "transcribe_cache_hits": 0,
             "refused_calls": 0,
             "upstream_errors": [],
             "infra_errors": [],
@@ -55,7 +61,7 @@ class SessionBridge:
         # Set once a reply cannot reach the CLI: the session may hold a turn the CLI never saw.
         self.broken = asyncio.Event()
         self._buffer = ""
-        self._last_body = b""
+        self._last_body_by_path: dict[str, bytes] = {}
         self._ready = asyncio.Event()
         self._tasks: set[asyncio.Task] = set()
         self._stdin_lock = asyncio.Lock()
@@ -105,12 +111,15 @@ class SessionBridge:
             task.add_done_callback(self._tasks.discard)
 
     def _read_call(self, line: str) -> dict[str, Any]:
-        """One call with its whole body: the start it shares with the last call's, then what the sandbox sent."""
+        """One call with its whole body: the start it shares with the last call on that route, then what arrived."""
         call = json.loads(line)
-        body = self._last_body[: call["keep"]] + base64.b64decode(call["body"])
+        key = call["path"].split("?", 1)[0]
+        prev = self._last_body_by_path.get(key, b"")
+        body = prev[: call["keep"]] + base64.b64decode(call["body"])
         if hashlib.sha256(body).hexdigest() != call["sha256"]:
             raise ValueError("the rebuilt body does not match its checksum")
-        self._last_body = body or self._last_body
+        if body:
+            self._last_body_by_path[key] = body
         return {**call, "body": body}
 
     def _fail(self, reason: str) -> None:
@@ -135,8 +144,33 @@ class SessionBridge:
         except Exception as exc:
             self._fail(f"a reply did not reach the CLI: {type(exc).__name__}: {exc}")
 
+    async def _forward_transcribe(self, call: dict[str, Any]) -> tuple[int, str, bytes]:
+        url = f"{self.whisper_url}{TRANSCRIBE_PATH}"
+        try:
+            response = await self._client.post(
+                url, content=call["body"], headers={"content-type": "application/json"}
+            )
+        except httpx.HTTPError as exc:
+            self.stats["infra_errors"].append(f"whisper {type(exc).__name__}: {exc}"[:400])
+            return 502, "application/json", _error_body("api_error", "the transcription service did not answer")
+        if response.status_code >= 500:
+            self.stats["infra_errors"].append(f"whisper HTTP {response.status_code}: {response.text}"[:400])
+        elif response.status_code == 200:
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = {}
+            if payload.get("hit"):
+                self.stats["transcribe_calls"] += 1
+                self.stats["transcribe_cache_hits"] += 1
+            elif "segments" in payload:
+                self.stats["transcribe_calls"] += 1
+        return response.status_code, response.headers.get("content-type", "application/json"), response.content
+
     async def _forward(self, call: dict[str, Any]) -> tuple[int, str, bytes]:
         path = urlsplit(call["path"])
+        if call["method"] == "POST" and path.path == TRANSCRIBE_PATH and self.whisper_url:
+            return await self._forward_transcribe(call)
         if call["method"] != "POST" or path.path != self.messages_path:
             self.stats["refused_calls"] += 1
             body = _error_body("not_found_error", "only this session's Messages route is reachable")

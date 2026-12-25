@@ -63,10 +63,17 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     media_dir: str = ""
     inline_media: bool = False
     save_traces_dir: str = ""
+    rollout_shuffle: bool = True
     extra_args: str = ""
 
     vbench_cache_dir: str = _from_env("VBENCH_CACHE_DIR", "/scratch/lin4112/cache")
     vbench_template_id: str = _from_env("VBENCH_TEMPLATE_ID", default_template_name())
+    vbench_template_map_file: str = _from_env("VBENCH_TEMPLATE_MAP_FILE", "")
+    vbench_whisper_url: str = _from_env("VBENCH_WHISPER_URL", "")
+    vbench_kimi_url: str = _from_env("VBENCH_KIMI_URL", "")
+    vbench_max_concurrent_uploads: int = field(
+        default_factory=lambda: int(os.environ.get("VBENCH_MAX_CONCURRENT_UPLOADS", "32"))
+    )
     harbor_env_type: str = _from_env("HARBOR_ENV_TYPE", "e2b")
     harbor_env_kwargs: str = _from_env("HARBOR_ENV_KWARGS", "")
     harbor_tasks_dir: str = _from_env("HARBOR_TASKS_DIR", "/scratch/lin4112/tasks")
@@ -119,18 +126,26 @@ def _worker_env(args: ScriptArgs) -> dict[str, str]:
     finally:
         args.harbor_env_kwargs = orig_kwargs
         args.harbor_trials_dir = orig_trials
-    return {
+    out = {
         **base,
         "VBENCH_CACHE_DIR": args.vbench_cache_dir,
         "VBENCH_TEMPLATE_ID": args.vbench_template_id,
         "VBENCH_MAX_IMAGES": str(args.max_images),
         "VBENCH_VISION_ENABLED": "true" if args.vision_enabled else "false",
         "VBENCH_IMAGE_ROLE": args.image_role,
+        "VBENCH_MAX_CONCURRENT_UPLOADS": str(args.vbench_max_concurrent_uploads),
         "HARBOR_VERIFIER_TIMEOUT_SEC": str(args.verifier_timeout),
         "HARBOR_AGENT_MAX_ITERATIONS": str(args.max_turns),
         "AGENT_MAX_INPUT_TOKENS": str(args.max_seq_len),
         "AGENT_MAX_OUTPUT_TOKENS": str(args.max_response_len),
     }
+    if args.vbench_template_map_file:
+        out["VBENCH_TEMPLATE_MAP_FILE"] = args.vbench_template_map_file
+    if args.vbench_whisper_url:
+        out["VBENCH_WHISPER_URL"] = args.vbench_whisper_url
+    if args.vbench_kimi_url:
+        out["VBENCH_KIMI_URL"] = args.vbench_kimi_url
+    return out
 
 
 def execute(args: ScriptArgs) -> None:
@@ -169,7 +184,7 @@ def execute(args: ScriptArgs) -> None:
         "--rollout-top-p 1.0 "
         "--rollout-top-k -1 "
         f"--max-seq-len {args.max_seq_len} "
-        + ("--rollout-shuffle " if args.mode == "train" else "")
+        + ("--rollout-shuffle " if args.mode == "train" and args.rollout_shuffle else "")
         + f"--sglang-server-concurrency {args.concurrency_per_engine} "
     )
 
