@@ -523,3 +523,64 @@ def test_verifier_acquires_upload_slot_before_creating_sandbox(tmp_path: Path, m
     )
     assert res["reward"] == 1.0
     assert order.index("slot_enter") < order.index("create_sandbox") < order.index("slot_exit") < order.index("run_test_sh")
+
+
+def test_verifier_classifies_missing_policy_output_distinct_from_judge_crash(tmp_path: Path, monkeypatch):
+    import asyncio
+    import verifier
+    from e2b.sandbox.commands.command_handle import CommandExitException
+
+    class _FakeFiles:
+        async def write(self, path, data, **kwargs):
+            return None
+
+        async def read(self, path, format="text"):
+            raise FileNotFoundError("no such file")
+
+    class _FakeCommands:
+        async def run(self, cmd, **kwargs):
+            if "test.sh" in cmd:
+                raise CommandExitException(
+                    stdout="",
+                    stderr="FileNotFoundError: [Errno 2] No such file or directory: '/workspace/output/cuts.json'",
+                    exit_code=1,
+                    error="",
+                )
+            return SimpleNamespace(exit_code=0, stdout="VBENCH_BAKED_OK", stderr="")
+
+    class _FakeSandbox:
+        files = _FakeFiles()
+        commands = _FakeCommands()
+
+        async def kill(self):
+            return True
+
+    async def fake_create(**kwargs):
+        return _FakeSandbox()
+
+    monkeypatch.setattr(verifier, "create_agentenv_sandbox", fake_create)
+    monkeypatch.setattr(verifier, "install_macos_system_dns", lambda: None)
+
+    mat_tar = tmp_path / "m.tar"
+    mat_tar.write_bytes(b"tar")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    (out_dir / "output.mp4").write_bytes(b"mp4")
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "judge.py").write_text("pass\n")
+    (tests_dir / "test.sh").write_text("exit 1\n")
+
+    res = asyncio.run(
+        verifier.grade_exported_output(
+            task_id="exp-content-cut-mkbhd-task01",
+            exported_output_dir=out_dir,
+            materials_tar_path=mat_tar,
+            golden_dir=None,
+            tests_dir=tests_dir,
+            template_id="tpl",
+            api_key="k",
+        )
+    )
+    assert res["reward"] == 0.0 and res["gradeable"] is True
+    assert res["policy_failure"] == "missing_policy_output"

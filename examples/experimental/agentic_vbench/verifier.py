@@ -271,11 +271,20 @@ async def grade_exported_output(
                 )
 
             if exit_code != 0 or reward_raw is None:
+                is_missing_output = exit_code != 0 and (
+                    n_output_files == 0
+                    or ("FileNotFoundError" in stderr and "/workspace/output/" in stderr)
+                    or ("JSONDecodeError" in stderr and "/workspace/output/" in stderr)
+                )
                 return {
                     "task_id": task_id,
                     "gradeable": True,
                     "reward": 0.0,
-                    "policy_failure": "judge_crash" if exit_code != 0 else "judge_missing_reward",
+                    "policy_failure": (
+                        "missing_policy_output"
+                        if is_missing_output
+                        else ("judge_crash" if exit_code != 0 else "judge_missing_reward")
+                    ),
                     "judge_exit_code": exit_code,
                     "n_output_files": n_output_files,
                     "details": json.loads(details_raw) if details_raw else {"reason": f"judge_exit_{exit_code}"},
