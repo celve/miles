@@ -85,11 +85,18 @@ class TestSampleWithoutLossHasNoGradient:
             assert not _sample_without_loss_has_no_gradient(args)
             assert not _zero_advantage_has_no_gradient(args)
 
-    def test_a_split_episode_trains_with_the_multimodal_qwen_provider(self) -> None:
+    @pytest.mark.parametrize(
+        "provider",
+        [
+            "miles_plugins.models.qwen3_5.qwen3_5_mm_model_provider",
+            "miles_plugins.models.qwen3_8_next.model_provider.qwen4_mm_model_provider",
+        ],
+        ids=["qwen3_5", "qwen4"],
+    )
+    def test_a_split_episode_trains_with_a_multimodal_qwen_provider(self, provider: str) -> None:
         """Eight episodes, one split in two by a rewritten history: nine samples that each fill a micro-batch on two
         ranks. The provider's model adds no loss of its own, so a repeated row without its loss evens them out, and
         the episode without an advantage still trains."""
-        provider = "miles_plugins.models.qwen3_5.qwen3_5_mm_model_provider"
         args = _policy_gradient_args(**{**_MEGATRON_ROUTER_ARGS, "custom_model_provider_path": provider})
         args.sample_without_loss_has_no_gradient = _sample_without_loss_has_no_gradient(args)
         args.zero_advantage_has_no_gradient = _zero_advantage_has_no_gradient(args)

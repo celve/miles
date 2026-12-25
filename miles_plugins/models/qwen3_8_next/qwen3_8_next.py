@@ -21,6 +21,7 @@ from miles_plugins.models.qwen3_8_next.hyper_connection import (
     Qwen38NextHCHeadContraction,
     Qwen38NextHyperConnection,
     Qwen38NextPLEHyperConnection,
+    Qwen38NextTransformerLayer,
 )
 from miles_plugins.models.qwen3_8_next.ops.attention import Qwen38NextAttention
 
@@ -130,6 +131,7 @@ def get_qwen3_8_next_spec(args, config, vp_stage=None):
     for layer_id in range(num_layers_to_build):
         global_layer_id = layer_id + offset
         layer_spec = copy.deepcopy(transformer_layer_spec.layer_specs[layer_id])
+        layer_spec.module = Qwen38NextTransformerLayer
 
         with_ple = global_layer_id in config.qwen3_8_next_ple_layer_ids
         layer_spec.submodules.self_attention_hyper_connection = _hc_spec(with_ple=with_ple)

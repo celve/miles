@@ -15,6 +15,7 @@ from megatron.core.tensor_parallel.mappings import gather_from_sequence_parallel
 from megatron.core.tensor_parallel.random import is_checkpointing
 from megatron.core.transformer.module import MegatronModule
 from megatron.core.transformer.transformer_config import TransformerConfig
+from megatron.core.transformer.transformer_layer import HyperConnectionTransformerLayer
 from torch import Tensor
 
 from miles.kernels.hyper_connection.hc import hc_combine, hc_mix_inject
@@ -226,9 +227,11 @@ class Qwen38NextPLEHyperConnection(Qwen38NextHyperConnection):
         if sp_size > 1:
             sp_rank = get_tensor_model_parallel_rank()
             local_seq = hidden_states.shape[0]
+            # Each rank keeps only its slice of the output, and the causal conv reads earlier tokens across the split,
+            # so a token's gradient is the sum of every rank's part.
             full = gather_from_sequence_parallel_region(
                 hidden_states,
-                tensor_parallel_output_grad=False,
+                tensor_parallel_output_grad=True,
                 group=get_tensor_model_parallel_group(),
             )
             updated = self._apply_ple(full, ngram_ids, cu_seqlens)
@@ -240,3 +243,13 @@ class Qwen38NextPLEHyperConnection(Qwen38NextHyperConnection):
             mhc_recompute_manager=mhc_recompute_manager,
             output_slot=output_slot,
         )
+
+
+class Qwen38NextTransformerLayer(HyperConnectionTransformerLayer):
+    """The hyper-connection decoder layer, holding nothing of a forward once it returns."""
+
+    def _forward_post_mlp_with_fused_hyper_connection(self, *args, **kwargs) -> Tensor:
+        output = super()._forward_post_mlp_with_fused_hyper_connection(*args, **kwargs)
+        # Megatron leaves the MLP's input here, whose recomputed graph keeps the layer's input and gradient alive.
+        self.mlp_norm_manager = None
+        return output

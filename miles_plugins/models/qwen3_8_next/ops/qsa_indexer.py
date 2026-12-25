@@ -12,6 +12,11 @@ from megatron.core.transformer.module import MegatronModule
 from megatron.core.transformer.transformer_config import TransformerConfig
 from torch import Tensor
 
+# Every query scores every block on every head, in fp32: 17 GB for one 65,536-token sequence. Longer sequences are
+# scored this many entries (1 GiB) at a time.
+MAX_SCORE_ENTRIES = 1 << 28
+_ALL_ROWS = slice(None)
+
 
 def _indexer_acc_dtype(x):
     return x.dtype if x.dtype in (torch.float32, torch.float64) else torch.float32
@@ -43,9 +48,9 @@ def compress_keys_by_mean(token_k: Tensor, compress_ratio: int) -> Tensor:
 def apply_indexer_rope(x: Tensor, rotary_pos_emb: Tensor, positions: Tensor) -> Tensor:
     """Neox RoPE on the leading ``rotary_dim`` dims of ``x`` ``[T, heads, head_dim]``.
 
-    ``rotary_pos_emb`` is Megatron's non-interleaved ``[max_pos, 1, 1, rotary_dim]`` fp32
-    table, ``cat(freqs, freqs)``. Mirrors sglang's eager ``apply_rotary_emb``: cos/sin
-    rounded to ``x.dtype`` first, then per-op rounding.
+    ``rotary_pos_emb`` is Megatron's non-interleaved fp32 table, ``cat(freqs, freqs)``,
+    indexed by local position for RoPE or packed token for mRoPE. Mirrors sglang's eager
+    ``apply_rotary_emb``: cos/sin rounded to ``x.dtype`` first, then per-op rounding.
     """
     freqs = rotary_pos_emb.flatten(1)
     half = freqs.shape[-1] // 2
@@ -120,10 +125,12 @@ def compress_keys_by_mean_packed(token_k: Tensor, layout: PackedBlockLayout) -> 
     return (summed / counts.clamp_min(1)).to(token_k.dtype)
 
 
-def packed_block_causal_mask(query_positions: Tensor, layout: PackedBlockLayout, compress_ratio: int) -> Tensor:
-    """``[T, num_blocks]`` bool, restricted to each query's own sequence."""
+def packed_block_causal_mask(
+    query_positions: Tensor, layout: PackedBlockLayout, compress_ratio: int, rows: slice = _ALL_ROWS
+) -> Tensor:
+    """``[T, num_blocks]`` bool, restricted to each query's own sequence. ``rows`` are the queries' packed tokens."""
     blocks = torch.arange(layout.num_blocks, device=query_positions.device).unsqueeze(0)
-    lo = layout.token_block_start.unsqueeze(1)
+    lo = layout.token_block_start[rows].unsqueeze(1)
     first_invalid = lo + ((query_positions + 1) // compress_ratio).unsqueeze(1)
     return (blocks >= lo) & (blocks < first_invalid)
 
@@ -181,13 +188,32 @@ class Qwen38NextQSAIndexer(MegatronModule):
             block_k = compress_keys_by_mean_packed(token_k, layout)
         block_k = gemma_rmsnorm_last_dim(block_k, self.k_layernorm, self.norm_eps)
 
-        if layout is None:
-            block_local = torch.arange(block_k.shape[0], device=positions.device)
+        # The multimodal builder sets mrope_section on the decoder config. Megatron
+        # supplies one rotation per packed token, even when local positions restart.
+        mrope_section = self.config.mrope_section
+        if mrope_section is not None:
+            seq = hidden_states.shape[0]
+            if rotary_pos_emb.shape == (3, 1, seq, sum(mrope_section)):
+                # Fused mRoPE passes raw T/H/W frequencies instead of the combined rows.
+                from megatron.core.fusions.fused_mrope import mrope_freqs_to_rotary_emb
+
+                rotary_pos_emb = mrope_freqs_to_rotary_emb(
+                    rotary_pos_emb, mrope_section, interleaved_mrope=self.config.mrope_interleaved
+                )
+            if rotary_pos_emb.shape[:3] != (seq, 1, 1):
+                raise ValueError(f"QSA expected one mRoPE row per token ({seq}), got {tuple(rotary_pos_emb.shape)}")
+            query_positions = torch.arange(seq, device=positions.device)
         else:
-            block_local = layout.block_local
-        # sglang rotates a compressed key at the position of its block's first token
-        block_positions = block_local * self.compress_ratio
-        q = apply_indexer_rope(q, rotary_pos_emb, positions)
+            query_positions = positions
+
+        # SGLang rotates a compressed key at the position of its block's first token.
+        if layout is None:
+            block_positions = query_positions[:: self.compress_ratio]
+        elif mrope_section is not None:
+            block_positions = layout.block_first_token
+        else:
+            block_positions = layout.block_local * self.compress_ratio
+        q = apply_indexer_rope(q, rotary_pos_emb, query_positions)
         block_k = apply_indexer_rope(block_k.unsqueeze(1), rotary_pos_emb, block_positions).squeeze(1)
         return q, block_k
 
@@ -197,15 +223,32 @@ class Qwen38NextQSAIndexer(MegatronModule):
         block_k: Tensor,
         query_positions: Tensor,
         layout: PackedBlockLayout | None = None,
+        rows: slice = _ALL_ROWS,
     ) -> Tensor:
-        """``[T, num_blocks]`` fp32 logits, invalid blocks at ``-inf``."""
+        """``[T, num_blocks]`` fp32 logits, invalid blocks at ``-inf``, for the queries at packed tokens ``rows``."""
         scores = torch.einsum("mhd,nd->mnh", q.float(), block_k.float())
         logits = torch.relu(scores).sum(dim=-1) / math.sqrt(self.head_dim)
         if layout is None:
             valid = block_causal_mask(query_positions, block_k.shape[0], self.compress_ratio)
         else:
-            valid = packed_block_causal_mask(query_positions, layout, self.compress_ratio)
+            valid = packed_block_causal_mask(query_positions, layout, self.compress_ratio, rows)
         return logits.masked_fill(~valid, float("-inf"))
+
+    def select_blocks(
+        self, q: Tensor, block_k: Tensor, positions: Tensor, layout: PackedBlockLayout | None = None
+    ) -> Tensor:
+        """``[T, block_topk]`` indices of each query's best blocks, ``-1`` where it has fewer."""
+        k = min(self.block_topk, block_k.shape[0])
+        if k == 0:
+            return torch.empty(q.shape[0], 0, dtype=torch.long, device=q.device)
+        rows_at_once = max(1, MAX_SCORE_ENTRIES // (self.n_heads * block_k.shape[0]))
+        selected = []
+        for start in range(0, q.shape[0], rows_at_once):
+            rows = slice(start, start + rows_at_once)
+            logits = self.score_blocks(q[rows], block_k, positions[rows], layout=layout, rows=rows)
+            block_scores, block_idx = torch.topk(logits, k, dim=-1)
+            selected.append(block_idx.masked_fill(block_scores == float("-inf"), -1))
+        return torch.cat(selected)
 
     def forward(
         self,
@@ -225,11 +268,7 @@ class Qwen38NextQSAIndexer(MegatronModule):
             layout = PackedBlockLayout(cu_seqlens, positions, self.compress_ratio)
 
         q, block_k = self.project_qk(hidden_states, positions, rotary_pos_emb, layout=layout)
-        logits = self.score_blocks(q, block_k, positions, layout=layout)
-
-        k = min(self.block_topk, logits.shape[-1])
-        block_scores, block_idx = torch.topk(logits, k, dim=-1)
-        block_idx = block_idx.masked_fill(block_scores == float("-inf"), -1)
+        block_idx = self.select_blocks(q, block_k, positions, layout=layout)
 
         offsets = torch.arange(self.compress_ratio, device=block_idx.device)
         if layout is None:
