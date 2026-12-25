@@ -226,9 +226,11 @@ class Qwen38NextPLEHyperConnection(Qwen38NextHyperConnection):
         if sp_size > 1:
             sp_rank = get_tensor_model_parallel_rank()
             local_seq = hidden_states.shape[0]
+            # Each rank keeps only its slice of the output, and the causal conv reads earlier tokens across the split,
+            # so a token's gradient is the sum of every rank's part.
             full = gather_from_sequence_parallel_region(
                 hidden_states,
-                tensor_parallel_output_grad=False,
+                tensor_parallel_output_grad=True,
                 group=get_tensor_model_parallel_group(),
             )
             updated = self._apply_ple(full, ngram_ids, cu_seqlens)
