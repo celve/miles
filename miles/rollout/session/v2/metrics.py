@@ -10,11 +10,14 @@ if TYPE_CHECKING:
 SESSION_ROLLOUT_METRICS_KEY = "session_rollout_metrics"
 
 
-def build_session_rollout_metrics(session_id: str, tree: SessionTree, *, with_spec_info: bool) -> dict:
-    metrics: dict = {"tree": {"roots": len(tree.roots), "leaves": len(tree.leaves()), "turns": len(tree.nodes)}}
-    if with_spec_info:
-        spec_info = Sample.SpecInfo()
-        for node in tree.nodes:
-            spec_info.add(node.record.response["choices"][0]["meta_info"])
-        metrics["spec_info"] = spec_info.to_dict()
-    return {"session_id": session_id, "metrics": metrics}
+def build_session_rollout_metrics(session_id: str, tree: SessionTree) -> dict:
+    spec_info = Sample.SpecInfo()
+    for node in tree.nodes:
+        spec_info.add(node.record.response["choices"][0]["meta_info"])
+    return {
+        "session_id": session_id,
+        "metrics": {
+            "tree": {"roots": len(tree.roots), "leaves": len(tree.leaves()), "turns": len(tree.nodes)},
+            "spec_info": spec_info.to_dict(),
+        },
+    }

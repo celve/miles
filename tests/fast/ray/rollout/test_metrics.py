@@ -271,7 +271,7 @@ class TestComputeZeroStdMetrics:
 
 class TestComputeSpecMetrics:
     def test_aggregates_sglang_counters_before_computing_ratios(self):
-        args = make_args(sglang_speculative_algorithm="EAGLE")
+        args = make_args()
         samples = make_samples_grouped(1, 2)
         samples[0].spec_info = Sample.SpecInfo(
             spec_num_correct_drafts=1,
@@ -314,7 +314,7 @@ class TestComputeSpecMetrics:
         }
 
     def test_v2_deduplicates_session_carriers_and_includes_ordinary_samples(self):
-        args = make_args(sglang_speculative_algorithm="EAGLE", use_session_server="v2")
+        args = make_args(use_session_server="v2")
         session_1_metrics = self._spec_info(2, 4, 2, 6)
         ordinary_sample = Sample(
             spec_info=Sample.SpecInfo(
@@ -347,6 +347,13 @@ class TestComputeSpecMetrics:
             "spec_accept_rate": pytest.approx(3 / 5),
             "spec_accept_length": pytest.approx(5 / 2),
         }
+
+    @pytest.mark.parametrize("speculative_algorithm", [None, "EAGLE"])
+    def test_a_batch_without_speculative_verification_reports_nothing(self, speculative_algorithm):
+        """A batch with no verified drafts logs neither speculative metric, regardless of launch config."""
+        zero_session = self._member("sid-1", {"spec_info": Sample.SpecInfo().to_dict()})
+        args = make_args(sglang_speculative_algorithm=speculative_algorithm)
+        assert _compute_spec_metrics(args, [Sample(), zero_session]) == {}
 
 
 def _session_member(session_id, *, roots, leaves, turns):

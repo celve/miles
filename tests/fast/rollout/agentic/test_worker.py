@@ -331,7 +331,9 @@ def test_the_rollout_abort_entrypoint_cancels_an_agent_waiting_on_its_environmen
 
         pending = {asyncio.create_task(group())}
         await _until_exists(pid_file)
-        state = SimpleNamespace(args=_rollout_args(partial_rollout=False), aborted=False)
+        state = SimpleNamespace(
+            args=_rollout_args(partial_rollout=False), aborted=False, inference_controller_provider=None
+        )
         await asyncio.wait_for(inference_rollout_train.abort(state, pending, rollout_id=0), timeout=60)
         return cleaned_up
 

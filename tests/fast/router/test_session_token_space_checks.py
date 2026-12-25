@@ -204,6 +204,8 @@ def server_args(shared_media_dir: Path, **extra) -> dict[str, Any]:
         "keep_run_media": False,
         "session_message_matcher": "strict",
         "session_server_instance_id": uuid.uuid4().hex,
+        "session_server_auth": False,
+        "session_server_auth_token_file": None,
         "pause_generation_mode": "retract",
         "session_sample_picker_path": "miles.rollout.session.v2.picker_hub.drop_same_prompt_retries",
         "session_sample_postprocessor_path": "miles.rollout.session.v2.postprocessor_hub.default_postprocess",
@@ -509,9 +511,11 @@ def test_claude_code_read_images_are_recorded_in_token_space(qwen38, tmp_path, m
         assert len(sample.loss_mask) == len(sample.rollout_log_probs) == sample.response_length
 
 
-@pytest.mark.parametrize("headers,in_place", [({"x-miles-late-system-messages": "in-place"}, True), (None, False)])
-def test_a_later_system_note_stays_in_place_only_when_the_request_asks(qwen38, tmp_path, headers, in_place):
-    # Qwen3.8 has no inline system role, so by default the converter merges a later system note into the first message.
+@pytest.mark.parametrize(
+    "headers,tag", [({"x-miles-late-system-messages": "in-place"}, "system-reminder"), (None, "system")]
+)
+def test_a_later_system_note_joins_the_message_before_it(qwen38, tmp_path, headers, tag):
+    # Qwen3.8 has no inline system role. SGLang tags a later note itself; the header only picks Claude Code's tag.
     replies = [_read_call("call_a", "/workspace/output/solution.json")]
     with session_server(qwen38, tmp_path, replies=replies, **QWEN38) as env:
         session_id = _create_session(env.url)
@@ -525,10 +529,11 @@ def test_a_later_system_note_stays_in_place_only_when_the_request_asks(qwen38, t
 
         sent = env.backend.calls[-1]["messages"]
         assert [message["role"] for message in sent] == ["system", "user", "assistant", "tool"]
-        reminder = f"\n\n<system-reminder>\n{note['content']}\n</system-reminder>"
-        assert sent[0]["content"] == "s\n# Environment" + ("" if in_place else f"\n{note['content']}")
-        assert sent[-1]["content"] == "{}" + (reminder if in_place else "")
-        assert len(collect(env, session_id)) == (1 if in_place else 2)
+        assert sent[0]["content"] == "s"
+        assert sent[1]["content"] == "look\n\n<system># Environment</system>"
+        text = sent[-1]["content"]
+        assert text.startswith("{}\n\n") and note["content"] in text and text.endswith(f"</{tag}>")
+        assert len(collect(env, session_id)) == 1
 
 
 def test_every_messages_call_carries_the_sessions_seed(qwen38, tmp_path):

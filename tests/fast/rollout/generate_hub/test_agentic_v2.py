@@ -7,7 +7,6 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from tests.fast.fixtures.hook_consumer_fixtures import _hook
-from tests.fast.fixtures.sglang_config_fixtures import make_sglang_config
 from tests.fast.ray.rollout.conftest import make_args
 from tests.fast.router.test_sessions_v2 import _serve_router
 from tests.fast.utils.output_store.test_dropped import sample_owning
@@ -38,6 +37,7 @@ class _Tracer:
     session_id = "sid-1"
     session_server_id = "127.0.0.1:12345"
     session_server_instance_id = None
+    api_key = None
     base_url = "http://127.0.0.1:12345/sessions/sid-1"
     agent_base_url = base_url
 
@@ -53,9 +53,7 @@ class _Tracer:
         return self.reply
 
 
-def _generate_input(
-    *, evaluation=False, sampling_params=None, speculative_algorithm=None, **args_kwargs
-) -> GenerateFnInput:
+def _generate_input(*, evaluation=False, sampling_params=None, **args_kwargs) -> GenerateFnInput:
     args = SimpleNamespace(
         **{
             "session_server_instances": [SessionServerInstance(addr="127.0.0.1:12345")],
@@ -68,12 +66,13 @@ def _generate_input(
             "session_fit_max_seq_len": False,
             "partial_rollout": False,
             "use_session_server": "v2",
+            "session_server_auth": False,
+            "session_server_auth_token_file": None,
             "dynamo_config": None,
-            "sglang": make_sglang_config(speculative_algorithm=speculative_algorithm),
             **args_kwargs,
         }
     )
-    state = SimpleNamespace(args=args, aborted=False)
+    state = SimpleNamespace(args=args, aborted=False, inference_controller_provider=None)
     sample = Sample(
         group_index=3,
         index=7,
@@ -567,7 +566,7 @@ async def test_the_legacy_rollout_abort_discards_a_running_agent_and_hands_its_o
 async def test_transport_collection_error_has_no_metrics_owner(monkeypatch):
     tracer = _Tracer(error=TimeoutError("samples unavailable"))
     _patch_agent(monkeypatch, tracer)
-    generate_input = _generate_input(speculative_algorithm="EAGLE")
+    generate_input = _generate_input()
     generate_input.sample.metadata[SESSION_ROLLOUT_METRICS_KEY] = {"session_id": "stale", "metrics": {}}
 
     output = await agentic_tool_call.generate(generate_input)
@@ -594,7 +593,7 @@ async def test_v2_replaces_stale_metrics_with_shared_authoritative_carrier(monke
     tracer = _Tracer(SamplesReply(samples=leaves, session_metadata=_session_metadata(spec_info), empty_reason=None))
     _patch_agent(monkeypatch, tracer)
 
-    output = await agentic_tool_call.generate(_generate_input(speculative_algorithm="EAGLE"))
+    output = await agentic_tool_call.generate(_generate_input())
 
     expected = {"session_id": "sid-1", "metrics": {"spec_info": spec_info}}
     assert [sample.metadata[SESSION_ROLLOUT_METRICS_KEY] for sample in output.samples] == [expected, expected]
@@ -602,33 +601,43 @@ async def test_v2_replaces_stale_metrics_with_shared_authoritative_carrier(monke
 
 @pytest.mark.asyncio
 async def test_v2_rejects_missing_server_session_metrics(monkeypatch):
-    tracer = _Tracer(SamplesReply(samples=[Sample()], session_metadata={}, empty_reason=None))
+    monkeypatch.setattr(dropped, "_dropped", {})
+    tracer = _Tracer(SamplesReply(samples=[sample_owning("ref-1")], session_metadata={}, empty_reason=None))
     _patch_agent(monkeypatch, tracer)
 
-    with pytest.raises(KeyError, match=SESSION_ROLLOUT_METRICS_KEY):
+    with pytest.raises(NonRetryableError, match=SESSION_ROLLOUT_METRICS_KEY):
         await agentic_tool_call.generate(_generate_input())
+    assert list(take_dropped_refs()) == ["ref-1"]
 
 
 @pytest.mark.asyncio
 async def test_v2_rejects_metrics_from_another_session(monkeypatch):
+    monkeypatch.setattr(dropped, "_dropped", {})
     session_metadata = _session_metadata()
     session_metadata[SESSION_ROLLOUT_METRICS_KEY]["session_id"] = "sid-2"
-    tracer = _Tracer(SamplesReply(samples=[Sample()], session_metadata=session_metadata, empty_reason=None))
+    tracer = _Tracer(
+        SamplesReply(samples=[sample_owning("ref-1")], session_metadata=session_metadata, empty_reason=None)
+    )
     _patch_agent(monkeypatch, tracer)
 
-    with pytest.raises(ValueError, match="does not match the collected session"):
-        await agentic_tool_call.generate(_generate_input(speculative_algorithm="EAGLE"))
+    with pytest.raises(NonRetryableError, match="does not match the collected session"):
+        await agentic_tool_call.generate(_generate_input())
+    assert list(take_dropped_refs()) == ["ref-1"]
 
 
 @pytest.mark.asyncio
 async def test_v2_rejects_unavailable_metrics_from_successful_collect(monkeypatch):
+    monkeypatch.setattr(dropped, "_dropped", {})
     session_metadata = _session_metadata()
     session_metadata[SESSION_ROLLOUT_METRICS_KEY]["metrics"] = None
-    tracer = _Tracer(SamplesReply(samples=[Sample()], session_metadata=session_metadata, empty_reason=None))
+    tracer = _Tracer(
+        SamplesReply(samples=[sample_owning("ref-1")], session_metadata=session_metadata, empty_reason=None)
+    )
     _patch_agent(monkeypatch, tracer)
 
-    with pytest.raises(ValueError, match="successful session collect must carry metrics"):
-        await agentic_tool_call.generate(_generate_input(speculative_algorithm="EAGLE"))
+    with pytest.raises(NonRetryableError, match="successful session collect must carry metrics"):
+        await agentic_tool_call.generate(_generate_input())
+    assert list(take_dropped_refs()) == ["ref-1"]
 
 
 def _empty_tracer() -> _Tracer:

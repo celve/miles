@@ -53,7 +53,6 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-import openenv_sandbox_common as common
 from openai import AsyncOpenAI
 
 from miles.rollout.agentic.agent_function import InfraAbort
@@ -61,7 +60,8 @@ from miles.rollout.agentic.session import openai_session_url
 
 logger = logging.getLogger(__name__)
 
-WORKER_ENV = common.WORKER_ENV
+# openenv_sandbox_common.WORKER_ENV, written out: beam_swe imports this module without its siblings on the path.
+WORKER_ENV = ("OPENENV_*", "TB2_*", "AGENT_*", "SWE_AGENT_MODEL_NAME")
 
 # Env slots are finite: hosted spaces admit one session at a time
 # (CAPACITY_REACHED) and the docker-mode tbench2 server caps concurrent envs
@@ -419,6 +419,8 @@ async def run_for_training(
     request_kwargs: dict[str, Any] | None,
     metadata: dict[str, Any] | None,
     run_episode_fn: Callable[..., Any],
+    *,
+    api_key: str | None = None,
 ) -> dict[str, Any]:
     """miles-side wrapper around one episode: session-server policy wiring plus
     training failure semantics (timeout -> reward 0, no verdict -> drop sample).
@@ -431,7 +433,7 @@ async def run_for_training(
     session_url = openai_session_url(base_url)
     model_name = os.getenv("AGENT_MODEL_NAME", os.getenv("SWE_AGENT_MODEL_NAME", "model"))
 
-    policy = AsyncOpenAI(base_url=session_url, api_key="EMPTY")
+    policy = AsyncOpenAI(base_url=session_url, api_key=api_key or "EMPTY")
     messages = _extract_messages(prompt)
 
     try:
@@ -484,7 +486,8 @@ async def run(
     prompt: Any,
     request_kwargs: dict[str, Any] | None = None,
     metadata: dict[str, Any] | None = None,
+    api_key: str | None = None,
     **kwargs,
 ) -> dict[str, Any]:
     """Run one OpenEnv tbench2 episode via the trained policy (shared env server)."""
-    return await run_for_training(base_url, prompt, request_kwargs, metadata, run_episode)
+    return await run_for_training(base_url, prompt, request_kwargs, metadata, run_episode, api_key=api_key)

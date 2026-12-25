@@ -43,11 +43,13 @@ _RESOLVED_AFTER_PARSING: dict[str, Any] = dict(
     starts_inference_engines=True,
     use_critic=False,
     rollout_external=False,
+    require_prefill_weight_versions=False,
     multi_lora=False,
     use_sampling_support_replay=False,
     rollout_sampling_logprobs_mode="selected",
     rollout_dataset_agent_functions=[],
     run_uuid="0" * RUN_UUID_LENGTH,
+    keep_run_media=False,
 )
 
 

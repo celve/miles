@@ -15,6 +15,7 @@ Agent function contract:
       prompt: ...,
       request_kwargs: dict,
       metadata: dict,       # sample.metadata — env-specific fields
+      api_key: str = ...,   # passed when --session-server-auth is enabled
       **kwargs,
   ) -> dict | None:
       ...
@@ -116,16 +117,21 @@ async def generate(input: GenerateFnInput) -> GenerateFnOutput:
         if input.state.aborted:
             raise InfraAbort("Cancelled", "the rollout aborted before this agent call started")
         logger.debug(f"{log_prefix} Starting agent function call")
+        agent_call_kwargs: dict[str, Any] = {
+            "base_url": tracer.agent_base_url,
+            "prompt": input.sample.prompt,
+            "request_kwargs": build_chat_request_kwargs(input.sampling_params),
+            "metadata": metadata,
+        }
+        if tracer.api_key is not None:
+            agent_call_kwargs["api_key"] = tracer.api_key
         agent_metadata = await call_agent_function(
             custom_agent_function,
             mode=input.args.custom_agent_function_mode,
             on_child_reports=push_sandbox_reports,
             abort_scope=abort_scope,
             **worker_options,
-            base_url=tracer.agent_base_url,
-            prompt=input.sample.prompt,
-            request_kwargs=build_chat_request_kwargs(input.sampling_params),
-            metadata=metadata,
+            **agent_call_kwargs,
         )
         logger.debug(f"{log_prefix} Agent function returned in {time.monotonic()-t_start:.1f}s")
     except InfraAbort as e:
@@ -182,21 +188,14 @@ async def generate(input: GenerateFnInput) -> GenerateFnOutput:
             exit_status = "NoModelCalls"
         return _aborted_output(input.sample, exit_status, use_v2, refused_turns)
 
-    session_rollout_metrics = None
-    if use_v2:
-        session_rollout_metrics = result.session_metadata[SESSION_ROLLOUT_METRICS_KEY]
-        if session_rollout_metrics["session_id"] != tracer.session_id:
-            raise ValueError(
-                "session_rollout_metrics.session_id does not match the collected session: "
-                f"{session_rollout_metrics['session_id']!r} != {tracer.session_id!r}"
-            )
-        if session_rollout_metrics["metrics"] is None:
-            raise ValueError("a successful session collect must carry metrics")
-
     samples = result.samples
     if use_v2:
+        try:
+            session_rollout_metrics = _validated_session_rollout_metrics(result.session_metadata, tracer.session_id)
+        except NonRetryableError:
+            record_dropped_samples(samples)
+            raise
         for sample in samples:
-            sample.metadata.pop(SESSION_ROLLOUT_METRICS_KEY, None)
             sample.metadata[SESSION_ROLLOUT_METRICS_KEY] = session_rollout_metrics
     if use_v2 and len(samples) > 1:
         # FIXME: handle sample index issues.
@@ -231,6 +230,23 @@ async def generate(input: GenerateFnInput) -> GenerateFnOutput:
     return GenerateFnOutput(samples=sample)
 
 
+def _validated_session_rollout_metrics(session_metadata: dict[str, Any], session_id: str) -> dict[str, Any]:
+    session_rollout_metrics = session_metadata.get(SESSION_ROLLOUT_METRICS_KEY)
+    if not isinstance(session_rollout_metrics, dict):
+        raise NonRetryableError(
+            f"v2 session collect reply missing {SESSION_ROLLOUT_METRICS_KEY!r} dict "
+            f"(got {type(session_rollout_metrics).__name__})"
+        )
+    if session_rollout_metrics.get("session_id") != session_id:
+        raise NonRetryableError(
+            "session_rollout_metrics.session_id does not match the collected session: "
+            f"{session_rollout_metrics.get('session_id')!r} != {session_id!r}"
+        )
+    if session_rollout_metrics.get("metrics") is None:
+        raise NonRetryableError("a successful session collect must carry metrics")
+    return session_rollout_metrics
+
+
 @functools.cache
 def _warn_max_seq_len_does_not_stop_the_agent() -> None:
     """Once per process: the session server leaves the agent's control flow alone, so the limit only truncates."""
@@ -247,8 +263,7 @@ def _aborted_output(input_sample: Sample, exit_status: str, use_v2: bool, refuse
     sample.metadata = {**sample.metadata, "exit_status": exit_status}
     if refused_turns:
         sample.metadata[FORCING_REFUSED_TURNS_KEY] = refused_turns  # counted by MetricGatherer.on_forcing_refusals
-    if use_v2:
-        sample.metadata.pop(SESSION_ROLLOUT_METRICS_KEY, None)
+    sample.metadata.pop(SESSION_ROLLOUT_METRICS_KEY, None)
     return GenerateFnOutput(samples=[sample] if use_v2 else sample)
 
 

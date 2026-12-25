@@ -12,6 +12,7 @@ HTTP-agnostic: the FastAPI adapter (``sessions.py`` + ``server.py``) turns each 
 import asyncio
 import json
 import logging
+import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -363,6 +364,7 @@ class SessionCore:
         priority: int | None = None,
         max_seq_len: int | None = None,
     ) -> Response:
+        api_key = secrets.token_urlsafe(32) if self.config.session_server_auth else None
         session_id = self.registry.create_session(
             evaluation=evaluation,
             sampling_defaults=sampling_defaults,
@@ -370,8 +372,12 @@ class SessionCore:
             extra_key=extra_key,
             priority=priority,
             max_seq_len=max_seq_len,
+            api_key=api_key,
         )
-        return Response(content=_render_json({"session_id": session_id}), status_code=200, media_type=JSON_MEDIA_TYPE)
+        payload = {"session_id": session_id}
+        if api_key is not None:
+            payload["api_key"] = api_key
+        return Response(content=_render_json(payload), status_code=200, media_type=JSON_MEDIA_TYPE)
 
     def record_rejected_call(self, session_id: str) -> None:
         session = self.registry.sessions.get(session_id)
@@ -665,6 +671,9 @@ class SessionCore:
     async def proxy(
         self, session_id: str, path: str, *, method: str, query: str, headers: dict, body: bytes
     ) -> Response:
+        session = self.registry.get_session(session_id)
+        if session.closing:
+            raise SessionNotFoundError(f"session not found: session_id={session_id}")
         headers = self._with_routing_key(headers, session_id)
         result = await self.backend.do_proxy(
             ProxyRequest(method=method, query=query), path, body=body, headers=headers

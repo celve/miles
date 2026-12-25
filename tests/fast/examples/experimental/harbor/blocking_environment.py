@@ -4,6 +4,7 @@ from pathlib import Path
 
 import harbor_agent_function as haf
 from harbor.environments.base import BaseEnvironment, ExecResult
+from harbor.models.environment_type import EnvironmentType
 from harbor.models.trial.config import EnvironmentConfig
 
 
@@ -49,5 +50,8 @@ class BlockingEnvironment(BaseEnvironment):
 
 
 async def run_trial(**kwargs) -> dict:
-    haf._environment_config = lambda: EnvironmentConfig(import_path=f"{__name__}:BlockingEnvironment", delete=True)
+    # the run reports the type; Harbor builds the import path
+    haf._environment_config = lambda: EnvironmentConfig(
+        type=EnvironmentType.DOCKER, import_path=f"{__name__}:BlockingEnvironment", delete=True
+    )
     return await haf.run(**kwargs)
