@@ -54,6 +54,7 @@ _INFRA_EXCEPTIONS = frozenset(
     {
         "VerifierInfraError",
         "UngradeableError",
+        "DesktopToolError",
         "ModelServiceError",
         "SandboxUnreachableException",
         "SandboxNotFoundException",
@@ -245,12 +246,14 @@ def _is_infra_failure(result) -> tuple[str, Any] | None:
     return None
 
 
+def _has_grade(rewards: dict[str, Any] | None) -> bool:
+    rewards = rewards or {}
+    return rewards.get("gradeable") == 1.0 and math.isfinite(rewards.get("reward", math.nan))
+
+
 def _require_grade(instance_id: str | None, rewards: dict[str, Any] | None, cause: Any) -> None:
     """Pro's Kdenlive task scores 0 only when its grader said so: its agent ends itself, so any other end is a fault."""
-    if instance_id != KDENLIVE_TASK_ID:
-        return
-    rewards = rewards or {}
-    if rewards.get("gradeable") != 1.0 or not math.isfinite(rewards.get("reward", math.nan)):
+    if instance_id == KDENLIVE_TASK_ID and not _has_grade(rewards):
         raise InfraAbort("Ungraded", f"AgenticVBench trial {instance_id}: no verified grade ({cause!r})")
 
 
@@ -340,5 +343,12 @@ async def run(
 async def reward_func(args, sample_or_samples, **kwargs):
     """Preserve the exact floating-point partial-credit reward from isolated verification."""
     if isinstance(sample_or_samples, list):
-        return [float((s.metadata or {}).get("reward", 0.0)) for s in sample_or_samples]
-    return float((sample_or_samples.metadata or {}).get("reward", 0.0))
+        return [_reward(s.metadata or {}) for s in sample_or_samples]
+    return _reward(sample_or_samples.metadata or {})
+
+
+def _reward(metadata: dict[str, Any]) -> float | None:
+    # A crashed agent worker leaves a sample without a verdict; None drops its group where 0 would train on it.
+    if metadata.get("instance_id") == KDENLIVE_TASK_ID and not _has_grade(metadata.get("eval_report")):
+        return None
+    return float(metadata.get("reward", 0.0))
