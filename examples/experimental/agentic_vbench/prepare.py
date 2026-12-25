@@ -265,8 +265,9 @@ def stage_repurpose_task(pin: dict, upstream_repo: Path, tasks_dir: Path) -> Pat
     (dst / "task.toml").write_text(task_toml, encoding="utf-8")
     instr = rewrite_repurpose_instruction((src_solve / "instruction.md").read_text(encoding="utf-8"))
     (dst / "instruction.md").write_text(instr, encoding="utf-8")
-    for fname in ("judge.py", "rubric.json", "config.yaml"):
+    for fname in ("judge.py", "rubric.json", "config.yaml", "test.sh"):
         shutil.copy2(src_solve / "tests" / fname, dst / "tests" / fname)
+    (dst / "tests" / "test.sh").chmod(0o755)
     (dst / "environment" / "Dockerfile").write_text(
         "FROM mirror.gcr.io/library/python:3.12-slim\nWORKDIR /workspace\n",
         encoding="utf-8",
