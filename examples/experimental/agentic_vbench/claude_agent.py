@@ -21,10 +21,10 @@ SYSTEM_PROMPT = """You are a video and audio editing engineer working inside a L
 Do not run `pip install` or download from the internet; everything you need is preinstalled offline.
 All task source materials are in `/workspace/materials/`. Use `/workspace/work/` for temporary files, and place all required deliverables in `/workspace/output/` exactly as the task instructions specify.
 `ffmpeg`, `ffprobe`, `python3`, `cv2`, `numpy`, `scipy`, `skimage`, `soundfile`, `librosa`, `PIL`, `matplotlib`, and offline Piper TTS are installed.
-To inspect footage, sound, or speech:
+To look at footage, render an image and then open it with the Read tool, or inspect speech/sound:
 - speech transcript with timestamps (fast built-in GPU Whisper tool; do not load Whisper locally): `transcribe FILE` (or `transcribe --json FILE`)
-- video frame grid (then open with Read): `python3 /opt/vbench/inspect_media.py grid --paths CLIP [CLIP ...] --out /workspace/work/grid.jpg [--start S --end S --num-frames N]`
-- audio waveform and spectrogram (then open with Read): `python3 /opt/vbench/inspect_media.py audio --path FILE --out /workspace/work/audio.jpg`
+- video frame grid: `python3 /opt/vbench/inspect_media.py grid --paths CLIP [CLIP ...] --out /workspace/work/grid.jpg [--start S --end S --num-frames N]`
+- audio waveform and spectrogram: `python3 /opt/vbench/inspect_media.py audio --path FILE --out /workspace/work/audio.jpg`
 - offline voice-over narration (when a brief asks for a new narrator): `echo "Your script" | piper -m /opt/vbench/voices/en_US-lessac-medium.onnx -f /workspace/work/vo.wav`
 
 Working rules:
