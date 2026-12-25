@@ -148,6 +148,72 @@ def test_packed_mrope_matches_per_sequence_projections(monkeypatch, raw_freqs):
         indexer.project_qk(qk, positions, emb[:-1], layout)
 
 
+@pytest.fixture
+def cpu_indexer(monkeypatch):
+    """An indexer that takes preprojected Q/K, so it runs on CPU without Transformer Engine."""
+    from miles_plugins.models.qwen3_8_next.ops import qsa_indexer
+
+    monkeypatch.setattr(qsa_indexer, "TELinear", lambda *args, **kwargs: lambda x: (x, None))
+    return qsa_indexer, qsa_indexer.Qwen38NextQSAIndexer(_indexer_config(mrope=False), layer_number=1)
+
+
+def _rope_table(total):
+    freqs = torch.outer(torch.arange(total, dtype=torch.float32), 1.0 / (1e7 ** (torch.arange(0, 8, 2) / 8)))
+    return torch.cat((freqs, freqs), dim=-1)[:, None, None, :]
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_scoring_in_pieces_selects_the_same_tokens(cpu_indexer, monkeypatch, packed):
+    qsa_indexer, indexer = cpu_indexer
+    cu, total, positions, _ = _fixture()
+    if not packed:
+        cu, positions = None, torch.arange(total)
+    torch.manual_seed(0)
+    qk = torch.randn(total, (indexer.n_heads + indexer.kv_heads) * indexer.head_dim)
+
+    whole = indexer(qk, positions, _rope_table(total), cu_seqlens=cu)
+    pieces = []
+    score_blocks = indexer.score_blocks
+    monkeypatch.setattr(
+        indexer, "score_blocks", lambda q, *args, **kw: pieces.append(len(q)) or score_blocks(q, *args, **kw)
+    )
+    monkeypatch.setattr(qsa_indexer, "MAX_SCORE_ENTRIES", 7 * indexer.n_heads * (total // RATIO + 2))
+    in_pieces = indexer(qk, positions, _rope_table(total), cu_seqlens=cu)
+
+    assert len(pieces) > 5 and sum(pieces) == total
+    assert torch.equal(whole.sort(dim=-1).values, in_pieces.sort(dim=-1).values)
+
+
+def test_an_empty_sequence_selects_nothing(cpu_indexer):
+    _, indexer = cpu_indexer
+    qk = torch.empty(0, (indexer.n_heads + indexer.kv_heads) * indexer.head_dim)
+    assert indexer(qk, torch.arange(0), _rope_table(0)).shape == (0, 0)
+
+
+def test_a_65536_token_sequence_is_scored_without_a_tensor_over_2_gib(cpu_indexer):
+    """Shapes only: in one piece the scores alone take 8 GB here, and 17 GB with Qwen4's four heads."""
+    from torch._subclasses.fake_tensor import FakeTensorMode
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    class LargestTensor(TorchDispatchMode):
+        size = 0
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            out = func(*args, **(kwargs or {}))
+            for tensor in out if isinstance(out, (tuple, list)) else [out]:
+                if isinstance(tensor, torch.Tensor):
+                    self.size = max(self.size, tensor.numel() * tensor.element_size())
+            return out
+
+    _, indexer = cpu_indexer
+    total = 65536
+    with FakeTensorMode(allow_non_fake_inputs=True), LargestTensor() as largest:
+        qk = torch.empty(total, (indexer.n_heads + indexer.kv_heads) * indexer.head_dim)
+        selected = indexer(qk, torch.arange(total), _rope_table(total))
+    assert selected.shape == (total, indexer.token_topk)
+    assert 0 < largest.size <= 2 << 30
+
+
 @pytest.mark.parametrize("mrope", [False, True])
 @pytest.mark.parametrize("lens", [[37, 13], [64, 64], [1, 41]])
 def test_selection_equals_single_sequence_runs(lens, mrope):
