@@ -35,18 +35,19 @@ async def grade_once(output_dir: Path, *, template_id: str, timeout_sec: int, pr
     from e2b.sandbox.commands.command_handle import CommandExitException
 
     started = time.monotonic()
-    sandbox = await create_agentenv_sandbox(
-        template_id=template_id,
-        timeout=timeout_sec + 600,
-        allow_internet_access=False,
-        metadata={"owner": "kdenlive-grader"},
-        api_key=_resolve_e2b_api_key(),
-    )
+    sandbox = None
     try:
         with tempfile.TemporaryDirectory(prefix="kdenlive_grade_") as tmp:
             output_tar = Path(tmp) / "output.tar"
             n_files = _pack_directory_tar(output_dir, output_tar)
-            async with upload_slot():
+            async with upload_slot():  # the sandbox's lifetime starts only once its upload can
+                sandbox = await create_agentenv_sandbox(
+                    template_id=template_id,
+                    timeout=timeout_sec + 1200,
+                    allow_internet_access=False,
+                    metadata={"owner": "kdenlive-grader"},
+                    api_key=_resolve_e2b_api_key(),
+                )
                 await sandbox.files.write("/tmp/output.tar", output_tar.read_bytes(), request_timeout=600)
         await sandbox.commands.run(
             f"mkdir -p /workspace/output && tar -xf /tmp/output.tar -C /workspace/output && {prepare}",
@@ -78,7 +79,8 @@ async def grade_once(output_dir: Path, *, template_id: str, timeout_sec: int, pr
             "verifier_sec": round(time.monotonic() - started, 1),
         }
     finally:
-        await sandbox.kill()
+        if sandbox is not None:
+            await sandbox.kill()
 
 
 async def grade(output_dir: Path, *, template_id: str, timeout_sec: int) -> dict[str, Any]:
@@ -107,13 +109,9 @@ class KdenliveVerifier(IsolatedAgentEnvVerifier):
         try:
             exported = await self._export_policy_output(export_dir)
         except _OutputTooLargeError as exc:
-            verdict = {
-                "gradeable": True,
-                "reward": 0.0,
-                "exported_files": [],
-                "policy_failure": str(exc),
-                "attempts": 0,
-            }
+            # Pro never saw this output, so it has no Pro score: a limit of our export, not a zero.
+            error = {"error": f"export limit: {exc}"}
+            verdict = {"gradeable": False, "reward": None, "exported_files": [], "grading_error": error, "attempts": 0}
         else:
             verdict = await grade(export_dir, template_id=self.template_id, timeout_sec=self.verifier_timeout_sec)
             verdict["exported_files"] = exported

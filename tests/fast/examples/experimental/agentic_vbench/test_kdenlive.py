@@ -14,7 +14,7 @@ pytest.importorskip("harbor")
 import agent_function as af  # noqa: E402
 import kdenlive_template as kt  # noqa: E402
 import kdenlive_verifier as kv  # noqa: E402
-from desktop_agent import KdenliveDesktopAgent  # noqa: E402
+from desktop_agent import DesktopToolError, KdenliveDesktopAgent  # noqa: E402
 
 
 def _upstream(tmp_path: Path) -> Path:
@@ -70,6 +70,12 @@ def test_kdenlive_row_gets_the_desktop_agent_and_its_own_grader(tmp_path: Path, 
     assert config.agent.import_path == af.KDENLIVE_IMPORT_PATH
     assert config.agent.kwargs["time_limit_sec"] == 3900 < config.agent.override_timeout_sec
     assert config.verifier.kwargs["template_id"] == "grader"
+    phases = (
+        config.agent.override_setup_timeout_sec,
+        config.agent.override_timeout_sec,
+        config.verifier.override_timeout_sec,
+    )
+    assert config.timeout_multiplier == 1.0 and sum(phases) + 600 < 12600  # the trial cap the run sets
     assert config.environment.kwargs["prebuilt_template_id"] == "policy"
     for grader in ("", "policy"):
         with pytest.raises(ValueError, match="VBENCH_GRADER_TEMPLATE_ID"):
@@ -113,6 +119,7 @@ def test_computer_calls_pass_arguments_through_and_return_png(tmp_path: Path):
     assert desktop.calls[1] == click
     text, url, _ = asyncio.run(call('{"action": "screenshot"}'))
     assert url is None and "image budget exhausted" in text
+    assert len(state["image_sha256"]) == state["images_sent"] == 1
     assert state["computer_actions"] == {"screenshot": 2, "left_click": 1}
 
 
@@ -211,6 +218,29 @@ def test_a_dropped_group_ends_the_run_instead_of_being_refilled():
     assert [len(group) for group in source.get_samples(1)] == [8]
     with pytest.raises(NonRetryableError, match="dropped"):
         source.get_samples(1)
+
+
+def test_a_sample_without_a_verdict_has_no_reward():
+    def reward(**metadata):
+        return asyncio.run(af.reward_func(None, SimpleNamespace(metadata=metadata)))
+
+    graded = {"reward": 0.0, "gradeable": 1.0}
+    assert reward(instance_id=kt.TASK_ID) is None  # the agent worker crashed
+    assert reward(instance_id=kt.TASK_ID, reward=0.0, eval_report=graded) == 0.0
+    assert reward(instance_id="agentic-vbench-assembly-task1") == 0.0
+
+
+@pytest.mark.parametrize("name", ["computer", "run_bash"])
+def test_a_tool_the_sandbox_cannot_run_is_infrastructure(tmp_path: Path, name: str):
+    class Broken:
+        async def exec(self, *args, **kwargs):
+            raise OSError("stream lost")
+
+    agent = KdenliveDesktopAgent(logs_dir=tmp_path, model_name="openai/model")
+    state = {"tool_counts": {}, "images_sent": 0, "image_bytes": 0, "bash_nonzero_exits": 0}
+    with pytest.raises(DesktopToolError, match="stream lost"):
+        asyncio.run(agent._exec_tool(name, {"action": "screenshot", "command": "ls"}, Broken(), state))
+    assert "DesktopToolError" in af._INFRA_EXCEPTIONS
 
 
 def test_a_graded_zero_is_a_zero(monkeypatch: pytest.MonkeyPatch):

@@ -160,6 +160,7 @@ def _kdenlive_trial_config(
     agent.kwargs["time_limit_sec"] = base.agent.override_timeout_sec
     # The agent ends itself at the limit; Harbor's own timeout only catches a hang.
     agent.override_timeout_sec = base.agent.override_timeout_sec + 600
+    agent.override_setup_timeout_sec = 600
     verifier = VerifierConfig(
         import_path=KDENLIVE_VERIFIER_IMPORT_PATH,
         override_timeout_sec=float(3 * settings.verifier_timeout_sec + 1200),
@@ -171,7 +172,10 @@ def _kdenlive_trial_config(
     )
     env_kwargs = {"prebuilt_template_id": settings.template_id, **base.environment.kwargs}
     env = base.environment.model_copy(update={"kwargs": env_kwargs})
-    return base.model_copy(update={"agent": agent, "verifier": verifier, "environment": env})
+    # The budgets here are absolute, so Harbor must not stretch them past the trial's own cap.
+    return base.model_copy(
+        update={"agent": agent, "verifier": verifier, "environment": env, "timeout_multiplier": 1.0}
+    )
 
 
 def _claude_agent_config(

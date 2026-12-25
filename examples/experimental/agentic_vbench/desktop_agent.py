@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import time
 from typing import Any, ClassVar
@@ -13,6 +14,10 @@ from kdenlive_template import COMPUTER_CALL
 
 _BRIEF_MINUTES = 60  # the instruction's own budget, which Pro's status line counts down
 _SHOT = "/tmp/avb_computer_call.png"
+
+
+class DesktopToolError(RuntimeError):
+    """The sandbox could not run a tool at all; a call the tool itself rejects is text for the model instead."""
 
 
 class KdenliveDesktopAgent(AgenticVBenchAgent):
@@ -67,6 +72,16 @@ Look at a screenshot before you click, and check the result after each step. Do 
     async def _exec_tool(
         self, name: str, raw_args: Any, environment: BaseEnvironment, state: dict[str, Any]
     ) -> tuple[str, str | None, bool]:
+        try:
+            return await self._run_tool(name, raw_args, environment, state)
+        except DesktopToolError:
+            raise
+        except Exception as exc:
+            raise DesktopToolError(f"{name}: {type(exc).__name__}: {exc}") from exc
+
+    async def _run_tool(
+        self, name: str, raw_args: Any, environment: BaseEnvironment, state: dict[str, Any]
+    ) -> tuple[str, str | None, bool]:
         if name in ("run_bash", "finish"):
             return await super()._exec_tool(name, self._within_limit(name, raw_args), environment, state)
         state["tool_counts"][name] = state["tool_counts"].get(name, 0) + 1
@@ -88,7 +103,7 @@ Look at a screenshot before you click, and check the result after each step. Do 
                 return "[computer error] the action timed out after 120s", None, False
             raise
         if res.return_code != 0:
-            raise RuntimeError(f"computer call failed ({res.return_code}): {(res.stderr or '')[-800:]}")
+            raise DesktopToolError(f"computer call failed ({res.return_code}): {(res.stderr or '')[-800:]}")
         text = _truncate_text((res.stdout or "").strip(), 4000)
         if not await environment.is_file(_SHOT, user="root"):
             return text, None, False
@@ -98,5 +113,7 @@ Look at a screenshot before you click, and check the result after each step. Do 
         if data_url is None:
             return f"{text}\n[image omitted: {rejected}]", None, False
         state["images_sent"] += 1
+        digest = hashlib.sha256(base64.b64decode(data_url.partition(",")[2])).hexdigest()
+        state.setdefault("image_sha256", []).append(digest)
         state["image_bytes"] += nbytes
         return text, data_url, False

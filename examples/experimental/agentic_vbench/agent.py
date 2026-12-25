@@ -573,6 +573,7 @@ class AgenticVBenchAgent(BaseAgent):
                         state["stop_reason"] = f"http_{status_code}"
                         raise RuntimeError(f"Model endpoint HTTP {status_code} at turn {turn}: {err_body[:400]}")
 
+                    state["images_accepted"] = state["images_sent"]
                     usage = data.get("usage") or {}
                     state["input_tokens"] += int(usage.get("prompt_tokens") or 0)
                     state["output_tokens"] += int(usage.get("completion_tokens") or 0)
