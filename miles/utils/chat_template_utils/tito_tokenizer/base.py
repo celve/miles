@@ -161,6 +161,9 @@ class TITOTokenizer:
     # piece by piece, so re-encoding its text gives other tokens.
     diffs_token_ids: bool = False
 
+    # Whether the renderer sorts each run of tool results into the order of the calls they answer.
+    renders_tool_results_in_call_order: bool = False
+
     # Keys ``postprocess_completion`` adds to a stored assistant message for later
     # renders; a client replaying that turn does not send them back.
     SERVER_MESSAGE_KEYS: tuple[str, ...] = ()

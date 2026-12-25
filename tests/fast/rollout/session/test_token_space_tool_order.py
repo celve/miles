@@ -94,6 +94,22 @@ def test_text_only_run_is_untouched():
     assert order_media_tool_runs(messages) == messages
 
 
+def test_a_renderer_that_reorders_text_results_gets_every_run_ordered():
+    messages = [_assistant("a", "b"), _result("b", media=False), _result("a", media=False)]
+    assert _ids(order_media_tool_runs(messages, every_run=True)) == ["a", "b"]
+
+
+def test_an_id_key_stands_in_for_an_absent_tool_call_id():
+    results = [{"role": "tool", "id": call_id, "content": _result(call_id)["content"]} for call_id in "ba"]
+    ordered = order_media_tool_runs([_assistant("a", "b"), *results])
+    assert [message["id"] for message in ordered[1:]] == ["a", "b"]
+
+
+def test_a_null_tool_call_id_matches_no_call():
+    messages = [_assistant("None", "b"), _result("b"), _result("a") | {"tool_call_id": None}]
+    assert order_media_tool_runs(messages) == messages
+
+
 def test_parts_inside_a_result_keep_their_order():
     parts = [
         {"type": "text", "text": "a"},

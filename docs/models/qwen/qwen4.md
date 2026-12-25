@@ -138,6 +138,7 @@ Every weight sync re-sends the tower, so `--check-weight-update-skip-list` needs
 Use `--tito-model qwen4`, which also sets both SGLang parsers to `qwen4`. The checkpoint has no Jinja template: its
 tokenizer renders the chat in Python and keeps control tokens quoted in a message as plain text, so the session server
 takes its token IDs rather than its text. A system message may appear anywhere in the chat and stays where it was sent.
+Tool results are put in the order of their calls, whatever order they arrived in.
 
 An agent resends its history on every call, so leave the prefix cache on: drop the launcher's
 `--sglang-disable-radix-cache`. For attempts far longer than the launcher's 4k responses, add

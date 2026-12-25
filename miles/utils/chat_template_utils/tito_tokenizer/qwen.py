@@ -148,13 +148,15 @@ class Qwen4TITOTokenizer(Qwen3TITOTokenizer):
 
     The checkpoint ships no Jinja template: its tokenizer's ``apply_chat_template`` (``encoding_qwen4``) renders the
     chat. It tokenizes each piece of a message by itself and keeps marker-like text in a message as plain text, so
-    appended messages are diffed as token IDs. It keeps a system message where it stands.
+    appended messages are diffed as token IDs. It keeps a system message where it stands and sorts tool results into
+    the order of their calls.
     """
 
     reasoning_parser = "qwen4"
     tool_call_parser = "qwen4"
     renders_inline_system = True
     diffs_token_ids = True
+    renders_tool_results_in_call_order = True
 
     FIXED_TEMPLATE = FixedTemplate(
         extra_kwargs={"preserve_thinking": True},

@@ -23,7 +23,12 @@ MM_PLACEHOLDER_SUFFIX = "mm_placeholder_suffix"
 
 
 def store_message_media(
-    client_args: dict[str, Any], *, token_space: bool, media_dir: str | None, inline: bool
+    client_args: dict[str, Any],
+    *,
+    token_space: bool,
+    media_dir: str | None,
+    inline: bool,
+    order_every_tool_run: bool = False,
 ) -> dict[str, Any]:
     """The request with every media source of its messages replaced by its reference.
 
@@ -31,10 +36,17 @@ def store_message_media(
     media is a 400. Text requests pass through unchanged.
 
     A run of tool results that carries media is stored in the order its calls were issued
-    (``order_media_tool_runs``), so the rendered labels and the media the engine expands agree.
+    (``order_media_tool_runs``), so the rendered labels and the media the engine expands agree. With
+    ``order_every_tool_run``, for a renderer that reorders text results too, every run is, so a replay matches
+    the stored history exactly when it renders the same.
     """
     messages = client_args.get("messages")
-    if not isinstance(messages, list) or not has_message_media(messages):
+    if not isinstance(messages, list):
+        return client_args
+    if order_every_tool_run:
+        messages = order_media_tool_runs(messages, every_run=True)
+        client_args = {**client_args, "messages": messages}
+    if not has_message_media(messages):
         return client_args
     if not token_space:
         raise MessageValidationError(
@@ -57,7 +69,7 @@ def _tool_call_positions(message: dict[str, Any]) -> dict[str, int]:
     return positions
 
 
-def order_media_tool_runs(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def order_media_tool_runs(messages: list[dict[str, Any]], *, every_run: bool = False) -> list[dict[str, Any]]:
     """The messages with every media-carrying run of tool results in the order its calls were issued.
 
     A chat template may render a run of consecutive tool results in the order the preceding assistant
@@ -71,7 +83,7 @@ def order_media_tool_runs(messages: list[dict[str, Any]]) -> list[dict[str, Any]
     Only runs that hold media are touched, and only when every result resolves to a call of the preceding
     assistant message; a run with an unknown or missing id keeps the order it arrived in, which is also what
     such a template does. Repeated ids keep their relative order. A result's own parts are never reordered,
-    and a text-only run is returned as it came.
+    and a text-only run is returned as it came unless ``every_run`` is set.
     """
     out: list[dict[str, Any]] = []
     positions: dict[str, int] = {}
@@ -91,10 +103,12 @@ def order_media_tool_runs(messages: list[dict[str, Any]]) -> list[dict[str, Any]
         while index < total and messages[index].get("role") == "tool":
             run.append(messages[index])
             index += 1
-        if not has_message_media(run):
+        if not every_run and not has_message_media(run):
             out.extend(run)
             continue
-        order = [positions.get(str(result.get("tool_call_id"))) for result in run]
+        # As Qwen4's encoder looks a result up: `id` stands in only for an absent `tool_call_id`.
+        ids = [result.get("tool_call_id", result.get("id")) for result in run]
+        order = [None if call_id is None else positions.get(str(call_id)) for call_id in ids]
         if any(position is None for position in order):
             out.extend(run)
             continue

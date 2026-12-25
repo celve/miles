@@ -34,6 +34,7 @@ from miles.utils.types import Sample
 
 register_cpu_ci(est_time=50, suite="stage-b-cpu", labels=["rollout"])
 
+AGENTIC_VBENCH = Path(__file__).resolve().parents[3] / "examples/experimental/agentic_vbench"
 CHECKPOINT = "Qwen/Qwen3-VL-2B-Instruct"
 QWEN38 = {
     "hf_checkpoint": "Qwen/Qwen3.8-27B",
@@ -530,9 +531,13 @@ def test_claude_code_read_images_are_recorded_in_token_space(claude_code_model, 
 
 
 @pytest.mark.parametrize(
-    "headers,tag", [({"x-miles-late-system-messages": "in-place"}, "system-reminder"), (None, "system")]
+    "headers,opening,closing",
+    [
+        ({"x-miles-late-system-messages": "in-place"}, "<system-reminder>\n", "\n</system-reminder>"),
+        (None, "<system>", "</system>"),
+    ],
 )
-def test_a_later_system_note_joins_the_message_before_it(qwen38, tmp_path, headers, tag):
+def test_a_later_system_note_joins_the_message_before_it(qwen38, tmp_path, headers, opening, closing):
     # Qwen3.8 has no inline system role. SGLang tags a later note itself; the header only picks Claude Code's tag.
     replies = [_read_call("call_a", "/workspace/output/solution.json")]
     with session_server(qwen38, tmp_path, replies=replies, **QWEN38) as env:
@@ -549,8 +554,7 @@ def test_a_later_system_note_joins_the_message_before_it(qwen38, tmp_path, heade
         assert [message["role"] for message in sent] == ["system", "user", "assistant", "tool"]
         assert sent[0]["content"] == "s"
         assert sent[1]["content"] == "look\n\n<system># Environment</system>"
-        text = sent[-1]["content"]
-        assert text.startswith("{}\n\n") and note["content"] in text and text.endswith(f"</{tag}>")
+        assert sent[-1]["content"] == f"{{}}\n\n{opening}{note['content']}{closing}"
         assert len(collect(env, session_id)) == 1
 
 
@@ -607,6 +611,43 @@ def test_parallel_reads_answered_out_of_order_keep_each_picture_with_its_text(cl
             for label, image in sent.items()
         }
         assert pictures["first"] != pictures["second"], "the two pictures differ in size"
+
+
+def _two_text_results(first: tuple[str, str], second: tuple[str, str]) -> list[dict]:
+    return [{"role": "tool", "tool_call_id": call_id, "content": text} for call_id, text in (first, second)]
+
+
+@pytest.mark.parametrize("matcher", ["strict", "session_matcher.claude_code_message_matches"])
+@pytest.mark.parametrize(
+    "replayed, samples",
+    [
+        (_two_text_results(("call_b", "Y"), ("call_a", "X")), 1),
+        (_two_text_results(("call_b", "X"), ("call_a", "Y")), 2),
+    ],
+    ids=["same-results-other-order", "results-swapped"],
+)
+def test_qwen4_reuses_a_history_only_if_it_renders_the_same(qwen4, tmp_path, monkeypatch, matcher, replayed, samples):
+    monkeypatch.syspath_prepend(str(AGENTIC_VBENCH))
+    first, second = (_read_call(f"call_{name}", f"/workspace/{name}.txt") for name in "ab")
+    both = first | {
+        "tool_calls": first["tool_calls"] + second["tool_calls"],
+        "_tokens": f"{first['_tokens']}\n{second['_tokens']}",
+    }
+    with session_server(qwen4, tmp_path, replies=[both], session_message_matcher=matcher, **QWEN4) as env:
+        session_id = _create_session(env.url)
+        messages = [{"role": "user", "content": "look"}]
+        messages.append(chat(env, session_id, messages).json()["choices"][0]["message"])
+        results = _two_text_results(("call_a", "X"), ("call_b", "Y"))
+        answer = chat(env, session_id, messages + results).json()["choices"][0]["message"]
+        replay = [*messages, *replayed, answer, {"role": "user", "content": "go on"}]
+        assert chat(env, session_id, replay).status_code == 200
+
+        whole = qwen4.tokenizer.apply_chat_template(replay, add_generation_prompt=True, tokenize=True)
+        whole = whole if isinstance(whole, list) else whole["input_ids"]
+        prompt = qwen4.tokenizer.decode(env.backend.calls[-1]["input_ids"])
+        shown = re.findall(r"\b[XY]\b", prompt)
+        assert shown == re.findall(r"\b[XY]\b", qwen4.tokenizer.decode(whole))
+        assert len(collect(env, session_id)) == samples
 
 
 def test_tool_output_that_spells_control_tokens_stays_text(qwen4, tmp_path):
