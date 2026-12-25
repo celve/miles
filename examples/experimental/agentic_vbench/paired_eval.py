@@ -1,6 +1,10 @@
-"""Record fixed evaluation slots separately from aborted Harbor attempts."""
+"""Record fixed evaluation slots separately from aborted Harbor attempts, with resume and lost-grader protection."""
+
+from __future__ import annotations
 
 import json
+import os
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -9,12 +13,93 @@ from agent_function import _INFRA_EXCEPTIONS
 _RETRYABLE = _INFRA_EXCEPTIONS | {
     "AgentSetupFailed",
     "CollectFailed",
+    "KimiJudgeInfraError",
     "ModelCallFailed",
     "SandboxUnavailable",
     "ServerUnreachable",
     "TrialCreateFailed",
+    "TrialOuterTimeout",
+    "TrialRunError",
     "VerifierMissing",
+    "LostGrader:judge_crash",
+    "LostGrader:judge_missing_reward",
 }
+_LOST_GRADER_POLICY_FAILURES = frozenset({"judge_crash", "judge_missing_reward"})
+_JUDGE_BUDGET_S = 1800
+
+
+def _read_grade(trial_dir: str | None) -> dict | None:
+    if not trial_dir:
+        return None
+    grade_file = Path(trial_dir) / "verifier" / "isolated_grade.json"
+    if not grade_file.is_file():
+        return None
+    try:
+        return json.loads(grade_file.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def _lost_grader_reason(trial_dir: str | None) -> str | None:
+    grade = _read_grade(trial_dir)
+    if grade is None:
+        return None
+    pf = grade.get("policy_failure")
+    if pf in _LOST_GRADER_POLICY_FAILURES:
+        return f"LostGrader:{pf}"
+    if pf == "judge_timeout" and float(grade.get("verifier_sec") or 0.0) < _JUDGE_BUDGET_S:
+        return "LostGrader:premature_judge_timeout"
+    return None
+
+
+def _is_verified_slot_row(row: dict) -> bool:
+    if row.get("aborted"):
+        return False
+    trial_dir = row.get("trial_dir")
+    if trial_dir and _lost_grader_reason(trial_dir) is not None:
+        return False
+    return row.get("reward") is not None
+
+
+def _existing_attempts(directory: Path, task: str, seed: int) -> list[tuple[int, dict]]:
+    found: list[tuple[int, dict]] = []
+    prefix = f"{task}-{seed}-"
+    for path in directory.glob(f"{prefix}*.json"):
+        suffix = path.stem[len(prefix) :]
+        if suffix.isdigit():
+            try:
+                found.append((int(suffix), json.loads(path.read_text(encoding="utf-8"))))
+            except Exception:
+                continue
+    found.sort(key=lambda item: item[0])
+    return found
+
+
+def _save_verified_sample(path: Path, sample) -> None:
+    try:
+        import torch
+
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".slot_")
+        os.close(fd)
+        try:
+            torch.save(sample, tmp)
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+    except Exception:
+        pass
+
+
+def _load_verified_sample(path: Path):
+    if not path.is_file():
+        return None
+    try:
+        import torch
+
+        return torch.load(path, weights_only=False)
+    except Exception:
+        return None
 
 
 async def generate(input):
@@ -26,17 +111,33 @@ async def generate(input):
 
 
 async def run_slot(request, generate_episode, aborted_status):
+    from miles.rollout.base_types import GenerateFnOutput
+
     task = request.sample.metadata["instance_id"]
     seed = request.sampling_params["sampling_seed"]
     directory = Path(request.args.dump_details) / "slots"
     directory.mkdir(parents=True, exist_ok=True)
-    for attempt in range(3):
+
+    existing = _existing_attempts(directory, task, seed)
+    cache_path = directory / f"{task}-{seed}-verified.pt"
+    if existing and _is_verified_slot_row(existing[-1][1]):
+        cached = _load_verified_sample(cache_path)
+        if cached is not None:
+            return GenerateFnOutput(samples=[cached])
+
+    start_attempt = (existing[-1][0] + 1) if existing else 0
+    status = "Unknown"
+    for attempt in range(start_attempt, start_attempt + 3):
         result = await generate_episode(request)
         # A rewritten history splits an episode into samples that share its verdict; the longest holds its end.
         sample = max(result.samples, key=lambda part: len(part.tokens))
         metadata = sample.metadata
         aborted = sample.status == aborted_status
         status = metadata["exit_status"]
+        trial_dir = metadata.get("trial_dir")
+        if not aborted and (lost := _lost_grader_reason(trial_dir)) is not None:
+            aborted = True
+            status = lost
         row = {
             "task": task,
             "seed": seed,
@@ -44,13 +145,14 @@ async def run_slot(request, generate_episode, aborted_status):
             "exit_status": status,
             "aborted": aborted,
             "reward": None if aborted else metadata["reward"],
-            "trial_dir": metadata.get("trial_dir"),
+            "trial_dir": trial_dir,
             "session_id": metadata.get("session_id"),
             "samples": len(result.samples),
         }
         with (directory / f"{task}-{seed}-{attempt}.json").open("x") as out:
             json.dump(row, out, allow_nan=False)
         if not aborted:
+            _save_verified_sample(cache_path, sample)
             return replace(result, samples=[sample])
         if status not in _RETRYABLE:
             raise RuntimeError(f"Non-infrastructure abort for {task} seed {seed}: {status}")

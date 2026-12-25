@@ -192,25 +192,24 @@ async def grade_exported_output(
 
         sandbox = None
         try:
-            sandbox = await create_agentenv_sandbox(
-                template_id=template_id,
-                timeout=max(timeout_sec + 120, 300),
-                allow_internet_access=False,
-                metadata={"owner": "lin4438-verifier", "task_id": task_id},
-                api_key=key,
-            )
-            baked = f"/opt/vbench_materials/{baked_id}.tar"
-            prep = await sandbox.commands.run(
-                "rm -rf /workspace/materials /workspace/output /tests /logs && "
-                "mkdir -p /workspace/materials /workspace/output /tests /logs/verifier /logs/artifacts && "
-                f"if [ -f {shlex.quote(baked)} ]; then "
-                f"tar -xf {shlex.quote(baked)} -C /workspace/materials && rm -rf /opt/vbench_materials && echo VBENCH_BAKED_OK; "
-                "else rm -rf /opt/vbench_materials && echo VBENCH_BAKED_MISSING; fi",
-                timeout=120,
-            )
-            used_baked = "VBENCH_BAKED_OK" in (prep.stdout or "")
-
             async with upload_slot():
+                sandbox = await create_agentenv_sandbox(
+                    template_id=template_id,
+                    timeout=max(timeout_sec + 120, 300),
+                    allow_internet_access=False,
+                    metadata={"owner": "lin4438-verifier", "task_id": task_id},
+                    api_key=key,
+                )
+                baked = f"/opt/vbench_materials/{baked_id}.tar"
+                prep = await sandbox.commands.run(
+                    "rm -rf /workspace/materials /workspace/output /tests /logs && "
+                    "mkdir -p /workspace/materials /workspace/output /tests /logs/verifier /logs/artifacts && "
+                    f"if [ -f {shlex.quote(baked)} ]; then "
+                    f"tar -xf {shlex.quote(baked)} -C /workspace/materials && rm -rf /opt/vbench_materials && echo VBENCH_BAKED_OK; "
+                    "else rm -rf /opt/vbench_materials && echo VBENCH_BAKED_MISSING; fi",
+                    timeout=120,
+                )
+                used_baked = "VBENCH_BAKED_OK" in (prep.stdout or "")
                 if not used_baked:
                     await sandbox.files.write("/tmp/materials.tar", materials_tar_path.read_bytes(), request_timeout=300)
                 await sandbox.files.write("/tmp/output.tar", output_tar.read_bytes(), request_timeout=300)
@@ -419,20 +418,20 @@ async def grade_repurpose_output(
 
         sandbox = None
         try:
-            sandbox = await create_agentenv_sandbox(
-                template_id=template_id,
-                timeout=max(timeout_sec + 120, 300),
-                allow_internet_access=False,
-                metadata={"owner": "lin4438-verifier", "task_id": task_id},
-                api_key=key,
-            )
-            setup = await sandbox.commands.run(
-                "rm -rf /workspace/output /tests /logs && mkdir -p /workspace/output /tests /logs/verifier",
-                timeout=60,
-            )
-            if setup.exit_code != 0:
-                raise VerifierInfraError(f"Repurpose verifier setup failed: {setup.stderr or setup.stdout}")
             async with upload_slot():
+                sandbox = await create_agentenv_sandbox(
+                    template_id=template_id,
+                    timeout=max(timeout_sec + 120, 300),
+                    allow_internet_access=False,
+                    metadata={"owner": "lin4438-verifier", "task_id": task_id},
+                    api_key=key,
+                )
+                setup = await sandbox.commands.run(
+                    "rm -rf /workspace/output /tests /logs && mkdir -p /workspace/output /tests /logs/verifier",
+                    timeout=60,
+                )
+                if setup.exit_code != 0:
+                    raise VerifierInfraError(f"Repurpose verifier setup failed: {setup.stderr or setup.stdout}")
                 await sandbox.files.write("/tmp/output.tar", output_tar.read_bytes(), request_timeout=300)
                 await sandbox.files.write("/tmp/tests.tar", tests_tar.read_bytes(), request_timeout=300)
             unpack = await sandbox.commands.run(

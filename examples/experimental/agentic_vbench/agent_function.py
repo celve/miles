@@ -180,7 +180,16 @@ def build_trial_config(
         },
     )
     env = base.environment.model_copy(update={"kwargs": env_kwargs})
-    return base.model_copy(update={"agent": agent, "verifier": verifier, "environment": env})
+    # Pin multipliers to 1.0 so Harbor enforces the declared 1800s Repurpose / 3600s other / 1800s verifier caps verbatim.
+    return base.model_copy(
+        update={
+            "agent": agent,
+            "verifier": verifier,
+            "environment": env,
+            "agent_timeout_multiplier": 1.0,
+            "verifier_timeout_multiplier": 1.0,
+        }
+    )
 
 
 def _claude_agent_config(
@@ -307,45 +316,74 @@ async def run(
 
     metadata = metadata or {}
     instance_id = metadata.get("instance_id")
-    trial_timeout_s = haf._trial_timeout_s()
+    family = str(metadata.get("family") or "")
 
     haf._ensure_provider_key()
     settings = Settings.from_env()
     config = build_trial_config(metadata, openai_session_url(base_url), request_kwargs or {}, settings)
+    agent_cap = float(getattr(getattr(config, "agent", None), "override_timeout_sec", None) or 3600.0)
+    trial_timeout_s = max(haf._trial_timeout_s(), int(agent_cap + settings.verifier_timeout_sec + 600))
 
     try:
         trial = await Trial.create(config)
     except Exception as exc:
         raise InfraAbort(
-            "TrialCreateFailed", f"AgenticVBench trial {instance_id}: {type(exc).__name__}: {exc}"
+            "TrialCreateFailed",
+            f"AgenticVBench trial {instance_id}: {type(exc).__name__}: {exc}",
+            metadata={"instance_id": instance_id, "family": family},
         ) from exc
+
+    trial_dir_str = str(trial.paths.trial_dir)
+    base_abort_meta = {"trial_dir": trial_dir_str, "instance_id": instance_id, "family": family}
 
     try:
         result = await asyncio.wait_for(trial.run(), timeout=trial_timeout_s)
-    except asyncio.TimeoutError:
-        logger.error("AgenticVBench trial %s exceeded %ss; scoring 0", instance_id, trial_timeout_s)
-        return haf._failed("TimeLimitExceeded")
+    except asyncio.TimeoutError as exc:
+        logger.error("AgenticVBench trial %s exceeded outer cap %ss (trial_dir=%s)", instance_id, trial_timeout_s, trial_dir_str)
+        raise InfraAbort(
+            "TrialOuterTimeout",
+            f"AgenticVBench trial {instance_id} exceeded outer cap {trial_timeout_s}s (trial_dir={trial_dir_str})",
+            metadata={**base_abort_meta, "lost_grader": (trial.paths.verifier_dir / "exported_output").is_dir()},
+        ) from exc
     except Exception as exc:
-        logger.error("AgenticVBench trial %s failed: %s", instance_id, exc, exc_info=True)
-        return haf._failed("AgentError")
+        logger.error("AgenticVBench trial %s failed unexpectedly (trial_dir=%s): %s", instance_id, trial_dir_str, exc, exc_info=True)
+        raise InfraAbort(
+            "TrialRunError",
+            f"AgenticVBench trial {instance_id} (trial_dir={trial_dir_str}): {type(exc).__name__}: {exc}",
+            metadata={**base_abort_meta, "lost_grader": (trial.paths.verifier_dir / "exported_output").is_dir()},
+        ) from exc
 
     if (discard := haf._discard_cause(result)) is not None:
         cause, exc = discard
         raise InfraAbort(
             cause,
-            f"AgenticVBench trial {instance_id} (trial_dir={trial.paths.trial_dir}): "
+            f"AgenticVBench trial {instance_id} (trial_dir={trial_dir_str}): "
             f"{exc.exception_type}: {exc.exception_message}",
+            metadata=base_abort_meta,
         )
 
     if (infra := _is_infra_failure(result)) is not None:
         cause, exc = infra
         detail = f"{exc.exception_type}: {exc.exception_message}" if exc is not None else "verifier_result is None"
-        raise InfraAbort(cause, f"AgenticVBench trial {instance_id} (trial_dir={trial.paths.trial_dir}): {detail}")
+        is_lost_grader = cause in ("VerifierInfraError", "VerifierMissing") or (
+            trial.paths.verifier_dir / "exported_output"
+        ).is_dir()
+        is_kimi_error = "kimi" in detail.lower()
+        raise InfraAbort(
+            cause,
+            f"AgenticVBench trial {instance_id} (trial_dir={trial_dir_str}): {detail}",
+            metadata={
+                **base_abort_meta,
+                "lost_grader": is_lost_grader,
+                "is_kimi_error": is_kimi_error,
+                "infra_detail": detail[:400],
+            },
+        )
 
     out = haf.trial_result_to_metadata(result)
-    out["trial_dir"] = str(trial.paths.trial_dir)
+    out["trial_dir"] = trial_dir_str
     out["instance_id"] = instance_id
-    out["family"] = metadata.get("family", "")
+    out["family"] = family
     logger.info("AgenticVBench trial %s: exit_status=%s reward=%.4f", instance_id, out["exit_status"], out["reward"])
     return out
 

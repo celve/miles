@@ -184,7 +184,7 @@ def execute(args: ScriptArgs) -> None:
         "--rollout-top-p 1.0 "
         "--rollout-top-k -1 "
         f"--max-seq-len {args.max_seq_len} "
-        + ("--rollout-shuffle " if args.mode == "train" and args.rollout_shuffle else "")
+        + ("--rollout-shuffle " if args.mode == "train" and args.rollout_shuffle else ("--no-rollout-shuffle " if args.mode == "train" else ""))
         + f"--sglang-server-concurrency {args.concurrency_per_engine} "
     )
 
@@ -204,7 +204,7 @@ def execute(args: ScriptArgs) -> None:
         f"--custom-generate-function-path {generator} "
         "--custom-agent-function-path agent_function.run "
         "--custom-rm-path agent_function.reward_func "
-        "--rollout-function-path generate.RolloutFn "
+        "--rollout-function-path vbench_rollout.RolloutFn "
         + (
             "--dynamic-sampling-filter-path miles.rollout.filter_hub.dynamic_sampling_filters.check_no_aborted "
             if args.mode == "train"

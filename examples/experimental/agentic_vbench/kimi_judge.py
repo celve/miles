@@ -453,6 +453,18 @@ def make_proxy_handler(client: RateLimitedKimiClient):
             if self.path == "/health":
                 self._send_json(200, {"status": "ok", "model": client.model, "rpm": client.rpm})
                 return
+            if self.path == "/probe":
+                try:
+                    probe = client.complete(
+                        content=[{"type": "text", "text": "Reply with ok."}],
+                        system="Health check.",
+                        max_tokens=16,
+                        timeout=60.0,
+                    )
+                    self._send_json(200, {"status": "ok", "seconds": probe.get("seconds")})
+                except Exception as exc:
+                    self._send_json(502, {"status": "error", "error": str(exc)[:300]})
+                return
             self._send_json(404, {"error": "not found"})
 
         def do_POST(self) -> None:

@@ -14,7 +14,23 @@ from pathlib import Path
 import numpy as np
 
 
+def _probe_media(path: str) -> tuple[bool, float]:
+    proc = subprocess.run(
+        ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    info = json.loads(proc.stdout)
+    has_audio = any(s.get("codec_type") == "audio" for s in (info.get("streams") or []))
+    dur = float((info.get("format") or {}).get("duration") or 0.0)
+    return has_audio, dur
+
+
 def _load_sound_ffmpeg(path: str, sr: int = 16000, mono: bool = True):
+    has_audio, _ = _probe_media(path)
+    if not has_audio:
+        return np.zeros(0, dtype=np.float32), sr
     cmd = ["ffmpeg", "-v", "error", "-i", str(path), "-ac", "1" if mono else "2", "-ar", str(sr), "-f", "f32le", "-"]
     raw = subprocess.run(cmd, capture_output=True, check=True).stdout
     return np.frombuffer(raw, dtype=np.float32), sr
@@ -31,9 +47,28 @@ def _to_openai_blocks(blocks: list[dict]) -> list[dict]:
 
 
 def _sound_notes(judge, path: str) -> str:
+    has_audio, _ = _probe_media(path)
+    try:
+        cuts = [round(t, 1) for t in judge.scene_cut_times(path)]
+    except Exception:
+        cuts = []
+    if not has_audio:
+        return (
+            "# Audio stream\nMISSING (video-only MP4, no audio stream)\n"
+            "# Loudness of each second, dBFS\n[]\n"
+            "# Silent stretches of 0.4 s or more\nall (no audio stream)\n"
+            "# Loudness of the last 2 s, each tenth\n[]\n"
+            f"# Picture cuts, seconds\n{cuts}"
+        )
     y, sr = _load_sound_ffmpeg(path, sr=16000, mono=True)
     if len(y) == 0:
-        return "# Loudness of each second, dBFS\n[]\n# Silent stretches of 0.4 s or more\nall\n# Loudness of the last 2 s, each tenth\n[]\n# Picture cuts, seconds\n[]"
+        return (
+            "# Audio stream\nEMPTY (0 decoded audio samples)\n"
+            "# Loudness of each second, dBFS\n[]\n"
+            "# Silent stretches of 0.4 s or more\nall\n"
+            "# Loudness of the last 2 s, each tenth\n[]\n"
+            f"# Picture cuts, seconds\n{cuts}"
+        )
     level = 20 * np.log10(np.array([np.sqrt(np.mean(y[i : i + sr] ** 2)) for i in range(0, max(1, len(y) - sr // 2), sr)]) + 1e-9)
     fine = 20 * np.log10(np.array([np.sqrt(np.mean(y[i : i + 1600] ** 2)) for i in range(0, len(y), 1600)]) + 1e-9)
     quiet = fine < -50
@@ -46,10 +81,6 @@ def _sound_notes(judge, path: str) -> str:
             if idx - start >= 4:
                 spans.append(f"{start / 10:.1f}-{idx / 10:.1f}")
             start = None
-    try:
-        cuts = [round(t, 1) for t in judge.scene_cut_times(path)]
-    except Exception:
-        cuts = []
     return (
         f"# Loudness of each second, dBFS\n{[int(round(v)) for v in level]}\n"
         f"# Silent stretches of 0.4 s or more\n{spans or 'none'}\n"
@@ -93,6 +124,26 @@ def main() -> int:
 
     judge.whisper_segments = _whisper_from_host
     judge.librosa.load = _load_sound_ffmpeg
+    orig_audio_features = judge.audio_features
+
+    def _safe_audio_features(path: str, segments: list[dict]) -> dict:
+        has_audio, dur = _probe_media(path)
+        if not has_audio:
+            return {
+                "audio_present": False,
+                "duration_s": round(dur, 2),
+                "pitch_stdev_cents": 0.0,
+                "loudness_db_mean": -99.0,
+                "loudness_db_p10": -99.0,
+                "loudness_db_p90": -99.0,
+                "vo_loudness_db_mean": -99.0,
+                "non_vo_gap_loudness_db_mean": -99.0,
+                "onsets_head": [],
+                "vo_total_duration_s": 0.0,
+            }
+        return orig_audio_features(path, segments)
+
+    judge.audio_features = _safe_audio_features
     judge.RUBRIC, judge.TASK_CONTEXT = judge.load_rubric_and_context(tests_dir)
 
     p0 = judge.score_pillar_0(repurpose_path, source_path)

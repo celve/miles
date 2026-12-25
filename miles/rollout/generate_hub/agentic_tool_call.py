@@ -164,12 +164,19 @@ async def generate(input: GenerateFnInput) -> GenerateFnOutput:
 
     refused_turns = 0 if collect_failed else result.session_metadata.get(FORCING_REFUSED_TURNS_KEY, 0)
     if infra_abort is not None:
-        return _aborted_output(input.sample, infra_abort.exit_status, use_v2, refused_turns)
+        return _aborted_output(
+            input.sample,
+            infra_abort.exit_status,
+            use_v2,
+            refused_turns,
+            session_id=tracer.session_id,
+            extra_metadata=getattr(infra_abort, "metadata", None),
+        )
     if collect_failed:
-        return _aborted_output(input.sample, "CollectFailed", use_v2)
+        return _aborted_output(input.sample, "CollectFailed", use_v2, session_id=tracer.session_id)
     if result.session_metadata.get("last_model_call_failed") and not refused_turns:
         logger.warning(f"{log_prefix} The last model call failed at the engine; discarding the sample")
-        return _aborted_output(input.sample, "ModelCallFailed", use_v2)
+        return _aborted_output(input.sample, "ModelCallFailed", use_v2, session_id=tracer.session_id)
     if not result.samples:
         if result.empty_reason == "all_truncated":
             logger.warning("All samples truncated (prompt already exceeds max_seq_len)")
@@ -180,7 +187,7 @@ async def generate(input: GenerateFnInput) -> GenerateFnOutput:
         else:
             logger.warning("No model calls recorded for sample")
             exit_status = "NoModelCalls"
-        return _aborted_output(input.sample, exit_status, use_v2, refused_turns)
+        return _aborted_output(input.sample, exit_status, use_v2, refused_turns, session_id=tracer.session_id)
 
     session_rollout_metrics = None
     if use_v2:
@@ -241,10 +248,20 @@ def _warn_max_seq_len_does_not_stop_the_agent() -> None:
     )
 
 
-def _aborted_output(input_sample: Sample, exit_status: str, use_v2: bool, refused_turns: int = 0) -> GenerateFnOutput:
+def _aborted_output(
+    input_sample: Sample,
+    exit_status: str,
+    use_v2: bool,
+    refused_turns: int = 0,
+    *,
+    session_id: str | None = None,
+    extra_metadata: dict[str, Any] | None = None,
+) -> GenerateFnOutput:
     sample = deepcopy(input_sample)
     sample.status = Sample.Status.ABORTED
-    sample.metadata = {**sample.metadata, "exit_status": exit_status}
+    sample.metadata = {**sample.metadata, **(extra_metadata or {}), "exit_status": exit_status}
+    if session_id is not None:
+        sample.metadata["session_id"] = session_id
     if refused_turns:
         sample.metadata[FORCING_REFUSED_TURNS_KEY] = refused_turns  # counted by MetricGatherer.on_forcing_refusals
     if use_v2:
