@@ -267,7 +267,7 @@ async def test_infra_abort_discards_the_sample_with_its_cause(monkeypatch):
 
     (aborted,) = output.samples
     assert aborted.status == Sample.Status.ABORTED
-    assert aborted.metadata == {"source": "test", "exit_status": "ServerUnreachable"}
+    assert aborted.metadata == {"source": "test", "exit_status": "ServerUnreachable", "session_id": "sid-1"}
     assert tracer.agent_metadata is None
     assert list(take_dropped_refs()) == ["collected"]
 
