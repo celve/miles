@@ -324,6 +324,7 @@ def test_qwen4_trains_on_half_the_node_and_serves_on_the_other(tmp_path: Path, m
     assert flags["--custom-model-provider-path"].endswith("qwen3_8_next.model_provider.qwen4_mm_model_provider")
     assert flags["--tito-model"] == flags["--sglang-reasoning-parser"] == flags["--sglang-tool-call-parser"] == "qwen4"
     assert flags["--log-probs-backend"] == "fused_lm_head"
+    assert flags["--sglang-linear-attn-prefill-backend"] == "flashinfer"
     assert "--use-rollout-routing-replay" in flags
     assert "--sglang-disable-radix-cache" not in flags, "Claude Code resends its whole history every call"
     assert launched["train"]["extra_env_vars"]["TORCHINDUCTOR_COMPILE_THREADS"] == "1"
@@ -353,6 +354,7 @@ def test_qwen4_eval_uses_full_node_and_v2_flags(tmp_path: Path, monkeypatch: pyt
     assert "--actor-num-gpus-per-node" not in flags
     assert flags["--rollout-num-gpus-per-engine"] == flags["--sglang-ep-size"] == "2"
     assert flags["--sglang-mm-process-config"] == '{"image_decoder":"pil"}'
+    assert flags["--sglang-linear-attn-prefill-backend"] == "triton"
     assert eval_run["train"]["extra_env_vars"]["VBENCH_WHISPER_URL"] == "http://127.0.0.1:26400"
     assert eval_run["train"]["extra_env_vars"]["VBENCH_KIMI_URL"] == "http://127.0.0.1:26410"
     assert eval_run["train"]["extra_env_vars"]["VBENCH_MAX_CONCURRENT_UPLOADS"] == "32"

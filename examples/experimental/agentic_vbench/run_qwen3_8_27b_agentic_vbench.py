@@ -34,6 +34,7 @@ class ModelSetup:
     engine_args: str
     gpu_args: str
     eval_gpu_args: str | None = None
+    eval_engine_args: str | None = None
     convert_num_gpus: int | None = None  # the whole node
     convert_args: str = ""
     convert_env_vars: dict[str, str] | None = None
@@ -74,6 +75,14 @@ MODELS = {
             "--sglang-ep-size 2 "
             "--sglang-mem-fraction-static 0.7 "
             "--sglang-linear-attn-prefill-backend flashinfer "
+            "--sglang-moe-runner-backend triton "
+            "--sglang-chunked-prefill-size 8192 "
+        ),
+        eval_engine_args=(
+            "--rollout-num-gpus-per-engine 2 "
+            "--sglang-ep-size 2 "
+            "--sglang-mem-fraction-static 0.7 "
+            "--sglang-linear-attn-prefill-backend triton "
             "--sglang-moe-runner-backend triton "
             "--sglang-chunked-prefill-size 8192 "
         ),
@@ -325,9 +334,10 @@ def execute(args: ScriptArgs) -> None:
         "--use-precision-aware-optimizer "
     )
 
+    engine_args = model.eval_engine_args if paired and model.eval_engine_args else model.engine_args
     sglang_args = (
         """--sglang-mm-process-config '{"image_decoder":"pil"}' """
-        f"{model.engine_args}"
+        f"{engine_args}"
         "--sglang-mm-processor-worker-num 16 "
         f"--sglang-tool-call-parser {model.tool_call_parser} "
         f"--sglang-reasoning-parser {model.reasoning_parser} "
