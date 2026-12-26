@@ -16,6 +16,7 @@ from tqdm import tqdm
 
 from generate import RolloutFn as _BaseRolloutFn
 from generate import aggregate_agent_metrics
+from paired_eval import is_lost_grader_grade
 from miles.rollout.base_types import (
     RolloutFnTrainInput,
     RolloutFnTrainOutput,
@@ -38,7 +39,8 @@ from miles.utils.types import Sample
 logger = logging.getLogger(__name__)
 
 _LOST_GRADER_STATUSES = frozenset({"VerifierInfraError", "VerifierMissing", "KimiJudgeInfraError"})
-_LOST_GRADER_POLICY_FAILURES = frozenset({"judge_crash", "judge_missing_reward"})
+_NO_SUBMITTED_EDIT_FAILURES = frozenset({"missing_policy_output", "empty_output"})
+_SAMPLER_STATE_FILE = "vbench_sampler_state.pt"
 
 
 def family_bucket(group: list[Any]) -> str:
@@ -71,16 +73,63 @@ class FamilyPreservingSampler:
 
     def pull_initial_round(self, batch_size: int) -> list[list[Sample]]:
         if self.round_quota is None:
-            groups = list(self._get_samples(batch_size))
+            used: set[str] = set()
+            groups: list[list[Sample]] = []
+            while len(groups) < batch_size:
+                fetched = list(self._get_samples(1))
+                if not fetched:
+                    break
+                for grp in fetched:
+                    bid = base_task_id_of(grp)
+                    if bid in used:
+                        self._buffers[family_bucket(grp)].append(grp)
+                    else:
+                        groups.append(grp)
+                        used.add(bid)
+                        if len(groups) == batch_size:
+                            break
+            if len(groups) < batch_size:
+                for fam_buf in self._buffers.values():
+                    while fam_buf and len(groups) < batch_size:
+                        groups.append(fam_buf.pop(0))
             self.round_quota = [family_bucket(g) for g in groups]
             return groups
-        used: set[str] = set()
+        used = set()
         picked: list[list[Sample]] = []
         for fam in self.round_quota:
             grp = self.pull_family(fam, avoid_base_ids=used)
             picked.append(grp)
             used.add(base_task_id_of(grp))
         return picked
+
+    def save_state(self, directory: Path) -> None:
+        import tempfile
+        import torch
+
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / _SAMPLER_STATE_FILE
+        state = {"round_quota": self.round_quota, "buffers": dict(self._buffers)}
+        fd, tmp = tempfile.mkstemp(dir=directory, prefix=".sampler_", suffix=".pt")
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                torch.save(state, fh)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+
+    def load_state(self, directory: Path) -> bool:
+        path = directory / _SAMPLER_STATE_FILE
+        if not path.is_file():
+            return False
+        import torch
+
+        state = torch.load(path, weights_only=False)
+        self.round_quota = state.get("round_quota")
+        self._buffers = defaultdict(list, {k: list(v) for k, v in (state.get("buffers") or {}).items()})
+        return True
 
     def pull_family(self, want_family: str, *, avoid_base_ids: set[str] | None = None, max_scan: int = 128) -> list[Sample]:
         avoid = avoid_base_ids or set()
@@ -111,20 +160,24 @@ def classify_episode(parts: Sample | list[Sample]) -> dict[str, Any]:
     exit_status = str(meta.get("exit_status") or "")
     trial_dir = meta.get("trial_dir")
     policy_failure = None
+    grade_data = None
     if not aborted and trial_dir:
         grade_p = Path(trial_dir) / "verifier" / "isolated_grade.json"
         if grade_p.is_file():
             try:
-                policy_failure = json.loads(grade_p.read_text(encoding="utf-8")).get("policy_failure")
+                grade_data = json.loads(grade_p.read_text(encoding="utf-8"))
+                policy_failure = grade_data.get("policy_failure")
             except Exception:
+                grade_data = None
                 policy_failure = None
     lost_grader = (
         bool(meta.get("lost_grader"))
         or (aborted and exit_status in _LOST_GRADER_STATUSES)
-        or (policy_failure in _LOST_GRADER_POLICY_FAILURES)
+        or (is_lost_grader_grade(grade_data) is not None)
     )
     is_kimi_error = bool(meta.get("is_kimi_error")) or ("kimi" in str(meta.get("infra_detail") or "").lower())
-    finished_edit = (not aborted) or lost_grader
+    submitted_edit = (not aborted) and (policy_failure not in _NO_SUBMITTED_EDIT_FAILURES)
+    finished_edit = submitted_edit or lost_grader
     return {
         "task": meta.get("instance_id"),
         "base_task_id": meta.get("base_task_id") or meta.get("instance_id"),
@@ -384,6 +437,14 @@ class RolloutFn(_BaseRolloutFn):
     def __init__(self, input):
         super().__init__(input)
         self._sampler = FamilyPreservingSampler(self.data_source.get_samples)
+
+    def save(self, directory: Path) -> None:
+        super().save(directory)
+        self._sampler.save_state(Path(directory))
+
+    def load(self, directory: Path) -> None:
+        super().load(directory)
+        self._sampler.load_state(Path(directory))
 
     async def _call_train(self, input: RolloutFnTrainInput) -> RolloutFnTrainOutput:
         output, aborted_samples = await generate_vbench_rollout_async(

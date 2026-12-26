@@ -584,3 +584,93 @@ def test_verifier_classifies_missing_policy_output_distinct_from_judge_crash(tmp
     )
     assert res["reward"] == 0.0 and res["gradeable"] is True
     assert res["policy_failure"] == "missing_policy_output"
+
+
+def test_paired_eval_run_slot_resumes_without_reroll_and_refuses_missing_cache(tmp_path: Path):
+    import asyncio
+    import paired_eval
+    from miles.rollout.base_types import GenerateFnOutput
+    from miles.utils.types import Sample
+
+    assert "LostGrader:premature_judge_timeout" in paired_eval._RETRYABLE
+
+    calls = 0
+
+    async def fake_gen(req):
+        nonlocal calls
+        calls += 1
+        s = Sample(index=0, prompt="p", tokens=[1, 2, 3], status=Sample.Status.COMPLETED)
+        s.metadata = {"instance_id": "t1", "exit_status": "completed", "reward": 0.75, "session_id": f"sid-{calls}"}
+        return GenerateFnOutput(samples=[s])
+
+    req = SimpleNamespace(
+        sample=SimpleNamespace(metadata={"instance_id": "t1"}),
+        sampling_params={"sampling_seed": 414900},
+        args=SimpleNamespace(dump_details=str(tmp_path)),
+    )
+    out1 = asyncio.run(paired_eval.run_slot(req, fake_gen, Sample.Status.ABORTED))
+    assert calls == 1 and out1.samples[0].metadata["reward"] == 0.75
+    cache_file = tmp_path / "slots/t1-414900-verified.pt"
+    assert cache_file.is_file()
+
+    # Second call on the same verified slot MUST reuse cached sample with zero extra generation.
+    out2 = asyncio.run(paired_eval.run_slot(req, fake_gen, Sample.Status.ABORTED))
+    assert calls == 1 and out2.samples[0].metadata["reward"] == 0.75
+
+    # Removing verified sample cache MUST fail loudly rather than silently rerolling a verified slot.
+    cache_file.unlink()
+    with pytest.raises(RuntimeError, match="refusing to reroll"):
+        asyncio.run(paired_eval.run_slot(req, fake_gen, Sample.Status.ABORTED))
+
+
+def test_vbench_rollout_classify_and_sampler_save_load(tmp_path: Path):
+    import vbench_rollout
+    from miles.utils.types import Sample
+
+    # 1. missing_policy_output is not a finished_edit; premature judge_timeout IS a lost_grader.
+    t_miss = tmp_path / "t_miss"
+    (t_miss / "verifier").mkdir(parents=True)
+    (t_miss / "verifier/isolated_grade.json").write_text(json.dumps({"policy_failure": "missing_policy_output", "verifier_sec": 3.0}))
+    s_miss = Sample(index=0, prompt="p", tokens=[1], status=Sample.Status.COMPLETED)
+    s_miss.metadata = {"instance_id": "r1", "family": "repair", "trial_dir": str(t_miss), "exit_status": "completed"}
+    ev_miss = vbench_rollout.classify_episode(s_miss)
+    assert ev_miss["finished_edit"] is False and ev_miss["lost_grader"] is False
+
+    t_prem = tmp_path / "t_prem"
+    (t_prem / "verifier").mkdir(parents=True)
+    (t_prem / "verifier/isolated_grade.json").write_text(json.dumps({"policy_failure": "judge_timeout", "verifier_sec": 45.0}))
+    s_prem = Sample(index=1, prompt="p", tokens=[1], status=Sample.Status.COMPLETED)
+    s_prem.metadata = {"instance_id": "r2", "family": "repair", "trial_dir": str(t_prem), "exit_status": "completed"}
+    ev_prem = vbench_rollout.classify_episode(s_prem)
+    assert ev_prem["lost_grader"] is True and ev_prem["finished_edit"] is True
+
+    # 2. Sampler save/load preserves quota and buffers and never duplicates base_task_id in a resumed round.
+    rows = []
+    for r in range(4):
+        for i in range(4):
+            s = Sample(index=r * 4 + i, prompt="p")
+            s.metadata = {"instance_id": f"task-{i}__v{r}", "base_task_id": f"task-{i}", "family": "assembly"}
+            rows.append([s])
+    # Insert a duplicate base_task_id at the resume boundary to verify deduplication.
+    dup = Sample(index=99, prompt="p")
+    dup.metadata = {"instance_id": "task-0__v9", "base_task_id": "task-0", "family": "assembly"}
+    rows.insert(5, [dup])
+
+    cursor = {"i": 0}
+
+    def get_samples(n: int):
+        out = rows[cursor["i"] : cursor["i"] + n]
+        cursor["i"] += len(out)
+        return out
+
+    s1 = vbench_rollout.FamilyPreservingSampler(get_samples)
+    g0 = s1.pull_initial_round(4)
+    assert len({vbench_rollout.base_task_id_of(g) for g in g0}) == 4
+    _ = s1.pull_family("as", avoid_base_ids={"task-0", "task-1", "task-2", "task-3"})
+    s1.save_state(tmp_path / "ckpt")
+
+    s2 = vbench_rollout.FamilyPreservingSampler(get_samples)
+    assert s2.load_state(tmp_path / "ckpt") is True
+    assert s2.round_quota == s1.round_quota
+    g1 = s2.pull_initial_round(4)
+    assert len({vbench_rollout.base_task_id_of(g) for g in g1}) == 4

@@ -178,11 +178,28 @@ async def generate(input: GenerateFnInput) -> GenerateFnOutput:
             session_id=tracer.session_id,
             extra_metadata=getattr(infra_abort, "metadata", None),
         )
+    agent_abort_meta = (
+        {"trial_dir": agent_metadata["trial_dir"]}
+        if isinstance(agent_metadata, dict) and agent_metadata.get("trial_dir")
+        else None
+    )
     if collect_failed:
-        return _aborted_output(input.sample, "CollectFailed", use_v2, session_id=tracer.session_id)
+        return _aborted_output(
+            input.sample,
+            "CollectFailed",
+            use_v2,
+            session_id=tracer.session_id,
+            extra_metadata=agent_abort_meta,
+        )
     if result.session_metadata.get("last_model_call_failed") and not refused_turns:
         logger.warning(f"{log_prefix} The last model call failed at the engine; discarding the sample")
-        return _aborted_output(input.sample, "ModelCallFailed", use_v2, session_id=tracer.session_id)
+        return _aborted_output(
+            input.sample,
+            "ModelCallFailed",
+            use_v2,
+            session_id=tracer.session_id,
+            extra_metadata=agent_abort_meta,
+        )
     if not result.samples:
         if result.empty_reason == "all_truncated":
             logger.warning("All samples truncated (prompt already exceeds max_seq_len)")
@@ -193,7 +210,14 @@ async def generate(input: GenerateFnInput) -> GenerateFnOutput:
         else:
             logger.warning("No model calls recorded for sample")
             exit_status = "NoModelCalls"
-        return _aborted_output(input.sample, exit_status, use_v2, refused_turns, session_id=tracer.session_id)
+        return _aborted_output(
+            input.sample,
+            exit_status,
+            use_v2,
+            refused_turns,
+            session_id=tracer.session_id,
+            extra_metadata=agent_abort_meta,
+        )
 
     samples = result.samples
     if use_v2:

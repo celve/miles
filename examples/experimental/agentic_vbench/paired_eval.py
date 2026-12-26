@@ -23,9 +23,22 @@ _RETRYABLE = _INFRA_EXCEPTIONS | {
     "VerifierMissing",
     "LostGrader:judge_crash",
     "LostGrader:judge_missing_reward",
+    "LostGrader:premature_judge_timeout",
 }
 _LOST_GRADER_POLICY_FAILURES = frozenset({"judge_crash", "judge_missing_reward"})
 _JUDGE_BUDGET_S = 1800
+
+
+def is_lost_grader_grade(grade: dict | None) -> str | None:
+    """Return a LostGrader:* reason if isolated_grade.json indicates an infrastructure grader failure."""
+    if grade is None:
+        return None
+    pf = grade.get("policy_failure")
+    if pf in _LOST_GRADER_POLICY_FAILURES:
+        return f"LostGrader:{pf}"
+    if pf == "judge_timeout" and float(grade.get("verifier_sec") or 0.0) < _JUDGE_BUDGET_S:
+        return "LostGrader:premature_judge_timeout"
+    return None
 
 
 def _read_grade(trial_dir: str | None) -> dict | None:
@@ -41,15 +54,7 @@ def _read_grade(trial_dir: str | None) -> dict | None:
 
 
 def _lost_grader_reason(trial_dir: str | None) -> str | None:
-    grade = _read_grade(trial_dir)
-    if grade is None:
-        return None
-    pf = grade.get("policy_failure")
-    if pf in _LOST_GRADER_POLICY_FAILURES:
-        return f"LostGrader:{pf}"
-    if pf == "judge_timeout" and float(grade.get("verifier_sec") or 0.0) < _JUDGE_BUDGET_S:
-        return "LostGrader:premature_judge_timeout"
-    return None
+    return is_lost_grader_grade(_read_grade(trial_dir))
 
 
 def _is_verified_slot_row(row: dict) -> bool:
@@ -76,30 +81,26 @@ def _existing_attempts(directory: Path, task: str, seed: int) -> list[tuple[int,
 
 
 def _save_verified_sample(path: Path, sample) -> None:
-    try:
-        import torch
+    import torch
 
-        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".slot_")
-        os.close(fd)
-        try:
-            torch.save(sample, tmp)
-            os.replace(tmp, path)
-        finally:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-    except Exception:
-        pass
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".slot_", suffix=".pt")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            torch.save(sample, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 def _load_verified_sample(path: Path):
     if not path.is_file():
         return None
-    try:
-        import torch
+    import torch
 
-        return torch.load(path, weights_only=False)
-    except Exception:
-        return None
+    return torch.load(path, weights_only=False)
 
 
 async def generate(input):
@@ -122,8 +123,12 @@ async def run_slot(request, generate_episode, aborted_status):
     cache_path = directory / f"{task}-{seed}-verified.pt"
     if existing and _is_verified_slot_row(existing[-1][1]):
         cached = _load_verified_sample(cache_path)
-        if cached is not None:
-            return GenerateFnOutput(samples=[cached])
+        if cached is None:
+            raise RuntimeError(
+                f"Verified slot exists for {task} seed {seed} (attempt {existing[-1][0]}) "
+                f"but verified sample cache {cache_path} is missing; refusing to reroll"
+            )
+        return GenerateFnOutput(samples=[cached])
 
     start_attempt = (existing[-1][0] + 1) if existing else 0
     status = "Unknown"

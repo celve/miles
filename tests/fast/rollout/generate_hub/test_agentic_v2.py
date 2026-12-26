@@ -312,6 +312,32 @@ async def test_any_other_agent_error_keeps_the_recorded_session(monkeypatch):
     assert sample.status == Sample.Status.COMPLETED
 
 
+@pytest.mark.asyncio
+async def test_collect_and_model_call_aborts_preserve_trial_dir_from_agent_metadata(monkeypatch):
+    async def _agent_with_trial(**kwargs):
+        return {"trial_dir": "/tmp/trial-42", "reward": 0.0}
+
+    tracer_collect = _Tracer(error=TimeoutError("samples unavailable"))
+    _patch_agent(monkeypatch, tracer_collect)
+    monkeypatch.setattr(agentic_tool_call, "load_function", lambda path: _agent_with_trial)
+    out_collect = await agentic_tool_call.generate(_generate_input())
+    (aborted_collect,) = out_collect.samples
+    assert aborted_collect.metadata["exit_status"] == "CollectFailed"
+    assert aborted_collect.metadata["trial_dir"] == "/tmp/trial-42"
+    assert aborted_collect.metadata["session_id"] == "sid-1"
+
+    tracer_model = _Tracer(
+        SamplesReply(samples=[], session_metadata={"last_model_call_failed": True}, empty_reason=None)
+    )
+    _patch_agent(monkeypatch, tracer_model)
+    monkeypatch.setattr(agentic_tool_call, "load_function", lambda path: _agent_with_trial)
+    out_model = await agentic_tool_call.generate(_generate_input())
+    (aborted_model,) = out_model.samples
+    assert aborted_model.metadata["exit_status"] == "ModelCallFailed"
+    assert aborted_model.metadata["trial_dir"] == "/tmp/trial-42"
+    assert aborted_model.metadata["session_id"] == "sid-1"
+
+
 async def _abort_for_infra(**kwargs):
     raise InfraAbort("ServerUnreachable", "the environment host went away")
 
