@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import concurrent.futures
 import gzip
 import hashlib
 import json
@@ -55,6 +56,36 @@ CLAUDE_CODE_INSTALL = (
     f"https://downloads.claude.ai/claude-code-releases/{CLAUDE_CODE_VERSION}/linux-x64/claude && "
     f"echo '{CLAUDE_CODE_SHA256}  /usr/local/bin/claude' | sha256sum -c - && "
     "chmod 755 /usr/local/bin/claude && claude --version"
+)
+PIPER_VOICE_ONNX_URL = (
+    "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx"
+)
+PIPER_VOICE_JSON_URL = (
+    "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json"
+)
+PIPER_VOICE_ONNX_SHA256 = "5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f"
+PIPER_INSTALL = (
+    "pip install --no-cache-dir 'piper-tts==1.9.*' && "
+    "mkdir -p /opt/vbench/voices && "
+    f"curl -fsSL --retry 5 --retry-delay 3 -o /opt/vbench/voices/en_US-lessac-medium.onnx {PIPER_VOICE_ONNX_URL} && "
+    f"echo '{PIPER_VOICE_ONNX_SHA256}  /opt/vbench/voices/en_US-lessac-medium.onnx' | sha256sum -c - && "
+    f"curl -fsSL --retry 5 --retry-delay 3 -o /opt/vbench/voices/en_US-lessac-medium.onnx.json {PIPER_VOICE_JSON_URL} && "
+    "chmod -R a+rX /opt/vbench/voices && "
+    "echo 'voice test' | piper -m /opt/vbench/voices/en_US-lessac-medium.onnx -f /tmp/piper_test.wav && "
+    "test -s /tmp/piper_test.wav && rm -f /tmp/piper_test.wav"
+)
+REPURPOSE_EXTRA_APT = ("tesseract-ocr",)
+REPURPOSE_EXTRA_PIP = (
+    "pyyaml>=6.0",
+    "ImageHash>=4.3.1",
+    "pytesseract>=0.3.10",
+    "click>=8.0",
+    "platformdirs",
+    "tqdm",
+)
+REPURPOSE_SCENEDETECT_INSTALL = (
+    "pip install --no-cache-dir --no-deps 'scenedetect==0.7.*' && "
+    "python3 -c 'import yaml, imagehash, pytesseract, scenedetect, librosa; assert librosa.__version__.startswith(\"0.11.\")'"
 )
 VERIFY_IMPORTS = (
     "python3 -c 'import cv2, numpy, scipy, skimage, colour, soundfile, pesq, pystoi, librosa, onnxruntime, pysepm, srmrpy, PIL, matplotlib'"
@@ -147,7 +178,7 @@ print(f'Baked {len(results)} verified materials tars ({total_mb:.1f} MiB total),
 """.strip()
 
 
-def recipe_digest(bake_materials: bool = False, claude_code: bool = False) -> str:
+def recipe_digest(bake_materials: bool = False, claude_code: bool = False, v2_tools: bool = False) -> str:
     h = hashlib.sha256()
     for part in (BASE_IMAGE, " ".join(APT_PACKAGES), " ".join(PIP_PACKAGES), PYSEPM_PATCH):
         h.update(part.encode("utf-8"))
@@ -158,15 +189,45 @@ def recipe_digest(bake_materials: bool = False, claude_code: bool = False) -> st
         h.update((HERE / "media_pins.json").read_bytes())
     if claude_code:
         h.update(CLAUDE_CODE_INSTALL.encode("utf-8"))
+    if v2_tools:
+        h.update(b"v2_tools:v1\0")
+        h.update(PIPER_INSTALL.encode("utf-8"))
+        h.update((HERE / "transcribe_cli.py").read_bytes())
     return h.hexdigest()[:10]
 
 
 def default_template_name(
-    prefix: str = "lin4112-agenticvbench-v1", *, bake_materials: bool = False, claude_code: bool = False
+    prefix: str = "lin4112-agenticvbench-v1",
+    *,
+    bake_materials: bool = False,
+    claude_code: bool = False,
+    v2_tools: bool = False,
 ) -> str:
     tag = f"{prefix}-mat" if bake_materials else prefix
     tag = f"{tag}-cc" if claude_code else tag
-    return f"{tag}-{recipe_digest(bake_materials=bake_materials, claude_code=claude_code)}"
+    tag = f"{tag}-v2" if v2_tools else tag
+    return f"{tag}-{recipe_digest(bake_materials=bake_materials, claude_code=claude_code, v2_tools=v2_tools)}"
+
+
+def repurpose_template_name(prefix: str, pin: dict, brief_bytes: bytes) -> str:
+    h = hashlib.sha256()
+    for part in (
+        BASE_IMAGE,
+        " ".join(APT_PACKAGES + REPURPOSE_EXTRA_APT),
+        " ".join(PIP_PACKAGES + REPURPOSE_EXTRA_PIP),
+        REPURPOSE_SCENEDETECT_INSTALL,
+        CLAUDE_CODE_INSTALL,
+        PIPER_INSTALL,
+        pin["pinned_url"],
+        pin["sha256"],
+    ):
+        h.update(part.encode("utf-8"))
+        h.update(b"\0")
+    h.update((HERE / "inspect_media.py").read_bytes())
+    h.update((HERE / "transcribe_cli.py").read_bytes())
+    h.update(brief_bytes)
+    slug = pin["task_id"][:32].rstrip("-")
+    return f"{prefix}-{slug}-{h.hexdigest()[:8]}"
 
 
 def _put_cmd(dest: str, data: bytes, mode: str) -> str:
@@ -174,7 +235,7 @@ def _put_cmd(dest: str, data: bytes, mode: str) -> str:
     return f"mkdir -p $(dirname {dest}) && echo '{b64}' | base64 -d > {dest} && chmod {mode} {dest}"
 
 
-def build_e2b_template(*, bake_materials: bool = False, claude_code: bool = False):
+def build_e2b_template(*, bake_materials: bool = False, claude_code: bool = False, v2_tools: bool = False):
     from e2b import Template
 
     apt_line = " ".join(APT_PACKAGES)
@@ -197,6 +258,12 @@ def build_e2b_template(*, bake_materials: bool = False, claude_code: bool = Fals
     )
     if claude_code:
         tpl = tpl.run_cmd(CLAUDE_CODE_INSTALL, user="root")
+    if v2_tools:
+        transcribe_bytes = (HERE / "transcribe_cli.py").read_bytes()
+        tpl = (
+            tpl.run_cmd(PIPER_INSTALL, user="root")
+            .run_cmd(_put_cmd("/usr/local/bin/transcribe", transcribe_bytes, "0755"), user="root")
+        )
     if bake_materials:
         pins_gz = gzip.compress((HERE / "media_pins.json").read_bytes(), compresslevel=9)
         tpl = (
@@ -209,9 +276,83 @@ def build_e2b_template(*, bake_materials: bool = False, claude_code: bool = Fals
     return tpl.set_workdir("/workspace")
 
 
+def build_repurpose_template(pin: dict, brief_bytes: bytes):
+    from e2b import Template
+
+    apt_line = " ".join(APT_PACKAGES + REPURPOSE_EXTRA_APT)
+    pip_line = " ".join(f'"{p}"' for p in PIP_PACKAGES + REPURPOSE_EXTRA_PIP)
+    inspect_bytes = (HERE / "inspect_media.py").read_bytes()
+    transcribe_bytes = (HERE / "transcribe_cli.py").read_bytes()
+    fetch_source = (
+        "mkdir -p /baked && "
+        f"curl -fsSL --retry 5 --retry-delay 5 -o /baked/source.mp4 '{pin['pinned_url']}' && "
+        f"echo '{pin['sha256']}  /baked/source.mp4' | sha256sum -c - && "
+        "ls -lh /baked/source.mp4"
+    )
+    return (
+        Template()
+        .from_image(BASE_IMAGE)
+        .run_cmd(
+            f"apt-get update && apt-get install -y --no-install-recommends {apt_line} && rm -rf /var/lib/apt/lists/*",
+            user="root",
+        )
+        .run_cmd(f"pip install --no-cache-dir {pip_line}", user="root")
+        .run_cmd(PYSEPM_PATCH, user="root")
+        .run_cmd(REPURPOSE_SCENEDETECT_INSTALL, user="root")
+        .run_cmd(_put_cmd("/opt/vbench/inspect_media.py", inspect_bytes, "0755"), user="root")
+        .run_cmd(_put_cmd("/usr/local/bin/transcribe", transcribe_bytes, "0755"), user="root")
+        .run_cmd(CLAUDE_CODE_INSTALL, user="root")
+        .run_cmd(PIPER_INSTALL, user="root")
+        .run_cmd(fetch_source, user="root")
+        .run_cmd(_put_cmd("/baked/brief.md", brief_bytes, "0644"), user="root")
+        .run_cmd(
+            "mkdir -p /workspace/materials /workspace/output /workspace/work && chmod -R a+rX /opt/vbench /baked",
+            user="root",
+        )
+        .set_workdir("/workspace")
+    )
+
+
 def _status_str(status) -> str:
     val = status.status
     return str(getattr(val, "value", val))
+
+
+def _build_and_wait(tpl, name: str, *, cpu: int, memory_mb: int, api_key: str, quiet: bool = False) -> dict:
+    from e2b import Template
+
+    if Template.exists(name, api_key=api_key):
+        return {"name": name, "status": "already_exists"}
+    if not quiet:
+        print(f"building AgentENV template {name} ({cpu} vCPU, {memory_mb} MiB)...", flush=True)
+    started = time.time()
+    info = Template.build_in_background(tpl, name, cpu_count=cpu, memory_mb=memory_mb, api_key=api_key)
+    if not quiet:
+        print(f"template={info.template_id} build={info.build_id}", flush=True)
+    offset, status = 0, None
+    while True:
+        try:
+            status = Template.get_build_status(info, logs_offset=offset, api_key=api_key)
+        except Exception as exc:
+            if not quiet:
+                print(f"poll error (retrying): {type(exc).__name__}: {exc}", flush=True)
+            time.sleep(5)
+            continue
+        if not quiet:
+            for entry in status.log_entries:
+                print(f"[{entry.timestamp:%H:%M:%S}] {entry.message}".rstrip(), flush=True)
+        offset += len(status.log_entries)
+        if _status_str(status) in ("ready", "error"):
+            break
+        if not status.log_entries:
+            time.sleep(5)
+    return {
+        "name": name,
+        "template_id": info.template_id,
+        "status": _status_str(status),
+        "reason": getattr(status, "reason", None),
+        "seconds": round(time.time() - started, 1),
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -223,58 +364,72 @@ def main(argv: list[str] | None = None) -> int:
         help="Pre-cache SHA256-verified policy input tars (never golden/tests) in /opt/vbench_materials.",
     )
     parser.add_argument("--claude-code", action="store_true", help="Bake the pinned Claude Code CLI.")
+    parser.add_argument("--v2-tools", action="store_true", help="Bake Piper offline TTS and /usr/local/bin/transcribe.")
+    parser.add_argument("--repurpose-prefix", default="", help="Build per-task Repurpose templates with this prefix.")
+    parser.add_argument("--upstream-repo", type=Path, default=None, help="Clone of PhiloLabs/agentic-vbench for briefs.")
+    parser.add_argument("--repurpose-tasks", default="", help="Comma-separated Repurpose task IDs (empty = all 36).")
+    parser.add_argument("--workers", type=int, default=4, help="Concurrent template builds for Repurpose.")
+    parser.add_argument("--write-map", type=Path, default=None, help="Write task_id -> template_name JSON map.")
     parser.add_argument("--cpu", type=int, default=4)
     parser.add_argument("--memory-mb", type=int, default=8192)
     args = parser.parse_args(argv)
-    if not args.name:
-        args.name = default_template_name(bake_materials=args.bake_materials, claude_code=args.claude_code)
 
     install_macos_system_dns()
-    from e2b import Template
-
     spec = PROVIDER_CREDENTIALS["e2b"]
     (key_var,) = spec["key_env_vars"]
     api_key = resolve_provider_api_key(key_var, spec["file_env_var"], spec["default_path"])
 
-    if Template.exists(args.name, api_key=api_key):
-        print(json.dumps({"name": args.name, "status": "already_exists"}), flush=True)
-        return 0
+    if args.repurpose_prefix:
+        if args.upstream_repo is None:
+            raise SystemExit("--upstream-repo is required with --repurpose-prefix")
+        pins = json.loads((HERE / "repurpose_pins.json").read_text(encoding="utf-8"))["tasks"]
+        if args.repurpose_tasks.strip():
+            want = {t.strip() for t in args.repurpose_tasks.split(",") if t.strip()}
+            pins = [p for p in pins if p["task_id"] in want]
+        tmap: dict[str, str] = {}
+        if args.write_map and args.write_map.is_file():
+            tmap = json.loads(args.write_map.read_text(encoding="utf-8"))
 
-    print(f"building AgentENV template {args.name} ({args.cpu} vCPU, {args.memory_mb} MiB)...", flush=True)
-    started = time.time()
-    info = Template.build_in_background(
-        build_e2b_template(bake_materials=args.bake_materials, claude_code=args.claude_code),
+        def _one(pin: dict) -> tuple[str, dict]:
+            brief = (args.upstream_repo / pin["upstream_rel_dir"] / "environment" / "brief.md").read_bytes()
+            name = repurpose_template_name(args.repurpose_prefix, pin, brief)
+            out = _build_and_wait(
+                build_repurpose_template(pin, brief),
+                name,
+                cpu=args.cpu,
+                memory_mb=args.memory_mb,
+                api_key=api_key,
+                quiet=True,
+            )
+            print(f"[repurpose] {pin['task_id']} -> {name}: {out['status']} ({out.get('seconds', 0)}s)", flush=True)
+            return pin["task_id"], out
+
+        failed = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
+            for tid, res in pool.map(_one, pins):
+                if res["status"] in ("ready", "already_exists"):
+                    tmap[tid] = res["name"]
+                else:
+                    failed.append((tid, res))
+        if args.write_map:
+            args.write_map.parent.mkdir(parents=True, exist_ok=True)
+            args.write_map.write_text(json.dumps(tmap, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print(json.dumps({"ready": len(pins) - len(failed), "failed": failed}), flush=True)
+        return 1 if failed else 0
+
+    if not args.name:
+        args.name = default_template_name(
+            bake_materials=args.bake_materials, claude_code=args.claude_code, v2_tools=args.v2_tools
+        )
+    out = _build_and_wait(
+        build_e2b_template(bake_materials=args.bake_materials, claude_code=args.claude_code, v2_tools=args.v2_tools),
         args.name,
-        cpu_count=args.cpu,
+        cpu=args.cpu,
         memory_mb=args.memory_mb,
         api_key=api_key,
     )
-    print(f"template={info.template_id} build={info.build_id}", flush=True)
-    offset, status = 0, None
-    while True:
-        try:
-            status = Template.get_build_status(info, logs_offset=offset, api_key=api_key)
-        except Exception as exc:
-            print(f"poll error (retrying): {type(exc).__name__}: {exc}", flush=True)
-            time.sleep(5)
-            continue
-        for entry in status.log_entries:
-            print(f"[{entry.timestamp:%H:%M:%S}] {entry.message}".rstrip(), flush=True)
-        offset += len(status.log_entries)
-        if _status_str(status) in ("ready", "error"):
-            break
-        if not status.log_entries:
-            time.sleep(5)
-
-    out = {
-        "name": args.name,
-        "template_id": info.template_id,
-        "status": _status_str(status),
-        "reason": getattr(status, "reason", None),
-        "seconds": round(time.time() - started, 1),
-    }
     print(json.dumps(out), flush=True)
-    return 0 if _status_str(status) == "ready" else 1
+    return 0 if out["status"] in ("ready", "already_exists") else 1
 
 
 if __name__ == "__main__":

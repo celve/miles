@@ -20,6 +20,7 @@ from harbor.agents.options import AgentOptions
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 from pydantic import Field
+from renumber import apply_clip_perm_shell_cmd
 from verifier import upload_slot
 
 logger = logging.getLogger(__name__)
@@ -186,12 +187,35 @@ def _is_context_limit_error(status_code: int, body: str) -> bool:
     return any(hint in low for hint in _CONTEXT_LIMIT_HINTS)
 
 
-async def stage_materials(environment: BaseEnvironment, task_id: str, materials_tar_path: Path) -> None:
+async def stage_materials(
+    environment: BaseEnvironment,
+    task_id: str,
+    materials_tar_path: Path | None,
+    *,
+    base_task_id: str = "",
+    family: str = "",
+    clip_perm: dict[str, str] | None = None,
+) -> None:
     """Reset /workspace and unpack the task's materials: baked into the template, else uploaded from the cache."""
-    if not materials_tar_path.is_file():
+    if family == "repurpose":
+        # Move instead of copy so a 4.7 GB source video does not double container disk usage.
+        prep = await environment.exec(
+            "rm -rf /workspace/materials /workspace/output /workspace/work /tests && "
+            "mkdir -p /workspace/materials /workspace/output /workspace/work && "
+            "test -f /baked/source.mp4 && test -f /baked/brief.md && "
+            "mv /baked/source.mp4 /workspace/materials/source.mp4 && "
+            "cp /baked/brief.md /workspace/materials/brief.md",
+            timeout_sec=120,
+        )
+        if prep.return_code != 0:
+            raise RuntimeError(f"Repurpose workspace staging failed ({prep.return_code}): {prep.stderr or prep.stdout}")
+        return
+
+    if materials_tar_path is None or not materials_tar_path.is_file():
         raise FileNotFoundError(f"Cached materials tar not found: {materials_tar_path}")
 
-    baked = f"/opt/vbench_materials/{task_id}.tar"
+    baked_id = base_task_id or task_id
+    baked = f"/opt/vbench_materials/{baked_id}.tar"
     prep = await environment.exec(
         "rm -rf /workspace/materials /workspace/output /workspace/work /tests && "
         "mkdir -p /workspace/materials /workspace/output /workspace/work && "
@@ -202,17 +226,20 @@ async def stage_materials(environment: BaseEnvironment, task_id: str, materials_
     )
     if prep.return_code != 0:
         raise RuntimeError(f"Workspace reset failed ({prep.return_code}): {prep.stderr or prep.stdout}")
-    if "VBENCH_BAKED_OK" in (prep.stdout or ""):
-        return
+    if "VBENCH_BAKED_OK" not in (prep.stdout or ""):
+        async with upload_slot():
+            await environment.upload_file(materials_tar_path, "/tmp/materials.tar")
+        unpack = await environment.exec(
+            "tar -xf /tmp/materials.tar -C /workspace/materials && rm -f /tmp/materials.tar",
+            timeout_sec=120,
+        )
+        if unpack.return_code != 0:
+            raise RuntimeError(f"Materials unpack failed ({unpack.return_code}): {unpack.stderr or unpack.stdout}")
 
-    async with upload_slot():
-        await environment.upload_file(materials_tar_path, "/tmp/materials.tar")
-    unpack = await environment.exec(
-        "tar -xf /tmp/materials.tar -C /workspace/materials && rm -f /tmp/materials.tar",
-        timeout_sec=120,
-    )
-    if unpack.return_code != 0:
-        raise RuntimeError(f"Materials unpack failed ({unpack.return_code}): {unpack.stderr or unpack.stdout}")
+    if clip_perm:
+        rename = await environment.exec(apply_clip_perm_shell_cmd(clip_perm), timeout_sec=60)
+        if rename.return_code != 0:
+            raise RuntimeError(f"Clip renumbering failed ({rename.return_code}): {rename.stderr or rename.stdout}")
 
 
 class AgenticVBenchAgentOptions(AgentOptions):

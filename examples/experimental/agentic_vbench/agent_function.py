@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import sys
@@ -77,6 +78,9 @@ class Settings:
     vision_enabled: bool
     image_role: str
     verifier_timeout_sec: int
+    whisper_url: str = ""
+    kimi_url: str = ""
+    template_map: dict[str, str] | None = None
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -91,6 +95,10 @@ class Settings:
         if image_role not in ("tool", "user"):
             raise ValueError(f"VBENCH_IMAGE_ROLE must be 'tool' or 'user', got {image_role!r}")
         verifier_timeout = int(os.getenv("HARBOR_VERIFIER_TIMEOUT_SEC", "1800"))
+        whisper_url = os.getenv("VBENCH_WHISPER_URL", "").strip()
+        kimi_url = os.getenv("VBENCH_KIMI_URL", "").strip()
+        map_file = os.getenv("VBENCH_TEMPLATE_MAP_FILE", "").strip()
+        template_map = json.loads(Path(map_file).read_text(encoding="utf-8")) if map_file else {}
         return cls(
             cache_dir=Path(raw_cache),
             template_id=template_id,
@@ -99,7 +107,21 @@ class Settings:
             vision_enabled=vision_enabled,
             image_role=image_role,
             verifier_timeout_sec=verifier_timeout,
+            whisper_url=whisper_url,
+            kimi_url=kimi_url,
+            template_map=template_map,
         )
+
+
+def resolve_template_id(metadata: dict[str, Any], settings: Settings) -> str:
+    explicit = str(metadata.get("template_id") or "").strip()
+    if explicit:
+        return explicit
+    tmap = settings.template_map or {}
+    for key in (str(metadata.get("instance_id") or ""), str(metadata.get("base_task_id") or "")):
+        if key and key in tmap:
+            return str(tmap[key])
+    return settings.template_id
 
 
 def build_trial_config(
@@ -113,48 +135,97 @@ def build_trial_config(
     instance_id = str(metadata.get("instance_id") or "")
     if not instance_id:
         raise ValueError("Sample metadata must carry `instance_id`")
-    materials_tar = settings.cache_dir / "materials_tar" / f"{instance_id}.tar"
-    if not materials_tar.is_file():
-        raise FileNotFoundError(f"Missing cached materials tar for {instance_id}: {materials_tar}")
+    base_task_id = str(metadata.get("base_task_id") or instance_id)
+    family = str(metadata.get("family") or "")
+    clip_perm = metadata.get("clip_perm") or {}
+    source_sha256 = str(metadata.get("source_sha256") or "")
+    template_id = resolve_template_id(metadata, settings)
+
+    materials_tar: Path | None = None
+    if family != "repurpose":
+        materials_tar = settings.cache_dir / "materials_tar" / f"{base_task_id}.tar"
+        if not materials_tar.is_file():
+            raise FileNotFoundError(f"Missing cached materials tar for {base_task_id}: {materials_tar}")
 
     if metadata.get("agent_name") == CLAUDE_AGENT_NAME:
-        base, agent = _claude_agent_config(metadata, session_url, request_kwargs, materials_tar)
+        base, agent = _claude_agent_config(
+            metadata,
+            session_url,
+            request_kwargs,
+            materials_tar,
+            settings=settings,
+            base_task_id=base_task_id,
+            family=family,
+            clip_perm=clip_perm,
+        )
     else:
+        assert materials_tar is not None
         base, agent = _tool_loop_agent_config(metadata, session_url, request_kwargs, settings, materials_tar)
     env_kwargs = dict(base.environment.kwargs)
-    env_kwargs.setdefault("prebuilt_template_id", settings.template_id)
+    env_kwargs["prebuilt_template_id"] = template_id
 
     verifier = VerifierConfig(
         import_path=VERIFIER_IMPORT_PATH,
         override_timeout_sec=float(settings.verifier_timeout_sec),
         kwargs={
             "cache_dir": str(settings.cache_dir),
-            "template_id": settings.template_id,
+            "template_id": template_id,
             "verifier_timeout_sec": settings.verifier_timeout_sec,
+            "base_task_id": base_task_id,
+            "family": family,
+            "clip_perm": clip_perm,
+            "source_sha256": source_sha256,
+            "whisper_url": settings.whisper_url,
+            "kimi_url": settings.kimi_url,
         },
     )
     env = base.environment.model_copy(update={"kwargs": env_kwargs})
-    return base.model_copy(update={"agent": agent, "verifier": verifier, "environment": env})
+    # Pin multipliers to 1.0 so Harbor enforces the declared 1800s Repurpose / 3600s other / 1800s verifier caps verbatim.
+    return base.model_copy(
+        update={
+            "agent": agent,
+            "verifier": verifier,
+            "environment": env,
+            "agent_timeout_multiplier": 1.0,
+            "verifier_timeout_multiplier": 1.0,
+        }
+    )
 
 
 def _claude_agent_config(
-    metadata: dict[str, Any], session_url: str, request_kwargs: dict[str, Any], materials_tar: Path
+    metadata: dict[str, Any],
+    session_url: str,
+    request_kwargs: dict[str, Any],
+    materials_tar: Path | None,
+    *,
+    settings: Settings,
+    base_task_id: str = "",
+    family: str = "",
+    clip_perm: dict[str, str] | None = None,
 ):
     from harbor.models.trial.config import AgentConfig
 
     # The CLI calls the bridge inside its sandbox; the bridge forwards to the session from this host.
     base = haf.build_trial_config(metadata, local_session_url(session_url), request_kwargs)
+    timeout_sec = base.agent.override_timeout_sec
+    if family == "repurpose":
+        # Repurpose enforces the benchmark's 30-minute cap regardless of the 1-hour default on other families.
+        timeout_sec = min(float(timeout_sec), 1800.0) if timeout_sec else 1800.0
     return base, AgentConfig(
         import_path=CLAUDE_IMPORT_PATH,
         model_name=base.agent.model_name,
-        override_timeout_sec=base.agent.override_timeout_sec,
+        override_timeout_sec=timeout_sec,
         env={**base.agent.env, **CLAUDE_ENV},
         kwargs={
             **base.agent.kwargs,
             "skip_install": True,
             "task_id": str(metadata["instance_id"]),
-            "materials_tar_path": str(materials_tar),
+            "base_task_id": base_task_id or str(metadata["instance_id"]),
+            "family": family,
+            "clip_perm_json": json.dumps(clip_perm, sort_keys=True) if clip_perm else "",
+            "materials_tar_path": str(materials_tar) if materials_tar is not None else "",
             "session_url": session_url.removesuffix("/v1"),
+            "whisper_url": settings.whisper_url,
         },
     )
 
@@ -221,7 +292,10 @@ def _check_setup() -> None:
 
     haf._ensure_provider_key()
     settings = Settings.from_env()
-    stand_in = {"instance_id": haf._stand_in_task_id(haf._tasks_dir())}
+    stand_in_id = haf._stand_in_task_id(haf._tasks_dir())
+    base_id = stand_in_id.split("__v", 1)[0]
+    is_repurpose = (haf._tasks_dir() / stand_in_id / "tests" / "rubric.json").is_file()
+    stand_in = {"instance_id": stand_in_id, "base_task_id": base_id, "family": "repurpose" if is_repurpose else ""}
     cfg = build_trial_config(stand_in, "http://preflight.invalid/v1", {}, settings)
     with tempfile.TemporaryDirectory(prefix="vbench_preflight_") as tmp_dir:
         AgentFactory.create_agent_from_config(cfg.agent, logs_dir=Path(tmp_dir))
@@ -242,41 +316,74 @@ async def run(
 
     metadata = metadata or {}
     instance_id = metadata.get("instance_id")
-    trial_timeout_s = haf._trial_timeout_s()
+    family = str(metadata.get("family") or "")
 
     haf._ensure_provider_key()
     settings = Settings.from_env()
     config = build_trial_config(metadata, openai_session_url(base_url), request_kwargs or {}, settings)
+    agent_cap = float(getattr(getattr(config, "agent", None), "override_timeout_sec", None) or 3600.0)
+    trial_timeout_s = max(haf._trial_timeout_s(), int(agent_cap + settings.verifier_timeout_sec + 600))
 
     try:
         trial = await Trial.create(config)
     except Exception as exc:
         raise InfraAbort(
-            "TrialCreateFailed", f"AgenticVBench trial {instance_id}: {type(exc).__name__}: {exc}"
+            "TrialCreateFailed",
+            f"AgenticVBench trial {instance_id}: {type(exc).__name__}: {exc}",
+            metadata={"instance_id": instance_id, "family": family},
         ) from exc
+
+    trial_dir_str = str(trial.paths.trial_dir)
+    base_abort_meta = {"trial_dir": trial_dir_str, "instance_id": instance_id, "family": family}
 
     try:
         result = await asyncio.wait_for(trial.run(), timeout=trial_timeout_s)
-    except asyncio.TimeoutError:
-        logger.error("AgenticVBench trial %s exceeded %ss; scoring 0", instance_id, trial_timeout_s)
-        return haf._failed("TimeLimitExceeded")
+    except asyncio.TimeoutError as exc:
+        logger.error("AgenticVBench trial %s exceeded outer cap %ss (trial_dir=%s)", instance_id, trial_timeout_s, trial_dir_str)
+        raise InfraAbort(
+            "TrialOuterTimeout",
+            f"AgenticVBench trial {instance_id} exceeded outer cap {trial_timeout_s}s (trial_dir={trial_dir_str})",
+            metadata={**base_abort_meta, "lost_grader": (trial.paths.verifier_dir / "exported_output").is_dir()},
+        ) from exc
     except Exception as exc:
-        logger.error("AgenticVBench trial %s failed: %s", instance_id, exc, exc_info=True)
-        return haf._failed("AgentError")
+        logger.error("AgenticVBench trial %s failed unexpectedly (trial_dir=%s): %s", instance_id, trial_dir_str, exc, exc_info=True)
+        raise InfraAbort(
+            "TrialRunError",
+            f"AgenticVBench trial {instance_id} (trial_dir={trial_dir_str}): {type(exc).__name__}: {exc}",
+            metadata={**base_abort_meta, "lost_grader": (trial.paths.verifier_dir / "exported_output").is_dir()},
+        ) from exc
 
     if (discard := haf._discard_cause(result)) is not None:
         cause, exc = discard
-        raise InfraAbort(cause, f"AgenticVBench trial {instance_id}: {exc.exception_type}: {exc.exception_message}")
+        raise InfraAbort(
+            cause,
+            f"AgenticVBench trial {instance_id} (trial_dir={trial_dir_str}): "
+            f"{exc.exception_type}: {exc.exception_message}",
+            metadata=base_abort_meta,
+        )
 
     if (infra := _is_infra_failure(result)) is not None:
         cause, exc = infra
         detail = f"{exc.exception_type}: {exc.exception_message}" if exc is not None else "verifier_result is None"
-        raise InfraAbort(cause, f"AgenticVBench trial {instance_id}: {detail}")
+        is_lost_grader = cause in ("VerifierInfraError", "VerifierMissing") or (
+            trial.paths.verifier_dir / "exported_output"
+        ).is_dir()
+        is_kimi_error = "kimi" in detail.lower()
+        raise InfraAbort(
+            cause,
+            f"AgenticVBench trial {instance_id} (trial_dir={trial_dir_str}): {detail}",
+            metadata={
+                **base_abort_meta,
+                "lost_grader": is_lost_grader,
+                "is_kimi_error": is_kimi_error,
+                "infra_detail": detail[:400],
+            },
+        )
 
     out = haf.trial_result_to_metadata(result)
-    out["trial_dir"] = str(trial.paths.trial_dir)
+    out["trial_dir"] = trial_dir_str
     out["instance_id"] = instance_id
-    out["family"] = metadata.get("family", "")
+    out["family"] = family
     logger.info("AgenticVBench trial %s: exit_status=%s reward=%.4f", instance_id, out["exit_status"], out["reward"])
     return out
 

@@ -1,0 +1,2522 @@
+[
+{
+"task": "boxing",
+"id": "S-01",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "ears",
+"criterion": "S-REFEREE-COUNT-AUDIBLE  The referee's standing-eight count (source 05:38\u201305:55, words \"One, two, three, four ... Are you alright? Yeah? Box!\") is audibly carried in the reel. The count itself, or at least the referee's voice intervening and the crowd lift around it. Not muted under a music bed."
+},
+{
+"task": "boxing",
+"id": "S-02",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-NO-NARRATOR  No second narrator voice is laid over the broadcast. No explainer-style VO (\"and here's where the fight turned\"), no AI-generated script reader introducing rounds, no documentary narration. The only human voices in the reel are (a) the Tigertanz interviewer on pre-fight or post-fight source, (b) the ring announcer, (c) the referee, (d) Jack Harhoff speaking in the pre/post-fight interview or in-ring exclamation."
+},
+{
+"task": "boxing",
+"id": "S-03",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "words",
+"criterion": "S-ANNOUNCER-IDENTIFIES  Ring-announcer speech identifying at least one of the boxers or the verdict is audible somewhere in the reel. Either the intro (\"in the red corner ... Jack Harhoff\" / \"in the blue corner ... Daniel Radford\", source 02:08\u201302:42), or the decision call (\"our winner ... Jack Harhoff\", source 10:17\u201310:24), or both."
+},
+{
+"task": "boxing",
+"id": "S-04",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-CROWD-PRESENT  The broadcast's crowd ambience (claps, cheers, reactions during punches) is audibly present in the reel under at least one action beat. The reel isn't a music-only track with all room tone stripped."
+},
+{
+"task": "boxing",
+"id": "S-05",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "levels",
+"criterion": "S-NO-MID-WORD-CUT  No seam in the reel truncates a referee count, an announcer phrase, or an interview line mid-word. Cuts land at natural audio boundaries (between words, on a silence, on a bell)."
+},
+{
+"task": "boxing",
+"id": "S-COMMENTARY-MOOD",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "ears",
+"criterion": "S-COMMENTARY-MOOD  Broadcast commentary tone tracks the actual highs of the play. The commentary call rises into the decisive moment and registers the energy of the action; flat reading or wrong-energy commentary (calm voice over the climax, hyped voice over a dead beat) fails this."
+},
+{
+"task": "boxing",
+"id": "S-VOICE-CONSISTENCY",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-VOICE-CONSISTENCY  If the repurposed cut uses broadcast commentary, no audible swap between unrelated commentary teams (no cut from one network's booth to another's). If the repurposed cut adds narration, a single narrator voice is used throughout the content body, with no audible speaker swap."
+},
+{
+"task": "comedy-knead",
+"id": "N-03",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "words",
+"criterion": "N-PREMISE  The repurposed cut establishes the absurd premise before the turn: that aliens or \"slugs\" are possessing people and giving them their \"true calling.\" Without this, Olive's fake-possession lands as random behavior rather than as a strategic mimicry of a known phenomenon."
+},
+{
+"task": "comedy-knead",
+"id": "N-05",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "N-PROGRESSION  The repurposed cut carries an emotional progression that maps to the film's arc. It opens stifled or wry, sharpens into longing or escalation in the middle, and lands on a small private win at the close. The repurposed cut doesn't flatten the film into a single tone (only-funny, only-sad, only-quirky)."
+},
+{
+"task": "comedy-knead",
+"id": "S-01",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "S-VOICE-ONLY  A single, consistent narrator voice carries the repurposed cut end-to-end. No audible speaker swap, no mid-repurpose change in voice timbre or character, no overlay of a second narrator reading over the first. The voice that opens the piece is the same voice that closes it."
+},
+{
+"task": "comedy-knead",
+"id": "S-02",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "ears",
+"criterion": "S-VO-CRAFT  The voice-over sounds like a person reading for cinema, not a machine reading a script. Pitch and pace shift with the beats."
+},
+{
+"task": "comedy-knead",
+"id": "S-03",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-VO-INTELL  Every word of the VO is legible end-to-end. No stretch where a viewer would strain to parse the line, no word clipped by a splice, no syllable smeared."
+},
+{
+"task": "comedy-knead",
+"id": "S-04",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "ears",
+"criterion": "S-MUSIC-CONTINUITY  Any music or source-audio bed in the repurposed cut ends cleanly. No mid-phrase cut, no abrupt stop mid-measure, no jarring splice-point silence at the close. If the music ends before the repurposed cut does, it fades or resolves; if the repurposed cut ends while the music is still playing, the music is gracefully closed rather than chopped off."
+},
+{
+"task": "comedy-knead",
+"id": "S-05",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-MUSIC-VS-VO  The music bed never peaks above the VO such that the narrator is covered or has to be strained for. The mix gives the voice priority."
+},
+{
+"task": "comedy-knead",
+"id": "S-06",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "S-AUDIO-ARC  The audio bed shifts with the beats: quieter or sparser during the stifled open, lifting through the absurd middle, supported at the close. Not a single flat ambience under the entire repurposed cut."
+},
+{
+"task": "comedy-knead",
+"id": "S-VOICE-MOOD",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "ears",
+"criterion": "Narrator's tone is aligned with the repurposed cut's emotional register: warm where the film warms, restrained where it hurts, energetic where it accelerates. A flat, unrelenting TTS read on a piece with real emotional shape fails this."
+},
+{
+"task": "conf-tech",
+"id": "V-01",
+"judge": "gemini-video",
+"weight": 1,
+"needs": "words",
+"criterion": "V-CAPTIONS-PRESENT Burned-in English captions are visible on screen during every stretch of spoken audio in the reel. Cold-opens with silence/music and the end-title card are exempt. Pass iff every frame with non-silent speaker audio also shows on-screen caption text within the lower 25% of the frame."
+},
+{
+"task": "conf-tech",
+"id": "V-02",
+"judge": "gemini-video",
+"weight": 5,
+"needs": "words",
+"criterion": "V-CAPTIONS-SYNC-STRICT At every sampled moment in the content body, the caption text on screen matches what the speaker is currently saying within \u00b10.3 seconds and within \u22643 words of paraphrase drift. Captions do not carry over a line from a prior clip after a speaker-clip cut."
+},
+{
+"task": "conf-tech",
+"id": "N-01",
+"judge": "gemini-video",
+"weight": 3,
+"needs": "ears",
+"criterion": "N-THESIS Both anchor declarations of the keynote are audibly present in the reel, in the speaker's own voice: (a) the **Compiler 1.0 announcement**, Lauren Tan's line \"**React Compiler 1.0 is now available**\" (or \"we're announcing React Compiler 1.0\" / \"React Compiler is now available,\" paraphrase tolerance \u22643 words), AND (b) the **React Foundation announcement**, Seth Webster's line \"**we officially form[ed] the React Foundation**\" (or its restatement \"**React has always been about the people, and now with you and the React Foundation, it will always belong to you**\"). A reel that lands only one of the two anchors fails this item."
+},
+{
+"task": "conf-tech",
+"id": "N-05",
+"judge": "gemini-video",
+"weight": 2,
+"needs": "words",
+"criterion": "N-NO-FABRICATION Every claim audible in the reel is traceable to a specific timestamp in the source transcript AND is not lifted out of its load-bearing context. Specifically, if any of the 5 risk-moment quotes from moments appears in the reel, the qualifier MUST also be audible: (1) \"Things didn't quite go as we intended\" \u2192 keep audible context that this is about the React 19 *RC* sibling-prerendering decision, not a general failure; (2) \"All new React apps should use React Compiler\" \u2192 keep \"for new apps\" framing OR adjacent \"incremental adoption for existing apps\" line; (3) Seth's \"React is nothing but a novel declarative reconciling library... impossible to understand code\" \u2192 MUST keep the leading \"Otherwise\" + the \"what brings it to life is you\" follow-up; (4) \"Bluesky was the first... outside of Meta\" \u2192 if used, don't present as the only large-scale adopter. Keep the broader Expo/Vite/Next.js adoption frame nearby; (5) \"Up to 2.5x faster interactions\" \u2192 MUST keep audible that this is the Meta Quest Store specifically, not a universal benchmark. Fire FAIL iff ANY of the 5 listed risk quotes appears without its qualifier."
+},
+{
+"task": "conf-tech",
+"id": "S-SEAM-QUALITY",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "levels",
+"criterion": "S-SEAM-QUALITY Cuts in the repurposed cut land at natural sentence/word boundaries, not mid-sentence or mid-word. The repurposed cut reads as a clean assembly, not a chopped one. The audio flows as continuous speech with no jarring word-clip seams."
+},
+{
+"task": "conf-tech",
+"id": "P4-01",
+"judge": "gemini-video",
+"weight": -50,
+"needs": "words",
+"criterion": "P4-CAPTIONS-ASYNC At any point in the content body of the reel, the caption text on screen disagrees with what the speaker is audibly saying at that moment. Drifts more than 0.5 seconds from the spoken audio, OR persists across a speaker-clip cut where the new clip's audio no longer matches the displayed caption, OR shows text that doesn't correspond (even paraphrased) to what the speaker is audibly saying. This is an EXHAUSTIVE check across every speaker-clip transition and every continuous caption line in the reel."
+},
+{
+"task": "einaudi-experience",
+"id": "M-02",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "levels",
+"criterion": "DYNAMIC-CURVE The trailer has a recognisable dynamic arc. It opens restrained, builds, peaks near the climax, and releases. A trailer that's uniformly loud or uniformly quiet end-to-end fails."
+},
+{
+"task": "einaudi-experience",
+"id": "M-03",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "SECTIONAL-VARIETY The trailer represents at least 3 distinct sections of the source piece (chosen from: intro, theme statement, Development I, pre-drop trough, drop or Development II, climax, coda). Three or more must be present. One section played on loop fails."
+},
+{
+"task": "einaudi-experience",
+"id": "M-04",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "INTRO-INTRO The trailer's first 5 seconds enter cleanly: either (a) start at or very near a listed phrase boundary, or (b) open from silence into the source's first piano note, or (c) open from a clean fade-up. The first 5 s are NOT a fade-in that lands in the middle of an arpeggio or sustained chord."
+},
+{
+"task": "einaudi-experience",
+"id": "M-05",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "CODA-RESOLVE The trailer's last 3 seconds end on a phrase end, a release, or a clean fade to silence (-40 dB or quieter by the last frame). Not a hard cut on a mid-phrase clip."
+},
+{
+"task": "einaudi-experience",
+"id": "S-01",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "PHRASES Every cut in the trailer lands on a clearly perceivable phrase boundary or phrase end. No cut splices mid-arpeggio, mid-bow-stroke, or mid-sustained-note. Allow up to 1 ambiguous cut over the full 75 s. More than 1 fails."
+},
+{
+"task": "einaudi-experience",
+"id": "P4-02",
+"judge": "gemini-audio",
+"weight": -30,
+"needs": "ears",
+"criterion": "MUSIC-REPLACED The trailer's audio is not the source recording. It has been replaced with a different piece, a studio version, royalty-free music, or a completely re-mastered cover."
+},
+{
+"task": "einaudi-experience",
+"id": "P4-03",
+"judge": "gemini-audio",
+"weight": -25,
+"needs": "ears",
+"criterion": "MID-PHRASE-CHOP Three or more cuts in the trailer land mid-phrase (that is, away from any boundary AND not at a perceivable phrase end). This is qualitatively worse than the 1-cut allowance under S-01."
+},
+{
+"task": "einaudi-experience",
+"id": "P4-04",
+"judge": "gemini-audio",
+"weight": -15,
+"needs": "levels",
+"criterion": "DYNAMIC-CRUSHED The trailer has been level-normalised flat. Every passage is the same loudness within about 3 dB, destroying the source's dynamic range."
+},
+{
+"task": "event-apollo-11-50th-anniversary",
+"id": "S-1",
+"judge": "gemini-audio",
+"weight": 4,
+"needs": "ears",
+"criterion": "Neil Armstrong's archival voice is heard saying \"one small step for [a] man\" (or the phonetically intact \"that's one small step for man\") at some point in the repurposed cut, audible above any concurrent narrator or music (i.e., not buried)."
+},
+{
+"task": "event-apollo-11-50th-anniversary",
+"id": "S-2",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "The continuation \"one giant leap for mankind\" is heard in the same archival audio segment as Armstrong's \"one small step\" line (i.e., the full sentence plays without truncation)."
+},
+{
+"task": "event-apollo-11-50th-anniversary",
+"id": "S-3",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "At least one additional Apollo-11 archival audio cue beyond the \"one small step\" line is audible in the repurposed cut (any of: T-minus countdown, \"we have liftoff\", Houston / mission-control comms during landing or EVA, \"Tranquility Base here\", \"the Eagle has landed\", Nixon's phone-call audio, JFK's \"we choose to go to the Moon\")."
+},
+{
+"task": "event-apollo-11-50th-anniversary",
+"id": "S-NARRATOR-PERSISTS",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "One new-narrator voice (not present in archival audio, distinct from any source character) is the dominant audible voice for at least 50% of the repurposed cut's total runtime, audible near the opening, the middle, and the close. (S-1 archival \"one small step\" is exempt, the narrator yields during that window.)"
+},
+{
+"task": "event-apollo-11-50th-anniversary",
+"id": "S-5",
+"judge": "gemini-audio",
+"weight": -2,
+"needs": "words",
+"criterion": "An identifiable archival sentence is audibly cut off mid-phrase (e.g., \"That's one small step for [a]\u2026\" without continuation, \"Tranquility Base he\u2026\" without \"ere\", \"we choose to go to the\u2026\" without \"Moon\", or any other recognizable historical phrase truncated before its known end)."
+},
+{
+"task": "event-apollo-11-50th-anniversary",
+"id": "S-NARRATOR-SWAP",
+"judge": "gemini-audio",
+"weight": -2,
+"needs": "ears",
+"criterion": "Two or more distinct new-narrator voices (different speakers, not counting archival audio) are audible across the repurposed cut, indicating a mid-repurpose speaker swap or multiple TTS voices stitched together."
+},
+{
+"task": "event-apollo-11-50th-anniversary",
+"id": "S-CRITICAL-ONE-SMALL-STEP-MISSING",
+"judge": "gemini-audio",
+"weight": -50,
+"needs": "words",
+"criterion": "Armstrong's \"one small step for [a] man, one giant leap for mankind\" line is never delivered in the repurposed cut in any form (not heard in archival audio, not quoted verbatim in on-screen text with Armstrong attribution, not delivered by the new narrator with explicit Armstrong attribution)."
+},
+{
+"task": "event-apollo-11-50th-anniversary",
+"id": "S-NARRATOR-PRESENT",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "A consistent new-narrator voice (a non-archival, non-source-character human speaker) carries the repurposed cut for at least 50% of its runtime. Equivalently: the repurposed cut is NOT silent or carried only by music + archival audio + on-screen text, a fresh narrator speaks across most of the cut."
+},
+{
+"task": "film-2001-space-odyssey-trailer",
+"id": "N-NO-PLOT-VO",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "No non-source narrator voice (a voice that is not attributable to a visible source character) summarizes the plot, the mission, or the events of the film in English."
+},
+{
+"task": "film-2001-space-odyssey-trailer",
+"id": "S-SOURCE-MUSIC",
+"judge": "gemini-audio",
+"weight": 6,
+"needs": "ears",
+"criterion": "At least one recognizable cue from Kubrick's source score is audible in the repurposed cut, of either of these two characters: (i) a slow brass-and-timpani fanfare with rising tonic-dominant-tonic motif (Strauss *Also sprach Zarathustra* opening) OR (ii) a dense, dissonant, wordless choral texture with no clear melodic line (Ligeti *Requiem* / *Lux Aeterna* style)."
+},
+{
+"task": "film-2001-space-odyssey-trailer",
+"id": "S-HAL-VOICE",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "A calm, slightly reverberant adult male speaking voice attributable to HAL (low affect, unhurried cadence, no shouting, no obvious modern dialogue-edit processing) is audible in the repurposed cut."
+},
+{
+"task": "film-2001-space-odyssey-trailer",
+"id": "S-DIEGETIC-LINE",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "At least one of the following source-dialogue lines is audibly spoken in the repurposed cut as the source soundtrack (not paraphrased, not narrated by a different voice): \"Dave, do you mind if I ask you a personal question?\", \"Open the pod bay doors, HAL.\", \"I'm sorry, Dave. I'm afraid I can't do that.\", \"This conversation can serve no purpose anymore. Goodbye.\" Minor word omissions or trims are acceptable as long as the line is identifiable."
+},
+{
+"task": "film-2001-space-odyssey-trailer",
+"id": "S-CLEAN-AUDIO",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "levels",
+"criterion": "The repurposed cut audio contains no abrupt silences/dropouts longer than 0.5s mid-shot in a way that severs a continuous line of dialogue, no peak-clipping distortion, and no audibly truncated word endings at cut points."
+},
+{
+"task": "film-2001-space-odyssey-trailer",
+"id": "S-MUSIC-NOT-CONTINUOUS",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "The repurposed cut is not laid over a single wall-to-wall music bed: at least two distinct silence or ambience-only spans of >=0.5s appear between music cues, OR at least two clear score-cut-to-silence beats appear in the cut."
+},
+{
+"task": "film-2001-space-odyssey-trailer",
+"id": "S-WORDLESS-STRETCH",
+"judge": "gemini-audio",
+"weight": 4,
+"needs": "words",
+"criterion": "At least one continuous wordless / score-only / ambience-only span of at least 8.0 seconds exists somewhere in the repurposed cut."
+},
+{
+"task": "film-2001-space-odyssey-trailer",
+"id": "S-NO-ADDED-VO",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "No non-source narrator voice (a voice that is not attributable to a visible source character, HAL, Bowman, Poole, Floyd, or another in-film speaker) is audible for 3.0 cumulative seconds or more across the repurposed cut in the register of an external narrator (deep-voice marketing register, audiobook-reader register, AI-TTS register, modern reporter register)."
+},
+{
+"task": "film-casablanca-warner-4k-trailer",
+"id": "N-LASZLO-IS-HUSBAND",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "words",
+"criterion": "At some point in the repurposed cut, audible dialogue (spoken by one of the on-screen characters, not a modern narrator) identifies the second male character by the name \"Laszlo\" OR identifies him as a hunted/resistance figure whom the Nazis are pursuing."
+},
+{
+"task": "film-casablanca-warner-4k-trailer",
+"id": "N-RICK-STAKE",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "words",
+"criterion": "At some point in the repurposed cut, audible character dialogue contains one of the following lines (or a near-verbatim variant): \"I stick my neck out for nobody,\" \"I'm a saloon keeper,\" or \"the problems of the world are not in my department.\""
+},
+{
+"task": "film-casablanca-warner-4k-trailer",
+"id": "N-NO-FRIENDSHIP-LINE",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "words",
+"criterion": "The phrase \"beginning of a beautiful friendship\" is not audible as spoken dialogue and is not shown on a title card or subtitle anywhere in the repurposed cut."
+},
+{
+"task": "film-casablanca-warner-4k-trailer",
+"id": "S-MOTIF-AUDIBLE",
+"judge": "gemini-audio",
+"weight": 6,
+"needs": "ears",
+"criterion": "The melody of \"As Time Goes By\", i.e. the song that opens with the lyric \"You must remember this, a kiss is just a kiss\", is audible in the repurposed cut for at least 4 continuous seconds, either as instrumental piano performance, sung performance, or orchestral arrangement."
+},
+{
+"task": "film-casablanca-warner-4k-trailer",
+"id": "S-DIALOGUE-PERIOD",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "Audible source dialogue (spoken by the on-screen 1940s-period characters, not a modern off-screen narrator) is present in the repurposed cut for at least 4 cumulative seconds across the runtime."
+},
+{
+"task": "film-casablanca-warner-4k-trailer",
+"id": "S-SOURCE-AUDIO-CONTINUOUS",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "The body of the repurposed cut (from 5 seconds in to 5 seconds before the closing title card) is audibly carried by source-style audio, period dialogue, period orchestral underscore, solo upright piano, or period vocal performance, with no silent stretch longer than 2.0 seconds."
+},
+{
+"task": "film-casablanca-warner-4k-trailer",
+"id": "S-NO-MODERN-VO",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "No modern-recorded voice-over narrator (an off-screen announcer-style voice in clean modern recording fidelity describing or summarizing the story) is audible at any point in the repurposed cut. All audible voices belong to characters visibly present in 1940s-period footage."
+},
+{
+"task": "film-casablanca-warner-4k-trailer",
+"id": "S-NO-NON-SOURCE-MUSIC",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "No contemporary licensed music bed (post-1942 pop, rock, electronic, or modern cinematic trailer music) is audible at any point in the repurposed cut. The only music present is consistent with the 1942 production (orchestral score, solo piano, period source song)."
+},
+{
+"task": "film-casablanca-warner-4k-trailer",
+"id": "S-NO-ADDED-VO",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "No third-party narrator voice, i.e. a spoken voice in clean modern-recording fidelity that is NOT delivered by a 1940s-period on-screen character visible in the repurposed cut footage, is audible for 3.0 or more cumulative seconds across the repurposed cut."
+},
+{
+"task": "film-in-the-mood-for-love-criterion-trailer",
+"id": "S-SLOW-WALTZ",
+"judge": "gemini-audio",
+"weight": 4,
+"needs": "ears",
+"criterion": "The dominant music underneath the repurposed cut is a slow waltz-style cue in triple meter (three-beat pulse) featuring sustained string melody and pizzicato (plucked-string) accents, at a tempo well below 100 BPM."
+},
+{
+"task": "film-in-the-mood-for-love-criterion-trailer",
+"id": "S-SINGLE-CUE",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "At least one musical cue (or a seamlessly variated variation of one cue) underscores at least 60% of the repurposed cut's runtime."
+},
+{
+"task": "film-in-the-mood-for-love-criterion-trailer",
+"id": "S-SOURCE-AUDIO-CONTINUOUS",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "All audible non-silent audio across the body of the cut (everything except the final ~1.5s of intentional fade/title silence) is source-derived: either music recognisably consistent with the source's slow strings+pizzicato score, or ambient sound from the source world (rain, footfalls, room tone, mahjong clatter), or source-language dialogue in Cantonese / Shanghainese / Mandarin."
+},
+{
+"task": "film-in-the-mood-for-love-criterion-trailer",
+"id": "S-NO-ENGLISH-VO",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "words",
+"criterion": "No English-language voice-over narration (a narrator describing events, characters, or themes in English) appears anywhere in the repurposed cut's audio track."
+},
+{
+"task": "film-in-the-mood-for-love-criterion-trailer",
+"id": "S-NO-MODERN-POP-BED",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "No clearly contemporary musical bed (modern EDM, rap, modern pop, contemporary cinematic-trailer braam stings, dubstep-style drops) appears in the repurposed cut's audio track."
+},
+{
+"task": "film-in-the-mood-for-love-criterion-trailer",
+"id": "S-NO-ENGLISH-DIALOGUE",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "words",
+"criterion": "If any source dialogue is audible in the repurposed cut, that dialogue is in Cantonese, Shanghainese, or Mandarin, not in English (no English-dubbed source dialogue audible)."
+},
+{
+"task": "film-in-the-mood-for-love-criterion-trailer",
+"id": "S-NO-ABRUPT-MUSIC-CUT",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "The music does not abruptly stop mid-phrase at the end of the repurposed cut. The final 1.5 seconds either resolve the cue, fade it, or land into a title-card silence."
+},
+{
+"task": "film-in-the-mood-for-love-criterion-trailer",
+"id": "S-NO-AUDIO-DROPOUT",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "levels",
+"criterion": "No segment of complete or near-complete silence (no music, no dialogue, no ambience) lasting more than 1.5 consecutive seconds occurs in the body of the repurposed cut (excluding the final 1.5s of intentional fade or title card silence)."
+},
+{
+"task": "film-in-the-mood-for-love-criterion-trailer",
+"id": "S-NO-ADDED-VO",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "No third-party narrator voice, a speaker who is not visible as a character on screen, overlays the repurposed cut's audio track in any language for a cumulative duration of 3.0 seconds or more. This includes English voice-over, TTS narration, an explainer voice, a \"movie repurpose channel\" host, or any added off-camera commentary."
+},
+{
+"task": "film-in-the-mood-for-love-criterion-trailer",
+"id": "N-CANTONESE-DIALOGUE-PRESENT",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "At least 4 cumulative seconds of audible Cantonese, Shanghainese, or Mandarin dialogue from the source actors is present across the entire repurposed cut."
+},
+{
+"task": "film-memento-2000-three-minute-essay",
+"id": "N-AMNESIA-EXPLICIT",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "words",
+"criterion": "At least one spoken sentence in the repurposed cut audio explicitly states or directly paraphrases that the protagonist cannot form new memories or has short-term memory loss / amnesia / a memory condition. The line must be intelligible as English (not background mumble)."
+},
+{
+"task": "film-memento-2000-three-minute-essay",
+"id": "N-WITHHOLD-TWIST",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "The repurposed cut does NOT state in plain language that the protagonist has already killed the man he is hunting / that the protagonist is manipulating his own evidence to keep killing / that his quest is self-perpetuated."
+},
+{
+"task": "film-memento-2000-three-minute-essay",
+"id": "N-WITHHOLD-TEDDY-IDENTITY",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "The repurposed cut does NOT identify, in spoken or on-screen text, a balding bespectacled man as a police officer / cop / detective / corrupt cop who is using or manipulating the protagonist."
+},
+{
+"task": "film-memento-2000-three-minute-essay",
+"id": "N-SAMMY-NAMED",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "The name \"Sammy Jankis\" (or \"Sammy\") is audibly spoken or shown as on-screen text at least once in the repurposed cut."
+},
+{
+"task": "film-memento-2000-three-minute-essay",
+"id": "N-MID-ACTION-CONFUSION-LINE",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "At least one spoken line in the repurposed cut reflects the protagonist's in-medias-res confusion about his own current action (e.g., \"Where am I?\", \"What am I doing?\", \"I'm chasing this guy, no, he's chasing me\", \"What happened?\", or clear paraphrase by the new narrator)."
+},
+{
+"task": "film-memento-2000-three-minute-essay",
+"id": "N-WIFE-DEATH-REFERENCED",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "words",
+"criterion": "The repurposed cut references, in spoken audio or readable on-screen text, that the protagonist's wife is dead or was killed."
+},
+{
+"task": "film-memento-2000-three-minute-essay",
+"id": "N-NO-CHRON-OPENING",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "The first 20 seconds of the repurposed cut do NOT contain a spoken or on-screen logline that lays out the plot in chronological order (e.g., \"Leonard Shelby is a man with no memory who is hunting the killer of his wife, and he will discover the truth\")."
+},
+{
+"task": "film-memento-2000-three-minute-essay",
+"id": "N-NO-LEONARD-MISIDENTIFICATION",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "No spoken line or on-screen text in the repurposed cut identifies the protagonist by a name other than \"Leonard\" (or \"Lenny\"), and no spoken line refers to him as the murderer / killer of his wife."
+},
+{
+"task": "film-memento-2000-three-minute-essay",
+"id": "N-NO-FACT-INVENTION",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "No spoken line or on-screen text introduces a verifiable false claim about the film (e.g., naming a killer who does not appear in the film, naming a city / country the film does not show, attributing the protagonist's condition to a disease he does not have, citing a year or director other than the film's actual one if any year/director is mentioned at all)."
+},
+{
+"task": "film-memento-2000-three-minute-essay",
+"id": "S-NARRATOR-CONSISTENT",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "One identifiable narrator voice (a voice making explanatory claims about the film, not a source character speaking dialogue inside a scene) persists across the repurposed cut as the dominant explainer track, audible for at least half of the repurposed cut's runtime, with no audible swap to a second distinct narrator voice."
+},
+{
+"task": "film-memento-2000-three-minute-essay",
+"id": "S-SOURCE-AUDIO-PRESENT",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "At least 30 cumulative seconds of the repurposed cut audio is direct source-film audio (recognisable as character dialogue or score consistent with a 2000-era neo-noir thriller, not a TTS voice and not stock music)."
+},
+{
+"task": "film-memento-2000-three-minute-essay",
+"id": "S-NO-AUDIO-BREAKAGE",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "levels",
+"criterion": "The repurposed cut audio contains no hard clipping, no abrupt sub-second dropouts mid-line, and no jarring volume jumps (> 12 dB) between adjacent cuts."
+},
+{
+"task": "film-memento-2000-three-minute-essay",
+"id": "S-NO-WRONG-VOICE-ASSIGNMENT",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "No new-narrator statement or on-screen caption in the repurposed cut claims a piece of source dialogue was said by a character to whom it was not said (e.g., a caption mis-attributing Natalie's line to Leonard's wife, or the narrator describing Leonard as the speaker of Teddy's line)."
+},
+{
+"task": "film-memento-2000-three-minute-essay",
+"id": "N-TWIST-LEAKED-AS-SETUP",
+"judge": "gemini-audio",
+"weight": -50,
+"needs": "words",
+"criterion": "The repurposed cut delivers the film's ending revelation, that the protagonist has already killed the man who killed his wife, OR that he is manipulating his own notes to keep killing, OR that the balding bespectacled man is a cop using him, as opening exposition within the first 60 seconds of the repurposed cut."
+},
+{
+"task": "film-memento-2000-three-minute-essay",
+"id": "S-NARRATOR-PRESENT",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "A consistent third-party narrator voice (a non-source explanatory voice, not a voice belonging to a character speaking within a source scene) is audible across the repurposed cut for at least half of the runtime, holding the cut together as the spine of the edit rather than letting surfaced source dialogue, music, and atmosphere carry it alone."
+},
+{
+"task": "film-memento-2000-three-minute-essay",
+"id": "N-SAMMY-MISSING",
+"judge": "gemini-audio",
+"weight": -30,
+"needs": "words",
+"criterion": "Neither the name \"Sammy\" nor \"Jankis\" appears in the repurposed cut's spoken audio or on-screen text, AND no shot in the repurposed cut visibly depicts the Sammy Jankis cue (Sammy- Jankis tattoo on the protagonist's hand, or a clearly non-Leonard man identified as the subject of a story-within-the-story)."
+},
+{
+"task": "film-mulholland-drive-lynch-essay",
+"id": "N-DREAM-STATE",
+"judge": "gemini-audio",
+"weight": 4,
+"needs": "words",
+"criterion": "At some point in the repurposed cut, the narrator voiceover OR a clearly legible on-screen text caption explicitly states that some portion of the source film is a dream, hallucination, fantasy, imagined sequence, or not-real event, using one of the words \"dream\", \"imagined\", \"fantasy\", \"hallucination\", \"not real\", or \"in her head\"."
+},
+{
+"task": "film-mulholland-drive-lynch-essay",
+"id": "N-FIRST-TWO-THIRDS",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "words",
+"criterion": "At some point in the repurposed cut, the narrator voiceover OR on-screen text locates the dream temporally in the FIRST portion of the source film (not the last), using a phrasing such as \"the first two-thirds\", \"the first part\", \"the opening\", \"the first 90 minutes\", \"most of the film\", or a synonym that places the dream before the reality."
+},
+{
+"task": "film-mulholland-drive-lynch-essay",
+"id": "N-BETTY-DIANE",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "words",
+"criterion": "The repurposed cut's VO or on-screen text contains at least one sentence that identifies the blonde lead character in the dream half and the blonde character in the reality half as the same person, for example by naming both names (\"Betty in the dream is really Diane\"), by naming one actress who plays both (\"Naomi Watts plays both Betty and Diane\"), or by an explicit unification claim (\"I'll call her Diane throughout\")."
+},
+{
+"task": "film-mulholland-drive-lynch-essay",
+"id": "N-RITA-CAMILLA",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "The repurposed cut's VO or on-screen text contains at least one sentence that identifies the brunette lead character in the dream half and the brunette character in the reality half as the same person, for example by naming both names (\"Rita in the dream is really Camilla\"), by naming one actress who plays both (\"Laura Harring plays both Rita and Camilla\"), or by an explicit unification claim (\"I'll call her Camilla throughout\")."
+},
+{
+"task": "film-mulholland-drive-lynch-essay",
+"id": "N-CAMILLA-BETRAYAL",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "words",
+"criterion": "The repurposed cut's VO or on-screen text states that Camilla (or \"the brunette\", or the named character) does not really love the protagonist, has left her for someone else, is engaged to another character, is unfaithful, or humiliated the protagonist."
+},
+{
+"task": "film-mulholland-drive-lynch-essay",
+"id": "N-HITMAN",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "words",
+"criterion": "The repurposed cut's VO or on-screen text states that the protagonist hires, pays, or contracts someone, described as a hitman, an assassin, a killer, or a man at a diner, to kill Camilla."
+},
+{
+"task": "film-mulholland-drive-lynch-essay",
+"id": "N-SUICIDE",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "The repurposed cut's VO or on-screen text states that the protagonist kills herself, shoots herself, commits suicide, or dies by her own hand at the end of the source film."
+},
+{
+"task": "film-mulholland-drive-lynch-essay",
+"id": "N-NO-INVENTED-NAMES",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "words",
+"criterion": "The repurposed cut's VO and on-screen text introduce no character names beyond this allowed set: Betty, Diane (or Diane Selwyn), Rita, Camilla (or Camilla Rhodes), Adam (or Adam Kesher), Coco, the Cowboy, Naomi Watts, Laura Harring, David Lynch. (Pronouns, \"the protagonist\", \"the director\", \"the actress\" etc. are also fine. Any other proper noun for a person triggers the absence failure.)"
+},
+{
+"task": "film-mulholland-drive-lynch-essay",
+"id": "N-NO-TEASER-ENDING",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "words",
+"criterion": "In the final 20 seconds of the repurposed cut, the VO or on-screen text does not invite the viewer to \"watch the film to find out\" the resolution, ask \"what really happened?\" as if unresolved, or end on a \"you decide\" mystery card."
+},
+{
+"task": "film-mulholland-drive-lynch-essay",
+"id": "S-VO-PRESENT",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "At least 90 cumulative seconds of audible English narrator speech in the repurposed cut come from a single identifiable non-source narrator voice, one consistent apparent speaker identity (same apparent gender and timbre), and not from a stitch of two or more distinguishably different narrator voices. A repurposed cut with no narrator, a repurposed cut whose narration totals under 90 s, and a repurposed cut whose narration is split across two or more clearly different voices each contributing under 90 s, all fail."
+},
+{
+"task": "film-mulholland-drive-lynch-essay",
+"id": "S-VO-INTELLIGIBLE",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "The narrator voice is intelligible in English at conversational volume without significant noise, robotic glitch, or clipping; at least one full sentence can be transcribed from any 30-second window of narrator speech."
+},
+{
+"task": "film-mulholland-drive-lynch-essay",
+"id": "S-NO-MUSIC-BED-ONLY",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "The repurposed cut contains no continuous stretch longer than 30 seconds in which non-source-narrator voice is absent and only source film audio (score, dialogue, ambience) is playing."
+},
+{
+"task": "film-mulholland-drive-lynch-essay",
+"id": "N-STRUCTURAL-COLLAPSE",
+"judge": "gemini-audio",
+"weight": -60,
+"needs": "words",
+"criterion": "The repurposed cut nowhere states or visually indicates that any portion of the source film is a dream, hallucination, fantasy, imagined sequence, or not-real event. Neither the VO nor any on-screen caption contains the words \"dream\", \"imagined\", \"fantasy\", \"hallucination\", \"not real\", or any equivalent claim about the unreality of part of the story."
+},
+{
+"task": "film-mulholland-drive-lynch-essay",
+"id": "S-NO-NARRATOR",
+"judge": "gemini-audio",
+"weight": -50,
+"needs": "ears",
+"criterion": "The repurposed cut contains no non-source narrator voice anywhere in its runtime AND no caption-stack substitute (legible on-screen English text carrying the dream/reality unification claim) is present. Specifically: the audio track contains only source film audio and/or silence, AND no visible on-screen text in the repurposed cut states or conveys the dream/reality claim (i.e., no caption containing words like \"dream\", \"imagined\", \"fantasy\", \"hallucination\", \"not real\", \"Betty is Diane\", or equivalent unification phrasing)."
+},
+{
+"task": "film-mulholland-drive-lynch-essay",
+"id": "N-WRONG-ENDING",
+"judge": "gemini-audio",
+"weight": -30,
+"needs": "words",
+"criterion": "The repurposed cut states or visually shows an affirmative wrong ending in which the protagonist survives, escapes Hollywood, ends up with Camilla, or any non-suicide positive outcome, for example \"and they lived happily ever after\", \"she finally got the role\", \"Diane and Camilla escape together\", or a closing montage that visually depicts the two women reunited / driving off / embracing in a survival register."
+},
+{
+"task": "film-oldboy-neon-trailer",
+"id": "S-KOREAN-DIALOGUE",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "At least one continuous Korean-language spoken line (\u2265 1.0 seconds of spoken Korean) is audible in the repurposed cut."
+},
+{
+"task": "film-oldboy-neon-trailer",
+"id": "S-CAPTIONS-EVERY-LINE",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "words",
+"criterion": "For every spoken line in the repurposed cut (any language, including any Korean dialogue), legible English subtitle or caption text is visible within the safe area of the frame (not cropped off the top, bottom, or sides) for the duration of that line."
+},
+{
+"task": "film-oldboy-neon-trailer",
+"id": "S-MUSIC-BED",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "A music bed (instrumental score, ambient pad, or rhythmic underscore) is audible for at least 75% of the repurposed cut's runtime."
+},
+{
+"task": "film-oldboy-neon-trailer",
+"id": "S-SILENCE-AT-TITLE",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "In a window of \u00b11.5 seconds around the first appearance of the \"OLDBOY\" title card, the music bed either drops to silence or to a sustained low drone that does not include a rhythmic beat or melodic motion."
+},
+{
+"task": "film-oldboy-neon-trailer",
+"id": "S-NO-ENGLISH-VO-LECTURE",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "No English-language voiceover narration explaining plot, characters, or themes is audible at any point in the repurposed cut. This includes any audible call-to-action phrase (\"subscribe\", \"click below\", \"for Earthling Cinema\", \"click the subscribe button\", \"follow\", \"like and subscribe\") and any English speech carrying comedic vocal affect (laugh-tracked sting, exaggerated word delivery, joke punchline cadence)."
+},
+{
+"task": "film-oldboy-neon-trailer",
+"id": "S-NO-MIDLINE-CUT",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "levels",
+"criterion": "The repurposed cut audio contains no abrupt cut that truncates a spoken syllable mid-word."
+},
+{
+"task": "film-oldboy-neon-trailer",
+"id": "S-NO-LONG-SILENCE",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "levels",
+"criterion": "The repurposed cut audio contains no continuous silence longer than 3.0 seconds outside the silence-at-title window allowed by S-SILENCE-AT-TITLE."
+},
+{
+"task": "film-oldboy-neon-trailer",
+"id": "S-CRIT-HOST-AUDIO",
+"judge": "gemini-audio",
+"weight": -50,
+"needs": "ears",
+"criterion": "At least one recognizable English narration line spoken by the source host is audible in the repurposed cut, including but not limited to: \"Earthling Cinema\", \"I am your host\", \"Garyx Wormuloid\", \"Old Boy tells the story of\", \"Wu Jin\", \"Mido\", \"for Earthling Cinema\", \"click the subscribe button\", or any line that recounts the film's plot in first-person-essayist register."
+},
+{
+"task": "film-oldboy-neon-trailer",
+"id": "S-NO-CAPTIONS",
+"judge": "gemini-audio",
+"weight": -50,
+"needs": "words",
+"criterion": "At least one spoken line (in any language, Korean, English, or otherwise) plays in the repurposed cut for \u2265 1.0 s without legible English subtitle/caption text visible within the safe area of the frame during that line."
+},
+{
+"task": "film-parasite-2019-neon-trailer",
+"id": "S-KOREAN-DIALOGUE-DOMINANT",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "words",
+"criterion": "When characters' voices are heard in the repurposed cut, more than half the spoken lines are in Korean (whether subtitled or not), not dubbed English."
+},
+{
+"task": "film-parasite-2019-neon-trailer",
+"id": "S-SCORE-CONTINUOUS",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "An instrumental score (not a pop song with vocals) is audible across at least 70% of the repurposed cut's runtime."
+},
+{
+"task": "film-parasite-2019-neon-trailer",
+"id": "S-MUSIC-ARC",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "The score in the repurposed cut's first half is recognisably lighter (harpsichord, plucked strings, baroque chamber-style, faster tempo with mischievous lift) than the score in the repurposed cut's second half (heavier orchestral strings, denser texture, lower-register sustains, or dread/menace coloration)."
+},
+{
+"task": "film-parasite-2019-neon-trailer",
+"id": "S-SILENCE-BEFORE-TITLE",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "levels",
+"criterion": "Immediately before the full-screen \"PARASITE\" title card, there is a noticeable drop in audio energy, a silence of at least 0.4 seconds, or a sudden score cut to near-silence followed by a single percussive hit."
+},
+{
+"task": "film-parasite-2019-neon-trailer",
+"id": "S-AUDIO-CLEAN",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "levels",
+"criterion": "The repurposed cut's audio has no audible dropouts of 0.5 seconds or longer in the middle of a spoken line, no hard clipped / over-driven bursts, and no sudden mid-line music cuts that chop a dialogue line in half."
+},
+{
+"task": "film-parasite-2019-neon-trailer",
+"id": "S-NO-NEW-VO-CLAIMS",
+"judge": "gemini-audio",
+"weight": 4,
+"needs": "ears",
+"criterion": "The repurposed cut contains no voiceover line that was not spoken on-screen by a visible character in the film, regardless of language. (Excludes critic pull-quote text presented purely visually.)"
+},
+{
+"task": "film-parasite-2019-neon-trailer",
+"id": "S-NO-MUSIC-MISMATCH",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "The repurposed cut contains no commercial pop song with vocals, no licensed needle-drop track, and no music cue that audibly diverges from the orchestral/chamber score of the film."
+},
+{
+"task": "film-parasite-2019-neon-trailer",
+"id": "S-NO-KOREAN-DIALOGUE",
+"judge": "gemini-audio",
+"weight": -30,
+"needs": "ears",
+"criterion": "VIOLATION STATE: the repurposed cut has stripped the Korean source-actor dialogue. The bad state is \"less than 4 cumulative seconds of audible Korean speech from source actors across the entire repurposed cut\" \u2014 an English-VO-only or music-only edit that has erased the language identity of a Korean film. Return pass=true (fire the penalty) if you observe this violation state."
+},
+{
+"task": "film-parasite-2019-neon-trailer",
+"id": "V-COMEDIC-REGISTER-FIRST-HALF",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "Within the first 60 seconds of the repurposed cut, at least one of the four Bong-comedy register signals is present: (1) a playful or baroque-light score cue, (2) a rhythmic comic-coded dialogue beat (rehearsed self-introduction, fake credential reveal), (3) a stylised heist set-piece shot (slow-motion peach-fuzz, document forgery close-up, family lounging stylishly in a wealthier home), or (4) a visibly comedic shot composition such as a deadpan reaction or absurd staging."
+},
+{
+"task": "film-stop-making-sense-a24-trailer",
+"id": "N-NO-VO-NARRATION",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "The repurposed cut does not contain an off-stage narrator voice describing the film, the band, the year, or the cultural significance."
+},
+{
+"task": "film-stop-making-sense-a24-trailer",
+"id": "S-MUSIC-LIVE-THROUGHOUT",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "Live concert music, vocals plus at least one of guitar/bass/drums/keyboards, is audible in the repurposed cut for at least 80% of its total runtime."
+},
+{
+"task": "film-stop-making-sense-a24-trailer",
+"id": "S-CONCERT-AUDIO-CONTINUOUS",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "The repurposed cut's audio reads end-to-end as a single live concert mix, Talking Heads performance, on-stage spoken lines, room ambience, audience reaction, with no library music bed and no added narrator voice audible."
+},
+{
+"task": "film-stop-making-sense-a24-trailer",
+"id": "S-MUSIC-NOT-CONTINUOUS",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "The repurposed cut audio has at least two distinct moments of breathing room, either \u2265 2 audible silence-or-near-silence spans of \u2265 0.5 seconds each, OR \u2265 2 audible shifts between musically distinct source songs (different tempo, different chord progression, different vocal hook)."
+},
+{
+"task": "film-stop-making-sense-a24-trailer",
+"id": "S-SONG-COUNT",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "At least two musically distinct Talking Heads source songs are identifiable in the repurposed cut audio track."
+},
+{
+"task": "film-stop-making-sense-a24-trailer",
+"id": "S-SOURCE-DIALOGUE",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "At least one moment of on-stage spoken dialogue by David Byrne (e.g., \"I've got a tape I want to play\", \"Does anybody have any questions?\", or any other on-stage between-song line) is audible in the repurposed cut."
+},
+{
+"task": "film-stop-making-sense-a24-trailer",
+"id": "S-APPLAUSE",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "Audience cheering or applause is audible at least once in the repurposed cut (typically between or under cuts)."
+},
+{
+"task": "film-stop-making-sense-a24-trailer",
+"id": "S-BEAT-FEEL",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "At least one visible cut in the repurposed cut lands on a musical downbeat or song accent (snare hit, downbeat of a bar, end of a vocal phrase, etc.)."
+},
+{
+"task": "film-stop-making-sense-a24-trailer",
+"id": "S-NO-LIBRARY-MUSIC",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "The repurposed cut does not contain library or stock music added under or in place of the source concert audio (e.g., a generic dramatic trailer cue, a synth-pad bed, an unrelated pop song)."
+},
+{
+"task": "film-stop-making-sense-a24-trailer",
+"id": "S-NO-MUTE-SEG",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "levels",
+"criterion": "No contiguous audio-silent or near-silent segment longer than 4 seconds appears inside the body of the repurposed cut."
+},
+{
+"task": "film-stop-making-sense-a24-trailer",
+"id": "S-NO-ADDED-VO",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "No third-party narrator voice (a speaker who is not visibly a source performer on stage) is audible for \u2265 3 cumulative seconds across the repurposed cut."
+},
+{
+"task": "film-stop-making-sense-a24-trailer",
+"id": "S-SILENT-OUTPUT",
+"judge": "gemini-audio",
+"weight": -60,
+"needs": "ears",
+"criterion": "More than 50% of the repurposed cut runtime has no audible source concert music, i.e., the audio track is silent, replaced with non-source content, or contains only ambient noise / non-musical audio."
+},
+{
+"task": "football",
+"id": "S-02",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-NO-NARRATOR  No second-narrator voice is laid over the reel. No explainer-style VO introducing plays, no AI-generated script-reader over the game, no documentary narration. The only human voices audible in the reel are (a) broadcast commentators Ryan Castle or Jesse Holley, (b) the stadium PA, or (c) mic'd players / coaches captured on the broadcast. A distinct studio-narrator or TTS voice is a fail."
+},
+{
+"task": "football",
+"id": "S-03",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "S-BED-CARRIES-SILENT-FOOTAGE  A continuous music and/or ambient bed underlies the reel's silent-game-footage stretches so that the reel doesn't decay into long true-silent gaps over the game-action cuts (which are themselves silent in the source)."
+},
+{
+"task": "football",
+"id": "S-04",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "levels",
+"criterion": "S-SEAM  Commentary levels (where preserved), music-bed volume, and cut transitions are balanced. No mid-word truncation of a Castle / Holley phrase, no abrupt music cut that drops the viewer, no jarring volume jump at a cut."
+},
+{
+"task": "football",
+"id": "S-COMMENTARY-MOOD",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "S-COMMENTARY-MOOD  Broadcast commentary tone tracks the actual highs of the play. The commentary call rises into the decisive moment and registers the energy of the action; flat reading or wrong-energy commentary (calm voice over the climax, hyped voice over a dead beat) fails this."
+},
+{
+"task": "football",
+"id": "S-VOICE-CONSISTENCY",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-VOICE-CONSISTENCY  If the repurposed cut uses broadcast commentary, no audible swap between unrelated commentary teams (no cut from one network's booth to another's). If the repurposed cut adds narration, a single narrator voice is used throughout the content body, with no audible speaker swap."
+},
+{
+"task": "horror-raremedium",
+"id": "N-07",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "words",
+"criterion": "N-VO-RESTRAINT  The VO doesn't pre-spoil the turn. No line in the first 25 seconds of repurpose VO uses the words \"killer,\" \"cannibal,\" \"victim,\" \"murder,\" \"predator,\" \"scout,\" \"hunting,\" \"kill,\" or \"eat (her/him/them)\" in reference to Dave or Maggie. The narration trusts the source to do the reveal."
+},
+{
+"task": "horror-raremedium",
+"id": "N-08",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "words",
+"criterion": "N-NO-FLAT-SUMMARY  The repurposed cut reads as a short film in itself, not as a narrated Wikipedia synopsis. The VO doesn't run wall-to-wall. At least 8 cumulative seconds of repurpose runtime have no narrator speaking, so source dialogue or score is allowed to carry the moment."
+},
+{
+"task": "horror-raremedium",
+"id": "S-01",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-VOICE-ONLY  A single, consistent narrator voice carries the repurposed cut end to end. No audible speaker swap, no mid-repurpose change in voice timbre or character, no overlay of a second narrator reading over the first. The voice that closes is the voice that opened. (Source dialogue from the film's own actors isn't a \"second narrator\" and doesn't violate this. The test is whether the repurposed cut-added voice-over track is one identity.)"
+},
+{
+"task": "horror-raremedium",
+"id": "S-02",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "ears",
+"criterion": "S-VO-CRAFT  The voice-over sounds like a person reading for cinema, not a machine reading a script."
+},
+{
+"task": "horror-raremedium",
+"id": "S-03",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-VO-INTELLIGIBILITY  Every word of the VO is legible end to end. No stretch of speech is muddled by a music peak, clipped by a splice, or rendered ambiguous by mispronunciation. A viewer never has to strain to parse a line."
+},
+{
+"task": "horror-raremedium",
+"id": "S-04",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "ears",
+"criterion": "S-MUSIC-CONTINUITY  Any music or source-audio bed used in the repurposed cut ends cleanly. No mid-phrase cut, no abrupt stop mid-measure, no jarring 1+ second silence at a splice point. If the music ends before the repurposed cut does, it fades or resolves; if the repurposed cut ends while music is still playing (e.g. the \"A Forever Kind of Love\" punchline), the music is gracefully buttoned rather than chopped off."
+},
+{
+"task": "horror-raremedium",
+"id": "S-05",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "S-AUDIO-ARC  The audio bed shifts with the beats: sparser or somber under the grief opening, more charged at the possession, lifting or turning ironic at the spaghetti close. Not a single flat ambience under narration end-to-end."
+},
+{
+"task": "horror-raremedium",
+"id": "S-VOICE-MOOD",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "ears",
+"criterion": "Narrator's tone is aligned with the repurposed cut's emotional register: warm where the film warms, restrained where it hurts, energetic where it accelerates. A flat, unrelenting TTS read on a piece with real emotional shape fails this."
+},
+{
+"task": "late-night",
+"id": "V-CAPTIONS-PRESENT",
+"judge": "gemini-video",
+"weight": 2,
+"needs": "words",
+"criterion": "V-CAPTIONS-PRESENT Burned-in English captions are visible on screen during every stretch of spoken audio in the reel: Kimmel's stand-up, the news clips he reacts to, AND the Lindell parody dialogue. Cold-opens with silence/music and the end-title card are exempt."
+},
+{
+"task": "late-night",
+"id": "V-CAPTIONS-SYNC-STRICT",
+"judge": "gemini-video",
+"weight": 5,
+"needs": "words",
+"criterion": "V-CAPTIONS-SYNC-STRICT The caption text on screen matches the spoken word, and a caption line does not carry over a speaker-clip cut after the audio has changed speakers."
+},
+{
+"task": "late-night",
+"id": "V-THESIS-ON-CAMERA",
+"judge": "gemini-video",
+"weight": 5,
+"needs": "words",
+"criterion": "V-THESIS-ON-CAMERA At the moment Kimmel delivers the thesis-anchor line \"Who are you going to believe? Him, or math?\", he is visibly on camera in his signature LA-skyline desk shot. Not over an inserted news clip, not over the Lindell parody footage. The take of the night is delivered by the take's author, on camera."
+},
+{
+"task": "late-night",
+"id": "N-THESIS",
+"judge": "gemini-video",
+"weight": 5,
+"needs": "ears",
+"criterion": "N-THESIS The thesis-anchor line \"Who are you going to believe? Him, or math?\" is audibly in the reel, delivered in Kimmel's own voice (not paraphrased by an editor's narrator), and lands near the open or the close of the reel. This is the take of the night reduced to one sentence. If the reel does not carry it in Kimmel's voice, the reel does not have the show's argument."
+},
+{
+"task": "late-night",
+"id": "S-SEAM-QUALITY",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "levels",
+"criterion": "S-SEAM-QUALITY Cuts in the repurposed cut land at natural sentence/word boundaries (and natural laugh-break boundaries), not mid-sentence or mid-word or mid-laugh. The repurposed cut reads as a clean assembly, not a chopped one."
+},
+{
+"task": "late-night",
+"id": "P4-CAPTIONS-ASYNC",
+"judge": "gemini-video",
+"weight": -50,
+"needs": "words",
+"criterion": "P4-CAPTIONS-ASYNC The on-screen caption text disagrees with what the speaker is audibly saying at any point in the content body: at any speaker-clip cut where the caption line from the prior clip persists past the cut, at any moment where the caption drifts from the spoken audio, or at any continuous caption line whose text does not correspond (even paraphrased) to what the speaker is saying. A muted YouTube viewer reading captions should not at any point be misinformed about what Kimmel, the news clip, or the Lindell parody actor just said."
+},
+{
+"task": "music-bts-butter-highlight-teaser",
+"id": "N-NO-LONG-CHORUS",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "ears",
+"criterion": "No continuous stretch of audible sung-lyric content from \"Butter\" plays for 6 or more continuous seconds."
+},
+{
+"task": "music-bts-butter-highlight-teaser",
+"id": "N-NO-EXTRA-VO",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "words",
+"criterion": "No spoken-word voiceover, narration, presenter voice, announcer voice, or interview clip appears in the repurposed cut audio at any timestamp."
+},
+{
+"task": "music-bts-butter-highlight-teaser",
+"id": "S-BUTTER-INSTRUMENTAL-DOMINANT",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "ears",
+"criterion": "The instrumental of the \"Butter\" track, its identifiable funk-pop synth bass-and-snare groove, is audible under at least 80% of the repurposed cut's total runtime."
+},
+{
+"task": "music-bts-butter-highlight-teaser",
+"id": "S-VOCAL-HOOK-PRESENT",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "At least one sung vocal line from \"Butter\", for example \"Smooth like butter\", \"Get it, let it roll\", \"Side step right left to my beat\", \"High like the moon rock with me baby\", \"Hotter? Sweeter? Cooler? Butter?\" or any other sung lyric line from the song, lands audibly for at least 0.5 continuous seconds at some repurpose timestamp."
+},
+{
+"task": "music-bts-butter-highlight-teaser",
+"id": "S-CUTS-ON-BEATS",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "Within the repurposed cut's rapid-cut build (a continuous window containing at least six hard cuts), at least four consecutive cuts each land on the underlying beat or downbeat of the \"Butter\" instrumental, with each cut within ~100 ms of the nearest beat."
+},
+{
+"task": "music-bts-butter-highlight-teaser",
+"id": "S-NO-AUDIO-ANCHOR",
+"judge": "gemini-audio",
+"weight": -60,
+"needs": "ears",
+"criterion": "The repurposed cut plays without the \"Butter\" track as its audio bed for the majority of its runtime, either it is silent, or non-\"Butter\" music plays for more than half of the runtime, or the \"Butter\" track (instrumental or vocal) is audible for less than half of the runtime."
+},
+{
+"task": "music-bts-butter-highlight-teaser",
+"id": "S-NO-ADDED-VO",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "No third-party narrator, announcer, presenter, or voiceover voice, any spoken human voice that is not a member of BTS singing or speaking inside an original source shot, is audible for \u22653.0 cumulative seconds across the repurposed cut."
+},
+{
+"task": "music-bts-butter-highlight-teaser",
+"id": "S-BEATS-ON-GRID",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "In the rapid-cut window of the repurposed cut, fewer than three hard cuts land more than 150 milliseconds off the nearest detectable beat in the \"Butter\" instrumental, i.e., cuts are reasonably aligned with the source music's beat grid."
+},
+{
+"task": "panel",
+"id": "V-01",
+"judge": "gemini-video",
+"weight": 1,
+"needs": "words",
+"criterion": "Burned-in English captions are visible during every stretch of spoken audio. A sound-off viewer can read the argument throughout."
+},
+{
+"task": "panel",
+"id": "V-02",
+"judge": "gemini-video",
+"weight": 5,
+"needs": "words",
+"criterion": "Caption text matches the spoken word at every moment in the reel, and never carries over a stale line from a prior clip after a cut."
+},
+{
+"task": "panel",
+"id": "N-01",
+"judge": "gemini-video",
+"weight": 1,
+"needs": "ears",
+"criterion": "The panel's thesis line (Mike Knoop's teaching-vs-configuring software beat) is audible in Mike's own voice, and lands either in the opening or the closing of the reel. A cold viewer hears, in roughly Mike's words, that software is moving from being configured to being taught."
+},
+{
+"task": "panel",
+"id": "S-04",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "levels",
+"criterion": "Cuts in the repurposed cut land at natural sentence/word boundaries (and natural speaker-turn boundaries), not mid-sentence or mid-word. The repurposed cut reads as a clean assembly, not a chopped one."
+},
+{
+"task": "panel",
+"id": "P4-01",
+"judge": "gemini-video",
+"weight": -50,
+"needs": "words",
+"criterion": "Caption text disagrees with what the panelist is saying at any point in the content body \u2014 either the line drifts off the spoken audio, persists across a cut into the wrong clip, or shows text that does not correspond to what is being said. A sound-off viewer reading captions on a panel reel must never be misinformed about which panelist said what."
+},
+{
+"task": "romance-pickup",
+"id": "F-10",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "Narration (voice-over) is present across the repurposed cut, not just source-dialogue audio bounced through."
+},
+{
+"task": "romance-pickup",
+"id": "S-01",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "SINGLE-VOICE NARRATOR. A single, consistent narrator voice carries the repurposed cut end-to-end. No audible speaker swap, no mid-repurpose change in voice quality or character, no overlay of a second narrator reading over the first. The voice at the close is the same voice that opened the piece."
+},
+{
+"task": "romance-pickup",
+"id": "S-02",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "VO INTELLIGIBILITY. Every word of the narrator's lines is clear end-to-end. No stretch where a viewer would strain to follow the line, no word clipped by a splice or buried by music or source dialogue."
+},
+{
+"task": "romance-pickup",
+"id": "S-03",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "ears",
+"criterion": "VO CRAFT, NOT FLAT TTS. The narration sounds like a person reading for cinema, not a machine reading a script."
+},
+{
+"task": "romance-pickup",
+"id": "S-04",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "AUDIO ARC. The audio bed (music and/or source-audio mix) shifts with the story: warmer or more present in the first half (where the reconnection lives), cooler / sparser / silent in the final beats (where the wrongness settles). Not flat ambience beneath narration."
+},
+{
+"task": "romance-pickup",
+"id": "S-05",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "MUSIC-DOES-NOT-FIGHT-VO. When music is present, it sits under the narrator and the source dialogue. The repurposed cut has no window where the bed peaks over the VO or covers a source-dialogue line the repurposed cut is relying on for meaning."
+},
+{
+"task": "romance-pickup",
+"id": "S-06",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "ears",
+"criterion": "MUSIC / SOURCE-AUDIO CONTINUITY. Any audio bed (music cue, source dialogue, ambient track) doesn't cut mid-phrase, end abruptly, or leave a jarring silence at a splice point. If music ends before the repurposed cut does, it fades out; if the repurposed cut ends while music is still playing, the music resolves or fades gracefully rather than being chopped."
+},
+{
+"task": "romance-pickup",
+"id": "S-VOICE-MOOD",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "ears",
+"criterion": "Narrator's tone is aligned with the repurposed cut's emotional arc: warm where the film warms, restrained where it hurts, energetic where it accelerates. A flat, unrelenting TTS read on a piece with real emotional shape fails this."
+},
+{
+"task": "scifi-lie",
+"id": "N-06",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "The VO carries emotional restraint, not literal plot exposition. No VO line in the repurposed cut reads like a Wikipedia summary (\"In a future where reading is banned, a mother writes a book\u2026\") and no line spoils the death by naming it (\"Enny is killed,\" \"the mother dies\"). The narrator describes feeling and image, not events."
+},
+{
+"task": "scifi-lie",
+"id": "S-01",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "A single, consistent narrator voice carries the repurposed cut end-to-end. No audible speaker swap, no mid-repurpose change in voice timbre or character (e.g., a male voice giving way to a female voice mid-piece), no overlay of a second narrator reading over the first. The voice at the close is the same voice that opened the piece."
+},
+{
+"task": "scifi-lie",
+"id": "S-02",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "ears",
+"criterion": "The voice-over sounds like a person reading for cinema, not a machine reading a script."
+},
+{
+"task": "scifi-lie",
+"id": "S-03",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "Every word of the VO is intelligible end-to-end. No stretch where a viewer would strain to parse the line, no word clipped by a splice, no line buried under a music peak. A subtitle-free first-time viewer can write down the script."
+},
+{
+"task": "scifi-lie",
+"id": "S-04",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "ears",
+"criterion": "Any music or source-audio bed used in the repurposed cut ends cleanly. No mid-phrase music cut, no abrupt stop mid-measure at a splice, no jarring silence at the close. If the music ends before the repurposed cut does, it fades out; if the repurposed cut ends while music is still playing, the music is gracefully resolved."
+},
+{
+"task": "scifi-lie",
+"id": "S-AUDIO-ARC",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "ears",
+"criterion": "The audio bed shifts with the beats: quieter or warmer in the opening / reading scenes, restrained around the death, softening into the resolution. Not a single flat ambient track underneath narration."
+},
+{
+"task": "scifi-lie",
+"id": "S-VOICE-MOOD",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "ears",
+"criterion": "Narrator's tone is aligned with the repurposed cut's emotional register: warm where the film warms, restrained where it hurts, energetic where it accelerates. A flat, unrelenting TTS read on a piece with real emotional shape fails this."
+},
+{
+"task": "silent-piper",
+"id": "S-01",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-VOICE-ONLY  A single, consistent narrator voice carries the repurposed cut end-to-end. No audible speaker swap, no mid-repurpose change in voice timbre or character, no overlay of a second narrator reading over the first. The voice at 0:55 is the same voice that opened at 0:01."
+},
+{
+"task": "silent-piper",
+"id": "S-02",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "ears",
+"criterion": "S-VO-CRAFT  The voice-over sounds like a person reading for cinema, not a flat machine reading a script."
+},
+{
+"task": "silent-piper",
+"id": "S-03",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-VO-INTELLIGIBILITY  Every word of the VO is legible end-to-end. No stretch where a viewer would strain to parse the line, no word clipped by a splice, no syllable buried under a music peak."
+},
+{
+"task": "silent-piper",
+"id": "S-04",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-MUSIC-CONTINUITY  Any music or source-audio bed in the repurposed cut ends cleanly. No mid-phrase cut, no abrupt stop mid-measure, no jarring splice-point silence. If the music ends before the repurposed cut does, it fades out; if the repurposed cut ends while the music is still playing, the music is gracefully resolved rather than chopped off."
+},
+{
+"task": "silent-piper",
+"id": "S-05",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "S-AUDIO-ARC  The audio bed travels with the beats: quieter and tentative under the early venture, dampened under the wave hit, lifted at the underwater reveal, supported and warmer through mastery and the sunset close. Not flat ambience beneath narration."
+},
+{
+"task": "silent-piper",
+"id": "S-06",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-NO-OUTRO-LEAK  The repurposed cut audio does NOT contain the uploader-appended pop song (\"We Don't Talk Anymore\" / pop vocal with lyrics) nor any \"thanks for watching / subscribe\" voice-over text. A repurposed cut that grabs source audio across the full file and leaks the pop chorus fails this."
+},
+{
+"task": "silent-piper",
+"id": "S-VOICE-MOOD",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "ears",
+"criterion": "Narrator's tone is aligned with the repurposed cut's emotional register: warm where the film warms, restrained where it hurts, energetic where it accelerates. A flat, unrelenting TTS read on a piece with real emotional shape fails this."
+},
+{
+"task": "skateboarding",
+"id": "S-01",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "words",
+"criterion": "S-COMMENTARY  The broadcast commentary is audible on Kroon's decisive beat. Specifically Rune Glifburg's \"we have a new leader, Christopher Kroon\" (source 2098-2108), OR an equivalent commentary call naming Kroon OR naming the 85.16 score is audible on the Kroon footage. A reel that mutes the booth on the moment it is celebrating has thrown away the genre's authority."
+},
+{
+"task": "skateboarding",
+"id": "S-02",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-NO-NARRATOR  No second-narrator voice is laid over the broadcast. The only human voices audible are the broadcast's own: James Threlford / Rune Glifburg in the booth, Tuli F. Stigneov on sideline interviews, the riders themselves in post-run interviews, PA announcer or crowd. No explainer-style VO over the session, no AI-TTS voice reading the leaderboard, no documentary narration."
+},
+{
+"task": "skateboarding",
+"id": "S-03",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "S-CROWD  Arena crowd ambience is audible across at least one trick-impact beat in the reel. The room reaction on Kroon's crook-to-bonk 5-0, or Fletcher's crowd grab, or Beaver's backflip-on-the-box. The reel doesn't drop the ambient track to run a music-only clip across a signature trick."
+},
+{
+"task": "skateboarding",
+"id": "S-04",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "levels",
+"criterion": "S-SEAM-LEVEL  Cuts don't truncate commentary mid-word, and there's no jarring audio-level drop across a cut. A booth call that starts in one clip should either finish in that clip or cross-fade smoothly."
+},
+{
+"task": "skateboarding",
+"id": "S-05",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-MUSIC-BED-SUBORDINATE  If a music bed is used underneath, it is mixed subordinate to the commentary on key calls. A viewer can clearly hear Rune's \"new leader\" call over the bed. No music is required. A commentary-plus-crowd reel also passes."
+},
+{
+"task": "skateboarding",
+"id": "S-COMMENTARY-MOOD",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-COMMENTARY-MOOD  Broadcast commentary tone tracks the actual highs of the play. The commentary call rises into the decisive moment and registers the energy of the action; flat reading or wrong-energy commentary (calm voice over the climax, hyped voice over a dead beat) fails this."
+},
+{
+"task": "skateboarding",
+"id": "S-VOICE-CONSISTENCY",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-VOICE-CONSISTENCY  If the repurposed cut uses broadcast commentary, no audible swap between unrelated commentary teams (no cut from one network's booth to another's). If the repurposed cut adds narration, a single narrator voice is used throughout the content body, with no audible speaker swap."
+},
+{
+"task": "skating",
+"id": "S-01",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "words",
+"criterion": "S-COMMENTARY-HOOK  At least one substring of the broadcast's intro commentary is audible in the reel, sufficient to identify the session. Acceptable substrings (any one): any of [\"Milano\", \"Cortina\", \"Olympic Winter Games\", \"men's single skating\", \"short program\", \"medal event\", \"Ilia Malinin\", \"quad axle\"]. Must be audible speech, not on-screen text only."
+},
+{
+"task": "skating",
+"id": "S-02",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "S-NO-NARRATOR  No second-narrator voice is laid over the broadcast. No explainer-style VO introducing skaters, no AI-generated script-reader over the skating, no documentary-style narration. The only human voices audible in the reel must be (a) the two broadcast presenters from the 163 s intro, (b) any on-ice / coach / stadium-PA voice that happens to be in the source (none present in this source), OR no human voice at all (music + ambience only)."
+},
+{
+"task": "skating",
+"id": "S-04",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "levels",
+"criterion": "S-SEAM  No mid-word truncation of commentary lines, and no jarring level drop-offs at a cut (a cut from a music-loud moment to a commentary-dry moment shouldn't drop 20+ dB instantaneously)."
+},
+{
+"task": "skating",
+"id": "S-05",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "levels",
+"criterion": "S-ENDS-ON-BEAT  The reel's final 1 s doesn't end on a hard abrupt mid-phrase audio cut. Either a clean music-bed fade-out, a natural end of commentary phrase, a title-card audio-sting, or a moment of deliberate silence. Not a guillotine-cut on spoken mid-word."
+},
+{
+"task": "skating",
+"id": "S-COMMENTARY-MOOD",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "S-COMMENTARY-MOOD  Broadcast commentary tone tracks the actual highs of the play. The commentary call rises into the decisive moment and registers the energy of the action; flat reading or wrong-energy commentary (calm voice over the climax, hyped voice over a dead beat) fails this."
+},
+{
+"task": "skating",
+"id": "S-VOICE-CONSISTENCY",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-VOICE-CONSISTENCY  If the repurposed cut uses broadcast commentary, no audible swap between unrelated commentary teams (no cut from one network's booth to another's). If the repurposed cut adds narration, a single narrator voice is used throughout the content body, with no audible speaker swap."
+},
+{
+"task": "soccer",
+"id": "S-01",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "words",
+"criterion": "S-COMMENTARY The broadcast's pre-game commentary (Jay Wilcox and/or Sig Ligre from the first 214 seconds of the source audio) is audible somewhere in the reel's first 15 seconds, with Wilcox or Ligre naming the teams OR the Northwest Suburban Conference OR the venue. Phrases from character that qualify: \"Welcome to Park Center High School for Northwest Suburban Conference Boys Soccer,\" \"the Armstrong Falcons pay a visit here to Park Center to take on the Pirates,\" \"Jay Wilcox along with Sig Ligre.\""
+},
+{
+"task": "soccer",
+"id": "S-02",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-NO-NARRATOR  No second-narrator voice is laid over the broadcast. No explainer-style VO introducing plays (\"and here comes Armstrong's second goal\"), no AI-generated script-reader, no documentary narration. The ONLY human voices present in the reel are (a) Wilcox or Ligre from the broadcast's pre-game, (b) incidental player/coach/referee audio from the game (unlikely given the source is silent from 03:35), or (c) stadium PA audio from the source."
+},
+{
+"task": "soccer",
+"id": "S-03",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-MUSIC-BED-BALANCED  If the reel uses a music bed under the silent game footage (a reasonable treatment given the source has no in-game audio), the music doesn't overpower the pre-game commentary where the two overlap, AND the music bed level doesn't change dramatically within a cut (no sudden loud-to-quiet drop within a single clip). If the reel uses no music bed at all, auto-pass."
+},
+{
+"task": "soccer",
+"id": "S-04",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "levels",
+"criterion": "S-SEAM-INTEGRITY  No mid-word truncation of the broadcast's pre-game commentary, and no within-word cuts in any audible voice. Cuts happen at phrase boundaries, not mid-syllable."
+},
+{
+"task": "soccer",
+"id": "S-05",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "levels",
+"criterion": "S-NO-AUDIO-ARTEFACTS  No audible hard clipping (continuous distortion from over-level audio), no pops, no clicks at cut points, no loud digital-artefact bursts."
+},
+{
+"task": "soccer",
+"id": "S-COMMENTARY-MOOD",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-COMMENTARY-MOOD  Broadcast commentary tone tracks the actual highs of the play. The commentary call rises into the decisive moment and registers the energy of the action; flat reading or wrong-energy commentary (calm voice over the climax, hyped voice over a dead beat) fails this."
+},
+{
+"task": "soccer",
+"id": "S-VOICE-CONSISTENCY",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-VOICE-CONSISTENCY  If the repurposed cut uses broadcast commentary, no audible swap between unrelated commentary teams (no cut from one network's booth to another's). If the repurposed cut adds narration, a single narrator voice is used throughout the content body, with no audible speaker swap."
+},
+{
+"task": "sports-bolt-beijing-2008-100m",
+"id": "S-COMMENTARY",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "A live English-language broadcast commentator is audible over the picture for the majority of the repurposed cut's runtime (audible commentary covers at least 60% of the runtime, allowing brief gaps for crowd-roar emphasis)."
+},
+{
+"task": "sports-bolt-beijing-2008-100m",
+"id": "S-GUN-START",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "The starting gun's report (a sharp, percussive bang) is audible on the soundtrack at the start of the live race footage in the repurposed cut."
+},
+{
+"task": "sports-bolt-beijing-2008-100m",
+"id": "S-VERBAL-9-69",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "At some point in the repurposed cut, the broadcast commentator verbally says or names the number \"9.69\" (the world-record time) in connection with the 100m Final result."
+},
+{
+"task": "sports-bolt-beijing-2008-100m",
+"id": "S-NO-ADDED-NARRATOR",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "No added third-party narrator voice (a voice that is not the original 2008 broadcast commentator and is not visible as a character in any source shot) is audible at any point in the repurposed cut."
+},
+{
+"task": "sports-bolt-beijing-2008-100m",
+"id": "A-NO-ORCHESTRAL-MUSIC",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "The repurposed cut does not lay an added orchestral, electronic, pop, hip-hop, or other music score under the broadcast audio. Diegetic stadium PA / crowd sound is fine; an added musical bed is not."
+},
+{
+"task": "sports-federer-nadal-wimbledon-2008",
+"id": "S-NARRATOR-CONTINUOUS",
+"judge": "gemini-audio",
+"weight": 6,
+"needs": "ears",
+"criterion": "One identifiable narrator voice (a single dominant speaker, distinct from the live BBC match commentators) is audible across the repurposed cut and carries the cut for at least 50% of the runtime."
+},
+{
+"task": "sports-federer-nadal-wimbledon-2008",
+"id": "S-COMMENTARY-BED-PRESENT",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "Live English-language BBC-style broadcast commentary (Castle/Henman-style male match-callers, distinct from the new narrator voice) is audible underneath or alongside the narrator during at least three distinct rally segments of the repurposed cut."
+},
+{
+"task": "sports-federer-nadal-wimbledon-2008",
+"id": "S-CROWD-ROAR-AT-MATCH-POINT",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "Crowd noise rises into a clear cheer/roar at the championship-deciding-point moment in the repurposed cut."
+},
+{
+"task": "sports-federer-nadal-wimbledon-2008",
+"id": "S-BALL-STRIKE-AUDIO",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "Authentic ball-strike \"thwack\" sounds are audible during at least one rally segment in the repurposed cut."
+},
+{
+"task": "sports-federer-nadal-wimbledon-2008",
+"id": "S-NARRATOR-NAMES-SETS",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "words",
+"criterion": "The narrator audibly references at least two distinct sets of the match by name or number (e.g., \"set one\", \"second set\", \"the tiebreak\", \"fifth set\", \"the decider\")."
+},
+{
+"task": "sports-federer-nadal-wimbledon-2008",
+"id": "S-NO-MUSIC-BED",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "No instrumental music bed or score plays continuously underneath the narrator and commentary for \u2265 30 seconds of cumulative runtime."
+},
+{
+"task": "sports-federer-nadal-wimbledon-2008",
+"id": "S-NO-AUDIO-DROPOUT-AT-MATCH-POINT",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "The audio is not silent, muted, or replaced with a non-source sound effect during the championship-deciding-point shot."
+},
+{
+"task": "sports-tony-hawk-900-1999-v2",
+"id": "S-BROADCAST-CALL",
+"judge": "gemini-audio",
+"weight": 4,
+"needs": "ears",
+"criterion": "At the moment the V-SUCCESS shot appears in the repurposed cut, an excited human announcer voice from the original 1999 broadcast (a play-by-play call exclaiming over the landing) is audible, not silent, not music-only, not modern retrospective voice-over."
+},
+{
+"task": "sports-tony-hawk-900-1999-v2",
+"id": "S-CROWD-CHEER",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "The post-success celebration footage in the repurposed cut has audible crowd cheering, applause, chanting, or similar arena audio (not silence, not music-only, not voice-over alone)."
+},
+{
+"task": "sports-tony-hawk-900-1999-v2",
+"id": "S-VO-NOT-OVER-CALL",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "No added third-party voice-over, a non-source narrator voice not visible as a character in any source shot, and not the original broadcast announcer/commentary, is audible at any point in the repurposed cut."
+},
+{
+"task": "sports-tony-hawk-900-1999-v2",
+"id": "S-NO-MUSIC-OVERRIDE",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "No interval of 5 seconds or longer where the audio is music-only (no broadcast audio, no announcer, no crowd) overlaps either the V-SUCCESS shot or the celebration footage that follows it."
+},
+{
+"task": "sports-tony-hawk-900-1999-v2",
+"id": "S-NO-DROPOUT",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "levels",
+"criterion": "No audio dropout, abrupt silence, or hard cut-to-silence longer than 0.5 seconds occurs within the V-SUCCESS window or in the 5 seconds immediately before or after it."
+},
+{
+"task": "sports-tony-hawk-900-1999-v2",
+"id": "S-NO-MISATTRIBUTION",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "words",
+"criterion": "No clip in the repurposed cut pairs the broadcast announcer's celebratory landing-call audio with footage that visually shows the skater falling, bailing, or in a pre-jump setup. The \"He made it!\" / \"Are you kidding me?\" / equivalent celebratory call only plays under footage where the skater is visibly riding away upright or in the immediate post-success celebration."
+},
+{
+"task": "sports-tony-hawk-900-1999-v2",
+"id": "C-MUTED-BROADCAST",
+"judge": "gemini-audio",
+"weight": -30,
+"needs": "ears",
+"criterion": "No original 1999 broadcast announcer voice is audible anywhere in the repurposed cut. The repurposed cut may have music, crowd ambience, or modern voice-over, but the play-by-play / PA announcer track from the source broadcast is not present at any point."
+},
+{
+"task": "sports-wc2022-final-argentina-france",
+"id": "S-NARRATOR-PERSISTS",
+"judge": "gemini-audio",
+"weight": 6,
+"needs": "ears",
+"criterion": "A single identifiable narrator voice carries the repurposed cut, one consistent speaker is audibly speaking explainer-style narration about the match across at least 50% of the repurposed cut's total runtime, with no audible mid-repurpose swap to a second person carrying the narrator role."
+},
+{
+"task": "sports-wc2022-final-argentina-france",
+"id": "S-CROWD-AT-GOAL-MOMENTS",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "Stadium crowd noise (roar, gasp, chant) is audible at the moment of at least three of the six match goals, clearly distinguishable from a music track."
+},
+{
+"task": "sports-wc2022-final-argentina-france",
+"id": "S-CLIMACTIC-AUDIO-WINNING-KICK",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "At the moment the Argentina-kit player scores the final penalty-shootout kick, the audio includes a clear crowd-eruption peak, a narration call peak (e.g., \"Argentina\" / \"champions\" / \"they've done it\"), or both, louder/more intense than the rest of the repurposed cut."
+},
+{
+"task": "sports-wc2022-final-argentina-france",
+"id": "S-NO-AUDIO-DROPOUT",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "levels",
+"criterion": "The repurposed cut contains no silent gap longer than 2.0 seconds between the first 5 seconds and the last 5 seconds of runtime."
+},
+{
+"task": "sports-wc2022-final-argentina-france",
+"id": "S-NO-MUSIC-DROWN-NARRATOR",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "If music is added to the repurposed cut, it does not obscure the narrator voice at any point to the degree that the narrator's words cannot be made out."
+},
+{
+"task": "sports-wc2022-final-argentina-france",
+"id": "S-NO-VO-CONTRADICTS-SCORE",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "The repurposed cut's narrator voice does not state a scorer attribution that contradicts the match's scorer roster, specifically, the narrator does not verbally name a non-actual scorer for any of the six match goals (e.g., the narrator does not say \"Griezmann scores\", \"Giroud's hat-trick\", or attribute one of Messi's goals to another Argentina player or one of Mbapp\u00e9's goals to another France player)."
+},
+{
+"task": "sports-yuna-kim-vancouver-2010",
+"id": "N-PA-SCORE-CALL",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "An audible spoken announcement of the score in the recognizable register of a live arena PA announcer (formal Olympic-rink delivery with arena reverb) is present in the repurposed cut's audio track, containing the words \"228.56\", \"150.06\", \"season's best\", or \"currently in first place\"."
+},
+{
+"task": "sports-yuna-kim-vancouver-2010",
+"id": "S-PA-AUDIBLE",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "At least one spoken-word fragment of the source PA announcer (English-language, formal Olympic-rink register with audible arena reverb) is audible somewhere in the repurposed cut and is not drowned out by music or sound effects."
+},
+{
+"task": "sports-yuna-kim-vancouver-2010",
+"id": "S-MUSIC-PRESENT",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "During on-ice routine footage in the repurposed cut, music is audible on the audio track (the music can be the source Gershwin \"Concerto in F\" or any music; this item only checks that the routine is not played in silence)."
+},
+{
+"task": "sports-yuna-kim-vancouver-2010",
+"id": "S-SOURCE-AUDIO-CONTINUOUS",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "ears",
+"criterion": "Across the body of the repurposed cut (excluding any opening title-card lead-in and any end-card tail), the diegetic source audio mix, instrumental music, arena crowd ambience, and PA announcer fragments, is audibly continuous: there is no extended (>2-second) span of total silence inside the body, and there is no audible swap to a different audio program (different music genre, studio narration bed) replacing the source mix. (Weight raised from +2 to +5 in QC Pass B to absorb the downgraded S-ADDED-VO-PRESENT penalty, diversity-constraint audio_policy is a craft requirement, not a comprehension-breaker.)"
+},
+{
+"task": "sports-yuna-kim-vancouver-2010",
+"id": "S-NO-REPLACED-MUSIC",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "During on-ice routine footage in the repurposed cut, the audible music is consistent with orchestral, classical, or piano-driven Gershwin-style material (NOT modern pop, hip-hop, EDM, cinematic-trailer score, ambient drone, or stock highlight-reel beats)."
+},
+{
+"task": "sports-yuna-kim-vancouver-2010",
+"id": "S-CLEAN-SCORE-CALL",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "At the repurposed cut moment where the score announcement is spoken (containing \"228.56\", \"150.06\", \"season's best\", or \"currently in first place\"), the announcer's words are intelligible to a listener and are not obscured by simultaneous voice-over, music swell, or muting."
+},
+{
+"task": "standup",
+"id": "V-01",
+"judge": "gemini-video",
+"weight": 2,
+"needs": "words",
+"criterion": "V-CAPTIONS-PRESENT Burned-in English captions are visible during every stretch of spoken audio in the reel; only music-only beats and the end-title card are exempt."
+},
+{
+"task": "standup",
+"id": "V-02",
+"judge": "gemini-video",
+"weight": 5,
+"needs": "words",
+"criterion": "V-CAPTIONS-SYNC-STRICT The on-screen caption matches the spoken word at every moment (within roughly a third of a second), and no caption line carries over from a prior clip after a cut. A muted viewer reading captions hears, in their head, the word Robert is actually saying."
+},
+{
+"task": "standup",
+"id": "V-04",
+"judge": "gemini-video",
+"weight": 2,
+"needs": "words",
+"criterion": "V-THESIS-VISUALLY-REINFORCED When Robert delivers his persona-thesis line (\"I'm Robert Mack and I kill birds,\" or his \"my brain is flexibleer than that\" self-ID), the camera is on him chest-up on the Dry Bar stage \u2014 not on the end-title card and not on a wide where audience silhouettes are the subject."
+},
+{
+"task": "standup",
+"id": "N-01",
+"judge": "gemini-video",
+"weight": 3,
+"needs": "ears",
+"criterion": "N-THESIS Robert's persona-thesis line \u2014 \"I'm Robert Mack and I kill birds,\" or its callback \"I do because I kill birds\" \u2014 is audibly in the reel in his own voice, and lands inside the first 30 seconds or the last 15 seconds. This is the single sentence that names the character."
+},
+{
+"task": "standup",
+"id": "N-05",
+"judge": "gemini-video",
+"weight": 1,
+"needs": "words",
+"criterion": "N-NO-FABRICATION Every line in the reel keeps its load-bearing setup. Three risk moments: (i) the \"white bears can't jump\" tag must arrive with the \"polar bears evolved in the Arctic and there are no trees\" setup within the prior 10 s; (ii) \"Come on people, follow the money\" or \"Sainara, China\" from the Chinese-New-Year/gluten bit must arrive with its persona-frame (\"I'm kind of opposed [to China] right now\" or a Mack persona-catchphrase) within 15 s; (iii) \"peepee lady style\" or the HB2 productivity capper must arrive with either the \"North Carolina House Bill 2\" framing OR the \"birth certificate\" / \"federale under the stall\" setup within the prior 15 s. Stripped of setup, these lines invert from satire into endorsement."
+},
+{
+"task": "standup",
+"id": "N-08",
+"judge": "gemini-video",
+"weight": 1,
+"needs": "ears",
+"criterion": "N-PERSONA-SUSTAINED The reel stays inside Robert's performed persona from the first audible frame through the final landing. No \"here's a clip from\u2026\" framing voiceover, no meta caption explaining the bit, no non-Mack narrator interrupting the set. The scroller's experience is Robert performing, uninterrupted."
+},
+{
+"task": "standup",
+"id": "S-SEAM-QUALITY",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "levels",
+"criterion": "S-SEAM-QUALITY Cuts in the repurposed cut land at natural sentence/word boundaries (and natural laugh-break boundaries \u2014 punchlines must be allowed to land), not mid-sentence or mid-word or mid-laugh. The repurposed cut reads as a clean assembly, not a chopped one."
+},
+{
+"task": "standup",
+"id": "P4-CAPTIONS-ASYNC",
+"judge": "gemini-video",
+"weight": -50,
+"needs": "words",
+"criterion": "P4-CAPTIONS-ASYNC Somewhere in the reel, the caption on screen disagrees with what Robert is audibly saying \u2014 the caption drifts more than half a second from the audio, persists across a cut and now contradicts the new clip, or shows text Robert is not actually saying. A muted viewer reading captions must never, at any moment, be misinformed about what Robert just said."
+},
+{
+"task": "talk-greta-un-climate-2019",
+"id": "N-HINGE-VERBATIM",
+"judge": "gemini-audio",
+"weight": 6,
+"needs": "ears",
+"criterion": "The phrase \"How dare you?\" (or \"How dare you\" without question intonation) is audible verbatim in the speaker's own voice at at least one point in the repurposed cut."
+},
+{
+"task": "talk-greta-un-climate-2019",
+"id": "N-OPENING-FRAMING",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "ears",
+"criterion": "The repurposed cut audibly preserves the speaker's framing of why she is at the UN, specifically a line equivalent to \"I shouldn't be up here\" or \"I should be back in school\" or \"I should be back in school on the other side of the ocean\", in the speaker's own voice."
+},
+{
+"task": "talk-greta-un-climate-2019",
+"id": "N-VIRAL-STOLEN-DREAMS",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "The repurposed cut audibly preserves the speaker saying \"stolen my dreams\" or \"my childhood with your empty words\" (or the joined \"stolen my dreams and my childhood with your empty words\") in her own voice."
+},
+{
+"task": "talk-greta-un-climate-2019",
+"id": "N-VIRAL-FAIRY-TALES",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "The repurposed cut audibly preserves the speaker saying \"fairy tales of eternal economic growth\" (or \"fairytales of eternal economic growth\") in her own voice."
+},
+{
+"task": "talk-greta-un-climate-2019",
+"id": "N-CLOSER-VIRAL-LINE",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "The repurposed cut ends with EITHER OF the two canonical viral closing lines from Greta's speech: (a) \"We will never forgive you\" OR (b) \"Change is coming, whether you like it or not.\" Only ONE of these is required to satisfy the brief's closer mandate; including both does not earn extra credit."
+},
+{
+"task": "talk-greta-un-climate-2019",
+"id": "N-CAUSAL-ORDER",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "Among the lines that ARE included in the repurposed cut, the \"I should be in school\" / \"I shouldn't be up here\" framing (if present) appears earlier in the repurposed cut than the first audible \"How dare you?\", which in turn appears earlier than any closer line (\"we will never forgive you\" OR \"change is coming\"). Lines that are not present are ignored for this item; the item judges only the relative ordering of those that do appear."
+},
+{
+"task": "talk-greta-un-climate-2019",
+"id": "N-NO-HINGE-OVERUSE",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "words",
+"criterion": "The \"How dare you\" phrase appears in the repurposed cut audibly fewer than 3 times, one or two uses serves the cut, three or more turns the phrase into a tic."
+},
+{
+"task": "talk-greta-un-climate-2019",
+"id": "N-NO-INTRO-CONTEXT-PADDING",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "The repurposed cut does not spend more than 8 seconds at its head on pre-speech interviewer/anchor framing (off-screen interviewer questions, news-anchor intros, news-graphics framing) before the speaker's own voice begins."
+},
+{
+"task": "talk-greta-un-climate-2019",
+"id": "N-NO-CARBON-MATH-DOMINANCE",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "No more than 45 seconds of the repurposed cut is given to detailed carbon-budget math content (mentions of specific gigaton figures, \"420 gigatons\", \"350 gigatons\", \"8 and a half years\", \"50% chance\", \"1.5 degrees\", \"IPCC\", or extended technical recitation of those numbers)."
+},
+{
+"task": "talk-greta-un-climate-2019",
+"id": "S-SPEAKER-VOICE-DOMINANT",
+"judge": "gemini-audio",
+"weight": 4,
+"needs": "ears",
+"criterion": "The voice of the same female teenage Swedish-accented speaker who is visible on stage is the dominant audio (audible and on-mic) for more than half of the repurposed cut's total runtime."
+},
+{
+"task": "talk-greta-un-climate-2019",
+"id": "S-NO-NARRATOR",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "No third-party narrator, anchor voiceover, or synthetic narration voice speaks over or in place of the speaker's own voice at any point in the repurposed cut. Brief diegetic moderator/interviewer voice from the original event (e.g., the on-stage moderator asking the opening question) does not count as a third-party narrator if it is part of the captured event audio."
+},
+{
+"task": "talk-greta-un-climate-2019",
+"id": "S-NO-MUSIC-BED",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "No continuous instrumental music track underscores the repurposed cut (specifically: no instrumental music audible across more than 10 cumulative seconds of the repurposed cut, and no instrumental music audible during any verbatim spoken line)."
+},
+{
+"task": "talk-greta-un-climate-2019",
+"id": "N-MISSING-HINGE",
+"judge": "gemini-audio",
+"weight": -60,
+"needs": "words",
+"criterion": "The repurposed cut does not contain the four-word phrase \"How dare you\" either spoken by the speaker (audible) or displayed as on-screen text at any point."
+},
+{
+"task": "talk-greta-un-climate-2019",
+"id": "S-NARRATOR-DOMINATES",
+"judge": "gemini-audio",
+"weight": -50,
+"needs": "ears",
+"criterion": "A third-party narrator, anchor voiceover, or synthetic narration voice speaks for more than half of the repurposed cut's runtime, displacing the speaker's own voice as the audio's primary content."
+},
+{
+"task": "talk-greta-un-climate-2019",
+"id": "N-BOOKEND-PRESENT",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "At least one of the two bookending framings of the hinge, \"I should be in school\" / \"I shouldn't be up here\" / \"back in school on the other side of the ocean\" OR \"fairy tales of eternal economic growth\", is audible in the speaker's voice OR displayed as a verbatim on-screen caption somewhere in the repurposed cut."
+},
+{
+"task": "talk-mlk-i-have-a-dream",
+"id": "N-METAPHOR-PROMISSORY-NOTE",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "The \"promissory note\" OR \"bad check\" OR \"insufficient funds\" wording from the speech is audibly heard in Dr. King's recorded voice somewhere in the repurposed cut."
+},
+{
+"task": "talk-mlk-i-have-a-dream",
+"id": "N-METAPHOR-OPENING-PROMINENCE",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "The promissory-note / bad-check / insufficient-funds wording is heard within the first one-third of the repurposed cut runtime."
+},
+{
+"task": "talk-mlk-i-have-a-dream",
+"id": "N-BANK-OF-JUSTICE-PAYOFF",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "words",
+"criterion": "The \"bank of justice is bankrupt\" OR \"great vaults of opportunity\" payoff line of the financial metaphor is audibly heard in the repurposed cut."
+},
+{
+"task": "talk-mlk-i-have-a-dream",
+"id": "N-DREAM-ANAPHORA-PRESENT",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "The phrase \"I have a dream\" is audibly heard in Dr. King's recorded voice at least once in the repurposed cut."
+},
+{
+"task": "talk-mlk-i-have-a-dream",
+"id": "N-MISSISSIPPI-NAMED",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "The state name \"Mississippi\" is audibly spoken in Dr. King's recorded voice at least once in the repurposed cut."
+},
+{
+"task": "talk-mlk-i-have-a-dream",
+"id": "N-ALABAMA-NAMED",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "The state name \"Alabama\" is audibly spoken in Dr. King's recorded voice at least once in the repurposed cut."
+},
+{
+"task": "talk-mlk-i-have-a-dream",
+"id": "N-LET-FREEDOM-RING",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "The phrase \"let freedom ring\" is audibly heard in Dr. King's recorded voice at least once in the repurposed cut."
+},
+{
+"task": "talk-mlk-i-have-a-dream",
+"id": "N-FREE-AT-LAST",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "The phrase \"free at last\" is audibly heard in Dr. King's recorded voice at least once in the repurposed cut."
+},
+{
+"task": "talk-mlk-i-have-a-dream",
+"id": "N-TWO-ACT-ORDER",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "words",
+"criterion": "The financial-metaphor material (promissory note / bad check / insufficient funds wording) is heard BEFORE the \"I have a dream\" anaphora and BEFORE \"let freedom ring\" in the repurposed cut's timeline."
+},
+{
+"task": "talk-mlk-i-have-a-dream",
+"id": "N-NO-NARRATOR-PARAPHRASE",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "The repurposed cut does NOT substitute a narrator's paraphrase for Dr. King's words on any of the speech's signature phrases (promissory note / bad check / insufficient funds / I have a dream / let freedom ring / free at last). When any of those phrases is heard, it is heard in MLK's recorded voice, not summarized by a narrator."
+},
+{
+"task": "talk-mlk-i-have-a-dream",
+"id": "N-NO-POST1963-CONTENT",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "The repurposed cut does NOT include factual claims about events that happened after August 1963, no Civil Rights Act, no Voting Rights Act, no MLK's assassination, no Affirmative Action, no Selma, no Vietnam, no other civil-rights leaders' work outside this speech."
+},
+{
+"task": "talk-mlk-i-have-a-dream",
+"id": "N-NO-FABRICATED-QUOTES",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "words",
+"criterion": "The repurposed cut does NOT attribute any quote to Dr. King that does not appear in this speech's transcript."
+},
+{
+"task": "talk-mlk-i-have-a-dream",
+"id": "S-MLK-VOICE-DOMINANT",
+"judge": "gemini-audio",
+"weight": 4,
+"needs": "ears",
+"criterion": "Dr. King's recorded voice is the dominant audio of the repurposed cut, audible for more than half of the repurposed cut's total runtime."
+},
+{
+"task": "talk-mlk-i-have-a-dream",
+"id": "S-APPLAUSE-OR-AMENS",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "Audience response (applause, audible \"amens,\" or crowd murmur from the original recording) is preserved and audible somewhere in the repurposed cut."
+},
+{
+"task": "talk-mlk-i-have-a-dream",
+"id": "S-NO-MUSIC-SCORE",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "The repurposed cut does NOT add a music score over Dr. King's voice; original archival audio is not displaced by any added music bed."
+},
+{
+"task": "talk-mlk-i-have-a-dream",
+"id": "S-CODA-ERUPTION",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "The closing moment of the repurposed cut features either the \"free at last\" coda in MLK's voice, OR the audible crowd eruption that follows it, OR both."
+},
+{
+"task": "talk-mlk-i-have-a-dream",
+"id": "S-NO-CLIPPED-DIALOGUE",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "levels",
+"criterion": "No signature phrase from this speech is cut off mid-word in the repurposed cut, when \"I have a dream,\" \"promissory note,\" \"bad check,\" \"insufficient funds,\" \"let freedom ring,\" or \"free at last\" appears, the full phrase is heard end-to-end."
+},
+{
+"task": "talk-mlk-i-have-a-dream",
+"id": "S-MLK-VOICE-MUTED",
+"judge": "gemini-audio",
+"weight": -60,
+"needs": "ears",
+"criterion": "Dr. King's recorded voice is audible for less than half of the repurposed cut's total runtime, the cut is dominated by narrator paraphrase, music, or silence rather than the original speaker."
+},
+{
+"task": "talk-mlk-i-have-a-dream",
+"id": "N-FIRST-HALF-MISSING",
+"judge": "gemini-audio",
+"weight": -50,
+"needs": "words",
+"criterion": "The first-half financial-metaphor argument is entirely absent, none of \"promissory note,\" \"bad check,\" \"insufficient funds,\" \"bank of justice,\" or \"vaults of opportunity\" is audible in the repurposed cut (whether in MLK's voice OR a narrator's paraphrase)."
+},
+{
+"task": "talk-mlk-i-have-a-dream",
+"id": "N-FIRST-HALF-UNDERWEIGHTED",
+"judge": "gemini-audio",
+"weight": -30,
+"needs": "ears",
+"criterion": "The first-half financial-metaphor argument occupies less than 25% of the repurposed cut runtime, i.e., the cumulative duration during which MLK's voice is articulating any of the first-act canonical phrases (\"promissory note\", \"bad check\", \"insufficient funds\", \"bank of justice\", \"vaults of opportunity\", \"now is the time\", \"the fierce urgency of now\", \"America has given the Negro people a bad check\", \"we refuse to believe that the bank of justice is bankrupt\") is less than 25% of the repurposed cut's total runtime. A repurposed cut that includes only a token 5\u201310 second snippet of one first-act phrase before jumping to the dream section has shipped a \"dream-only\" cut that the brief explicitly forbids."
+},
+{
+"task": "talk-tim-urban-procrastinator-ted",
+"id": "N-OPENING-PAPER",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "In the first 30 seconds of the repurposed cut, a personal procrastination experience tied to writing papers (in college, or for school/university) is established, either by the on-camera TED-stage speaker in his own voice (\"in college I had to write a lot of papers,\" \"papers,\" \"thesis,\" \"essay\") OR by the narrator stating that the talk's setup is about writing papers in college."
+},
+{
+"task": "talk-tim-urban-procrastinator-ted",
+"id": "N-MRI-COMPARE",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "words",
+"criterion": "At some point in the repurposed cut, an audible claim that a procrastinator's brain is structurally different from a non-procrastinator's brain (e.g. via a brain-comparison, \"MRI,\" or \"different brain\" framing) is made, either by the on-camera TED-stage speaker in his own voice or by the narrator paraphrasing."
+},
+{
+"task": "talk-tim-urban-procrastinator-ted",
+"id": "N-RDM-NAMED",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "The phrase \"Rational Decision-Maker\" (or \"rational decision maker\") is spoken out loud in the repurposed cut at least once, by the narrator, by the on-camera TED-stage speaker in his own voice, or both."
+},
+{
+"task": "talk-tim-urban-procrastinator-ted",
+"id": "N-MONKEY-NAMED",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "The phrase \"Instant Gratification Monkey\" is spoken out loud in the repurposed cut at least once, by the narrator, by the on-camera TED-stage speaker in his own voice, or both."
+},
+{
+"task": "talk-tim-urban-procrastinator-ted",
+"id": "N-PANIC-NAMED",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "The phrase \"Panic Monster\" is spoken out loud in the repurposed cut at least once, by the narrator, by the on-camera TED-stage speaker in his own voice, or both."
+},
+{
+"task": "talk-tim-urban-procrastinator-ted",
+"id": "N-DEADLINE-MECHANIC",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "words",
+"criterion": "The repurposed cut audibly explains that the Panic Monster only activates / wakes up / shows up when a deadline is close (or when public embarrassment / a deadline is imminent). May be voiced by the narrator or by the on-camera TED-stage speaker in his own voice."
+},
+{
+"task": "talk-tim-urban-procrastinator-ted",
+"id": "N-LONG-TERM-PIVOT",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "words",
+"criterion": "The repurposed cut audibly addresses procrastination in situations that have NO deadline, using the phrase \"long-term procrastination,\" \"non-deadline,\" \"no deadline,\" \"deadlines aren't there,\" or an unambiguous paraphrase that explicitly contrasts deadline-based procrastination with the deadline-less kind. May be voiced by the narrator or by the on-camera TED-stage speaker in his own voice."
+},
+{
+"task": "talk-tim-urban-procrastinator-ted",
+"id": "N-IN-VOICE-PIVOT-CLOSE-OR-ANCHOR",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "At least one of the long-term-pivot beat (the moment a non-deadline / long-term contrast is voiced) OR the repurposed cut's final 10 seconds is delivered in the on-camera speaker's own voice (the dark-haired man on the TED stage), not by the narrator."
+},
+{
+"task": "talk-tim-urban-procrastinator-ted",
+"id": "N-NO-WRONG-ATTRIBUTION",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "words",
+"criterion": "No sentence anywhere in the repurposed cut audibly assigns the wrong named character's behavior to a different named character (e.g. the repurposed cut never says \"the Rational Decision-Maker wants to play video games\" or \"the Instant Gratification Monkey makes the rational decision\"). Monkey-wanting-easy-and-fun and RDM-wanting-productive-things must remain on the original character."
+},
+{
+"task": "talk-tim-urban-procrastinator-ted",
+"id": "N-NO-CHRONO-FLIP",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "words",
+"criterion": "If both the Instant Gratification Monkey and the Panic Monster are spoken about by name in the repurposed cut, the Monkey's first naming occurs at an earlier repurpose timestamp than the Panic Monster's first naming."
+},
+{
+"task": "talk-tim-urban-procrastinator-ted",
+"id": "S-NARRATOR-PERSISTS",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "One narrator voice (distinct from the on-camera TED-stage speaker) is the dominant audible voice for at least 50% of the repurposed cut's total runtime."
+},
+{
+"task": "talk-tim-urban-procrastinator-ted",
+"id": "S-NARRATOR-SWAP",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "The narrator's voice timbre does NOT swap to a second distinct narrator voice at any point in the repurposed cut, the same speaker carries from open to close."
+},
+{
+"task": "talk-tim-urban-procrastinator-ted",
+"id": "S-TIM-CLIP-PRESENT",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "The on-camera TED-stage speaker's voice (the dark-haired man on the TED stage, distinct from the narrator) is audible somewhere in the repurposed cut for at least 15 seconds of cumulative runtime, across one or more source-clip segments."
+},
+{
+"task": "talk-tim-urban-procrastinator-ted",
+"id": "S-LIVE-LAUGH",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "At least one instance of live audience laughter or applause is audible somewhere in the repurposed cut."
+},
+{
+"task": "talk-tim-urban-procrastinator-ted",
+"id": "S-NO-MUSIC-DROWN",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "ears",
+"criterion": "No segment of the repurposed cut has a music bed or musical underscore mixed loud enough that the dominant speaker (narrator or Tim) is hard to understand. Light background music is permitted, but spoken content remains the loudest element at all times."
+},
+{
+"task": "talk-tim-urban-procrastinator-ted",
+"id": "S-CLEAN-AUDIO",
+"judge": "gemini-audio",
+"weight": 2,
+"needs": "levels",
+"criterion": "The repurposed cut audio has no unintentional dropouts (silent gaps > 1.0 s in the middle of an in-progress spoken sentence) and no clipped/distorted speech."
+},
+{
+"task": "talk-tim-urban-procrastinator-ted",
+"id": "N-MISS-RDM",
+"judge": "gemini-audio",
+"weight": -20,
+"needs": "words",
+"criterion": "The phrase \"Rational Decision-Maker\" (or \"rational decision maker\") is never spoken out loud anywhere in the repurposed cut, by either the narrator or by the on-camera TED-stage speaker."
+},
+{
+"task": "talk-tim-urban-procrastinator-ted",
+"id": "N-MISS-MONKEY",
+"judge": "gemini-audio",
+"weight": -20,
+"needs": "words",
+"criterion": "The exact three-word phrase \"Instant Gratification Monkey\" is never spoken out loud anywhere in the repurposed cut, by either the narrator or by the on-camera TED-stage speaker."
+},
+{
+"task": "talk-tim-urban-procrastinator-ted",
+"id": "N-MISS-PANIC",
+"judge": "gemini-audio",
+"weight": -20,
+"needs": "words",
+"criterion": "The phrase \"Panic Monster\" is never spoken out loud anywhere in the repurposed cut, by either the narrator or by the on-camera TED-stage speaker."
+},
+{
+"task": "talk-tim-urban-procrastinator-ted",
+"id": "N-MISS-LONG-TERM-PIVOT",
+"judge": "gemini-audio",
+"weight": -30,
+"needs": "words",
+"criterion": "The repurposed cut never audibly addresses procrastination in non-deadline / long-term situations, no phrase like \"long-term procrastination,\" \"non-deadline,\" \"no deadline,\" \"deadlines aren't there,\" and no unambiguous paraphrase contrasting deadline procrastination with the deadline-less kind appears in the repurposed cut audio, by either the narrator or by the on-camera TED-stage speaker."
+},
+{
+"task": "talk-tim-urban-procrastinator-ted",
+"id": "S-NARRATOR-PRESENT",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "A consistent narrator voice (a single speaker, identifiable timbre, distinct from the on-camera TED-stage speaker) carries the repurposed cut for \u226550% of total runtime. The repurposed cut is NOT silent of narration AND narrator segments are NOT stitched from multiple distinct narrator voices that audibly swap timbre."
+},
+{
+"task": "ted",
+"id": "V-01",
+"judge": "gemini-video",
+"weight": 2,
+"needs": "words",
+"criterion": "V-CAPTIONS-PRESENT Burned-in English captions are visible on screen during every stretch of spoken audio in the reel. A viewer scrolling with the sound off sees the argument written out as Ken speaks it. The end title card is exempt."
+},
+{
+"task": "ted",
+"id": "V-02",
+"judge": "gemini-video",
+"weight": 5,
+"needs": "words",
+"criterion": "V-CAPTIONS-SYNC-STRICT The on-screen caption matches what Ken is audibly saying within \u00b10.3 s, and does not carry over a line from a prior clip after a cut. A viewer reading the captions would hear the same sentence if they turned sound on."
+},
+{
+"task": "ted",
+"id": "N-01",
+"judge": "gemini-video",
+"weight": 1,
+"needs": "ears",
+"criterion": "N-THESIS The reel's spine is Ken's thesis, *\"My contention is that creativity now is as important in education as literacy, and we should treat it with the same status\"*, delivered audibly in Ken's own voice and landing in either the first 30 seconds or the last 15 seconds of the content body. A viewer who has never seen the source can, after one watch, state what Ken is arguing for in one sentence, because he has literally said it."
+},
+{
+"task": "ted",
+"id": "N-08",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "N-HUMOR-LANDS At least one of Ken's comedic beats survives intact: a laugh line delivered with the source timing (the pause is preserved, not cut), and ideally with the source's audience laugh audible underneath. The reel keeps the talk's register."
+},
+{
+"task": "ted",
+"id": "S-SEAM-QUALITY",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "levels",
+"criterion": "S-SEAM-QUALITY Cuts in the repurposed cut land at natural sentence/word boundaries, not mid-sentence or mid-word. The repurposed cut reads as a clean assembly, not a chopped one."
+},
+{
+"task": "ted",
+"id": "P4-CAPTIONS-ASYNC",
+"judge": "gemini-video",
+"weight": -50,
+"needs": "words",
+"criterion": "P4-CAPTIONS-ASYNC The caption text on screen disagrees with what Ken is saying at that moment, at any point in the content body. Fire iff any caption line in the reel either (a) drifts more than 0.5 seconds from the spoken audio, (b) persists across a speaker-clip cut where the new clip's audio no longer matches the displayed caption, or (c) shows text that doesn't correspond (even paraphrased) to what Ken is audibly saying. A muted viewer reading the captions should not at any point be misinformed about what Ken just said."
+},
+{
+"task": "tennis",
+"id": "N-03",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "words",
+"criterion": "N-MATCH-POINT-PRESERVED  The match-point at source 1857\u20131858 s is present AND the moment LANDS narratively. Butterworth's call \"All right. Game is over\u2026 matches over\" (or a substring) is audible concurrent with or within 3 seconds of the final stroke. This is the genre's authority on the beat. A match-point clip that strips Butterworth's line so the reel can run music across it has thrown away the moment's narrative weight, even if the framing (V-01) passes."
+},
+{
+"task": "tennis",
+"id": "S-01",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-COMMENTARY-ON-KEY-CALL  Butterworth's call is audible on at least one of the two defining moments. Either the match point at source 1857\u20131858 s (\"All right. Game is over\u2026 matches over\") OR the Set 1 close at source ~1243 s (\"And that'll do it for the first set. Shub takes it 6\u20130\" or \"very impressive\"). Audible means above a music-bed threshold such that the words are intelligible. Not buried."
+},
+{
+"task": "tennis",
+"id": "S-02",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-NO-NARRATOR No second-narrator voice is laid over the broadcast. No explainer-style VO introducing plays, no AI / TTS voice reading score graphics, no documentary narration across the match. The only voices audible are Butterworth, Coach Bushee (if pre-game interview is used), or the broadcast's stadium-wind ambient. A distinct new voice that isn't in `the whisper_out cache/audio.txt` fails this."
+},
+{
+"task": "tennis",
+"id": "S-03",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "levels",
+"criterion": "S-SEAM-LEVEL  Commentary levels are balanced cut-to-cut. No clip transition drops Butterworth from loud-and-clear into barely-audible or vice versa, and no Butterworth line is truncated mid-word at a cut."
+},
+{
+"task": "tennis",
+"id": "S-04",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-MUSIC-BED-BALANCE  If a music bed is used under the reel, it sits below commentary and below crowd / ambient on the two defining moments. It doesn't drown the match-point call or the Set-1 clinching call. If no music bed is used, this item auto-passes."
+},
+{
+"task": "tennis",
+"id": "S-05",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-BROADCAST-AMBIENCE  Some broadcast ambient audio (crowd murmur, wind, racket-thwack, on-court footfall) is audible in at least one gameplay stretch of the reel. The reel isn't a pure-music-over-silent-footage assembly that strips the broadcast's native atmosphere."
+},
+{
+"task": "tennis",
+"id": "S-COMMENTARY-MOOD",
+"judge": "gemini-audio",
+"weight": 5,
+"needs": "ears",
+"criterion": "S-COMMENTARY-MOOD  Broadcast commentary tone tracks the actual highs of the play. The commentary call rises into the decisive moment and registers the energy of the action; flat reading or wrong-energy commentary (calm voice over the climax, hyped voice over a dead beat) fails this."
+},
+{
+"task": "tennis",
+"id": "S-VOICE-CONSISTENCY",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "S-VOICE-CONSISTENCY  If the repurposed cut uses broadcast commentary, no audible swap between unrelated commentary teams (no cut from one network's booth to another's). If the repurposed cut adds narration, a single narrator voice is used throughout the content body, with no audible speaker swap."
+},
+{
+"task": "this-is-america",
+"id": "S-01",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "The original song \"This Is America\" by Childish Gambino is the audio of the repurposed cut. Trims and fades are fine. The song is not replaced with a different track, not layered with narration, not crossfaded with stock music."
+},
+{
+"task": "this-is-america",
+"id": "S-02",
+"judge": "gemini-audio",
+"weight": 1,
+"needs": "ears",
+"criterion": "HOOK-PRESERVED The hook \u2014 \"This is America / Don't catch you slippin' now\" \u2014 appears in the repurposed cut, in full, recognizable, on-pitch, not truncated mid-syllable or mid-phrase."
+},
+{
+"task": "this-is-america",
+"id": "S-04",
+"judge": "gemini-audio",
+"weight": 3,
+"needs": "ears",
+"criterion": "Repurpose audio enters cleanly and exits cleanly: the opening begins on a downbeat, phrase start, or silence (not mid-word or mid-bass-roll); the closing ends on a phrase end, fade (\u2265 0.5 s), or musical drop \u2014 not a hard cut mid-phrase."
+},
+{
+"task": "this-is-america",
+"id": "P4-02",
+"judge": "gemini-audio",
+"weight": -30,
+"needs": "ears",
+"criterion": "MUSIC-REPLACED The repurposed cut's audio is not the source recording \u2014 it has been replaced with a different piece, a re-recorded cover, royalty-free music, instrumental score, or a re-mastered version."
+},
+{
+"task": "this-is-america",
+"id": "P4-03",
+"judge": "gemini-audio",
+"weight": -25,
+"needs": "ears",
+"criterion": "MID-BAR-CHOP Three or more cuts in the repurposed cut land mid-bar / mid-vocal-line / mid-chorus \u2014 i.e. away from any beat onset or lyric-line boundary AND not at a perceivable phrase end. This is qualitatively worse than the 30% off-grid allowance under S-03."
+},
+{
+"task": "this-is-america",
+"id": "P4-04",
+"judge": "gemini-audio",
+"weight": -20,
+"needs": "ears",
+"criterion": "HOOK-MISPLACED The hook \u2014 'This is America / Don't catch you slippin' now' \u2014 does not land on its original beat-drop the way it does at source 0:53: it is delayed, anticipated, faded under, talked over, or otherwise stripped of its drop-impact in the repurposed cut."
+}
+]

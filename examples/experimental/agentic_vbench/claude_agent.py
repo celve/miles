@@ -18,22 +18,29 @@ from harbor.models.agent.context import AgentContext
 from session_bridge import BRIDGE_PORT, SessionBridge
 
 SYSTEM_PROMPT = """You are a video and audio editing engineer working inside a Linux workspace with no network.
+Do not run `pip install` or download from the internet; everything you need is preinstalled offline.
 All task source materials are in `/workspace/materials/`. Use `/workspace/work/` for temporary files, and place all required deliverables in `/workspace/output/` exactly as the task instructions specify.
-`ffmpeg`, `ffprobe`, `python3`, `cv2`, `numpy`, `scipy`, `skimage`, `soundfile`, `librosa`, `PIL` and `matplotlib` are installed.
-To look at footage, render an image and then open it with the Read tool:
+`ffmpeg`, `ffprobe`, `python3`, `cv2`, `numpy`, `scipy`, `skimage`, `soundfile`, `librosa`, `PIL`, `matplotlib`, and offline Piper TTS are installed.
+To look at footage, render an image and then open it with the Read tool, or inspect speech/sound:
+- speech transcript with timestamps (fast built-in GPU Whisper tool; do not load Whisper locally): `transcribe FILE` (or `transcribe --json FILE`)
 - video frame grid: `python3 /opt/vbench/inspect_media.py grid --paths CLIP [CLIP ...] --out /workspace/work/grid.jpg [--start S --end S --num-frames N]`
 - audio waveform and spectrogram: `python3 /opt/vbench/inspect_media.py audio --path FILE --out /workspace/work/audio.jpg`
+- offline voice-over narration (when a brief asks for a new narrator): `echo "Your script" | piper -m /opt/vbench/voices/en_US-lessac-medium.onnx -f /workspace/work/vo.wav`
 
 Working rules:
-1. Look at the actual footage or audio before choosing clips, ordering shots or tuning filters. Do not guess from filenames.
+1. Look at the actual footage, audio, or transcript before choosing clips, ordering shots, cutting speech, or tuning filters. Do not guess from filenames.
 2. Verify your final outputs in `/workspace/output/` (existence, duration, streams, manifest JSON schema, and how they look) before you finish.
 """
 
 
 class ClaudeCodeVBenchOptions(ClaudeCodeOptions):
     task_id: str = ""
+    base_task_id: str = ""
+    family: str = ""
+    clip_perm_json: str = ""
     materials_tar_path: str = ""
     session_url: str = ""
+    whisper_url: str = ""
     # A small fixed tool set keeps the prompt short and leaves no subagents or background tools to call the model.
     tools: Annotated[str | None, Cli("--tools")] = "Bash,Read,Write,Edit"
     append_system_prompt: Annotated[str | None, Cli("--append-system-prompt")] = SYSTEM_PROMPT
@@ -101,11 +108,20 @@ class ClaudeCodeVBenchAgent(ClaudeCode):
 
     async def configure(self, environment: BaseEnvironment) -> None:
         await super().configure(environment)
-        await stage_materials(environment, self.options.task_id, Path(self.options.materials_tar_path))
+        clip_perm = json.loads(self.options.clip_perm_json) if self.options.clip_perm_json else None
+        tar_path = Path(self.options.materials_tar_path) if self.options.materials_tar_path else None
+        await stage_materials(
+            environment,
+            self.options.task_id,
+            tar_path,
+            base_task_id=self.options.base_task_id,
+            family=self.options.family,
+            clip_perm=clip_perm,
+        )
 
     async def run(self, instruction: str, environment: BaseEnvironment, context: AgentContext) -> None:
         # Harbor's exec cannot stream stdin, so the bridge drives the E2B sandbox itself.
-        bridge = SessionBridge(environment._sandbox, self.options.session_url)
+        bridge = SessionBridge(environment._sandbox, self.options.session_url, whisper_url=self.options.whisper_url)
         self._report = {"session_bridge": bridge.stats}
         try:
             async with bridge:

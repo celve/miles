@@ -329,6 +329,46 @@ def test_qwen4_trains_on_half_the_node_and_serves_on_the_other(tmp_path: Path, m
     assert launched["train"]["extra_env_vars"]["TORCHINDUCTOR_COMPILE_THREADS"] == "1"
     assert launched["convert"]["num_gpus_per_node"] == 2
     assert launched["convert"]["command_env_vars"] == {"CUDA_DEVICE_MAX_CONNECTIONS": "1"}
+    assert flags["--rollout-function-path"] == "vbench_rollout.RolloutFn"
+
+
+def test_qwen4_eval_uses_full_node_and_v2_flags(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    pytest.importorskip("harbor")
+    import run_qwen3_8_27b_agentic_vbench as launcher
+
+    eval_run = _launched(
+        launcher,
+        tmp_path,
+        monkeypatch,
+        model_name="Qwen4-35B-A3B",
+        mode="debug_rollout_only",
+        max_seq_len=65536,
+        vbench_whisper_url="http://127.0.0.1:26400",
+        vbench_kimi_url="http://127.0.0.1:26410",
+        vbench_template_map_file=str(tmp_path / "repurpose_templates.json"),
+        vbench_max_concurrent_uploads=32,
+    )
+    flags = eval_run["flags"]
+    assert flags["--rollout-num-gpus"] == "8"
+    assert "--actor-num-gpus-per-node" not in flags
+    assert flags["--rollout-num-gpus-per-engine"] == flags["--sglang-ep-size"] == "2"
+    assert flags["--sglang-mm-process-config"] == '{"image_decoder":"pil"}'
+    assert eval_run["train"]["extra_env_vars"]["VBENCH_WHISPER_URL"] == "http://127.0.0.1:26400"
+    assert eval_run["train"]["extra_env_vars"]["VBENCH_KIMI_URL"] == "http://127.0.0.1:26410"
+    assert eval_run["train"]["extra_env_vars"]["VBENCH_MAX_CONCURRENT_UPLOADS"] == "32"
+
+    train_run = _launched(
+        launcher,
+        tmp_path,
+        monkeypatch,
+        model_name="Qwen4-35B-A3B",
+        mode="train",
+        rollout_shuffle=False,
+        max_seq_len=65536,
+    )
+    assert "--no-rollout-shuffle" in train_run["flags"]
+    assert "--rollout-shuffle" not in train_run["flags"]
+    assert train_run["flags"]["--rollout-function-path"] == "vbench_rollout.RolloutFn"
 
 
 def test_qwen38_keeps_its_colocated_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

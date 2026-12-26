@@ -9,6 +9,7 @@ import json
 import math
 import os
 import shlex
+import subprocess
 import tarfile
 import tempfile
 import time
@@ -23,9 +24,14 @@ from harbor.models.verifier.result import VerifierResult
 from harbor.verifier.base import BaseVerifier
 
 from build_template import default_template_name, install_macos_system_dns
+from kimi_judge import KimiJudgeInfraError, RateLimitedKimiClient, grade_repurpose_from_prep
 from miles.rollout.agentic.credentials import PROVIDER_CREDENTIALS, resolve_provider_api_key
+from renumber import apply_clip_perm_shell_cmd
+from whisper_server import lookup_cached_sha, transcribe_local_file
 
+HERE = Path(__file__).resolve().parent
 MAX_EXPORT_BYTES = 512 * 1024 * 1024
+DEFAULT_UPLOAD_SLOTS = 32
 
 
 class VerifierInfraError(RuntimeError):
@@ -112,13 +118,14 @@ async def create_agentenv_sandbox(
     return sandbox
 
 
-_UPLOAD_SLOT_COUNT = int(os.getenv("VBENCH_MAX_CONCURRENT_UPLOADS", "2"))
+def _upload_slot_count() -> int:
+    return max(1, int(os.getenv("VBENCH_MAX_CONCURRENT_UPLOADS", str(DEFAULT_UPLOAD_SLOTS))))
 
 
 @contextlib.asynccontextmanager
-async def upload_slot(max_slots: int = _UPLOAD_SLOT_COUNT) -> AsyncIterator[None]:
-    """Serialize large materials.tar uploads across worker subprocesses to avoid tunnel congestion."""
-    slots = max(1, max_slots)
+async def upload_slot(max_slots: int | None = None) -> AsyncIterator[None]:
+    """Bound concurrent large sandbox file transfers across worker subprocesses."""
+    slots = max(1, _upload_slot_count() if max_slots is None else max_slots)
     lock_dir = Path(tempfile.gettempdir())
     fd: int | None = None
     try:
@@ -153,6 +160,8 @@ async def grade_exported_output(
     template_id: str,
     timeout_sec: int = 600,
     api_key: str | None = None,
+    base_task_id: str = "",
+    clip_perm: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Grade ``exported_output_dir`` inside a fresh no-network verifier sandbox against pristine cached references."""
     install_macos_system_dns()
@@ -166,6 +175,7 @@ async def grade_exported_output(
 
     key = api_key or _resolve_e2b_api_key()
     started = time.monotonic()
+    baked_id = base_task_id or task_id
 
     with tempfile.TemporaryDirectory(prefix=f"vbench_grade_{task_id}_") as tmp:
         tmp_path = Path(tmp)
@@ -182,35 +192,35 @@ async def grade_exported_output(
 
         sandbox = None
         try:
-            sandbox = await create_agentenv_sandbox(
-                template_id=template_id,
-                timeout=max(timeout_sec + 120, 300),
-                allow_internet_access=False,
-                metadata={"owner": "lin4112-verifier", "task_id": task_id},
-                api_key=key,
-            )
-            baked = f"/opt/vbench_materials/{task_id}.tar"
-            prep = await sandbox.commands.run(
-                "rm -rf /workspace/materials /workspace/output /tests /logs && "
-                "mkdir -p /workspace/materials /workspace/output /tests /logs/verifier /logs/artifacts && "
-                f"if [ -f {shlex.quote(baked)} ]; then "
-                f"tar -xf {shlex.quote(baked)} -C /workspace/materials && rm -rf /opt/vbench_materials && echo VBENCH_BAKED_OK; "
-                "else rm -rf /opt/vbench_materials && echo VBENCH_BAKED_MISSING; fi",
-                timeout=120,
-            )
-            used_baked = "VBENCH_BAKED_OK" in (prep.stdout or "")
-
             async with upload_slot():
+                sandbox = await create_agentenv_sandbox(
+                    template_id=template_id,
+                    timeout=max(timeout_sec + 120, 300),
+                    allow_internet_access=False,
+                    metadata={"owner": "lin4438-verifier", "task_id": task_id},
+                    api_key=key,
+                )
+                baked = f"/opt/vbench_materials/{baked_id}.tar"
+                prep = await sandbox.commands.run(
+                    "rm -rf /workspace/materials /workspace/output /tests /logs && "
+                    "mkdir -p /workspace/materials /workspace/output /tests /logs/verifier /logs/artifacts && "
+                    f"if [ -f {shlex.quote(baked)} ]; then "
+                    f"tar -xf {shlex.quote(baked)} -C /workspace/materials && rm -rf /opt/vbench_materials && echo VBENCH_BAKED_OK; "
+                    "else rm -rf /opt/vbench_materials && echo VBENCH_BAKED_MISSING; fi",
+                    timeout=120,
+                )
+                used_baked = "VBENCH_BAKED_OK" in (prep.stdout or "")
                 if not used_baked:
                     await sandbox.files.write("/tmp/materials.tar", materials_tar_path.read_bytes(), request_timeout=300)
                 await sandbox.files.write("/tmp/output.tar", output_tar.read_bytes(), request_timeout=300)
                 await sandbox.files.write("/tmp/tests.tar", tests_tar.read_bytes(), request_timeout=300)
             unpack_mat = "" if used_baked else "tar -xf /tmp/materials.tar -C /workspace/materials && "
+            rename_cmd = f" && {apply_clip_perm_shell_cmd(clip_perm)}" if clip_perm else ""
             unpack = await sandbox.commands.run(
                 f"{unpack_mat}"
                 "tar -xf /tmp/output.tar -C /workspace/output && "
                 "tar -xf /tmp/tests.tar -C /tests && "
-                "chmod +x /tests/test.sh && rm -f /tmp/materials.tar /tmp/output.tar /tmp/tests.tar",
+                f"chmod +x /tests/test.sh && rm -f /tmp/materials.tar /tmp/output.tar /tmp/tests.tar{rename_cmd}",
                 timeout=120,
             )
             if unpack.exit_code != 0:
@@ -261,11 +271,20 @@ async def grade_exported_output(
                 )
 
             if exit_code != 0 or reward_raw is None:
+                is_missing_output = exit_code != 0 and (
+                    n_output_files == 0
+                    or ("FileNotFoundError" in stderr and "/workspace/output/" in stderr)
+                    or ("JSONDecodeError" in stderr and "/workspace/output/" in stderr)
+                )
                 return {
                     "task_id": task_id,
                     "gradeable": True,
                     "reward": 0.0,
-                    "policy_failure": "judge_crash" if exit_code != 0 else "judge_missing_reward",
+                    "policy_failure": (
+                        "missing_policy_output"
+                        if is_missing_output
+                        else ("judge_crash" if exit_code != 0 else "judge_missing_reward")
+                    ),
                     "judge_exit_code": exit_code,
                     "n_output_files": n_output_files,
                     "details": json.loads(details_raw) if details_raw else {"reason": f"judge_exit_{exit_code}"},
@@ -303,6 +322,188 @@ async def grade_exported_output(
                     pass
 
 
+def _validate_repurpose_mp4(path: Path) -> tuple[bool, str]:
+    if not path.is_file():
+        return False, "missing /workspace/output/repurpose.mp4"
+    size = path.stat().st_size
+    if size < 10_000:
+        return False, f"repurpose.mp4 too small ({size} bytes)"
+    proc = subprocess.run(
+        ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return False, f"ffprobe failed: {proc.stderr[:200]}"
+    try:
+        info = json.loads(proc.stdout)
+        dur = float((info.get("format") or {}).get("duration") or 0.0)
+    except Exception as exc:
+        return False, f"ffprobe parse failed: {exc}"
+    if dur < 2.0:
+        return False, f"repurpose.mp4 duration too short ({dur:.2f}s)"
+    has_video = any(s.get("codec_type") == "video" for s in (info.get("streams") or []))
+    if not has_video:
+        return False, "repurpose.mp4 has no video stream"
+    return True, f"duration={dur:.2f}s size={size}B"
+
+
+async def grade_repurpose_output(
+    *,
+    task_id: str,
+    exported_output_dir: Path,
+    tests_dir: Path,
+    template_id: str,
+    whisper_url: str,
+    kimi_url: str,
+    source_sha256: str = "",
+    timeout_sec: int = 900,
+    api_key: str | None = None,
+) -> dict[str, Any]:
+    """Grade a Repurpose edit: offline verifier sandbox prepares Pillar 0 + evidence, host grades with Kimi K3.1."""
+    install_macos_system_dns()
+    from e2b.sandbox.commands.command_handle import CommandExitException
+
+    started = time.monotonic()
+    repurpose_mp4 = exported_output_dir / "repurpose.mp4"
+    n_output_files = sum(1 for p in exported_output_dir.rglob("*") if p.is_file()) if exported_output_dir.is_dir() else 0
+    valid, reason = _validate_repurpose_mp4(repurpose_mp4)
+    if not valid:
+        return {
+            "task_id": task_id,
+            "gradeable": True,
+            "reward": 0.0,
+            "policy_failure": "invalid_repurpose_mp4",
+            "judge_exit_code": 0,
+            "n_output_files": n_output_files,
+            "details": {"reason": reason},
+            "verifier_sec": round(time.monotonic() - started, 3),
+            "stdout_tail": "",
+            "stderr_tail": "",
+        }
+
+    if not whisper_url:
+        raise VerifierInfraError("Missing VBENCH_WHISPER_URL for Repurpose grading")
+    if not kimi_url:
+        raise VerifierInfraError("Missing VBENCH_KIMI_URL for Repurpose grading")
+    for req_file in ("judge.py", "rubric.json", "config.yaml"):
+        if not (tests_dir / req_file).is_file():
+            raise VerifierInfraError(f"Missing {req_file} in {tests_dir}")
+
+    try:
+        rep_tr = await asyncio.to_thread(transcribe_local_file, whisper_url, repurpose_mp4)
+    except Exception as exc:
+        raise VerifierInfraError(f"Whisper transcription failed for {task_id}: {exc}") from exc
+    repurpose_segments = rep_tr.get("segments") or []
+
+    source_segments: list[dict[str, Any]] = []
+    if source_sha256:
+        try:
+            src_tr = await asyncio.to_thread(lookup_cached_sha, whisper_url, source_sha256)
+        except Exception as exc:
+            raise VerifierInfraError(f"Whisper source lookup failed for {task_id}: {exc}") from exc
+        if src_tr is None:
+            raise VerifierInfraError(f"Missing pre-transcribed source cache entry {source_sha256} for {task_id}")
+        source_segments = src_tr.get("segments") or []
+
+    key = api_key or _resolve_e2b_api_key()
+    prep_script = HERE / "repurpose_offline_prep.py"
+    with tempfile.TemporaryDirectory(prefix=f"vbench_rep_grade_{task_id}_") as tmp:
+        tmp_path = Path(tmp)
+        output_tar = tmp_path / "output.tar"
+        _pack_directory_tar(exported_output_dir, output_tar)
+
+        (tmp_path / "repurpose_segments.json").write_text(json.dumps(repurpose_segments), encoding="utf-8")
+        (tmp_path / "source_segments.json").write_text(json.dumps(source_segments), encoding="utf-8")
+        tests_tar = tmp_path / "tests.tar"
+        with tarfile.open(tests_tar, "w") as tf:
+            tf.add(tests_dir / "judge.py", arcname="judge.py")
+            tf.add(tests_dir / "rubric.json", arcname="rubric.json")
+            tf.add(tests_dir / "config.yaml", arcname="config.yaml")
+            tf.add(prep_script, arcname="repurpose_offline_prep.py")
+            tf.add(tmp_path / "repurpose_segments.json", arcname="repurpose_segments.json")
+            tf.add(tmp_path / "source_segments.json", arcname="source_segments.json")
+
+        sandbox = None
+        try:
+            async with upload_slot():
+                sandbox = await create_agentenv_sandbox(
+                    template_id=template_id,
+                    timeout=max(timeout_sec + 120, 300),
+                    allow_internet_access=False,
+                    metadata={"owner": "lin4438-verifier", "task_id": task_id},
+                    api_key=key,
+                )
+                setup = await sandbox.commands.run(
+                    "rm -rf /workspace/output /tests /logs && mkdir -p /workspace/output /tests /logs/verifier",
+                    timeout=60,
+                )
+                if setup.exit_code != 0:
+                    raise VerifierInfraError(f"Repurpose verifier setup failed: {setup.stderr or setup.stdout}")
+                await sandbox.files.write("/tmp/output.tar", output_tar.read_bytes(), request_timeout=300)
+                await sandbox.files.write("/tmp/tests.tar", tests_tar.read_bytes(), request_timeout=300)
+            unpack = await sandbox.commands.run(
+                "tar -xf /tmp/output.tar -C /workspace/output && tar -xf /tmp/tests.tar -C /tests && rm -f /tmp/output.tar /tmp/tests.tar",
+                timeout=120,
+            )
+            if unpack.exit_code != 0:
+                raise VerifierInfraError(f"Repurpose verifier unpack failed: {unpack.stderr or unpack.stdout}")
+
+            try:
+                res = await sandbox.commands.run(
+                    "python3 /tests/repurpose_offline_prep.py /workspace/output/repurpose.mp4 /baked/source.mp4 /tests /logs/verifier/prep.json",
+                    cwd="/workspace",
+                    timeout=timeout_sec,
+                )
+                exit_code, stdout, stderr = res.exit_code, res.stdout or "", res.stderr or ""
+            except CommandExitException as exc:
+                exit_code, stdout, stderr = exc.exit_code, exc.stdout or "", exc.stderr or ""
+
+            if exit_code != 0:
+                raise VerifierInfraError(
+                    f"Repurpose offline prep failed for {task_id} (exit={exit_code}): {(stderr or stdout)[-800:]}"
+                )
+            async with upload_slot():
+                prep_raw = await sandbox.files.read("/logs/verifier/prep.json", format="text", request_timeout=300)
+            prep = json.loads(prep_raw)
+        except VerifierInfraError:
+            raise
+        except Exception as exc:
+            raise VerifierInfraError(f"Repurpose verifier sandbox error for {task_id}: {exc}") from exc
+        finally:
+            if sandbox is not None:
+                try:
+                    await sandbox.kill()
+                except Exception:
+                    pass
+
+    rubric = json.loads((tests_dir / "rubric.json").read_text(encoding="utf-8"))
+    client = RateLimitedKimiClient(proxy_url=kimi_url)
+    try:
+        kimi_result = await asyncio.to_thread(
+            grade_repurpose_from_prep, task_id=task_id, rubric=rubric, prep=prep, client=client
+        )
+    except KimiJudgeInfraError as exc:
+        raise VerifierInfraError(f"Kimi K3.1 judge failed for {task_id}: {exc}") from exc
+
+    reward = float(kimi_result["reward"])
+    if not math.isfinite(reward):
+        raise VerifierInfraError(f"Non-finite Repurpose reward {reward!r} for {task_id}")
+    return {
+        "task_id": task_id,
+        "gradeable": True,
+        "reward": reward,
+        "policy_failure": None,
+        "judge_exit_code": 0,
+        "n_output_files": n_output_files,
+        "details": kimi_result,
+        "verifier_sec": round(time.monotonic() - started, 3),
+        "stdout_tail": stdout[-1000:],
+        "stderr_tail": stderr[-1000:],
+    }
+
+
 class IsolatedAgentEnvVerifier(BaseVerifier):
     """Exports only /workspace/output from the policy sandbox, then runs isolated grading in a fresh sandbox."""
 
@@ -315,6 +516,12 @@ class IsolatedAgentEnvVerifier(BaseVerifier):
         cache_dir: str,
         template_id: str = "",
         verifier_timeout_sec: int = 600,
+        base_task_id: str = "",
+        family: str = "",
+        clip_perm: dict[str, str] | None = None,
+        source_sha256: str = "",
+        whisper_url: str = "",
+        kimi_url: str = "",
         **kwargs: Any,
     ) -> None:
         super().__init__(task=task, trial_paths=trial_paths, environment=environment, **kwargs)
@@ -322,6 +529,12 @@ class IsolatedAgentEnvVerifier(BaseVerifier):
         self.template_id = template_id or default_template_name()
         task_timeout = int(getattr(getattr(task.config, "verifier", None), "timeout_sec", 0) or 0)
         self.verifier_timeout_sec = int(verifier_timeout_sec) if int(verifier_timeout_sec) > 0 else (task_timeout or 1800)
+        self.base_task_id = base_task_id
+        self.family = family
+        self.clip_perm = clip_perm or {}
+        self.source_sha256 = source_sha256
+        self.whisper_url = whisper_url
+        self.kimi_url = kimi_url
 
     async def _export_policy_output(self, export_dir: Path) -> list[str]:
         remote_tar = "/tmp/vbench_policy_output.tar"
@@ -376,19 +589,33 @@ class IsolatedAgentEnvVerifier(BaseVerifier):
                 "stderr_tail": "",
             }
         else:
-            materials_tar = self.cache_dir / "materials_tar" / f"{task_id}.tar"
-            golden_dir = self.cache_dir / "golden" / task_id
             tests_dir = self.task.task_dir / "tests"
-
-            grade = await grade_exported_output(
-                task_id=task_id,
-                exported_output_dir=export_dir,
-                materials_tar_path=materials_tar,
-                golden_dir=golden_dir if golden_dir.is_dir() else None,
-                tests_dir=tests_dir,
-                template_id=self.template_id,
-                timeout_sec=self.verifier_timeout_sec,
-            )
+            if self.family == "repurpose":
+                grade = await grade_repurpose_output(
+                    task_id=self.base_task_id or task_id,
+                    exported_output_dir=export_dir,
+                    tests_dir=tests_dir,
+                    template_id=self.template_id,
+                    whisper_url=self.whisper_url,
+                    kimi_url=self.kimi_url,
+                    source_sha256=self.source_sha256,
+                    timeout_sec=self.verifier_timeout_sec,
+                )
+            else:
+                mat_id = self.base_task_id or task_id
+                materials_tar = self.cache_dir / "materials_tar" / f"{mat_id}.tar"
+                golden_dir = self.cache_dir / "golden" / mat_id
+                grade = await grade_exported_output(
+                    task_id=task_id,
+                    exported_output_dir=export_dir,
+                    materials_tar_path=materials_tar,
+                    golden_dir=golden_dir if golden_dir.is_dir() else None,
+                    tests_dir=tests_dir,
+                    template_id=self.template_id,
+                    timeout_sec=self.verifier_timeout_sec,
+                    base_task_id=mat_id,
+                    clip_perm=self.clip_perm or None,
+                )
             grade["exported_files"] = exported_files
 
         self.trial_paths.verifier_dir.mkdir(parents=True, exist_ok=True)
