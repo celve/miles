@@ -107,3 +107,57 @@ def test_paired_command_registers_agent_options(monkeypatch):
     options = args.custom_generate_function_path.config
     assert options.custom_agent_function_mode == "subproc"
     assert options.custom_agent_function_worker is None
+
+
+def test_slot_treats_session_bridge_infra_errors_on_timeout_as_retryable(tmp_path):
+    from paired_eval import run_slot
+
+    bad_trial = tmp_path / "trials" / "t_bad"
+    (bad_trial / "agent").mkdir(parents=True)
+    (bad_trial / "agent" / "session_bridge.json").write_text(
+        json.dumps({"session_bridge": {"infra_errors": ["whisper HTTP 502: TimeoutError"]}}),
+        encoding="utf-8",
+    )
+    good_trial = tmp_path / "trials" / "t_good"
+    (good_trial / "agent").mkdir(parents=True)
+    (good_trial / "agent" / "session_bridge.json").write_text(
+        json.dumps({"session_bridge": {"infra_errors": []}}),
+        encoding="utf-8",
+    )
+
+    # Seed an already-written attempt 0 that timed out with bridge infra_errors; resume must detect and rerun it.
+    slot_dir = tmp_path / "slots"
+    slot_dir.mkdir()
+    (slot_dir / "rep-1-42-0.json").write_text(
+        json.dumps(
+            {
+                "task": "rep-1",
+                "seed": 42,
+                "attempt": 0,
+                "exit_status": "TimeLimitExceeded",
+                "aborted": False,
+                "reward": 0.0,
+                "trial_dir": str(bad_trial),
+                "session_id": "s0",
+                "samples": 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    calls = []
+
+    async def fake_generate(request):
+        calls.append(1)
+        md = {"exit_status": "Submitted", "reward": 0.5, "trial_dir": str(good_trial), "session_id": "s1"}
+        return GenerateFnOutput(samples=[SimpleNamespace(status="completed", metadata=md, tokens=[1, 2])])
+
+    req = SimpleNamespace(
+        args=SimpleNamespace(dump_details=str(tmp_path)),
+        sample=SimpleNamespace(metadata={"instance_id": "rep-1"}),
+        sampling_params={"sampling_seed": 42},
+    )
+    out = asyncio.run(run_slot(req, fake_generate, "aborted"))
+    assert len(calls) == 1
+    assert out.samples[0].metadata["reward"] == 0.5
+    assert (slot_dir / "rep-1-42-1.json").is_file()

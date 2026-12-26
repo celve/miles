@@ -57,11 +57,25 @@ def _lost_grader_reason(trial_dir: str | None) -> str | None:
     return is_lost_grader_grade(_read_grade(trial_dir))
 
 
+def _has_bridge_infra_errors(trial_dir: str | None) -> bool:
+    """True when session_bridge.json recorded infra errors (e.g. Whisper 502 timeouts before AgentTimeoutError)."""
+    if not trial_dir:
+        return False
+    report_file = Path(trial_dir) / "agent" / "session_bridge.json"
+    if not report_file.is_file():
+        return False
+    try:
+        report = json.loads(report_file.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    return bool((report.get("session_bridge") or {}).get("infra_errors"))
+
+
 def _is_verified_slot_row(row: dict) -> bool:
     if row.get("aborted"):
         return False
     trial_dir = row.get("trial_dir")
-    if trial_dir and _lost_grader_reason(trial_dir) is not None:
+    if trial_dir and (_lost_grader_reason(trial_dir) is not None or _has_bridge_infra_errors(trial_dir)):
         return False
     return row.get("reward") is not None
 
@@ -143,6 +157,9 @@ async def run_slot(request, generate_episode, aborted_status):
         if not aborted and (lost := _lost_grader_reason(trial_dir)) is not None:
             aborted = True
             status = lost
+        if not aborted and _has_bridge_infra_errors(trial_dir):
+            aborted = True
+            status = "ModelServiceError"
         row = {
             "task": task,
             "seed": seed,

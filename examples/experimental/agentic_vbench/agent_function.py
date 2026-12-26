@@ -263,14 +263,30 @@ def _tool_loop_agent_config(
     )
 
 
-def _is_infra_failure(result) -> tuple[str, Any] | None:
+def _bridge_infra_errors(trial_dir: Path | None) -> list[str]:
+    if trial_dir is None:
+        return []
+    report_file = trial_dir / "agent" / "session_bridge.json"
+    if not report_file.is_file():
+        return []
+    try:
+        report = json.loads(report_file.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    errs = (report.get("session_bridge") or {}).get("infra_errors") or []
+    return [str(e) for e in errs]
+
+
+def _is_infra_failure(result, trial_dir: Path | None = None) -> tuple[str, Any] | None:
     step_results = list(getattr(result, "step_results", None) or [])
     for exc in (getattr(result, "exception_info", None), *(getattr(s, "exception_info", None) for s in step_results)):
         if exc is not None and getattr(exc, "exception_type", "") in _INFRA_EXCEPTIONS:
             return (str(exc.exception_type), exc)
+    exc = getattr(result, "exception_info", None)
+    if _bridge_infra_errors(trial_dir):
+        return ("ModelServiceError", exc)
     # Trial._record_exception keeps only the first exception, so a verifier infra crash after a should-grade
     # agent exception (e.g. AgentTimeoutError) surfaces as verifier_result is None.
-    exc = getattr(result, "exception_info", None)
     verifier_result = getattr(result, "verifier_result", None)
     if verifier_result is None:
         policy = getattr(exc, "policy", None) if exc is not None else None
@@ -362,9 +378,14 @@ async def run(
             metadata=base_abort_meta,
         )
 
-    if (infra := _is_infra_failure(result)) is not None:
+    if (infra := _is_infra_failure(result, trial.paths.trial_dir)) is not None:
         cause, exc = infra
-        detail = f"{exc.exception_type}: {exc.exception_message}" if exc is not None else "verifier_result is None"
+        bridge_errs = _bridge_infra_errors(trial.paths.trial_dir)
+        detail = (
+            f"session_bridge infra_errors: {bridge_errs[0]}"
+            if cause == "ModelServiceError" and bridge_errs
+            else (f"{exc.exception_type}: {exc.exception_message}" if exc is not None else "verifier_result is None")
+        )
         is_lost_grader = cause in ("VerifierInfraError", "VerifierMissing") or (
             trial.paths.verifier_dir / "exported_output"
         ).is_dir()
