@@ -245,6 +245,23 @@ def _check_routed_experts_forcing_honored(meta_info: dict) -> None:
         )
 
 
+_POLICY_TOOL_PARSE_ERROR_TYPES = frozenset({"malformed_tool_call", "incomplete_tool_call"})
+
+
+def is_policy_tool_parse_error(status_code: int, body: bytes | str) -> bool:
+    """True when SGLang rejected a model-emitted malformed/incomplete tool call rather than failing internally."""
+    if status_code != 500 or not body:
+        return False
+    try:
+        payload = json.loads(body.decode("utf-8") if isinstance(body, (bytes, bytearray)) else body)
+    except (UnicodeDecodeError, ValueError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    err = payload.get("error", payload)
+    return isinstance(err, dict) and err.get("type") in _POLICY_TOOL_PARSE_ERROR_TYPES
+
+
 def extract_flagged_completion(
     session, request_body: dict, result: dict, image_token_counter: ImageTokenCounter | None = None
 ) -> tuple | None:
@@ -261,7 +278,11 @@ def extract_flagged_completion(
     except Exception:
         _record_model_call(session, failed=True)
         raise
-    _record_model_call(session, failed=result["status_code"] >= 500)
+    _record_model_call(
+        session,
+        failed=result["status_code"] >= 500
+        and not is_policy_tool_parse_error(result["status_code"], result.get("body", b"")),
+    )
     return completion
 
 

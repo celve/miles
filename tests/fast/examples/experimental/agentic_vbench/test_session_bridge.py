@@ -67,6 +67,19 @@ class _Upstream(BaseHTTPRequestHandler):
         b"toolong": (400, "This model's maximum context length is 9 tokens."),
         b"cut": (409, "cannot extend a truncated generation"),
         b"badimage": (400, "image content blocks must carry base64 data"),
+        b"malformed_tc": (
+            422,
+            json.dumps(
+                {
+                    "type": "error",
+                    "error": {
+                        "type": "malformed_tool_call",
+                        "message": "Malformed Qwen4 tool call: text outside a parameter",
+                    },
+                }
+            ),
+        ),
+        b"generic_422": (422, json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": "x"}})),
     }
 
     def log_message(self, *args):
@@ -366,3 +379,41 @@ def test_transcribe_route_is_404_without_whisper_url_and_marks_500_as_infra(tmp_
     finally:
         w_server.shutdown()
     assert r_err.status_code == 500 and bridge2.stats["infra_errors"]
+
+
+def test_malformed_qwen4_tool_call_is_policy_error_not_infra(tmp_path: Path, upstream: str):
+    from miles.rollout.session.core import extract_flagged_completion
+
+    sglang_malformed = json.dumps(
+        {
+            "object": "error",
+            "message": "Malformed Qwen4 tool call: text outside a parameter",
+            "type": "malformed_tool_call",
+            "param": None,
+            "code": 500,
+        }
+    ).encode()
+    sglang_server_err = json.dumps(
+        {"object": "error", "message": "Internal server error", "type": "InternalServerError", "code": 500}
+    ).encode()
+
+    sess = SimpleNamespace(last_model_call_failed=False)
+    assert extract_flagged_completion(sess, {}, {"status_code": 500, "body": sglang_malformed}) is None
+    assert sess.last_model_call_failed is False
+
+    assert extract_flagged_completion(sess, {}, {"status_code": 500, "body": sglang_server_err}) is None
+    assert sess.last_model_call_failed is True
+
+    port = find_available_port(18260)
+
+    async def call_bridge():
+        async with SessionBridge(_LocalSandbox(tmp_path, port), upstream, whisper_url="") as bridge, _client(port) as client:
+            r_mal = await client.post("/sessions/s1/v1/messages", content=b"malformed_tc")
+            r_gen = await client.post("/sessions/s1/v1/messages", content=b"generic_422")
+        return bridge, r_mal, r_gen
+
+    bridge, r_mal, r_gen = asyncio.run(call_bridge())
+    assert r_mal.status_code == 422 and r_gen.status_code == 422
+    assert any("malformed_tool_call" in e for e in bridge.stats["upstream_errors"])
+    assert not any("malformed_tool_call" in e for e in bridge.stats["infra_errors"])
+    assert any("HTTP 422:" in e for e in bridge.stats["infra_errors"])

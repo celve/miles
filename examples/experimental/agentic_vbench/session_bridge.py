@@ -37,8 +37,12 @@ def _error_body(kind: str, message: str) -> bytes:
 
 
 def _policy_caused(status: int, body: str) -> bool:
-    """Refusals the policy brought on itself: a history too long, or one extending a length-cut reply."""
-    return status == 409 or (status == 400 and _CONTEXT_LIMIT in body)
+    """Refusals the policy brought on itself: history too long, extending a cut reply, or a malformed tool call."""
+    return (
+        status == 409
+        or (status == 400 and _CONTEXT_LIMIT in body)
+        or (status == 422 and ('"malformed_tool_call"' in body or '"incomplete_tool_call"' in body))
+    )
 
 
 class SessionBridge:

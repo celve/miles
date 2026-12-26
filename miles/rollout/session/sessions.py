@@ -45,7 +45,7 @@ from miles.rollout.session.anthropic_adapter import (
 from miles.rollout.session.anthropic_adapter import _validate_anthropic_features, anthropic_adapter_available
 from miles.rollout.session.auth import extract_request_token, resolve_control_token, strip_auth_headers, tokens_match
 from miles.rollout.session.config import SessionServerConfig
-from miles.rollout.session.core import JSON_MEDIA_TYPE, SessionCore, _render_json
+from miles.rollout.session.core import JSON_MEDIA_TYPE, SessionCore, _render_json, is_policy_tool_parse_error
 from miles.rollout.session.errors import SessionError
 from miles.rollout.session.image_expansion import build_image_token_counter
 from miles.rollout.session.linear_trajectory import SessionRegistry
@@ -335,8 +335,13 @@ def setup_session_routes(
             return _anthropic_error_response(500, b"")
 
         if core_response.status_code != 200:
+            status_code = (
+                422
+                if is_policy_tool_parse_error(core_response.status_code, core_response.body)
+                else core_response.status_code
+            )
             return _anthropic_error_response(
-                core_response.status_code, core_response.body, dict(core_response.headers)
+                status_code, core_response.body, dict(core_response.headers)
             )
 
         try:
