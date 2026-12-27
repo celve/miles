@@ -198,16 +198,21 @@ def test_speech_attribution_trusts_high_source_audio_similarity_over_whisper_hal
         {"start": 0.0, "end": 5.0, "text": "Ac yn pwyfnol ymwrogeniad amsermaethu retracti wneud."},
         {"start": 10.0, "end": 13.0, "text": "Fabricated narrator summarizing brief keywords over ducked audio."},
         {"start": 13.0, "end": 14.5, "text": "into a one-way street."},
+        {"start": 15.0, "end": 19.0, "text": "If you are not prepared to be wrong you will never come up with anything original."},
     ]
-    src_segs = [{"start": 100.0, "end": 105.0, "text": "Jack Harhoff in the red corner."}]
+    src_segs = [
+        {"start": 100.0, "end": 105.0, "text": "Jack Harhoff in the red corner."},
+        {"start": 900.0, "end": 905.0, "text": "If you are not prepared to be wrong you will never come up with anything original."},
+    ]
     step_src_t = [100.0 + 0.5 * i for i in range(40)]
-    step_aud_sim = [0.95] * 20 + [0.42] * 20
+    step_aud_sim = [0.95] * 20 + [0.42] * 10 + [0.68] * 10
     res = rc._classify_speech_segments(rep_segs, src_segs, step_src_t, step_aud_sim)
     assert res["tagged_segments"][0]["kind"] == "SOURCE"
     assert res["tagged_segments"][1]["kind"] == "NOVEL/TTS"
     assert res["tagged_segments"][2]["kind"] == "NOVEL/TTS"
+    assert res["tagged_segments"][3]["kind"] == "NOVEL/TTS"
     assert res["source_speech_sec"] == pytest.approx(5.0)
-    assert res["novel_speech_sec"] == pytest.approx(4.5)
+    assert res["novel_speech_sec"] == pytest.approx(8.5)
 
 
 def test_verifier_classifies_list_root_solution_json_as_malformed_policy_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

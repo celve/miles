@@ -95,10 +95,11 @@ UNIVERSAL_CRAFT_ITEMS: tuple[dict[str, Any], ...] = (
         "weight": -15,
         "judge": "opus-vision",
         "criterion": (
-            "Mechanical Shortcut / Blind-Edit Fault: The edit clearly exhibits a mechanical shortcut rather than "
-            "genuine source-aware editing — specifically (a) uniform-interval or arbitrary blind slicing that "
-            "repeatedly chops source dialogue/shots mid-thought, OR (b) brief-parroting narration largely "
-            "disconnected from what is visible on screen, OR (c) unrequested synthetic narration on a source-audio brief."
+            "Mechanical Shortcut / Blind-Edit Fault: The edit clearly exhibits a mechanical blind shortcut rather than "
+            "source-aware editing — specifically (a) uniform-interval blind slicing or a single-chunk dump flagged in the "
+            "programmatic EDL audit, OR (b) brief-parroting narration largely disconnected from what is visible on screen, "
+            "OR (c) unrequested synthetic narration on a source-audio brief. Do NOT trigger this serious fault merely for "
+            "imperfect narrative transitions in a genuinely non-uniform, source-aware edit."
         ),
     },
 )

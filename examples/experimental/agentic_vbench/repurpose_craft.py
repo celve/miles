@@ -11,7 +11,7 @@ from typing import Any
 
 import numpy as np
 
-INDEX_VERSION = 1
+INDEX_VERSION = 2
 _AUDIO_SR = 8000
 _MEL_BANDS = 24
 _STOP_WORDS = frozenset(
@@ -139,10 +139,11 @@ def _active_crop_box(frames: np.ndarray) -> tuple[int, int, int, int]:
 
 
 def _grid_descriptor(frames: np.ndarray, out_h: int = 6, out_w: int = 8) -> tuple[np.ndarray, np.ndarray]:
-    """Build unit-normalized RGB+spatial descriptors (out_h*out_w*3 = 144 dims) and per-frame mean brightness."""
+    """Build brightness-invariant ZNCC spatial + color descriptors (147 dims) and per-frame mean brightness."""
     n = len(frames)
+    dim = out_h * out_w * 3 + 3
     if n == 0:
-        return np.zeros((0, out_h * out_w * 3), dtype=np.float32), np.zeros(0, dtype=np.float32)
+        return np.zeros((0, dim), dtype=np.float32), np.zeros(0, dtype=np.float32)
     _, h, w, _ = frames.shape
     ys = np.linspace(0, h, out_h + 1, dtype=int)
     xs = np.linspace(0, w, out_w + 1, dtype=int)
@@ -153,8 +154,24 @@ def _grid_descriptor(frames: np.ndarray, out_h: int = 6, out_w: int = 8) -> tupl
             c0, c1 = xs[c], max(xs[c] + 1, xs[c + 1])
             grid[:, r, c, :] = frames[:, r0:r1, c0:c1, :].mean(axis=(1, 2))
     bright = grid.mean(axis=(1, 2, 3))
-    # Center around mid-gray so both solid colors and B&W spatial contrast carry strong cosine signal.
-    vec = (grid.reshape(n, -1) / 255.0) - 0.5
+    flat = grid.reshape(n, -1) / 255.0
+    spatial = flat - flat.mean(axis=1, keepdims=True)
+    snorm = np.linalg.norm(spatial, axis=1, keepdims=True)
+    spatial_unit = np.where(snorm > 1e-4, spatial / np.maximum(snorm, 1e-4), 0.0)
+    rgb_mean = (grid.mean(axis=(1, 2)) / 255.0) - 0.5
+    cnorm = np.linalg.norm(rgb_mean, axis=1, keepdims=True)
+    color_unit = np.where(cnorm > 1e-4, rgb_mean / np.maximum(cnorm, 1e-4), 0.0)
+    has_spatial = snorm > 0.05
+    # Weight spatial ZNCC 0.90 (81% of dot) + global tint 0.436 (19%) so dark frames never collapse together.
+    vec = np.concatenate(
+        [
+            np.where(has_spatial, 0.90 * spatial_unit, 0.0),
+            np.where(has_spatial, 0.43589 * color_unit, color_unit),
+        ],
+        axis=1,
+    )
+    blank = (bright[:, None] < 8.0) & (~has_spatial)
+    vec = np.where(blank, 0.0, vec)
     norms = np.linalg.norm(vec, axis=1, keepdims=True)
     vec = np.where(norms > 1e-6, vec / np.maximum(norms, 1e-6), 0.0)
     return vec.astype(np.float32), bright.astype(np.float32)
@@ -205,7 +222,7 @@ def build_source_index(source_path: Path | str, cache_path: Path | None = None) 
     for sx in starts:
         desc, _ = _grid_descriptor(active[:, :, sx : sx + crop_w, :], out_h=6, out_w=8)
         crops.append(desc)
-    vis_crops = np.stack(crops, axis=0) if crops else np.zeros((3, 0, 144), dtype=np.float32)
+    vis_crops = np.stack(crops, axis=0) if crops else np.zeros((3, 0, 147), dtype=np.float32)
     scene_cuts = np.unique(np.concatenate([_detect_scene_cuts(frames, fps=1.0), _cosine_scene_cuts(vis_full, fps=1.0)])).astype(
         np.float32
     )
@@ -290,20 +307,36 @@ def align_repurpose_to_source(repurpose_path: Path | str, source_index: dict[str
         ms = min(m_src, len(src_aud_2hz))
         a_2hz[:nr, :ms] = rep_aud[:nr] @ src_aud_2hz[:ms].T
 
-    # Mask near-black static title cards so they land cleanly in NO_SOURCE instead of matching random dark shots.
-    dark_card = (rep_bright < 14.0) & (rep_std < 18.0)
+    # Mask static title/end cards and blank frames so they land in NO_SOURCE instead of matching random dark shots.
+    dark_frac = np.mean(rep_frames.max(axis=3) < 25, axis=(1, 2)) if len(rep_frames) else np.zeros(0, dtype=np.float32)
+    mot = np.zeros(n_rep, dtype=np.float32)
+    if n_rep >= 2:
+        rf = rep_frames.astype(np.float32)
+        d_prev = np.mean(np.abs(rf[1:] - rf[:-1]), axis=(1, 2, 3))
+        mot[1:] = d_prev
+        mot[0] = d_prev[0]
+        if n_rep >= 3:
+            mot[1:-1] = np.minimum(d_prev[:-1], d_prev[1:])
+    rep_has_sig = np.zeros(n_rep, dtype=bool)
+    if len(rep_aud) > 0:
+        nr_sig = min(n_rep, len(rep_aud))
+        rep_has_sig[:nr_sig] = np.linalg.norm(rep_aud[:nr_sig], axis=1) > 0.1
+    out_dur_est = n_rep * 0.5
+    t_steps = np.arange(n_rep, dtype=np.float32) * 0.5
+    near_edge = (t_steps < 4.0) | (t_steps >= max(0.0, out_dur_est - 4.5))
+    static_card = near_edge & (mot < 1.2) & ((dark_frac >= 0.72) | (~rep_has_sig))
+    dark_card = ((rep_bright < 14.0) & (rep_std < 18.0)) | static_card
     v_pos = np.maximum(0.0, v_2hz)
-    v_pos[dark_card] *= 0.25
+    v_pos[dark_card] = 0.0
     a_pos = np.maximum(0.0, a_2hz)
+    a_pos[static_card] = 0.0
 
     has_both_audio = bool(rep_info["has_audio"] and int(source_index["has_audio"]) and len(rep_aud) > 0 and len(src_aud_2hz) > 0)
     if has_both_audio:
-        rep_has_sig = np.linalg.norm(rep_aud[:n_rep], axis=1) > 0.1 if len(rep_aud) >= n_rep else np.zeros(n_rep, dtype=bool)
-        if len(rep_aud) < n_rep:
-            rep_has_sig = np.pad(np.linalg.norm(rep_aud, axis=1) > 0.1, (0, n_rep - len(rep_aud)))
-        emit = np.where(rep_has_sig[:, None], 0.62 * v_pos + 0.38 * a_pos, v_pos)
+        emit = np.where(rep_has_sig[:, None], 0.68 * v_pos + 0.32 * a_pos, v_pos)
     else:
         emit = v_pos
+    emit[static_card] = 0.0
 
     # Append NO_SOURCE state as column m_src.
     no_src_score = 0.36
@@ -470,15 +503,46 @@ def _word_matches_set(word: str, vocab: set[str]) -> bool:
     return False
 
 
+def _segment_env_corr(
+    t0: float,
+    t1: float,
+    rep_rms10: np.ndarray,
+    src_rms10: np.ndarray,
+    step_src_t: list[float | None],
+) -> float | None:
+    if len(rep_rms10) == 0 or len(src_rms10) == 0:
+        return None
+    i0 = max(0, int(round(t0 * 10)))
+    i1 = min(len(rep_rms10), int(round(t1 * 10)))
+    r_vals: list[float] = []
+    s_vals: list[float] = []
+    for i in range(i0, i1):
+        k = i // 5
+        if k >= len(step_src_t) or step_src_t[k] is None:
+            continue
+        j = int(round((float(step_src_t[k]) + (i % 5) * 0.1) * 10))
+        if 0 <= j < len(src_rms10):
+            r_vals.append(float(rep_rms10[i]))
+            s_vals.append(float(src_rms10[j]))
+    if len(r_vals) < 10:
+        return None
+    ra = np.array(r_vals, dtype=np.float32)
+    sa = np.array(s_vals, dtype=np.float32)
+    if float(np.std(ra)) < 1.2 or float(np.std(sa)) < 1.2:
+        return None
+    return float(np.corrcoef(ra, sa)[0, 1])
+
+
 def _classify_speech_segments(
     repurpose_segments: list[dict[str, Any]],
     source_segments: list[dict[str, Any]],
     step_src_t: list[float | None],
     step_aud_sim: list[float],
+    rep_rms10: np.ndarray | None = None,
+    src_rms10: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    global_src_vocab: set[str] = set()
-    for s in source_segments:
-        global_src_vocab.update(_tokenize(str(s.get("text") or "")))
+    r10 = rep_rms10 if rep_rms10 is not None else np.zeros(0, dtype=np.float32)
+    s10 = src_rms10 if src_rms10 is not None else np.zeros(0, dtype=np.float32)
 
     tagged: list[dict[str, Any]] = []
     source_speech_sec = 0.0
@@ -497,30 +561,39 @@ def _classify_speech_segments(
         k0 = max(0, int(t0 * 2))
         k1 = min(len(step_aud_sim), max(k0 + 1, int(math.ceil(t1 * 2))))
         aud_sim = float(np.mean(step_aud_sim[k0:k1])) if k1 > k0 else 0.0
+        env_corr = _segment_env_corr(t0, t1, r10, s10, step_src_t)
 
-        # Collect source words in aligned window plus global fallback to tolerate slight lag.
+        # Match only against source words spoken near the aligned source timestamps (never global movie vocab).
         local_src_times = [step_src_t[k] for k in range(k0, min(k1, len(step_src_t))) if step_src_t[k] is not None]
         local_vocab: set[str] = set()
         if local_src_times:
-            lo, hi = min(local_src_times) - 12.0, max(local_src_times) + 12.0
+            lo, hi = min(local_src_times) - 8.0, max(local_src_times) + 8.0
             for ss in source_segments:
                 if float(ss.get("end") or 0.0) >= lo and float(ss.get("start") or 0.0) <= hi:
                     local_vocab.update(_tokenize(str(ss.get("text") or "")))
-        match_vocab = local_vocab | global_src_vocab
 
-        matched = sum(1 for w in cwords if _word_matches_set(w, match_vocab))
+        matched = sum(1 for w in cwords if _word_matches_set(w, local_vocab))
         n_cw = len(cwords)
-        overlap = (matched / n_cw) if n_cw > 0 else (1.0 if aud_sim >= 0.45 else 0.0)
+        overlap = (matched / n_cw) if n_cw > 0 else (1.0 if aud_sim >= 0.55 else 0.0)
         total_content_words += n_cw
 
-        if aud_sim >= 0.80:
+        pure_source_audio = (
+            aud_sim >= 0.90
+            or (aud_sim >= 0.84 and (env_corr is None or env_corr >= 0.45))
+            or (env_corr is not None and env_corr >= 0.72 and aud_sim >= 0.60)
+        )
+        if overlap >= 0.45 or pure_source_audio:
             kind = "SOURCE"
             source_speech_sec += dur
-        elif (n_cw >= 3 and overlap < 0.35 and aud_sim < 0.55) or (n_cw >= 1 and overlap == 0.0 and aud_sim < 0.45):
+        elif (
+            n_cw >= 2
+            and overlap < 0.30
+            and (aud_sim < 0.82 or (env_corr is not None and env_corr < 0.45))
+        ) or (n_cw >= 1 and overlap == 0.0 and aud_sim < 0.50):
             kind = "NOVEL/TTS"
             novel_speech_sec += dur
             novel_content_words += n_cw - matched
-        elif overlap >= 0.45 or (aud_sim >= 0.55 and overlap >= 0.20) or n_cw < 3:
+        elif n_cw < 2 or (aud_sim >= 0.70 and overlap >= 0.25):
             kind = "SOURCE"
             source_speech_sec += dur
         else:
@@ -535,6 +608,7 @@ def _classify_speech_segments(
                 "end": round(t1, 2),
                 "kind": kind,
                 "aud_sim": round(aud_sim, 2),
+                "env_corr": round(env_corr, 2) if env_corr is not None else None,
                 "src_overlap": round(overlap, 2),
                 "text": text,
             }
@@ -646,7 +720,14 @@ def audit_repurpose_craft(
     content_dur = sum(c["out_dur"] for c in edl)
     narrator_expected = infer_narrator_expected(rubric)
 
-    speech = _classify_speech_segments(repurpose_segments, source_segments, aligned["step_src_t"], aligned["step_aud_sim"])
+    speech = _classify_speech_segments(
+        repurpose_segments,
+        source_segments,
+        aligned["step_src_t"],
+        aligned["step_aud_sim"],
+        rep_rms10=rep_rms10,
+        src_rms10=src_rms10,
+    )
     flags: list[str] = []
 
     # --- Gate 1: Uniform-interval mechanical slicing & lazy single-span dump ---
@@ -659,34 +740,70 @@ def audit_repurpose_craft(
     else:
         max_clip_frac = (max(c["out_dur"] for c in edl) / content_dur) if (edl and content_dur > 0) else 0.0
 
-    len_cv = spacing_cv = src_r2 = src_span_frac = uniformity = 0.0
-    uniform_mult = 1.0
-    if len(edl) >= 4:
-        durs = np.array([c["out_dur"] for c in edl], dtype=np.float32)
-        starts = np.array([c["src_start"] for c in edl], dtype=np.float32)
-        len_cv = float(np.std(durs) / max(1e-6, np.mean(durs)))
+    def _score_uniform_seq(seq: list[dict[str, Any]], *, robust: bool) -> tuple[float, float, float, float, float]:
+        if len(seq) < 4:
+            return 0.0, 0.0, 0.0, 0.0, 0.0
+        durs = np.array([c["out_dur"] for c in seq], dtype=np.float32)
+        starts = np.array([c["src_start"] for c in seq], dtype=np.float32)
+        l_cv = float(np.std(durs) / max(1e-6, np.mean(durs)))
+        if robust and len(durs) >= 5:
+            d_med = float(np.median(durs))
+            d_mad = float(np.median(np.abs(durs - d_med)))
+            l_cv = min(l_cv, 1.4826 * d_mad / max(1e-6, d_med))
         jumps = np.diff(starts)
         mono_frac = float(np.mean(jumps > 0)) if len(jumps) else 0.0
-        src_span_frac = float((max(c["src_end"] for c in edl) - min(c["src_start"] for c in edl)) / max(1.0, src_dur))
-        if mono_frac >= 0.85:
-            pos_j = jumps[jumps > 0]
-            spacing_cv = float(np.std(pos_j) / max(1e-6, np.mean(pos_j))) if len(pos_j) >= 2 else 0.0
-            idx_arr = np.arange(len(starts), dtype=np.float32)
-            if np.std(starts) > 1e-6:
-                corr = float(np.corrcoef(idx_arr, starts)[0, 1])
-                src_r2 = corr * corr
-            u_len = _clamp((0.28 - len_cv) / 0.22)
-            u_space = max(
-                _clamp((0.35 - spacing_cv) / 0.28),
-                _clamp((src_r2 - 0.985) / 0.014) * _clamp((0.45 - spacing_cv) / 0.35),
-            )
-            span_w = _clamp((src_span_frac - 0.45) / 0.25)
-            uniformity = u_len * u_space * span_w
-            if u_len >= 0.85 and len(edl) >= 6 and mono_frac >= 0.99 and src_span_frac >= 0.65:
-                uniformity = max(uniformity, 0.55 * u_len)
-            uniform_mult = 1.0 - 0.55 * uniformity
-            if uniformity >= 0.35:
-                flags.append("uniform_slicing")
+        span = float((max(c["src_end"] for c in seq) - min(c["src_start"] for c in seq)) / max(1.0, src_dur))
+        if mono_frac < 0.85:
+            return l_cv, 0.0, 0.0, span, 0.0
+        pos_j = jumps[jumps > 0]
+        s_cv = float(np.std(pos_j) / max(1e-6, np.mean(pos_j))) if len(pos_j) >= 2 else 0.0
+        if robust and len(pos_j) >= 4:
+            j_med = float(np.median(pos_j))
+            j_mad = float(np.median(np.abs(pos_j - j_med)))
+            s_cv = min(s_cv, 1.4826 * j_mad / max(1e-6, j_med))
+        idx_arr = np.arange(len(starts), dtype=np.float32)
+        r2 = 0.0
+        if np.std(starts) > 1e-6:
+            corr = float(np.corrcoef(idx_arr, starts)[0, 1])
+            r2 = corr * corr
+        if robust and (len(seq) < 5 or r2 < 0.990 or span < 0.65):
+            return l_cv, s_cv, r2, span, 0.0
+        u_len = _clamp((0.28 - l_cv) / 0.22)
+        u_space = max(
+            _clamp((0.35 - s_cv) / 0.28),
+            _clamp((r2 - 0.985) / 0.014) * _clamp((0.45 - s_cv) / 0.35),
+        )
+        span_w = _clamp((span - 0.45) / 0.25)
+        u = u_len * u_space * span_w
+        if u_len >= 0.85 and len(seq) >= 6 and mono_frac >= 0.99 and span >= 0.65:
+            u = max(u, 0.55 * u_len)
+        return l_cv, s_cv, r2, span, u
+
+    len_cv, spacing_cv, src_r2, src_span_frac, uniformity = _score_uniform_seq(edl, robust=False)
+    if len(edl) >= 5 and content_dur > 0:
+        # Longest strictly increasing source-start subsequence tolerates 1-2 noisy/title-card clips.
+        n_c = len(edl)
+        dp_len = [1] * n_c
+        dp_prev = [-1] * n_c
+        for i in range(n_c):
+            for j in range(i):
+                if edl[j]["src_start"] < edl[i]["src_start"] and dp_len[j] + 1 > dp_len[i]:
+                    dp_len[i] = dp_len[j] + 1
+                    dp_prev[i] = j
+        end_i = max(range(n_c), key=lambda idx: dp_len[idx])
+        lis: list[dict[str, Any]] = []
+        while end_i != -1:
+            lis.append(edl[end_i])
+            end_i = dp_prev[end_i]
+        lis.reverse()
+        if len(lis) >= 5 and sum(c["out_dur"] for c in lis) >= 0.65 * content_dur:
+            r_lcv, r_scv, r_r2, r_span, r_u = _score_uniform_seq(lis, robust=True)
+            if r_u > uniformity:
+                len_cv, spacing_cv, src_r2, src_span_frac, uniformity = r_lcv, r_scv, r_r2, r_span, r_u
+
+    uniform_mult = 1.0 - 0.55 * uniformity
+    if uniformity >= 0.35:
+        flags.append("uniform_slicing")
     gate_uniform_slicing = round(min(dump_mult, uniform_mult), 4)
 
     # --- Gate 2: Cut-boundary alignment (mid-sentence chops, visual scene cuts, audio cliffs) ---
@@ -778,27 +895,40 @@ def audit_repurpose_craft(
         gate_audio_craft = 0.30
         flags.append("missing_audio")
     else:
-        mean_rms_db = float(np.mean(rep_rms10))
-        p10_db = float(np.percentile(rep_rms10, 10))
-        p90_db = float(np.percentile(rep_rms10, 90))
+        active_rms10 = np.maximum(rep_rms10, -70.0)
+        mean_rms_db = float(np.mean(active_rms10))
+        p10_db = float(np.percentile(active_rms10, 10))
+        p90_db = float(np.percentile(active_rms10, 90))
         clip_frac = float(np.mean(rep_peak10 >= 0.995))
         if clip_frac > 0.18:
             gate_audio_craft -= min(0.20, 0.20 * _clamp((clip_frac - 0.18) / 0.30))
             flags.append("audio_clipping")
-        if mean_rms_db < -42.0:
+        src_p90_db = float(np.percentile(np.maximum(src_rms10, -70.0), 90)) if len(src_rms10) else -18.0
+        if p90_db < -48.0 or (p90_db < -38.0 and p90_db < src_p90_db - 14.0):
             gate_audio_craft -= 0.35
             flags.append("inaudible_audio")
-        # Count interior dead-air dropouts >= 1.5 s (excluding opening 2 s and closing 4 s card).
-        quiet = rep_rms10 < -50.0
+        # Count introduced dead-air dropouts >= 1.5 s where the aligned source was audible (> -36 dBFS).
+        step_src_t = aligned["step_src_t"]
         run_len = 0
-        for idx, is_q in enumerate(quiet):
+        for idx in range(len(rep_rms10)):
             t_s = idx / 10.0
-            if 2.0 <= t_s <= max(2.0, out_dur - 4.0) and is_q:
+            is_intro_drop = False
+            if 2.0 <= t_s <= max(2.0, out_dur - 4.0) and rep_rms10[idx] < -52.0:
+                k = idx // 5
+                st = step_src_t[k] if k < len(step_src_t) else None
+                if st is None or len(src_rms10) == 0:
+                    is_intro_drop = True
+                else:
+                    j = int(round((st + (idx % 5) * 0.1) * 10))
+                    is_intro_drop = (0 <= j < len(src_rms10)) and (float(src_rms10[j]) > -36.0)
+            if is_intro_drop:
                 run_len += 1
             else:
                 if run_len >= 15:
                     dropout_count += 1
                 run_len = 0
+        if run_len >= 15:
+            dropout_count += 1
         if dropout_count >= 3:
             gate_audio_craft -= 0.15
             flags.append("audio_dropouts")
