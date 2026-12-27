@@ -1,0 +1,283 @@
+"""Offline tests for the cua-synth verified-package -> OSWorld RL bridge."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
+
+
+def _write_package(root: Path, task_id: str, *, setup_code: str = "def setup(env): pass\n", verifier_code: str | None = None) -> Path:
+    pkg = root / task_id
+    pkg.mkdir(parents=True)
+    (pkg / "task.json").write_text(json.dumps({"instruction": f"solve {task_id}"}))
+    (pkg / "initial_setup.py").write_text(setup_code)
+    (pkg / "verifier.py").write_text(
+        verifier_code
+        or (
+            "from types import SimpleNamespace\n"
+            "def capture(env, archive_dir): return {'ok': True, 'dir': str(archive_dir)}\n"
+            "def grade(facts): return SimpleNamespace(status='pass', reasons=())\n"
+        )
+    )
+    return pkg
+
+
+@pytest.mark.parametrize(
+    "result,expected",
+    [
+        ({"status": "pass", "reasons": []}, 1.0),
+        ({"status": "fail", "reasons": ["mismatch"]}, 0.0),
+        ({"status": "invalid", "reasons": ["reader error"]}, -1.0),
+        ({"status": "other"}, -1.0),
+        ({}, -1.0),
+        (None, -1.0),
+    ],
+)
+def test_cua_synth_reward_maps_pass_fail_and_invalid(result, expected):
+    from examples.experimental.cua_eval.osworld import cua_synth_pools
+
+    assert cua_synth_pools.cua_synth_reward(result) == expected
+
+
+def test_to_osworld_builds_cua_synth_package_spec(tmp_path):
+    from examples.experimental.cua_eval.osworld import cua_synth_pools
+
+    pkg = _write_package(tmp_path, "calc-pivot-abc-101")
+    task = cua_synth_pools.to_osworld(pkg, category="calc")
+    assert task["id"] == "calc-pivot-abc-101"
+    assert task["instruction"] == "solve calc-pivot-abc-101"
+    assert task["source"] == "cua_synth"
+    assert task["related_apps"] == ["calc"]
+    assert task["config"] == [
+        {
+            "type": "cua_synth_package",
+            "parameters": {
+                "package_dir": str(pkg.resolve()),
+                "template": cua_synth_pools.DEFAULT_TEMPLATE,
+            },
+        }
+    ]
+    assert task["evaluator"] == {
+        "func": "cua_synth_reward",
+        "result": {
+            "type": "cua_synth_package",
+            "package_dir": str(pkg.resolve()),
+            "template": cua_synth_pools.DEFAULT_TEMPLATE,
+        },
+    }
+
+
+@pytest.mark.parametrize("missing", ("task.json", "initial_setup.py", "verifier.py"))
+def test_to_osworld_fails_loudly_on_missing_required_file(tmp_path, missing):
+    from examples.experimental.cua_eval.osworld import cua_synth_pools
+
+    pkg = _write_package(tmp_path, "t1")
+    (pkg / missing).unlink()
+    with pytest.raises(FileNotFoundError):
+        cua_synth_pools.to_osworld(pkg)
+
+
+def test_materialize_reads_envelopes_and_remaps_packages_root(tmp_path):
+    from examples.experimental.cua_eval.osworld import cua_synth_pools
+
+    pkg_root = tmp_path / "remote_packages"
+    _write_package(pkg_root, "t1")
+    _write_package(pkg_root, "t2")
+    envelopes = tmp_path / "envelopes.jsonl"
+    envelopes.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "task_id": "t1",
+                        "category": "calc",
+                        "instruction": "inst 1",
+                        "package_ref": "packages/t1@sha256:aaa",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "task_id": "t2",
+                        "category": "gimp",
+                        "instruction": "inst 2",
+                        "package_ref": "packages/t2@sha256:bbb",
+                    }
+                ),
+            ]
+        )
+        + "\n"
+    )
+    out = tmp_path / "materialized"
+    meta = cua_synth_pools.materialize(envelopes, out, packages_root=pkg_root)
+    assert json.loads(meta.read_text()) == {"cua_synth": ["t1", "t2"]}
+    t1 = json.loads((out / "examples" / "cua_synth" / "t1.json").read_text())
+    assert t1["instruction"] == "inst 1"
+    assert t1["config"][0]["parameters"]["package_dir"] == str((pkg_root / "t1").resolve())
+
+
+def test_install_hooks_setup_capture_and_grade_without_closing_sandbox(tmp_path, monkeypatch):
+    from examples.experimental.cua_eval.osworld import cua_synth_pools
+
+    events: list[str] = []
+
+    class FakeSandbox:
+        sandbox_id = "sbx-1"
+
+        def kill(self):
+            events.append("sandbox.kill")
+
+    class FakeDesktop:
+        def __init__(self, sandbox, template):
+            self.sandbox = sandbox
+            self.template = template
+
+        def close(self):
+            events.append("desktop.close")
+
+    def fake_load_script(package_dir: Path, name: str):
+        import importlib.util
+
+        path = Path(package_dir) / f"{name}.py"
+        spec = importlib.util.spec_from_file_location(f"test_pkg_{Path(package_dir).name}_{name}", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    cua_pkg = types.ModuleType("cua_synth")
+    cua_shared = types.ModuleType("cua_synth.shared")
+    cua_sandbox = types.ModuleType("cua_synth.shared.sandbox")
+    cua_sandbox.Desktop = FakeDesktop
+    cua_sandbox.load_script = fake_load_script
+    monkeypatch.setitem(sys.modules, "cua_synth", cua_pkg)
+    monkeypatch.setitem(sys.modules, "cua_synth.shared", cua_shared)
+    monkeypatch.setitem(sys.modules, "cua_synth.shared.sandbox", cua_sandbox)
+
+    class FakeSetupController:
+        pass
+
+    class FakeDesktopEnv:
+        def __init__(self):
+            self.provider = types.SimpleNamespace(sandbox=FakeSandbox())
+            self.path_to_vm = "osworld-verified-0df8233265"
+            self.setup_controller = None
+
+        def _start_emulator(self):
+            events.append("start_emulator")
+            self.setup_controller = FakeSetupController()
+
+    de_pkg = types.ModuleType("desktop_env")
+    de_mod = types.ModuleType("desktop_env.desktop_env")
+    de_mod.DesktopEnv = FakeDesktopEnv
+    ctrl_pkg = types.ModuleType("desktop_env.controllers")
+    setup_mod = types.ModuleType("desktop_env.controllers.setup")
+    setup_mod.SetupController = FakeSetupController
+    eval_pkg = types.ModuleType("desktop_env.evaluators")
+    getters_mod = types.ModuleType("desktop_env.evaluators.getters")
+    metrics_mod = types.ModuleType("desktop_env.evaluators.metrics")
+    eval_pkg.getters = getters_mod
+    eval_pkg.metrics = metrics_mod
+
+    for name, mod in (
+        ("desktop_env", de_pkg),
+        ("desktop_env.desktop_env", de_mod),
+        ("desktop_env.controllers", ctrl_pkg),
+        ("desktop_env.controllers.setup", setup_mod),
+        ("desktop_env.evaluators", eval_pkg),
+        ("desktop_env.evaluators.getters", getters_mod),
+        ("desktop_env.evaluators.metrics", metrics_mod),
+    ):
+        monkeypatch.setitem(sys.modules, name, mod)
+
+    cua_synth_pools.install()
+    cua_synth_pools.install()
+
+    pkg = _write_package(
+        tmp_path,
+        "pkg-ok",
+        setup_code="def setup(env): env.sandbox.ran_setup = env.template\n",
+        verifier_code=(
+            "from types import SimpleNamespace\n"
+            "def capture(env, archive_dir): return {'tpl': env.template, 'sbx': env.sandbox.sandbox_id}\n"
+            "def grade(facts): return SimpleNamespace(status='pass', reasons=())\n"
+        ),
+    )
+
+    env = FakeDesktopEnv()
+    env._start_emulator()
+    assert events == ["start_emulator"]
+    assert env.setup_controller._cua_synth_env is env
+
+    env.setup_controller._cua_synth_package_setup(package_dir=str(pkg), template="tpl-x")
+    assert env.provider.sandbox.ran_setup == "tpl-x"
+
+    got = getters_mod.get_cua_synth_package(env, {"package_dir": str(pkg), "template": "tpl-x"})
+    assert got == {"status": "pass", "reasons": []}
+    assert metrics_mod.cua_synth_reward(got) == 1.0
+    assert "desktop.close" not in events and "sandbox.kill" not in events
+
+    broken_pkg = _write_package(
+        tmp_path,
+        "pkg-err",
+        verifier_code="def capture(env, archive_dir): raise RuntimeError('reader exploded')\n",
+    )
+    bad = getters_mod.get_cua_synth_package(env, {"package_dir": str(broken_pkg)})
+    assert bad["status"] == "invalid"
+    assert "reader exploded" in bad["reasons"][0]
+    assert metrics_mod.cua_synth_reward(bad) == -1.0
+
+
+def test_setup_without_agentenv_sandbox_raises():
+    from examples.experimental.cua_eval.osworld import cua_synth_pools
+
+    with pytest.raises(RuntimeError, match="sandbox"):
+        cua_synth_pools._cua_synth_package_setup(object(), package_dir="/nonexistent")
+
+
+def test_invalid_verdict_raises_infra_abort_in_rl_agent(monkeypatch):
+    from examples.experimental.cua_eval.osworld import cua_synth_pools, rl_agent
+    from miles.rollout.agentic.agent_function import InfraAbort
+
+    monkeypatch.setattr(rl_agent, "_prepare_process", lambda: Path("/nonexistent"))
+    monkeypatch.setattr(rl_agent, "_upstream_run_args", lambda _osworld: types.SimpleNamespace())
+    monkeypatch.setattr(
+        rl_agent,
+        "_run_episode",
+        lambda *a, **k: {"scores": [cua_synth_pools.cua_synth_reward({"status": "invalid"})], "steps": 5},
+    )
+    with pytest.raises(InfraAbort) as exc_info:
+        asyncio.run(rl_agent.run("http://session", metadata={"example": {"id": "t", "instruction": "i"}}))
+    assert exc_info.value.exit_status == "ungraded"
+
+
+def test_rl_agent_prepare_process_installs_cua_synth_pools(tmp_path, monkeypatch):
+    from examples.experimental.cua_eval.osworld import (
+        cua_synth_pools,
+        provider,
+        rl_agent,
+        rl_pools,
+        run_qwen,
+    )
+
+    fake_osworld = tmp_path / "OSWorld"
+    (fake_osworld / "scripts" / "python").mkdir(parents=True)
+    (fake_osworld / "scripts" / "python" / "run_multienv_qwen.py").write_text("")
+    monkeypatch.setenv("OSWORLD_DIR", str(fake_osworld))
+    monkeypatch.chdir(tmp_path)
+
+    called: list[str] = []
+    monkeypatch.setattr(provider, "install", lambda: called.append("provider"))
+    monkeypatch.setattr(rl_pools, "install", lambda: called.append("rl_pools"))
+    monkeypatch.setattr(cua_synth_pools, "install", lambda: called.append("cua_synth_pools"))
+    monkeypatch.setattr(run_qwen, "allow_agentenv_choice", lambda: called.append("allow"))
+    monkeypatch.setattr(run_qwen, "pin_thinking", lambda: called.append("pin"))
+    monkeypatch.setattr(run_qwen, "replay_reasoning_separately", lambda: called.append("replay"))
+
+    rl_agent._prepare_process()
+    assert "cua_synth_pools" in called

@@ -121,12 +121,14 @@ def _prepare_process() -> Path:
     os.chdir(osworld)
     os.environ.setdefault("OSWORLD_RECORDING_UPDATE", "off")
 
+    from .cua_synth_pools import install as install_cua_synth_pools
     from .provider import install
     from .rl_pools import install as install_rl_pools
     from .run_qwen import allow_agentenv_choice, pin_thinking, replay_reasoning_separately
 
     install()
     install_rl_pools()
+    install_cua_synth_pools()
     # The patches evaluation runs under, from the same place, so training and evaluation cannot drift.
     allow_agentenv_choice()
     pin_thinking()

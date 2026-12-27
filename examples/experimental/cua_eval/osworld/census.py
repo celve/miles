@@ -44,6 +44,7 @@ def _row_key(row: dict) -> tuple:
 def run_one(domain: str, task_id: str, mode: str, provider_name: str, cache_dir: str) -> dict:
     import requests
 
+    from .cua_synth_pools import install as install_cua_synth_pools
     from .provider import install
     from .rl_pools import install as install_rl_pools
 
@@ -51,6 +52,7 @@ def run_one(domain: str, task_id: str, mode: str, provider_name: str, cache_dir:
     install()
     # Each worker registers for itself; a registration in the parent does not survive the pool.
     install_rl_pools()
+    install_cua_synth_pools()
     from desktop_env.desktop_env import DesktopEnv
 
     task = json.loads(Path(f"evaluation_examples/examples/{domain}/{task_id}.json").read_text())
