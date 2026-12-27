@@ -71,6 +71,7 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     vbench_template_map_file: str = _from_env("VBENCH_TEMPLATE_MAP_FILE", "")
     vbench_whisper_url: str = _from_env("VBENCH_WHISPER_URL", "")
     vbench_kimi_url: str = _from_env("VBENCH_KIMI_URL", "")
+    vbench_source_index_dir: str = _from_env("VBENCH_SOURCE_INDEX_DIR", "")
     vbench_max_concurrent_uploads: int = field(
         default_factory=lambda: int(os.environ.get("VBENCH_MAX_CONCURRENT_UPLOADS", "32"))
     )
@@ -145,6 +146,8 @@ def _worker_env(args: ScriptArgs) -> dict[str, str]:
         out["VBENCH_WHISPER_URL"] = args.vbench_whisper_url
     if args.vbench_kimi_url:
         out["VBENCH_KIMI_URL"] = args.vbench_kimi_url
+    if args.vbench_source_index_dir:
+        out["VBENCH_SOURCE_INDEX_DIR"] = args.vbench_source_index_dir
     return out
 
 

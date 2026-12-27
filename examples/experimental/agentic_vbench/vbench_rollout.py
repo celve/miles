@@ -140,6 +140,13 @@ def classify_episode(parts: Sample | list[Sample]) -> dict[str, Any]:
     }
 
 
+def is_repurpose_kimi_outage(
+    *, repurpose_finished: int, kimi_lost: int, total_lost: int, total_finished: int
+) -> bool:
+    """Return True when >5% of finished Repurpose edits lost grading to Kimi errors."""
+    return kimi_lost >= 2 and repurpose_finished > 0 and (kimi_lost / repurpose_finished) > 0.05
+
+
 def _probe_kimi_once(kimi_url: str, timeout: float = 60.0) -> bool:
     try:
         with urllib.request.urlopen(f"{kimi_url.rstrip('/')}/probe", timeout=timeout) as resp:
@@ -226,13 +233,16 @@ async def generate_vbench_rollout_async(
 
     events: list[dict[str, Any]] = []
     finished_edits = 0
+    repurpose_finished_edits = 0
     lost_graders = 0
     kimi_lost_graders = 0
     kimi_pauses = 0
     last_pause_lost_count = 0
+    last_kimi_pause_count = 0
 
     def _audit_payload() -> dict[str, Any]:
         rate = (lost_graders / finished_edits) if finished_edits > 0 else 0.0
+        kimi_rate = (kimi_lost_graders / repurpose_finished_edits) if repurpose_finished_edits > 0 else 0.0
         return {
             "rollout_id": rollout_id,
             "target_groups": target_data_size,
@@ -241,9 +251,11 @@ async def generate_vbench_rollout_async(
             "refills_by_family": dict(refills_by_family),
             "episodes_total": len(events),
             "finished_edits": finished_edits,
+            "repurpose_finished_edits": repurpose_finished_edits,
             "lost_graders": lost_graders,
             "kimi_lost_graders": kimi_lost_graders,
             "lost_grader_rate": round(rate, 4),
+            "kimi_lost_grader_rate": round(kimi_rate, 4),
             "kimi_pauses": kimi_pauses,
             "events": events,
         }
@@ -263,6 +275,30 @@ async def generate_vbench_rollout_async(
             pending_groups=len(pendings), group_budget=target_data_size - len(data)
         ):
             if (
+                kimi_url
+                and kimi_lost_graders > last_kimi_pause_count
+                and is_repurpose_kimi_outage(
+                    repurpose_finished=repurpose_finished_edits,
+                    kimi_lost=kimi_lost_graders,
+                    total_lost=lost_graders,
+                    total_finished=finished_edits,
+                )
+            ):
+                last_kimi_pause_count = kimi_lost_graders
+                reason = (
+                    f"rollout {rollout_id}: {kimi_lost_graders}/{repurpose_finished_edits} "
+                    f"({100 * kimi_lost_graders / repurpose_finished_edits:.1f}%) Repurpose edits lost Kimi grader"
+                )
+                kimi_pauses += 1
+                _write_rollout_audit(args.dump_details, rollout_id, _audit_payload())
+                await wait_for_kimi_recovery(
+                    kimi_url,
+                    alert_paths=alert_paths,
+                    reason=reason,
+                    poll_interval_s=poll_interval_s,
+                    probe_fn=probe_fn,
+                )
+            elif (
                 lost_graders >= 2
                 and lost_graders > last_pause_lost_count
                 and finished_edits > 0
@@ -273,19 +309,8 @@ async def generate_vbench_rollout_async(
                     f"rollout {rollout_id}: {lost_graders}/{finished_edits} "
                     f"({100 * lost_graders / finished_edits:.1f}%) finished edits lost grader (kimi={kimi_lost_graders})"
                 )
-                if kimi_url and kimi_lost_graders > 0:
-                    kimi_pauses += 1
-                    _write_rollout_audit(args.dump_details, rollout_id, _audit_payload())
-                    await wait_for_kimi_recovery(
-                        kimi_url,
-                        alert_paths=alert_paths,
-                        reason=reason,
-                        poll_interval_s=poll_interval_s,
-                        probe_fn=probe_fn,
-                    )
-                else:
-                    _write_alert(alert_paths, f"STOP_LOST_GRADER {reason}")
-                    await asyncio.sleep(min(30.0, poll_interval_s))
+                _write_alert(alert_paths, f"STOP_LOST_GRADER {reason}")
+                await asyncio.sleep(min(30.0, poll_interval_s))
 
             want_fam = refill_families.pop(0)
             refill_grp = sampler.pull_family(want_fam, avoid_base_ids=active_base_ids)
@@ -327,10 +352,12 @@ async def generate_vbench_rollout_async(
                 events.append(ev)
                 if ev["finished_edit"]:
                     finished_edits += 1
+                    if ev["family"] == "repurpose":
+                        repurpose_finished_edits += 1
                 if ev["lost_grader"]:
                     lost_graders += 1
                     group_has_lost_grader = True
-                    if ev["is_kimi_error"]:
+                    if ev["is_kimi_error"] and ev["family"] == "repurpose":
                         kimi_lost_graders += 1
 
             filter_output = apply_preput_filters(args, dynamic_filter, group, metric_gatherer=metric_gatherer)

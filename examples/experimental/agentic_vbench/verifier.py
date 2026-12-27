@@ -276,6 +276,14 @@ async def grade_exported_output(
                     or ("FileNotFoundError" in stderr and "/workspace/output/" in stderr)
                     or ("JSONDecodeError" in stderr and "/workspace/output/" in stderr)
                 )
+                is_malformed_json_root = False
+                if exit_code != 0 and not is_missing_output and "AttributeError:" in stderr and "has no attribute 'get'" in stderr:
+                    sol_json = exported_output_dir / "solution.json"
+                    if sol_json.is_file():
+                        try:
+                            is_malformed_json_root = not isinstance(json.loads(sol_json.read_text(encoding="utf-8")), dict)
+                        except Exception:
+                            is_malformed_json_root = True
                 return {
                     "task_id": task_id,
                     "gradeable": True,
@@ -283,7 +291,11 @@ async def grade_exported_output(
                     "policy_failure": (
                         "missing_policy_output"
                         if is_missing_output
-                        else ("judge_crash" if exit_code != 0 else "judge_missing_reward")
+                        else (
+                            "malformed_policy_output"
+                            if is_malformed_json_root
+                            else ("judge_crash" if exit_code != 0 else "judge_missing_reward")
+                        )
                     ),
                     "judge_exit_code": exit_code,
                     "n_output_files": n_output_files,
@@ -409,6 +421,9 @@ async def grade_repurpose_output(
 
     key = api_key or _resolve_e2b_api_key()
     prep_script = HERE / "repurpose_offline_prep.py"
+    craft_script = HERE / "repurpose_craft.py"
+    source_index_dir = os.getenv("VBENCH_SOURCE_INDEX_DIR", "").strip()
+    cached_index = (Path(source_index_dir) / f"{source_sha256}.npz") if (source_index_dir and source_sha256) else None
     with tempfile.TemporaryDirectory(prefix=f"vbench_rep_grade_{task_id}_") as tmp:
         tmp_path = Path(tmp)
         output_tar = tmp_path / "output.tar"
@@ -422,8 +437,11 @@ async def grade_repurpose_output(
             tf.add(tests_dir / "rubric.json", arcname="rubric.json")
             tf.add(tests_dir / "config.yaml", arcname="config.yaml")
             tf.add(prep_script, arcname="repurpose_offline_prep.py")
+            tf.add(craft_script, arcname="repurpose_craft.py")
             tf.add(tmp_path / "repurpose_segments.json", arcname="repurpose_segments.json")
             tf.add(tmp_path / "source_segments.json", arcname="source_segments.json")
+            if cached_index is not None and cached_index.is_file():
+                tf.add(cached_index, arcname="source_index.npz")
 
         sandbox = None
         try:

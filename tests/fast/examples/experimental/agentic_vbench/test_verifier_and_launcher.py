@@ -317,7 +317,7 @@ def test_grade_exported_output_scores_policy_judge_crash_as_zero_and_keeps_infra
                 return SimpleNamespace(exit_code=0, stdout="", stderr="")
             if mode_holder["mode"] == "policy_crash":
                 raise CommandExitException(
-                    stdout="", stderr="AttributeError: 'list' object has no attribute 'get'", exit_code=1, error=""
+                    stdout="", stderr="RuntimeError: unexpected judge failure", exit_code=1, error=""
                 )
             if mode_holder["mode"] == "judge_timeout":
                 raise TimeoutError("command timed out")

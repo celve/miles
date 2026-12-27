@@ -55,11 +55,75 @@ Return pass=false when any of the following applies:
 When genuinely uncertain, fail. A professional rubric rewards craft execution, not compliance. Think of yourself as a senior editor doing a final-pass review — would you send this to the client as exemplifying this item, or would you ask for a revision?"""
 
 NO_EARS_NOTE = (
-    "\n\n# You cannot hear this video\n"
+    "\n\n# You cannot hear this video directly\n"
     "Items marked LISTENING ITEM were written for a judge that listens. "
-    "You have a timed transcript, sound levels and a few frames instead. "
-    "If they settle an item, answer true or false. If they do not, answer null. "
-    "Never guess what something sounds like.\n"
+    "You have a timed transcript with [SOURCE] vs [NOVEL/TTS] source-audio attribution, "
+    "programmatic edit/cut-boundary/source-alignment diagnostics, sound levels, and frames instead. "
+    "If those objective diagnostics settle an item, answer true or false. If they do not, answer null. "
+    "Never guess what a voice sounds like in timbre or musical emotion.\n"
+)
+
+# Universal craft items graded on Pillar 2's enriched AV-aligned tuples + programmatic EDL/boundary audit.
+UNIVERSAL_CRAFT_ITEMS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "CRAFT-EDITING",
+        "pillar": 2,
+        "weight": 6,
+        "judge": "opus-vision",
+        "criterion": (
+            "Intentional Editorial Selection & Pacing: Based on the recovered Edit Decision List (EDL), "
+            "cut-boundary audit, and 1 fps frames, the cut reflects deliberate, content-aware shot selection "
+            "with natural pacing and clean story beats, rather than mechanical uniform-interval slicing, "
+            "an unedited single-chunk dump, or repeated arbitrary mid-sentence/mid-action chopping."
+        ),
+    },
+    {
+        "id": "CRAFT-AV-SYNC",
+        "pillar": 2,
+        "weight": 6,
+        "judge": "opus-vision",
+        "criterion": (
+            "Audio-Visual Grounding & Coherence: Based on the 1 fps audio-visual tuples and speech attribution, "
+            "the visuals shown on screen genuinely correspond to and illustrate what is spoken or narrated at each "
+            "timestamp (or cleanly carry visual beats on non-narrated cuts), rather than generic brief-parroting "
+            "narration or disconnected footage playing over mismatched speech."
+        ),
+    },
+    {
+        "id": "CRAFT-SHORTCUT-FAULT",
+        "pillar": 2,
+        "weight": -15,
+        "judge": "opus-vision",
+        "criterion": (
+            "Mechanical Shortcut / Blind-Edit Fault: The edit clearly exhibits a mechanical shortcut rather than "
+            "genuine source-aware editing — specifically (a) uniform-interval or arbitrary blind slicing that "
+            "repeatedly chops source dialogue/shots mid-thought, OR (b) brief-parroting narration largely "
+            "disconnected from what is visible on screen, OR (c) unrequested synthetic narration on a source-audio brief."
+        ),
+    },
+)
+
+_PURE_EARS_ID_SUBSTRINGS = (
+    "VO-CRAFT", "VOICE-MOOD", "COMMENTARY-MOOD", "VOICE-CONSISTENCY", "NARRATOR-SWAP",
+    "CROWD", "APPLAUSE", "LIVE-LAUGH", "MOTIF-AUDIBLE", "SLOW-WALTZ", "SINGLE-CUE",
+    "BALL-STRIKE", "GUN-START", "VO-INTELL", "VOICE-ONLY", "AUDIO-ARC", "MUSIC-VS-VO",
+    "NO-MUSIC-DROWN", "MUSIC-BED-BALANCE", "NO-MUSIC-SCORE", "NO-MUSIC-BED", "NO-NON-SOURCE-MUSIC",
+    "NO-MODERN-POP-BED", "SOURCE-MUSIC", "MUSIC-NOT-CONTINUOUS", "BUTTER-INSTRUMENTAL",
+    "NO-LONG-CHORUS", "BROADCAST-CALL", "BROADCAST-AMBIENCE", "COMMENTARY-ON-KEY-CALL",
+    "COMMENTARY-BED-PRESENT", "HAL-VOICE", "CODA-ERUPTION", "CLEAN-SCORE-CALL",
+    "HUMOR-LANDS", "PROGRESSION", "PERSONA-SUSTAINED", "MUSIC-CONTINUITY",
+)
+
+_AUDIT_OBSERVABLE_ID_SUBSTRINGS = (
+    "NO-NARRATOR", "NO-ADDED-VO", "NO-ADDED-NARRATOR", "NO-MODERN-VO", "NO-PLOT-VO",
+    "NO-ENGLISH-VO", "NO-EXTRA-VO", "NO-NEW-VO", "NO-NARRATOR-PARAPHRASE", "NARRATOR-DOMINATES",
+    "VO-NOT-OVER-CALL", "NARRATOR-PRESENT", "NARRATOR-PERSISTS", "NARRATOR-CONTINUOUS",
+    "NARRATOR-CONSISTENT", "VO-PRESENT", "SOURCE-AUDIO", "MUSIC-REPLACED", "MLK-VOICE",
+    "TIM-CLIP", "MID-WORD", "MID-PHRASE", "MID-BAR", "CLEAN-AUDIO", "NO-AUDIO-DROPOUT",
+    "SECTIONAL-VARIETY", "INTRO-INTRO", "CODA-RESOLVE", "DIALOGUE-PERIOD", "DIEGETIC-LINE",
+    "DREAM-ANAPHORA", "MISSISSIPPI", "ALABAMA", "LET-FREEDOM-RING", "FREE-AT-LAST",
+    "METAPHOR-", "FIRST-HALF-UNDERWEIGHTED", "VIRAL-", "OPENING-PAPER", "IN-VOICE-PIVOT",
+    "HOOK-PRESERVED", "HOOK-MISPLACED", "NARRATOR-NAMES-SETS", "NO-MUSIC-BED-ONLY",
 )
 
 
@@ -76,6 +140,35 @@ def is_narrative_essential(task_id: str, item: dict[str, Any]) -> bool:
     return bool(item.get("narrative_essential")) or (task_id, str(item["id"])) in NARRATIVE_ESSENTIAL_FIXES
 
 
+def is_audit_observable_ears(item_id: str, criterion: str) -> bool:
+    """Return True when an ears-classified item is objectively settled by source alignment and speech attribution."""
+    iid = str(item_id or "").upper()
+    c = str(criterion or "").lower()
+    if any(k in iid for k in _PURE_EARS_ID_SUBSTRINGS):
+        return False
+    # Exclude timbre/acting/music-emotion checks even when using generic S-01/S-02 IDs.
+    if any(k in c for k in (
+        "sounds like a person", "not a machine", "tone is aligned", "vocal tone",
+        "speaker swap", "swap between unrelated", "crowd ambience", "audience laughter",
+        "applause", "melody of", "triple meter", "waltz", "synth bass", "thwack", "gun's report",
+        "music bed never peaks", "music score", "kubrick's source score", "modern-pop", "licensed music",
+    )):
+        return False
+    if any(k in iid for k in _AUDIT_OBSERVABLE_ID_SUBSTRINGS):
+        return True
+    if iid in ("S-01", "S-02", "S-1", "F-10", "N-01", "M-03", "M-04", "M-05", "P4-01", "P4-02", "P4-03", "P4-04"):
+        return any(
+            k in c
+            for k in (
+                "no second narrator", "no second-narrator", "no narrator", "voice-over", "narration",
+                "original song", "source recording", "replaced", "mid-phrase", "mid-bar",
+                "standing-eight", "archival voice", "thesis", "distinct sections", "clean fade",
+                "phrase boundary", "hook",
+            )
+        )
+    return False
+
+
 def item_needs(task_id: str, item: dict[str, Any], needs_map: dict[tuple[str, str], str]) -> str:
     kind = (item.get("judge") or "").strip().lower()
     if kind.startswith("gemini"):
@@ -84,6 +177,19 @@ def item_needs(task_id: str, item: dict[str, Any], needs_map: dict[tuple[str, st
             raise KeyError(f"Missing audio-item classification for {key}")
         return needs_map[key]
     return "pictures"
+
+
+def item_effective_needs(
+    task_id: str,
+    item: dict[str, Any],
+    needs_map: dict[tuple[str, str], str],
+    *,
+    use_craft_audit: bool = False,
+) -> str:
+    base = item_needs(task_id, item, needs_map)
+    if base == "ears" and use_craft_audit and is_audit_observable_ears(str(item.get("id") or ""), str(item.get("criterion") or "")):
+        return "audit"
+    return base
 
 
 def evidence_key_for_item(item: dict[str, Any]) -> str:
@@ -256,15 +362,27 @@ def compute_repurpose_score(
     p0_items: dict[str, dict[str, Any]],
     kimi_verdicts: dict[str, dict[str, Any]],
     needs_map: dict[tuple[str, str], str],
+    *,
+    craft_audit: dict[str, Any] | None = None,
+    hardened: bool | None = None,
 ) -> dict[str, Any]:
-    """Combine Pillar 0 programmatic checks with non-ears Kimi verdicts under Version 2 rules."""
+    """Combine Pillar 0 checks, Kimi verdicts, restored audio-audit items, and programmatic craft gates."""
+    use_hardened = bool(craft_audit is not None) if hardened is None else bool(hardened)
     p0_gained = p0_ceiling = p0_minor = 0
     kimi_gained = kimi_ceiling = kimi_minor = 0
     serious_faults: list[dict[str, Any]] = []
     skipped_ears = 0
+    restored_ears = 0
     cannot_tell = 0
 
-    for item in rubric_items:
+    all_items = list(rubric_items)
+    if use_hardened:
+        existing_ids = {str(it["id"]) for it in all_items}
+        for citem in UNIVERSAL_CRAFT_ITEMS:
+            if citem["id"] not in existing_ids:
+                all_items.append(citem)
+
+    for item in all_items:
         iid = str(item["id"])
         weight = int(item["weight"])
         pillar = int(item["pillar"])
@@ -285,10 +403,12 @@ def compute_repurpose_score(
                     serious_faults.append({"id": iid, "weight": weight, "pillar": 0, "why": res.get("why", "")})
             continue
 
-        needs = item_needs(task_id, item, needs_map)
+        needs = item_effective_needs(task_id, item, needs_map, use_craft_audit=use_hardened)
         if needs == "ears":
             skipped_ears += 1
             continue
+        if needs == "audit":
+            restored_ears += 1
 
         row = kimi_verdicts.get(iid)
         if row is None or row.get("verdict") == "missing":
@@ -323,9 +443,16 @@ def compute_repurpose_score(
     raw_points = max(0.0, float(p0_gained + kimi_gained + p0_minor + kimi_minor))
     base_fraction = (raw_points / ceiling) if ceiling > 0 else 0.0
     penalty_factor = 0.5 ** len(serious_faults)
-    reward = max(0.0, min(1.0, base_fraction * penalty_factor))
+    rubric_reward = max(0.0, min(1.0, base_fraction * penalty_factor))
+    gate_multiplier = float(craft_audit.get("gate_multiplier", 1.0)) if (use_hardened and craft_audit) else 1.0
+    reward = max(0.0, min(1.0, rubric_reward * gate_multiplier))
     return {
         "reward": reward,
+        "rubric_reward": round(rubric_reward, 6),
+        "gate_multiplier": round(gate_multiplier, 4),
+        "gates": dict(craft_audit.get("gates") or {}) if (use_hardened and craft_audit) else {},
+        "craft_flags": list(craft_audit.get("flags") or []) if (use_hardened and craft_audit) else [],
+        "hardened": use_hardened,
         "base_fraction": round(base_fraction, 6),
         "penalty_factor": penalty_factor,
         "raw_points": raw_points,
@@ -339,6 +466,7 @@ def compute_repurpose_score(
         "serious_fault_count": len(serious_faults),
         "serious_faults": serious_faults,
         "skipped_ears": skipped_ears,
+        "restored_ears": restored_ears,
         "cannot_tell": cannot_tell,
     }
 
@@ -350,17 +478,27 @@ def grade_repurpose_from_prep(
     prep: dict[str, Any],
     client: RateLimitedKimiClient,
     needs_map: dict[tuple[str, str], str] | None = None,
+    hardened: bool | None = None,
 ) -> dict[str, Any]:
-    """Grade one Repurpose edit using offline Pillar 0 + evidence prep and grouped Kimi K3.1 calls."""
+    """Grade one Repurpose edit using offline Pillar 0 + craft audit + evidence prep and grouped Kimi K3.1 calls."""
     needs = needs_map if needs_map is not None else load_audio_item_needs()
-    rubric_items: list[dict[str, Any]] = rubric["items"]
+    craft_audit = prep.get("craft_audit")
+    use_hardened = bool(craft_audit is not None) if hardened is None else bool(hardened)
+    rubric_items: list[dict[str, Any]] = list(rubric["items"])
     evidence_sets: dict[str, list[dict[str, Any]]] = prep["evidence"]
 
+    items_to_grade = list(rubric_items)
+    if use_hardened:
+        existing_ids = {str(it["id"]) for it in items_to_grade}
+        for citem in UNIVERSAL_CRAFT_ITEMS:
+            if citem["id"] not in existing_ids:
+                items_to_grade.append(citem)
+
     groups: dict[str, list[dict[str, Any]]] = {}
-    for item in rubric_items:
+    for item in items_to_grade:
         if int(item["pillar"]) == 0:
             continue
-        if item_needs(task_id, item, needs) == "ears":
+        if item_effective_needs(task_id, item, needs, use_craft_audit=use_hardened) == "ears":
             continue
         groups.setdefault(evidence_key_for_item(item), []).append(item)
 
@@ -424,14 +562,32 @@ def grade_repurpose_from_prep(
             if not recovered:
                 raise KimiJudgeInfraError(f"Kimi omitted verdict for {task_id}/{item['id']} after retry")
 
-    scored = compute_repurpose_score(task_id, rubric_items, prep["p0"]["items"], verdicts, needs)
-    return {
+    scored = compute_repurpose_score(
+        task_id,
+        rubric_items,
+        prep["p0"]["items"],
+        verdicts,
+        needs,
+        craft_audit=craft_audit,
+        hardened=use_hardened,
+    )
+    out = {
         **scored,
         "p0_items": prep["p0"]["items"],
         "kimi_verdicts": verdicts,
         "kimi_requests": request_stats,
         "model": client.model,
     }
+    if use_hardened and craft_audit is not None:
+        out["craft_audit_summary"] = {
+            "metrics": craft_audit.get("metrics"),
+            "speech_summary": craft_audit.get("speech_summary"),
+            "edl": craft_audit.get("edl"),
+            "gates": craft_audit.get("gates"),
+            "gate_multiplier": craft_audit.get("gate_multiplier"),
+            "flags": craft_audit.get("flags"),
+        }
+    return out
 
 
 def make_proxy_handler(client: RateLimitedKimiClient):

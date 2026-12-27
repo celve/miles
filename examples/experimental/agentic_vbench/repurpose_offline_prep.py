@@ -13,6 +13,11 @@ from pathlib import Path
 
 import numpy as np
 
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import repurpose_craft  # noqa: E402
+
 
 def _probe_media(path: str) -> tuple[bool, float]:
     proc = subprocess.run(
@@ -94,6 +99,9 @@ def main() -> int:
     source_path = sys.argv[2]
     tests_dir = Path(sys.argv[3])
     out_path = Path(sys.argv[4])
+    source_index_arg = Path(sys.argv[5]) if len(sys.argv) > 5 and sys.argv[5] else None
+    if source_index_arg is None and (tests_dir / "source_index.npz").is_file():
+        source_index_arg = tests_dir / "source_index.npz"
 
     stub = types.ModuleType("anthropic")
     stub.APIError = type("APIError", (Exception,), {})
@@ -151,16 +159,36 @@ def main() -> int:
     p2 = judge.build_pillar_2_evidence(repurpose_path, repurpose_segments)
     p3 = judge.build_pillar_3_evidence(repurpose_path, repurpose_segments)
 
-    words = "\n".join(f"[{s['start']:.1f}-{s['end']:.1f}] {s['text'].strip()}" for s in repurpose_segments)
+    craft_audit = repurpose_craft.audit_repurpose_craft(
+        repurpose_path,
+        source_path,
+        repurpose_segments,
+        source_segments,
+        judge.RUBRIC,
+        source_index_path=source_index_arg,
+    )
+    audit_block = {"type": "text", "text": "\n" + craft_audit["audit_text"]}
+    p2 = [p2[0], audit_block, *p2[1:]]
+
+    tagged_words = "\n".join(
+        f"[{s['start']:.1f}-{s['end']:.1f}s] [{s['kind']}, src_aud={s['aud_sim']:.2f}] {s['text']}"
+        for s in craft_audit["tagged_segments"]
+    )
     sound = [
         {
             "type": "text",
-            "text": f"# Timed transcript (Whisper)\n{words or '(no speech found)'}\n{_sound_notes(judge, repurpose_path)}",
+            "text": (
+                f"# Timed transcript with source-audio attribution (Whisper + source alignment)\n"
+                f"{tagged_words or '(no speech found)'}\n"
+                f"{_sound_notes(judge, repurpose_path)}\n\n"
+                f"{craft_audit['audit_text']}"
+            ),
         }
     ] + p3[1:]
 
     payload = {
         "p0": p0,
+        "craft_audit": craft_audit,
         "evidence": {
             "1": _to_openai_blocks(p1),
             "2": _to_openai_blocks(p2),
@@ -175,6 +203,8 @@ def main() -> int:
             {
                 "p0_total": p0["pillar_total"],
                 "p0_max": p0["pillar_max"],
+                "gate_multiplier": craft_audit["gate_multiplier"],
+                "flags": craft_audit["flags"],
                 "images": {k: sum(b["type"] == "image_url" for b in v) for k, v in payload["evidence"].items()},
             }
         ),
