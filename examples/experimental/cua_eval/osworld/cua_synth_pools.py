@@ -35,18 +35,46 @@ def cua_synth_reward(result: dict[str, Any] | None) -> float:
     return -1.0
 
 
-def _desktop_for(env: Any, template: str = "") -> Any:
+def _ensure_cua_synth_root(cua_synth_root: str | Path | None) -> None:
+    """Pin ``cua_synth`` imports in this episode subprocess to the package's qualifying tree."""
+    if not cua_synth_root:
+        return
+    target = Path(cua_synth_root).resolve()
+    if not (target / "cua_synth").is_dir():
+        raise FileNotFoundError(f"cua_synth_root missing cua_synth package: {target}")
+    existing = sys.modules.get("cua_synth")
+    if existing is not None:
+        existing_file = getattr(existing, "__file__", None)
+        loaded_root = Path(existing_file).resolve().parent.parent if existing_file else None
+        if loaded_root != target:
+            raise RuntimeError(
+                f"cua_synth already loaded from {loaded_root}; cannot switch to {target} in one process"
+            )
+        return
+    target_str = str(target)
+    if target_str in sys.path:
+        sys.path.remove(target_str)
+    sys.path.insert(0, target_str)
+
+
+def _desktop_for(env: Any, template: str = "", cua_synth_root: str = "") -> Any:
     sandbox = getattr(getattr(env, "provider", None), "sandbox", None)
     if sandbox is None:
         raise RuntimeError("cua_synth_package requires an active AgentEnvProvider sandbox")
+    _ensure_cua_synth_root(cua_synth_root)
     from cua_synth.shared.sandbox import Desktop
 
     return Desktop(sandbox, template or getattr(env, "path_to_vm", "") or DEFAULT_TEMPLATE)
 
 
-def _cua_synth_package_setup(self: Any, package_dir: str, template: str = DEFAULT_TEMPLATE) -> bool:
+def _cua_synth_package_setup(
+    self: Any,
+    package_dir: str,
+    template: str = DEFAULT_TEMPLATE,
+    cua_synth_root: str = "",
+) -> bool:
     env = getattr(self, "_cua_synth_env", None)
-    desktop = _desktop_for(env, template)
+    desktop = _desktop_for(env, template, cua_synth_root)
     from cua_synth.shared.sandbox import load_script
 
     load_script(Path(package_dir), "initial_setup").setup(desktop)
@@ -57,7 +85,11 @@ def get_cua_synth_package(env: Any, config: dict[str, Any]) -> dict[str, Any]:
     """Capture guest state and run the package verifier without closing ``DesktopEnv``'s sandbox."""
     package_dir = Path(config["package_dir"])
     try:
-        desktop = _desktop_for(env, str(config.get("template", "")))
+        desktop = _desktop_for(
+            env,
+            str(config.get("template", "")),
+            str(config.get("cua_synth_root", "")),
+        )
         from cua_synth.shared.sandbox import load_script
 
         verifier = load_script(package_dir, "verifier")
@@ -105,36 +137,39 @@ def to_osworld(
     category: str = "",
     source: str = DEFAULT_SOURCE,
     template: str = DEFAULT_TEMPLATE,
+    cua_synth_root: str | Path | None = None,
 ) -> dict[str, Any]:
     """Build an OSWorld example spec for one verified ``cua-synth`` package directory."""
     pkg = Path(package_dir).resolve()
-    for required in ("task.json", "initial_setup.py", "verifier.py"):
+    for required in ("initial_setup.py", "verifier.py"):
         if not (pkg / required).exists():
             raise FileNotFoundError(f"{pkg.name}: missing {required}")
-    spec = json.loads((pkg / "task.json").read_text())
+    if instruction is None:
+        task_json = pkg / "task.json"
+        if not task_json.exists():
+            raise FileNotFoundError(f"{pkg.name}: missing task.json")
+        inst = json.loads(task_json.read_text())["instruction"]
+    else:
+        inst = instruction
+    if not isinstance(inst, str) or not inst.strip():
+        raise ValueError(f"{pkg.name}: empty instruction")
+
     tid = task_id or pkg.name
-    inst = instruction if instruction is not None else spec["instruction"]
+    params: dict[str, Any] = {"package_dir": str(pkg), "template": template}
+    result_cfg: dict[str, Any] = {"type": "cua_synth_package", "package_dir": str(pkg), "template": template}
+    if cua_synth_root:
+        cs_root = str(Path(cua_synth_root).resolve())
+        params["cua_synth_root"] = cs_root
+        result_cfg["cua_synth_root"] = cs_root
     return {
         "id": tid,
         "snapshot": source,
         "instruction": inst,
         "source": source,
         "related_apps": [category] if category else [],
-        "config": [
-            {
-                "type": "cua_synth_package",
-                "parameters": {"package_dir": str(pkg), "template": template},
-            }
-        ],
+        "config": [{"type": "cua_synth_package", "parameters": params}],
         "trajectory": "trajectories/",
-        "evaluator": {
-            "func": "cua_synth_reward",
-            "result": {
-                "type": "cua_synth_package",
-                "package_dir": str(pkg),
-                "template": template,
-            },
-        },
+        "evaluator": {"func": "cua_synth_reward", "result": result_cfg},
     }
 
 
@@ -145,8 +180,9 @@ def materialize(
     packages_root: Path | None = None,
     source: str = DEFAULT_SOURCE,
     template: str = DEFAULT_TEMPLATE,
+    cua_synth_root: Path | None = None,
 ) -> Path:
-    """Write ``<out>/examples/<source>/<id>.json`` and ``<out>/test_<source>.json`` from envelopes."""
+    """Write ``<out>/examples/<source>/<id>.json`` and ``<out>/test_<source>.json`` from envelopes or a manifest."""
     envelopes_path = Path(envelopes_path)
     out = Path(out)
     (out / "examples" / source).mkdir(parents=True, exist_ok=True)
@@ -156,8 +192,12 @@ def materialize(
             continue
         row = json.loads(line)
         tid = row["task_id"]
-        rel_ref = str(row["package_ref"]).split("@", 1)[0]
-        pkg_dir = Path(packages_root) / Path(rel_ref).name if packages_root else envelopes_path.parent / rel_ref
+        if row.get("package_dir"):
+            pkg_dir = Path(row["package_dir"])
+        else:
+            rel_ref = str(row["package_ref"]).split("@", 1)[0]
+            pkg_dir = Path(packages_root) / Path(rel_ref).name if packages_root else envelopes_path.parent / rel_ref
+        row_cs_root = row.get("cua_synth_root") or cua_synth_root
         task = to_osworld(
             pkg_dir,
             task_id=tid,
@@ -165,6 +205,7 @@ def materialize(
             category=str(row.get("category", "")),
             source=source,
             template=template,
+            cua_synth_root=row_cs_root,
         )
         (out / "examples" / source / f"{tid}.json").write_text(json.dumps(task, indent=2) + "\n")
         ids.append(tid)
@@ -177,13 +218,21 @@ def materialize(
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--envelopes", required=True, type=Path, help="cua-synth envelopes.jsonl")
+    ap.add_argument("--envelopes", required=True, type=Path, help="cua-synth envelopes.jsonl or merged manifest jsonl")
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--packages-root", type=Path, help="directory holding <task_id>/ packages on THIS machine")
+    ap.add_argument("--cua-synth-root", type=Path, help="default cua-synth repo root when rows omit cua_synth_root")
     ap.add_argument("--source", default=DEFAULT_SOURCE)
     ap.add_argument("--template", default=DEFAULT_TEMPLATE)
     args = ap.parse_args(argv)
-    materialize(args.envelopes, args.out, packages_root=args.packages_root, source=args.source, template=args.template)
+    materialize(
+        args.envelopes,
+        args.out,
+        packages_root=args.packages_root,
+        source=args.source,
+        template=args.template,
+        cua_synth_root=args.cua_synth_root,
+    )
     return 0
 
 

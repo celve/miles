@@ -84,6 +84,117 @@ def test_to_osworld_fails_loudly_on_missing_required_file(tmp_path, missing):
         cua_synth_pools.to_osworld(pkg)
 
 
+def test_to_osworld_allows_missing_task_json_with_explicit_instruction_and_cua_synth_root(tmp_path):
+    from examples.experimental.cua_eval.osworld import cua_synth_pools
+
+    pkg = _write_package(tmp_path, "chrome-legacy-1")
+    (pkg / "task.json").unlink()
+    cs_root = tmp_path / "cs_pinned"
+    (cs_root / "cua_synth").mkdir(parents=True)
+    task = cua_synth_pools.to_osworld(
+        pkg,
+        instruction="explicit instruction from envelope",
+        category="chrome",
+        cua_synth_root=cs_root,
+    )
+    assert task["instruction"] == "explicit instruction from envelope"
+    assert task["config"][0]["parameters"]["cua_synth_root"] == str(cs_root.resolve())
+    assert task["evaluator"]["result"]["cua_synth_root"] == str(cs_root.resolve())
+
+
+def test_to_osworld_rejects_blank_instruction_when_task_json_missing(tmp_path):
+    from examples.experimental.cua_eval.osworld import cua_synth_pools
+
+    pkg = _write_package(tmp_path, "writer-legacy-1")
+    (pkg / "task.json").unlink()
+    with pytest.raises(ValueError, match="instruction"):
+        cua_synth_pools.to_osworld(pkg, instruction="   ")
+
+
+def test_materialize_honors_per_row_package_dir_and_cua_synth_root(tmp_path):
+    from examples.experimental.cua_eval.osworld import cua_synth_pools
+
+    pkg = _write_package(tmp_path / "src_a", "t_a")
+    (pkg / "task.json").unlink()
+    cs_root = tmp_path / "cs_a"
+    (cs_root / "cua_synth").mkdir(parents=True)
+    manifest = tmp_path / "manifest.jsonl"
+    manifest.write_text(
+        json.dumps(
+            {
+                "task_id": "t_a",
+                "category": "writer",
+                "instruction": "from manifest",
+                "package_dir": str(pkg),
+                "cua_synth_root": str(cs_root),
+            }
+        )
+        + "\n"
+    )
+    out = tmp_path / "out"
+    meta = cua_synth_pools.materialize(manifest, out)
+    assert json.loads(meta.read_text()) == {"cua_synth": ["t_a"]}
+    spec = json.loads((out / "examples" / "cua_synth" / "t_a.json").read_text())
+    assert spec["config"][0]["parameters"]["cua_synth_root"] == str(cs_root.resolve())
+    assert spec["evaluator"]["result"]["cua_synth_root"] == str(cs_root.resolve())
+
+
+def test_cua_synth_root_routes_import_and_rejects_conflicting_loaded_root(tmp_path, monkeypatch):
+    from examples.experimental.cua_eval.osworld import cua_synth_pools
+
+    def _make_tree(name: str, marker: str) -> Path:
+        root = tmp_path / name
+        (root / "cua_synth" / "shared").mkdir(parents=True)
+        (root / "cua_synth" / "__init__.py").write_text("")
+        (root / "cua_synth" / "shared" / "__init__.py").write_text("")
+        (root / "cua_synth" / "shared" / "sandbox.py").write_text(
+            "import importlib.util\n"
+            "from pathlib import Path\n"
+            f"MARKER = {marker!r}\n"
+            "class Desktop:\n"
+            "    def __init__(self, sandbox, template):\n"
+            "        self.sandbox = sandbox\n"
+            "        self.template = template\n"
+            "        self.marker = MARKER\n"
+            "def load_script(package_dir, name):\n"
+            "    spec = importlib.util.spec_from_file_location(f't_{Path(package_dir).name}_{name}', Path(package_dir) / f'{name}.py')\n"
+            "    mod = importlib.util.module_from_spec(spec)\n"
+            "    spec.loader.exec_module(mod)\n"
+            "    return mod\n"
+        )
+        return root
+
+    root_a = _make_tree("tree_a", "A")
+    root_b = _make_tree("tree_b", "B")
+    pkg = _write_package(
+        tmp_path,
+        "pkg-root",
+        setup_code="def setup(env): env.sandbox.seen = env.marker\n",
+        verifier_code=(
+            "from types import SimpleNamespace\n"
+            "def capture(env, archive_dir): return {'marker': env.marker}\n"
+            "def grade(facts): return SimpleNamespace(status='pass' if facts['marker'] == 'A' else 'fail', reasons=())\n"
+        ),
+    )
+
+    for k in [m for m in list(sys.modules) if m == "cua_synth" or m.startswith("cua_synth.")]:
+        monkeypatch.delitem(sys.modules, k, raising=False)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    env = types.SimpleNamespace(provider=types.SimpleNamespace(sandbox=types.SimpleNamespace()), path_to_vm="tpl")
+    ctrl = types.SimpleNamespace(_cua_synth_env=env)
+    cua_synth_pools._cua_synth_package_setup(ctrl, str(pkg), "tpl", str(root_a))
+    assert env.provider.sandbox.seen == "A"
+    got = cua_synth_pools.get_cua_synth_package(env, {"package_dir": str(pkg), "template": "tpl", "cua_synth_root": str(root_a)})
+    assert got == {"status": "pass", "reasons": []}
+
+    conflict = cua_synth_pools.get_cua_synth_package(env, {"package_dir": str(pkg), "template": "tpl", "cua_synth_root": str(root_b)})
+    assert conflict["status"] == "invalid"
+    assert "cua_synth" in conflict["reasons"][0]
+    with pytest.raises(RuntimeError, match="cua_synth"):
+        cua_synth_pools._cua_synth_package_setup(ctrl, str(pkg), "tpl", str(root_b))
+
+
 def test_materialize_reads_envelopes_and_remaps_packages_root(tmp_path):
     from examples.experimental.cua_eval.osworld import cua_synth_pools
 
