@@ -144,7 +144,7 @@ def is_repurpose_kimi_outage(
     *, repurpose_finished: int, kimi_lost: int, total_lost: int, total_finished: int
 ) -> bool:
     """Return True when >5% of finished Repurpose edits lost grading to Kimi errors."""
-    return kimi_lost >= 2 and repurpose_finished > 0 and (kimi_lost / repurpose_finished) > 0.05
+    return repurpose_finished > 0 and kimi_lost > 0 and (kimi_lost / repurpose_finished) > 0.05
 
 
 def _probe_kimi_once(kimi_url: str, timeout: float = 60.0) -> bool:

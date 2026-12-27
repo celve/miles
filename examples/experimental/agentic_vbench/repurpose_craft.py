@@ -563,13 +563,20 @@ def _classify_speech_segments(
         aud_sim = float(np.mean(step_aud_sim[k0:k1])) if k1 > k0 else 0.0
         env_corr = _segment_env_corr(t0, t1, r10, s10, step_src_t)
 
-        # Match only against source words spoken near the aligned source timestamps (never global movie vocab).
-        local_src_times = [step_src_t[k] for k in range(k0, min(k1, len(step_src_t))) if step_src_t[k] is not None]
+        # Match only against union of per-step ±8 s local windows (never spanning across distant cuts).
+        local_src_times = sorted(step_src_t[k] for k in range(k0, min(k1, len(step_src_t))) if step_src_t[k] is not None)
         local_vocab: set[str] = set()
         if local_src_times:
-            lo, hi = min(local_src_times) - 8.0, max(local_src_times) + 8.0
+            windows: list[list[float]] = []
+            for st in local_src_times:
+                w0, w1 = st - 8.0, st + 8.0
+                if windows and w0 <= windows[-1][1]:
+                    windows[-1][1] = max(windows[-1][1], w1)
+                else:
+                    windows.append([w0, w1])
             for ss in source_segments:
-                if float(ss.get("end") or 0.0) >= lo and float(ss.get("start") or 0.0) <= hi:
+                ss0, ss1 = float(ss.get("start") or 0.0), float(ss.get("end") or 0.0)
+                if any(ss1 >= w0 and ss0 <= w1 for w0, w1 in windows):
                     local_vocab.update(_tokenize(str(ss.get("text") or "")))
 
         matched = sum(1 for w in cwords if _word_matches_set(w, local_vocab))
@@ -674,12 +681,15 @@ def _has_audio_cliff(rep_rms10: np.ndarray, rep_aud: np.ndarray, out_t: float) -
     if len(rep_rms10) < 6:
         return False
     c = int(round(out_t * 10))
-    pre = rep_rms10[max(0, c - 4) : max(1, c - 1)]
-    post = rep_rms10[min(len(rep_rms10) - 1, c + 1) : min(len(rep_rms10), c + 4)]
-    if len(pre) == 0 or len(post) == 0:
+    if c < 1 or c >= len(rep_rms10) - 1:
+        return False
+    pre = rep_rms10[max(0, c - 4) : c]
+    post = rep_rms10[c + 1 : min(len(rep_rms10), c + 4)]
+    seam = rep_rms10[max(0, c - 1) : min(len(rep_rms10), c + 2)]
+    if len(pre) == 0 or len(post) == 0 or len(seam) == 0:
         return False
     r_pre, r_post = float(np.mean(pre)), float(np.mean(post))
-    seam_min = float(np.min(rep_rms10[max(0, c - 1) : min(len(rep_rms10), c + 2)]))
+    seam_min = float(np.min(seam))
     if seam_min < -38.0 or (r_pre < -34.0 and r_post < -34.0):
         return False
     if abs(r_pre - r_post) >= 10.0:

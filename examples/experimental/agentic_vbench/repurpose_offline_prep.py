@@ -167,13 +167,21 @@ def main() -> int:
         judge.RUBRIC,
         source_index_path=source_index_arg,
     )
-    audit_block = {"type": "text", "text": "\n" + craft_audit["audit_text"]}
-    p2 = [p2[0], audit_block, *p2[1:]]
-
     tagged_words = "\n".join(
         f"[{s['start']:.1f}-{s['end']:.1f}s] [{s['kind']}, src_aud={s['aud_sim']:.2f}] {s['text']}"
         for s in craft_audit["tagged_segments"]
     )
+    audit_block = {
+        "type": "text",
+        "text": (
+            "\n"
+            + craft_audit["audit_text"]
+            + "\n# Timed transcript with source-audio attribution\n"
+            + (tagged_words or "(no speech found)")
+        ),
+    }
+    p2 = [p2[0], audit_block, *p2[1:]]
+
     sound = [
         {
             "type": "text",

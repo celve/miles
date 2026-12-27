@@ -146,6 +146,7 @@ class WhisperEngine:
                             fp16=self.device.startswith("cuda"),
                             language=None,
                             task="transcribe",
+                            word_timestamps=True,
                             verbose=False,
                         )
                     if self.device.startswith("cuda"):
@@ -157,6 +158,15 @@ class WhisperEngine:
                             "end": round(float(s["end"]), 2),
                             "text": str(s.get("text", "")).strip(),
                             "language": lang,
+                            "words": [
+                                {
+                                    "start": round(float(w["start"]), 2),
+                                    "end": round(float(w["end"]), 2),
+                                    "word": str(w.get("word", "")).strip(),
+                                }
+                                for w in (s.get("words") or [])
+                                if str(w.get("word", "")).strip()
+                            ],
                         }
                         for s in (out.get("segments") or [])
                         if str(s.get("text", "")).strip()

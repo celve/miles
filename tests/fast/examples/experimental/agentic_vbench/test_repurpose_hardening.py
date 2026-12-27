@@ -215,6 +215,55 @@ def test_speech_attribution_trusts_high_source_audio_similarity_over_whisper_hal
     assert res["novel_speech_sec"] == pytest.approx(8.5)
 
 
+def test_audit_repurpose_craft_handles_truncated_audio_across_splice(monkeypatch: pytest.MonkeyPatch):
+    import numpy as np
+    import repurpose_craft as rc
+
+    rng = np.random.default_rng(7)
+    src_frames = rng.integers(20, 235, size=(60, 36, 64, 3), dtype=np.uint8)
+    # 20 s output splices src 5-15 s then src 35-45 s, while audio stops at 9.8 s across the 10 s splice.
+    rep_frames = np.concatenate(
+        [np.repeat(src_frames[5:15], 2, axis=0), np.repeat(src_frames[35:45], 2, axis=0)], axis=0
+    )
+    t_src = np.arange(60 * 8000, dtype=np.float32) / 8000.0
+    src_pcm = (0.25 * np.sin(2.0 * np.pi * (240.0 + 4.0 * t_src) * t_src)).astype(np.float32)
+    rep_pcm = src_pcm[5 * 8000 : 5 * 8000 + int(9.8 * 8000)].copy()
+
+    monkeypatch.setattr(
+        rc,
+        "probe_media_info",
+        lambda p: {
+            "width": 64,
+            "height": 36,
+            "duration": 20.0 if "rep" in str(p) else 60.0,
+            "has_audio": True,
+            "has_video": True,
+        },
+    )
+    monkeypatch.setattr(rc, "_decode_rgb_frames", lambda p, fps, w=64, h=36: rep_frames if "rep" in str(p) else src_frames)
+    monkeypatch.setattr(rc, "_decode_audio_mono", lambda p, sr=8000: rep_pcm if "rep" in str(p) else src_pcm)
+
+    res = rc.audit_repurpose_craft("rep.mp4", "src.mp4", [], [], {"items": []})
+    assert len(res["edl"]) == 2
+    assert 0.05 <= res["gate_multiplier"] <= 1.0
+
+
+def test_speech_attribution_uses_union_of_local_windows_across_distant_cuts():
+    import repurpose_craft as rc
+
+    rep_segs = [{"start": 0.0, "end": 3.0, "text": "Quantum zebra telescope completely invented middle words."}]
+    src_segs = [
+        {"start": 0.0, "end": 2.0, "text": "Opening scene greetings."},
+        {"start": 500.0, "end": 504.0, "text": "Quantum zebra telescope completely invented middle words."},
+        {"start": 1000.0, "end": 1002.0, "text": "Closing credits roll."},
+    ]
+    step_src_t = [0.0, 0.5, 1.0, 1000.0, 1000.5, 1001.0]
+    step_aud_sim = [0.0] * 6
+    res = rc._classify_speech_segments(rep_segs, src_segs, step_src_t, step_aud_sim)
+    assert res["tagged_segments"][0]["kind"] == "NOVEL/TTS"
+    assert res["tagged_segments"][0]["src_overlap"] == 0.0
+
+
 def test_verifier_classifies_list_root_solution_json_as_malformed_policy_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     pytest.importorskip("e2b")
     pytest.importorskip("harbor")
@@ -289,4 +338,6 @@ def test_vbench_rollout_scopes_kimi_counters_to_repurpose_only():
     assert ev["family"] == "sequencing"
     assert ev["is_kimi_error"] is False
     assert vr.is_repurpose_kimi_outage(repurpose_finished=0, kimi_lost=0, total_lost=3, total_finished=10) is False
+    assert vr.is_repurpose_kimi_outage(repurpose_finished=8, kimi_lost=1, total_lost=1, total_finished=24) is True
     assert vr.is_repurpose_kimi_outage(repurpose_finished=10, kimi_lost=2, total_lost=2, total_finished=40) is True
+    assert vr.is_repurpose_kimi_outage(repurpose_finished=24, kimi_lost=1, total_lost=1, total_finished=64) is False
