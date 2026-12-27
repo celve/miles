@@ -58,6 +58,10 @@ async def abort_for_infra(**kwargs) -> None:
     raise InfraAbort("SandboxUnavailable", "the sandbox never came up")
 
 
+async def abort_for_infra_with_metadata(*, trial_dir: str, **kwargs) -> None:
+    raise InfraAbort("SandboxUnavailable", "the sandbox never came up", metadata={"trial_dir": trial_dir})
+
+
 async def exit_without_returning(**kwargs) -> None:
     os._exit(3)
 

@@ -138,7 +138,7 @@ def _unpack_outcome(outcome: dict[str, Any]) -> Any:
     if kind == "ok":
         return outcome["value"]
     if kind == "infra_abort":
-        raise InfraAbort(outcome["exit_status"], outcome["message"])
+        raise InfraAbort(outcome["exit_status"], outcome["message"], metadata=outcome.get("metadata"))
     if kind == "cancelled":
         raise InfraAbort("WorkerCancelled", "the agent worker cancelled the call")
     raise RuntimeError(f"{outcome['type']}: {outcome['message']}") from RemoteTraceback(

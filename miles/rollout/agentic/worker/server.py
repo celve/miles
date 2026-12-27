@@ -88,7 +88,8 @@ async def _run(call: dict[str, Any], fn_path: str, kwargs: dict[str, Any], env: 
         json.dumps(value)
         _finish(call, {"kind": "ok", "value": value})
     except InfraAbort as exc:
-        _finish(call, {"kind": "infra_abort", "exit_status": exc.exit_status, "message": str(exc)})
+        meta = json.loads(json.dumps(exc.metadata, default=str)) if exc.metadata else {}
+        _finish(call, {"kind": "infra_abort", "exit_status": exc.exit_status, "message": str(exc), "metadata": meta})
     except asyncio.CancelledError:
         _finish(call, {"kind": "cancelled"})
     except Exception as exc:

@@ -158,6 +158,14 @@ def test_an_infra_abort_keeps_its_cause_across_the_worker(serve):
     assert raised.value.exit_status == "SandboxUnavailable"
 
 
+def test_an_infra_abort_preserves_metadata_across_the_worker(serve):
+    with pytest.raises(InfraAbort) as raised:
+        _on_worker(serve(), stubs.abort_for_infra_with_metadata, trial_dir="/tmp/trial-abc")
+
+    assert raised.value.exit_status == "SandboxUnavailable"
+    assert raised.value.metadata == {"trial_dir": "/tmp/trial-abc"}
+
+
 def test_an_agent_error_arrives_with_its_traceback(serve):
     with pytest.raises(RuntimeError, match="ValueError: agent failed on purpose") as raised:
         _on_worker(serve(), stubs.fail)
