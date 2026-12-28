@@ -269,6 +269,7 @@ def test_cua_rl_launcher_supports_thinking_off_override():
     assert launcher._extra_env_vars(nothink_args)["CUA_RL_ENABLE_THINKING"] == "0"
 
 
+@pytest.mark.parametrize("runner", ["training", "evaluation"])
 @pytest.mark.parametrize(
     "actions, pause, expected_commands",
     [
@@ -281,7 +282,7 @@ def test_cua_rl_launcher_supports_thinking_off_override():
         (["WAIT"], 0, 0),
     ],
 )
-def test_episode_observes_only_the_final_action(monkeypatch, actions, pause, expected_commands):
+def test_episode_observes_only_the_final_action(monkeypatch, runner, actions, pause, expected_commands):
     import ast
     import time
     from types import SimpleNamespace
@@ -294,7 +295,11 @@ def test_episode_observes_only_the_final_action(monkeypatch, actions, pause, exp
         def __init__(self, **kwargs):
             pass
 
+        def reset(self, *, vm_ip):
+            self.vm_ip = vm_ip
+
         def predict(self, instruction, obs):
+            assert self.vm_ip == "guest"
             return "reply", actions
 
     class Env:
@@ -312,7 +317,9 @@ def test_episode_observes_only_the_final_action(monkeypatch, actions, pause, exp
             pass
 
     def run_one(agent, env, example, limit, instruction, args, directory, scores):
-        _, predicted = agent.predict(instruction, {})
+        agent.reset(vm_ip="guest")
+        response, predicted = agent.predict(instruction, {})
+        assert response == "reply"
         for action in predicted:
             _, _, done, _ = env.step(action, args.sleep_after_execution)
             if done:
@@ -321,7 +328,37 @@ def test_episode_observes_only_the_final_action(monkeypatch, actions, pause, exp
     monkeypatch.setitem(sys.modules, "mm_agents.qwen", SimpleNamespace(QwenAgent=Agent))
     monkeypatch.setitem(sys.modules, "desktop_env.desktop_env", SimpleNamespace(DesktopEnv=Env))
     monkeypatch.setitem(sys.modules, "lib_run_single", SimpleNamespace(run_single_example=run_one))
-    rl_agent._run_episode({"instruction": "type"}, _run_args(sleep_after_execution=pause), "http://local", {})
+    args = _run_args(sleep_after_execution=pause)
+    if runner == "training":
+        rl_agent._run_episode({"instruction": "type"}, args, "http://local", {})
+    else:
+        import runpy
+
+        from examples.experimental.cua_eval.osworld import provider, rl_pools, run_qwen
+
+        def run_worker(path, run_name):
+            import lib_run_single
+
+            agent = Agent()
+            for _ in range(2):
+                commands.clear()
+                steps.clear()
+                screenshots.clear()
+                sleeps.clear()
+                lib_run_single.run_single_example(agent, Env(), {}, 1, "type", args, "out", [])
+                assert screenshots == [expected_commands]
+
+        monkeypatch.setattr(sys, "path", sys.path.copy())
+        monkeypatch.setattr(sys, "argv", ["run_qwen"])
+        monkeypatch.setenv("OSWORLD_RECORDING_UPDATE", "off")
+        monkeypatch.setenv("OSWORLD_DIR", str(Path.cwd()))
+        monkeypatch.setattr(run_qwen.multiprocessing, "set_start_method", lambda *a, **kw: None)
+        for module, name in [(provider, "install"), (rl_pools, "install"), (run_qwen, "record_usage")]:
+            monkeypatch.setattr(module, name, lambda *a: None)
+        for name in ("pin_thinking", "replay_reasoning_separately", "allow_agentenv_choice"):
+            monkeypatch.setattr(run_qwen, name, lambda: None)
+        monkeypatch.setattr(runpy, "run_path", run_worker)
+        run_qwen.main()
     assert screenshots == [expected_commands]
     assert len(steps) == 1
     assert len(commands) == expected_commands
