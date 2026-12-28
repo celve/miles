@@ -267,3 +267,79 @@ def test_cua_rl_launcher_supports_thinking_off_override():
     nothink_cli = launcher._build_train_args(nothink_args)
     assert """--apply-chat-template-kwargs '{"enable_thinking": false}' """ in nothink_cli
     assert launcher._extra_env_vars(nothink_args)["CUA_RL_ENABLE_THINKING"] == "0"
+
+
+@pytest.mark.parametrize(
+    "actions, pause, expected_commands",
+    [
+        (['pyautogui.typewrite("a")', 'pyautogui.press("enter")'] * 206, 0, 1),
+        (['pyautogui.press("enter")'] * 610, 0, 2),
+        (['pyautogui.press("enter")'] * 3, 0.25, 1),
+        (['pyautogui.press("enter")', 'pyautogui.typewrite("a\\\\b\\"!{}")', 'pyautogui.press("enter")'], 0, 1),
+        (["pyautogui.click()", "WAIT", 'pyautogui.hotkey("ctrl", "s")', "DONE", "pyautogui.click()"], 0.25, 2),
+        (['pyautogui.typewrite("a")', "FAIL"], 0, 1),
+        (["WAIT"], 0, 0),
+    ],
+)
+def test_episode_observes_only_the_final_action(monkeypatch, actions, pause, expected_commands):
+    import ast
+    import time
+    from types import SimpleNamespace
+
+    commands, steps, screenshots, sleeps = [], [], [], []
+
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+
+    class Agent:
+        def __init__(self, **kwargs):
+            pass
+
+        def predict(self, instruction, obs):
+            return "reply", actions
+
+    class Env:
+        def __init__(self, **kwargs):
+            self.controller = SimpleNamespace(execute_python_command=commands.append)
+
+        def step(self, action, pause):
+            steps.append(action)
+            if action not in ("FAIL", "DONE", "WAIT"):
+                self.controller.execute_python_command(action)
+            screenshots.append(len(commands))
+            return {}, 0, action in ("DONE", "FAIL"), {}
+
+        def close(self):
+            pass
+
+    def run_one(agent, env, example, limit, instruction, args, directory, scores):
+        _, predicted = agent.predict(instruction, {})
+        for action in predicted:
+            _, _, done, _ = env.step(action, args.sleep_after_execution)
+            if done:
+                break
+
+    monkeypatch.setitem(sys.modules, "mm_agents.qwen", SimpleNamespace(QwenAgent=Agent))
+    monkeypatch.setitem(sys.modules, "desktop_env.desktop_env", SimpleNamespace(DesktopEnv=Env))
+    monkeypatch.setitem(sys.modules, "lib_run_single", SimpleNamespace(run_single_example=run_one))
+    rl_agent._run_episode({"instruction": "type"}, _run_args(sleep_after_execution=pause), "http://local", {})
+    assert screenshots == [expected_commands]
+    assert len(steps) == 1
+    assert len(commands) == expected_commands
+    if "DONE" in actions or "FAIL" in actions:
+        assert steps == ["DONE" if "DONE" in actions else "FAIL"]
+    expected = []
+    for action in actions:
+        if action in ("FAIL", "DONE"):
+            break
+        if action != "WAIT":
+            expected.append(ast.dump(ast.parse(action).body[0]))
+    actual = []
+    for command in commands:
+        for stmt in ast.parse(command).body:
+            if ast.unparse(stmt).startswith("time.sleep"):
+                sleeps.append(ast.literal_eval(stmt.value.args[0]))
+            else:
+                actual.append(ast.dump(stmt))
+    assert actual == expected
+    if pause:
+        assert sleeps == [pause] * (len(expected) + 2 * actions.count("WAIT") - int(steps[0] not in ("DONE", "FAIL")))

@@ -34,6 +34,7 @@ import logging
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -207,16 +208,57 @@ def _load_example(metadata: dict[str, Any]) -> dict[str, Any]:
     return json.loads(path.read_text())
 
 
+def _batch_typing(actions: list[str], pause: float):
+    """Keep Qwen's escaped Python literals, Enter presses and PyAutoGUI pauses intact."""
+    separator = f"\ntime.sleep({pause!r})\n" if pause else "\n"
+    pending = []
+    size = 0
+    # Reserve headroom under /execute's 120 s deadline (PyAutoGUI pauses 0.1 s per call) and Linux's 128 KiB argv limit.
+    for action in actions:
+        typing = action.startswith("pyautogui.typewrite(") or action == 'pyautogui.press("enter")'
+        length = len(action.encode()) + len(separator)
+        if pending and (not typing or size + length > 65536 or (len(pending) + 1) * (0.1 + pause) > 60):
+            yield separator.join(pending)
+            pending = []
+            size = 0
+        if typing:
+            pending.append(action)
+            size += length
+        else:
+            yield action
+            if action in ("DONE", "FAIL"):
+                return
+    if pending:
+        yield separator.join(pending)
+
+
+def _finish_turn(env, actions: list[str], pause: float) -> list[str]:
+    """Only the last action needs DesktopEnv.step's observation and trajectory entry."""
+    commands = list(_batch_typing(actions, pause))
+    for command in commands[:-1]:
+        if command == "WAIT":
+            time.sleep(pause)  # DesktopEnv waits twice for WAIT.
+        else:
+            env.controller.execute_python_command(command)
+        time.sleep(pause)
+    return commands[-1:]
+
+
 def _run_episode(example: dict[str, Any], run_args, session_url: str, sampling: dict[str, Any]) -> dict[str, Any]:
     import lib_run_single
     from desktop_env.desktop_env import DesktopEnv
     from mm_agents.qwen import QwenAgent
 
+    class TurnAgent(QwenAgent):
+        def predict(self, instruction, obs):
+            response, actions = super().predict(instruction, obs)
+            return response, _finish_turn(env, actions, run_args.sleep_after_execution)
+
     env = DesktopEnv(**_env_kwargs(run_args))
     scores: list[float] = []
     steps = 0
     try:
-        agent = QwenAgent(**_agent_kwargs(run_args, session_url, sampling))
+        agent = TurnAgent(**_agent_kwargs(run_args, session_url, sampling))
         with tempfile.TemporaryDirectory(prefix="cua_rl_") as result_dir:
             lib_run_single.run_single_example(
                 agent, env, example, run_args.max_steps, example["instruction"], run_args, result_dir, scores
