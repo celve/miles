@@ -1,4 +1,4 @@
-"""Run upstream OSWorld's Qwen runner (``scripts/python/run_multienv_qwen.py``) with four runtime additions.
+"""Run upstream OSWorld's Qwen runner (``scripts/python/run_multienv_qwen.py``) with five runtime additions.
 
 1. ``--provider_name agentenv`` (``provider.py``); every other provider is upstream's.
 2. Thinking reaches SGLang: upstream ``QwenAgent`` sends ``enable_thinking`` only to DashScope URLs, and SGLang reads
@@ -10,6 +10,7 @@
    ``<think>...</think>``, which Qwen3.8's template (it reads only the ``reasoning_content`` field) renders after an
    empty think block of its own. Each past turn is sent back with the server's own ``content`` and
    ``reasoning_content`` instead, so the history is the tokens the model produced (Linyu, NYU-923, 2026-12-19).
+5. Each turn executes the agent's commands in order, batching typed lines and recording only the final observation.
 
 Everything else, from arguments to result files, is upstream's. Example, from an OSWorld checkout with the miles
 root on PYTHONPATH:
@@ -50,6 +51,59 @@ def pin_thinking() -> None:
 
     build_payload._pins_thinking = True
     QwenAgent._build_payload = build_payload
+
+
+def _batch_typing(actions: list[str], pause: float):
+    """Keep Qwen's escaped Python literals, Enter presses and PyAutoGUI pauses intact."""
+    separator = f"\ntime.sleep({pause!r})\n" if pause else "\n"
+    pending = []
+    size = 0
+    # Reserve headroom under /execute's 120 s deadline (PyAutoGUI pauses 0.1 s per call) and Linux's 128 KiB argv limit.
+    for action in actions:
+        typing = action.startswith("pyautogui.typewrite(") or action == 'pyautogui.press("enter")'
+        length = len(action.encode()) + len(separator)
+        if pending and (not typing or size + length > 65536 or (len(pending) + 1) * (0.1 + pause) > 60):
+            yield separator.join(pending)
+            pending = []
+            size = 0
+        if typing:
+            pending.append(action)
+            size += length
+        else:
+            yield action
+            if action in ("DONE", "FAIL"):
+                return
+    if pending:
+        yield separator.join(pending)
+
+
+def _finish_turn(env, actions: list[str], pause: float) -> list[str]:
+    """Only the last action needs DesktopEnv.step's observation and trajectory entry."""
+    commands = list(_batch_typing(actions, pause))
+    for command in commands[:-1]:
+        if command == "WAIT":
+            time.sleep(pause)  # DesktopEnv waits twice for WAIT.
+        else:
+            env.controller.execute_python_command(command)
+        time.sleep(pause)
+    return commands[-1:]
+
+
+def batch_turns(run_single_example):
+    """Adapt just this episode, since an evaluation worker reuses its Qwen agent across tasks."""
+
+    def run(agent, env, example, max_steps, instruction, args, example_result_dir, scores):
+        class TurnAgent:
+            def reset(self, *args, **kwargs):
+                return agent.reset(*args, **kwargs)
+
+            def predict(self, instruction, obs):
+                response, actions = agent.predict(instruction, obs)
+                return response, _finish_turn(env, actions, args.sleep_after_execution)
+
+        return run_single_example(TurnAgent(), env, example, max_steps, instruction, args, example_result_dir, scores)
+
+    return run
 
 
 def record_usage(lib_run_single) -> None:
@@ -168,6 +222,7 @@ def main() -> None:
     install_rl_pools()
     pin_thinking()
     replay_reasoning_separately()
+    lib_run_single.run_single_example = batch_turns(lib_run_single.run_single_example)
     record_usage(lib_run_single)
     allow_agentenv_choice()
     sys.argv = [str(runner), *sys.argv[1:]]

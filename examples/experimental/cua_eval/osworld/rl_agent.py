@@ -212,15 +212,16 @@ def _run_episode(example: dict[str, Any], run_args, session_url: str, sampling: 
     from desktop_env.desktop_env import DesktopEnv
     from mm_agents.qwen import QwenAgent
 
+    from .run_qwen import batch_turns
+
     env = DesktopEnv(**_env_kwargs(run_args))
     scores: list[float] = []
     steps = 0
     try:
         agent = QwenAgent(**_agent_kwargs(run_args, session_url, sampling))
         with tempfile.TemporaryDirectory(prefix="cua_rl_") as result_dir:
-            lib_run_single.run_single_example(
-                agent, env, example, run_args.max_steps, example["instruction"], run_args, result_dir, scores
-            )
+            run = batch_turns(lib_run_single.run_single_example)
+            run(agent, env, example, run_args.max_steps, example["instruction"], run_args, result_dir, scores)
             traj = Path(result_dir) / "traj.jsonl"
             if traj.exists():
                 steps = len({json.loads(line).get("step_num") for line in traj.open()})
