@@ -1,8 +1,17 @@
 from types import SimpleNamespace
 
 import pytest
+import torch
+import torch.distributed as dist
+from tests.fast.backends.training_utils.loss.loss_test_utils import make_args, make_parallel_state
+
+from miles.backends.training_utils import parallel
+from miles.backends.training_utils.loss.hub.logit_processors import get_log_probs_and_entropy
+from miles.backends.training_utils.loss.objective import compute_advantages_and_returns, loss_function
 
 from miles.ray.rollout.train_data_conversion import (
+    _compute_rollout_mask_sums,
+    _normalize_rewards_by_rollout,
     _rows_of_training_side_schedule,
     _rows_without_gradient,
     split_train_data_by_dp,
@@ -10,6 +19,8 @@ from miles.ray.rollout.train_data_conversion import (
 )
 from miles.utils.arguments import _sample_without_loss_has_no_gradient, _trainer_args, _zero_advantage_has_no_gradient
 from miles.utils.dp_schedule import TrainParallelConfig
+from miles.utils.ft_utils.process_group_utils import GroupInfo
+from miles.utils.types import Sample
 
 
 def _policy_gradient_args(**overrides) -> SimpleNamespace:
@@ -17,6 +28,7 @@ def _policy_gradient_args(**overrides) -> SimpleNamespace:
         loss_type="policy_loss",
         advantage_estimator="grpo",
         kl_coef=0,
+        kl_loss_coef=0,
         use_opd=False,
         normalize_advantages=False,
         entropy_coef=0,
@@ -264,3 +276,152 @@ class TestRowsOfTrainingSideSchedule:
         shards = split_train_data_by_dp_raw(_training_side_args(), data, dp_size=2)
 
         assert all("num_local_rows_per_step" not in shard and "trained_seq_lens" not in shard for shard in shards)
+
+
+def _qwen_args(**overrides):
+    return _policy_gradient_args(
+        **{
+            **_MEGATRON_ROUTER_ARGS,
+            "custom_model_provider_path": "miles_plugins.models.qwen3_5.qwen3_5_mm_model_provider",
+            "num_experts": None,
+            "attention_dropout": 0.0,
+            "hidden_dropout": 0.0,
+            **overrides,
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"kl_loss_coef": 0.1},
+        {"use_kl_loss": True, "kl_loss_coef": 0.1},
+        {"entropy_coef": 0.01},
+        {"kl_coef": 0.1},
+        {"num_experts": 8},
+        {"attention_dropout": 0.1},
+        {"hidden_dropout": 0.1},
+        {"moe_aux_loss_coeff": 0.1},
+        {"normalize_advantages": True},
+    ],
+)
+def test_qwen_keeps_rows_outside_pure_dense_policy_gradient(override):
+    shards = _folded_step(_qwen_args(**override), skip=True)
+    assert sum(len(s["partition"]) for s in shards) == 128
+
+
+def _folded_step(args, *, skip, uniform_groups=9):
+    ids = [r for r in range(64) for _ in range(2)]
+    samples = [Sample(rollout_id=r, group_index=r // 4) for r in ids]
+    raw = [float((r // 4) % 2 if r // 4 < uniform_groups else r % 4 == 0) for r in ids]
+    masks = [[1, 0, 1], [1, 1, 1]] * 64
+    schedule_args = _training_side_args(
+        sample_without_loss_has_no_gradient=skip and _sample_without_loss_has_no_gradient(args),
+        zero_advantage_has_no_gradient=skip and _zero_advantage_has_no_gradient(args),
+        advantage_estimator="grpo",
+        grpo_std_normalization=True,
+        enable_witness=False,
+        global_batch_size=64,
+        max_tokens_per_gpu=8,
+        balance_by_flops=False,
+        balance_data=True,
+    )
+    data = dict(
+        tokens=[[(i + j * j) % 5 for j in range(6 + i % 3)] for i in range(len(ids))],
+        rewards=_normalize_rewards_by_rollout(schedule_args, samples, raw, None),
+        rollout_ids=ids,
+        loss_masks=masks,
+        rollout_mask_sums=_compute_rollout_mask_sums(ids, masks),
+    )
+    topology = TrainParallelConfig(
+        dp_size=2,
+        cp_size=1,
+        vpp_size=None,
+        microbatch_group_size_per_vp_stage=None,
+        independent_dp=False,
+        supports_precomputed_schedule=True,
+    )
+    return split_train_data_by_dp(schedule_args, data, topology)
+
+
+def test_qwen_all_uniform_keeps_one_row_per_rank():
+    shards = _folded_step(_qwen_args(), skip=True, uniform_groups=16)
+    assert [len(s["partition"]) for s in shards] == [1, 1]
+    assert all(s["num_rollouts"] == [64] for s in shards)
+
+
+def _policy_step(shards, args):
+    weight = torch.linspace(-1, 1, 25).reshape(5, 5).requires_grad_()
+    total = 0.0
+    tokens_seen = 0
+    for shard in shards:
+        assert shard["num_rollouts"] == [64] and shard["num_score_only_microbatches"] == 0
+        (count,) = shard["num_microbatches"]
+        for (i,) in shard["micro_batch_indices"]:
+            tokens = torch.tensor(shard["tokens"][i])
+            tokens_seen += len(tokens)
+            inputs = dict(unconcat_tokens=[tokens], total_lengths=[len(tokens)], response_lengths=[3])
+            old = get_log_probs_and_entropy(weight.detach().flip(1)[tokens].unsqueeze(0), args=args, **inputs)
+            batch = dict(
+                **inputs,
+                log_probs=old["log_probs"],
+                ref_log_probs=old["log_probs"],
+                rewards=[shard["rewards"][i]],
+                loss_masks=[torch.tensor(shard["loss_masks"][i])],
+                rollout_mask_sums=torch.tensor([shard["rollout_mask_sums"][i]]),
+            )
+            compute_advantages_and_returns(args, batch)
+            loss, _, _ = loss_function(
+                args=args,
+                batch=batch,
+                logits=weight[tokens].unsqueeze(0),
+                num_microbatches=count,
+                apply_megatron_loss_scaling=True,
+                num_rollouts=shard["num_rollouts"][0],
+            )
+            # Megatron averages across microbatches and DP ranks.
+            scaled = loss / (count * len(shards))
+            scaled.backward()
+            total += scaled.item()
+    return tokens_seen, total, weight.grad
+
+
+@pytest.fixture(scope="module")
+def process_group(tmp_path_factory):
+    if dist.is_initialized():
+        yield
+        return
+    rendezvous = tmp_path_factory.mktemp("folded-grpo") / "process-group"
+    dist.init_process_group("gloo", init_method=f"file://{rendezvous}", rank=0, world_size=1)
+    try:
+        yield
+    finally:
+        dist.destroy_process_group()
+
+
+@pytest.mark.parametrize(
+    "overrides, expected",
+    [({}, 391), ({"use_kl_loss": True, "kl_loss_coef": 0.1}, 895), ({"entropy_coef": 0.01}, 895)],
+)
+def test_qwen_skipping_preserves_folded_grpo_loss_and_gradient(monkeypatch, process_group, overrides, expected):
+    monkeypatch.setattr(parallel, "_parallel_state", None)
+    state = make_parallel_state()
+    state.intra_dp = state.intra_dp_cp = GroupInfo(rank=0, size=2, group=None)
+    config = _qwen_args(**overrides)
+    args = make_args(
+        kl_coef=config.kl_coef,
+        use_kl_loss=config.use_kl_loss,
+        kl_loss_coef=config.kl_loss_coef,
+        entropy_coef=config.entropy_coef,
+        observe_training_entropy=True,
+        true_on_policy_mode=False,
+        eps_clip_high=0.28,
+    )
+    full = _folded_step(config, skip=False)
+    fast = _folded_step(config, skip=True)
+    before, loss, grad = _policy_step(full, args)
+    after, new_loss, new_grad = _policy_step(fast, args)
+    assert grad.abs().sum() > 0 and loss != 0
+    assert new_loss == pytest.approx(loss, abs=1e-7, rel=0)
+    torch.testing.assert_close(new_grad, grad, atol=1e-7, rtol=0)
+    assert (before, after) == (895, expected)
