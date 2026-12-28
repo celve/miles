@@ -2723,8 +2723,7 @@ def _sample_without_loss_has_no_gradient(args) -> bool:
     if (
         # the MTP heads train on every forwarded token, whatever its advantage or loss mask
         args.enable_mtp_training
-        # a custom model or loss may add such terms
-        or args.custom_model_provider_path is not None
+        # a custom loss may add such terms
         or args.loss_type == "custom_loss"
         # the per-token loss is normalized by the tokens the trainer sees, and a fully masked sample counts as one
         or args.calculate_per_token_loss
@@ -2732,6 +2731,14 @@ def _sample_without_loss_has_no_gradient(args) -> bool:
         or (args.delay_split_train_data_by_dp and (args.enable_witness or args.enable_sample_ownership_checker))
     ):
         return False
+    if args.custom_model_provider_path is not None:
+        if args.train_backend != "megatron":
+            return False
+        provider = load_function(args.custom_model_provider_path)
+        # Providers must opt in only when removing a row cannot affect other rows or add a separate update.
+        supports_skip = getattr(provider, "supports_skipping_lossless_rows", None)  # config-access-exempt: provider hook
+        if supports_skip is None or not supports_skip(args):
+            return False
     if args.train_backend != "megatron":
         return True
     aux_loss_coeffs = (
@@ -2761,6 +2768,7 @@ def _zero_advantage_has_no_gradient(args) -> bool:
         and not args.normalize_advantages
         # loss terms that do not carry the advantage
         and args.entropy_coef == 0
+        and args.kl_loss_coef == 0
         and not args.use_kl_loss
         # user functions may add such terms
         and args.custom_tis_function_path is None

@@ -17,4 +17,12 @@ def qwen3_5_mm_model_provider(
     return provider(pre_process, post_process, vp_stage, args=args)
 
 
+def _supports_skipping_lossless_rows(args) -> bool:
+    # The frozen vision tower and packed dense text model have no cross-sample updates.
+    return not args.num_experts and args.attention_dropout == 0 and args.hidden_dropout == 0
+
+
+qwen3_5_mm_model_provider.supports_skipping_lossless_rows = _supports_skipping_lossless_rows
+
+
 __all__ = ["get_qwen3_5_spec", "qwen3_5_mm_model_provider"]
