@@ -203,3 +203,61 @@ def test_pin_thinking_installing_twice_wraps_once(monkeypatch):
     first = qwen_main.QwenAgent._build_payload
     run_qwen.pin_thinking()
     assert qwen_main.QwenAgent._build_payload is first
+
+
+@pytest.mark.parametrize(
+    "diagnostic, content, expected",
+    [
+        (False, "Let me check.", "FAIL"),
+        (True, "Let me check.", "WAIT"),
+        (True, None, None),
+        (True, "[infeasible]", "FAIL"),
+        (True, _NOTHINK_OUTPUTS[-1], "DONE"),
+    ],
+)
+def test_visible_only_parser_preserves_reply_and_replay(monkeypatch, tmp_path, diagnostic, content, expected):
+    import runpy
+
+    from examples.experimental.cua_eval.osworld import provider, rl_pools
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OSWORLD_DIR", str(tmp_path))
+    monkeypatch.setenv("OSWORLD_RECORDING_UPDATE", "off")
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    flags = ["--visible-only-parser"] if diagnostic else []
+    monkeypatch.setattr(sys, "argv", ["run_qwen", *flags, "--model", "qwen"])
+    monkeypatch.setitem(sys.modules, "lib_run_single", SimpleNamespace(run_single_example=None))
+    monkeypatch.setattr(run_qwen.multiprocessing, "set_start_method", lambda *a, **kw: None)
+    for module in (provider, rl_pools):
+        monkeypatch.setattr(module, "install", lambda: None)
+    for name in ("record_usage", "pin_thinking", "allow_agentenv_choice"):
+        monkeypatch.setattr(run_qwen, name, lambda *a: None)
+    monkeypatch.setattr(runpy, "run_path", lambda *a, **kw: None)
+    monkeypatch.setattr(qwen_main, "build_messages", qwen_main.build_messages)
+    monkeypatch.setattr(qwen_main, "parse_internal_response", qwen_main.parse_internal_response)
+    monkeypatch.setattr(qwen_client, "merge_reasoning_content", qwen_client.merge_reasoning_content)
+    reasoning = "Is this infeasible?"
+    merged = qwen_client.merge_reasoning_content(content, reasoning)
+    server = _FakeServer()
+
+    def create(**kwargs):
+        server.requests.append(kwargs["messages"])
+        message = SimpleNamespace(content=content, reasoning_content=reasoning)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")])
+
+    server.chat.completions.create = create
+    monkeypatch.setattr(qwen_client.openai, "OpenAI", server)
+    run_qwen.main()
+    agent = qwen_main.QwenAgent(model="qwen3.8-27b", base_url="http://fake/v1", api_key="EMPTY")
+    agent.reset()
+    obs = {"screenshot": _screenshot()}
+    reply, actions = agent.predict("Save the file.", obs)
+    assert reply == merged
+    assert actions == ([] if expected is None else [expected])
+    assert sys.argv[1:] == ["--model", "qwen"]
+    agent.predict("Save the file.", obs)
+    assert next(m for m in server.requests[1] if m["role"] == "assistant") == {
+        "role": "assistant",
+        "content": content,
+        "reasoning_content": reasoning,
+    }
