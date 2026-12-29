@@ -12,6 +12,9 @@
    ``reasoning_content`` instead, so the history is the tokens the model produced (Linyu, NYU-923, 2026-12-19).
 5. Each turn executes the agent's commands in order, batching typed lines and recording only the final observation.
 
+For diagnostics only, pass ``--visible-only-parser`` to parse actions from visible content while preserving
+logged responses and replay history. By default upstream parses the full merged reply.
+
 Everything else, from arguments to result files, is upstream's. Example, from an OSWorld checkout with the miles
 root on PYTHONPATH:
 
@@ -186,6 +189,20 @@ def replay_reasoning_separately() -> None:
     qwen_main.build_messages = build_messages
 
 
+def _install_visible_only_parser() -> None:
+    from mm_agents.qwen import client
+    from mm_agents.qwen import main as qwen_main
+
+    original = qwen_main.parse_internal_response
+
+    def parse_internal_response(response, **kwargs):
+        if isinstance(response, _Reply):
+            response = client.extract_content_text(response.content)
+        return original(response, **kwargs)
+
+    qwen_main.parse_internal_response = parse_internal_response
+
+
 def allow_agentenv_choice() -> None:
     import argparse
 
@@ -226,6 +243,9 @@ def main() -> None:
     record_usage(lib_run_single)
     allow_agentenv_choice()
     sys.argv = [str(runner), *sys.argv[1:]]
+    if "--visible-only-parser" in sys.argv:
+        sys.argv.remove("--visible-only-parser")
+        _install_visible_only_parser()
     runpy.run_path(str(runner), run_name="__main__")
 
 
