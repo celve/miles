@@ -43,6 +43,13 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     prompt_data: str = "/scratch/lin4112/data/grpo12_train.jsonl"
     eval_prompt_data: str = ""
     lr: float = 1e-6
+    lr_decay_style: str = "constant"
+    min_lr: float | None = None
+    lr_warmup_iters: int = 0
+    use_kl_loss: bool = False
+    kl_loss_coef: float = 0.0
+    eps_clip_high: float = 0.28
+    custom_reward_post_process_path: str = ""
     eval_seed: int = 414900
     num_rollout: int = 6
     rollout_batch_size: int = 12
@@ -236,28 +243,39 @@ def execute(args: ScriptArgs) -> None:
         f"{_media_args(args)}"
     )
 
+    if args.kl_loss_coef > 0.0 and not args.use_kl_loss:
+        raise ValueError("kl_loss_coef > 0 requires use_kl_loss=True")
+    kl_coef_str = "0.00" if args.kl_loss_coef == 0.0 else f"{args.kl_loss_coef}"
     grpo_args = (
         "--advantage-estimator grpo "
-        "--kl-loss-coef 0.00 "
-        "--kl-loss-type low_var_kl "
-        "--kl-coef 0.00 "
-        "--entropy-coef 0.00 "
-        "--eps-clip 0.2 "
-        "--eps-clip-high 0.28 "
-        "--eps-clip-c 3.0 "
-        "--use-tis "
+        + ("--use-kl-loss " if args.use_kl_loss else "")
+        + f"--kl-loss-coef {kl_coef_str} "
+        + "--kl-loss-type low_var_kl "
+        + "--kl-coef 0.00 "
+        + "--entropy-coef 0.00 "
+        + "--eps-clip 0.2 "
+        + f"--eps-clip-high {args.eps_clip_high} "
+        + "--eps-clip-c 3.0 "
+        + "--use-tis "
+        + (
+            f"--custom-reward-post-process-path {args.custom_reward_post_process_path} "
+            if (not paired and args.custom_reward_post_process_path)
+            else ""
+        )
     )
 
     optimizer_args = (
         "--optimizer adam "
         f"--lr {args.lr} "
-        "--lr-decay-style constant "
-        "--weight-decay 0.1 "
-        "--adam-beta1 0.9 "
-        "--adam-beta2 0.98 "
-        "--optimizer-cpu-offload "
-        "--overlap-cpu-optimizer-d2h-h2d "
-        "--use-precision-aware-optimizer "
+        f"--lr-decay-style {args.lr_decay_style} "
+        + (f"--min-lr {args.min_lr} " if args.min_lr is not None else "")
+        + (f"--lr-warmup-iters {args.lr_warmup_iters} " if args.lr_warmup_iters > 0 else "")
+        + "--weight-decay 0.1 "
+        + "--adam-beta1 0.9 "
+        + "--adam-beta2 0.98 "
+        + "--optimizer-cpu-offload "
+        + "--overlap-cpu-optimizer-d2h-h2d "
+        + "--use-precision-aware-optimizer "
     )
 
     sglang_args = (
