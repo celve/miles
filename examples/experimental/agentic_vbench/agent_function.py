@@ -51,6 +51,7 @@ _INFRA_EXCEPTIONS = frozenset(
     {
         "VerifierInfraError",
         "ModelServiceError",
+        "SandboxIsolationError",
         "SandboxUnreachableException",
         "SandboxNotFoundException",
         "TimeoutException",

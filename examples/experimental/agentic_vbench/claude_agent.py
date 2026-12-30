@@ -67,6 +67,10 @@ print(json.dumps(report))
 """
 
 
+class SandboxIsolationError(RuntimeError):
+    """Raised when an E2B sandbox fails the strict pre-run network-isolation probe."""
+
+
 async def probe_isolation(environment: BaseEnvironment, session_url: str) -> dict[str, str]:
     """The bridge must answer with its refusal; no blocked target may accept a connection."""
     session = urlsplit(session_url)
@@ -79,7 +83,7 @@ async def probe_isolation(environment: BaseEnvironment, session_url: str) -> dic
     result = await environment.exec(command, timeout_sec=120)
     report = json.loads((result.stdout or "{}").strip().splitlines()[-1])
     if report.get("bridge") != "404" or any(report.get(name, "connected") == "connected" for name, _, _ in blocked):
-        raise RuntimeError(f"the policy sandbox's network is not isolated as intended: {report}")
+        raise SandboxIsolationError(f"the policy sandbox's network is not isolated as intended: {report}")
     return report
 
 

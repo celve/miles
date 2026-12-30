@@ -107,3 +107,38 @@ def test_paired_command_registers_agent_options(monkeypatch):
     options = args.custom_generate_function_path.config
     assert options.custom_agent_function_mode == "subproc"
     assert options.custom_agent_function_worker is None
+
+
+def test_sandbox_isolation_error_is_retryable_infra_failure(tmp_path):
+    from agent_function import _is_infra_failure
+    from claude_agent import SandboxIsolationError, probe_isolation
+    from paired_eval import run_slot
+
+    class _LeakyEnv:
+        async def exec(self, command, timeout_sec=120):
+            return SimpleNamespace(
+                stdout=json.dumps({"public_name": "connected", "public_ip": "OSError", "session_server": "OSError", "bridge": "404"})
+            )
+
+    with pytest.raises(SandboxIsolationError, match="not isolated"):
+        asyncio.run(probe_isolation(_LeakyEnv(), "http://10.0.0.1:30120/sessions/s1"))
+
+    exc = SimpleNamespace(exception_type="SandboxIsolationError", exception_message="not isolated")
+    assert _is_infra_failure(SimpleNamespace(exception_info=exc, step_results=[], verifier_result=None)) == ("SandboxIsolationError", exc)
+
+    calls = 0
+
+    async def fake_generate(request):
+        nonlocal calls
+        calls += 1
+        failed = calls == 1
+        meta = {"exit_status": "SandboxIsolationError"} if failed else {"exit_status": "Submitted", "reward": 0.5}
+        return GenerateFnOutput(samples=[SimpleNamespace(status="aborted" if failed else "completed", metadata=meta, tokens=[1])])
+
+    request = SimpleNamespace(
+        args=SimpleNamespace(dump_details=str(tmp_path)),
+        sample=SimpleNamespace(metadata={"instance_id": "a"}),
+        sampling_params={"sampling_seed": 7},
+    )
+    out = asyncio.run(run_slot(request, fake_generate, "aborted"))
+    assert calls == 2 and out.samples[0].metadata["reward"] == 0.5
