@@ -210,14 +210,16 @@ def tighten_terminal_parser() -> None:
     from mm_agents.qwen import actions, parser
 
     credential = r"\b(?:password|credentials?)\b"
+    future = r"(?:\s+will|['’]ll)?"
+    requirement = rf"you{future}\s+(?:must|(?:need|have)\s+to)"
     # Match requests addressed to the user separately from offers to manage a saved password.
     target = r"(?:(?!\b(?:save|remember|reset|update|change)\b)[^.?!]){0,100}?" + credential
     credential_request = re.compile(
         rf"\bwhat(?: is| are|['’]s)\s+{target}(?=\s*(?:[?!.]|$|for\b|to\b))"
-        r"|(?:^|[.,?!:;]|\b(?:please|(?:can|could|would|will) you)\b)\s*"
+        rf"|(?:^|[.,?!:;]|\b(?:please|(?:can|could|would|will) you|{requirement})\b)\s*"
         r"(?:provide|type|enter|input|share|send|give|tell me|sign in|log in|need|require)\b"
         rf"{target}"
-        rf"|\b(?:I need|we need|needs|requires|don't have|do not have)\b{target}"
+        rf"|\b(?:(?:I|we){future}\s+need|needs|requires|don't have|do not have)\b{target}"
         rf"|{credential}\s+(?:is|are)\s+(?:required|needed|missing)\b",
         re.IGNORECASE,
     )
