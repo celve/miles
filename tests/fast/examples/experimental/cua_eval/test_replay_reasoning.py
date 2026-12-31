@@ -3,7 +3,11 @@
 Runs where upstream OSWorld is importable: ``OSWORLD_DIR`` names the checkout (the pin is in the README).
 """
 
+import argparse
+import asyncio
 import io
+import json
+import logging
 import os
 import sys
 from pathlib import Path
@@ -167,9 +171,7 @@ def _run_nothink_episode(monkeypatch, tmp_path, *, patched: bool):
     run_qwen.pin_thinking()
     if patched:
         run_qwen.replay_reasoning_separately()
-    agent = qwen_main.QwenAgent(
-        model="qwen3.8-27b", base_url="http://fake/v1", api_key="EMPTY", enable_thinking=False
-    )
+    agent = qwen_main.QwenAgent(model="qwen3.8-27b", base_url="http://fake/v1", api_key="EMPTY", enable_thinking=False)
     agent.reset()
     for _ in _NOTHINK_OUTPUTS:
         agent.predict("Save the file as report.", {"screenshot": _screenshot()})
@@ -183,8 +185,12 @@ def test_thinking_off_replayed_turns_stay_append_only_and_pin_flag(monkeypatch, 
     assert "Reasoning effort is set to" not in first_prompt
     assert first_prompt.endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n")
     for turn, output in enumerate(_NOTHINK_OUTPUTS[:-1]):
-        generated = _render(server.requests[turn], add_generation_prompt=True, enable_thinking=False) + output + "<|im_end|>\n"
-        assert _render(server.requests[turn + 1], add_generation_prompt=True, enable_thinking=False).startswith(generated)
+        generated = (
+            _render(server.requests[turn], add_generation_prompt=True, enable_thinking=False) + output + "<|im_end|>\n"
+        )
+        assert _render(server.requests[turn + 1], add_generation_prompt=True, enable_thinking=False).startswith(
+            generated
+        )
     replayed = [m for m in server.requests[-1] if m["role"] == "assistant"]
     stored = [{"role": "assistant", "content": c, "reasoning_content": None} for c in _NOTHINK_OUTPUTS[:-1]]
     assert all("reasoning_content" not in m for m in replayed)
@@ -205,18 +211,34 @@ def test_pin_thinking_installing_twice_wraps_once(monkeypatch):
     assert qwen_main.QwenAgent._build_payload is first
 
 
+def _call(**arguments):
+    return "<tool_call>" + json.dumps({"name": "computer_use", "arguments": arguments}) + "</tool_call>"
+
+
+_SUCCESS = _call(action="terminate", status="success")
+_FAILURE = "<tool_call><function=computer_use><parameter=action>terminate</parameter><parameter=status>failure</parameter></function></tool_call>"
+_CREDENTIALS = _call(action="call_user", text="I need your Google account email and password")
+
+
 @pytest.mark.parametrize(
-    "diagnostic, content, expected",
+    "flags, content, reasoning, expected",
     [
-        (False, "Let me check.", "FAIL"),
-        (True, "Let me check.", "WAIT"),
-        (True, None, None),
-        (True, "[infeasible]", "FAIL"),
-        (True, _NOTHINK_OUTPUTS[-1], "DONE"),
+        ([], "Let me check.", "Is this infeasible?", "FAIL"),
+        (["--visible-only-parser"], "Let me check.", "Is this infeasible?", "WAIT"),
+        (["--visible-only-parser"], None, "Is this infeasible?", None),
+        (["--visible-only-parser"], "[infeasible]", "Is this infeasible?", "FAIL"),
+        (["--visible-only-parser"], _NOTHINK_OUTPUTS[-1], "Is this infeasible?", "DONE"),
+        ([], "vim is no longer in the favorites list", "Done", "FAIL"),
+        (["--tighten-terminal-parser"], "vim is no longer in the favorites list", "Done", "WAIT"),
+        (["--visible-only-parser", "--tighten-terminal-parser"], "no longer in the list", "Impossible", "WAIT"),
+        ([], _CREDENTIALS, "Checking", "DONE"),
+        (["--tighten-terminal-parser"], _CREDENTIALS, "Checking", "FAIL"),
     ],
 )
-def test_visible_only_parser_preserves_reply_and_replay(monkeypatch, tmp_path, diagnostic, content, expected):
+def test_parser_diagnostics_preserve_reply_and_replay(monkeypatch, tmp_path, flags, content, reasoning, expected):
     import runpy
+
+    from mm_agents.qwen import actions as qwen_actions
 
     from examples.experimental.cua_eval.osworld import provider, rl_pools
 
@@ -224,7 +246,6 @@ def test_visible_only_parser_preserves_reply_and_replay(monkeypatch, tmp_path, d
     monkeypatch.setenv("OSWORLD_DIR", str(tmp_path))
     monkeypatch.setenv("OSWORLD_RECORDING_UPDATE", "off")
     monkeypatch.setattr(sys, "path", sys.path.copy())
-    flags = ["--visible-only-parser"] if diagnostic else []
     monkeypatch.setattr(sys, "argv", ["run_qwen", *flags, "--model", "qwen"])
     monkeypatch.setitem(sys.modules, "lib_run_single", SimpleNamespace(run_single_example=None))
     monkeypatch.setattr(run_qwen.multiprocessing, "set_start_method", lambda *a, **kw: None)
@@ -236,7 +257,7 @@ def test_visible_only_parser_preserves_reply_and_replay(monkeypatch, tmp_path, d
     monkeypatch.setattr(qwen_main, "build_messages", qwen_main.build_messages)
     monkeypatch.setattr(qwen_main, "parse_internal_response", qwen_main.parse_internal_response)
     monkeypatch.setattr(qwen_client, "merge_reasoning_content", qwen_client.merge_reasoning_content)
-    reasoning = "Is this infeasible?"
+    monkeypatch.setattr(qwen_actions, "looks_infeasible_response", qwen_actions.looks_infeasible_response)
     merged = qwen_client.merge_reasoning_content(content, reasoning)
     server = _FakeServer()
 
@@ -261,3 +282,122 @@ def test_visible_only_parser_preserves_reply_and_replay(monkeypatch, tmp_path, d
         "content": content,
         "reasoning_content": reasoning,
     }
+
+
+@pytest.mark.parametrize(
+    "reply, action, grade, reward",
+    [
+        ("vim is no longer in the favorites list", "WAIT", 1, 0),
+        ("Ctrl + F is no longer showing in the list", "WAIT", 1, 0),
+        ("No French in the languages list", "FAIL", 1, 0),
+        ("It is no longer in the list, but the task is impossible", "FAIL", 1, 0),
+        ("Still working", "WAIT", 1, 0),
+        ("[infeasible]", "FAIL", 1, 0),
+        (_CREDENTIALS, "FAIL", 1, 0),
+        (_call(action="call_user", text="Your password is required"), "FAIL", 1, 0),
+        (_call(action="call_user", text="I don't have your password"), "FAIL", 1, 0),
+        (_call(action="call_user", text="Please sign in with your password"), "FAIL", 1, 0),
+        (_call(action="call_user", text="Provide your login credential"), "FAIL", 1, 0),
+        (_call(action="call_user", text="Should I save the password?"), "DONE", 1, 0),
+        (_call(action="call_user", text="Which file?"), "DONE", 1, 0),
+        ("Action: Finish\n" + _SUCCESS, "DONE", 1, 1),
+        (_FAILURE, "FAIL", 1, 1),
+        (_FAILURE, "FAIL", 0, 0),
+        (_SUCCESS, "DONE", 0.75, 0.75),
+        (_SUCCESS.removeprefix("<tool_call>"), "DONE", 1, 0),
+        (_SUCCESS.removesuffix("</tool_call>"), "DONE", 1, 0),
+        (_call(action="terminate"), "DONE", 1, 0),
+        (_FAILURE.replace("</function>", ""), "FAIL", 1, 0),
+        (_FAILURE.replace("</tool_call>", "<function=other></function></tool_call>"), "FAIL", 1, 0),
+        ("<think>The task is impossible " + _FAILURE, "FAIL", 1, 0),
+        ("<think>reasoning</think>" + _FAILURE, "FAIL", 1, 1),
+        ("<tool_call>Example: " + _SUCCESS.split(">", 1)[1], "DONE", 1, 0),
+        ("<think>" + _FAILURE + "</think>Impossible", "FAIL", 1, 0),
+        (_call(action="call_user", text="Which file?") + _SUCCESS, "DONE", 1, 0),
+    ],
+)
+def test_training_terminal_reward(monkeypatch, tmp_path, reply, action, grade, reward):
+    _check_episode(monkeypatch, tmp_path, reply, action, grade, reward, structured=True)
+
+
+def test_training_opt_out_keeps_original_prompt_parser_and_reward(monkeypatch, tmp_path):
+    _check_episode(monkeypatch, tmp_path, _CREDENTIALS, "DONE", 1, 1, structured=False)
+
+
+def _check_episode(monkeypatch, tmp_path, reply, action, grade, reward, *, structured):
+    from mm_agents.qwen import actions
+
+    from examples.experimental.cua_eval.osworld import cua_synth_pools, provider, rl_agent, rl_pools
+    from examples.experimental.cua_eval.osworld import run_cua_rl_qwen3_8_27b as launcher
+
+    seen = []
+    requests = []
+
+    def run_one(agent, env, example, limit, instruction, args, directory, scores):
+        agent.reset()
+        with (Path(directory) / "traj.jsonl").open("w") as traj:
+            for step in range(1, limit + 1):
+                response, predicted = agent.predict(instruction, {"screenshot": _screenshot()})
+                seen.extend(predicted)
+                terminal = predicted[0] in ("DONE", "FAIL")
+                row = dict(step_num=step, action=predicted[0], response=response, done=terminal)
+                print(json.dumps(row), file=traj)
+                if terminal:
+                    break
+        scores.append(grade)
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "scripts").symlink_to(
+        Path(qwen_main.__file__).resolve().parents[2] / "scripts", target_is_directory=True
+    )
+    config = launcher.ScriptArgs(
+        osworld_dir=str(tmp_path), max_steps=2, enable_thinking=False, structured_termination=structured
+    )
+    for key, value in launcher._extra_env_vars(config).items():
+        if key in rl_agent.WORKER_ENV:
+            monkeypatch.setenv(key, value)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setattr(logging.root, "handlers", [])
+    monkeypatch.setattr(logging.root, "level", logging.root.level)
+    monkeypatch.setattr(argparse.ArgumentParser, "add_argument", argparse.ArgumentParser.add_argument)
+    monkeypatch.setitem(sys.modules, "lib_run_single", SimpleNamespace(run_single_example=run_one))
+    monkeypatch.setitem(
+        sys.modules,
+        "desktop_env.desktop_env",
+        SimpleNamespace(DesktopEnv=lambda **kw: SimpleNamespace(close=lambda: None)),
+    )
+    for module in (provider, rl_pools, cua_synth_pools):
+        monkeypatch.setattr(module, "install", lambda: None)
+    monkeypatch.setattr(actions, "looks_infeasible_response", actions.looks_infeasible_response)
+    monkeypatch.setattr(qwen_main, "build_internal_system_prompt", qwen_main.build_internal_system_prompt)
+
+    def call_llm(self, payload, model):
+        requests.append(payload)
+        return reply
+
+    monkeypatch.setattr(qwen_main.QwenAgent, "call_llm", call_llm)
+    for name in ("pin_thinking", "replay_reasoning_separately"):
+        monkeypatch.setattr(run_qwen, name, lambda: None)
+    result = asyncio.run(rl_agent.run("http://session", metadata={"example": {"id": "t", "instruction": "test"}}))
+    assert seen == [action] * (2 if action == "WAIT" else 1)
+    assert result[rl_agent.REWARD_KEY] == reward
+    assert result["cua_raw_score"] == grade
+    assert (requests[0]["max_tokens"], requests[0]["top_p"]) == (2048, 1.0)
+    prompt = requests[0]["messages"][0]["content"][0]["text"]
+    assert ("final natural-language response" not in prompt) == structured
+    assert "terminate" in prompt
+
+
+def test_training_harness_payload(monkeypatch):
+    from examples.experimental.cua_eval.osworld import rl_agent
+    from examples.experimental.cua_eval.osworld import run_cua_rl_qwen3_8_27b as launcher
+
+    config = launcher.ScriptArgs(enable_thinking=False)
+    env = launcher._extra_env_vars(config)
+    for key, value in env.items():
+        if key in rl_agent.WORKER_ENV:
+            monkeypatch.setenv(key, value)
+    argv = rl_agent._harness_argv()
+    assert argv[argv.index("--max_steps") + 1] == "50"
+    assert argv[argv.index("--max_tokens") + 1] == "2048"
+    assert argv[argv.index("--top_p") + 1] == "1.0"
