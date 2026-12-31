@@ -305,15 +305,23 @@ def test_episode_observes_only_the_final_action(monkeypatch, runner, actions, pa
             return "reply", actions
 
     class Env:
+        vm_ip = "guest"
+
         def __init__(self, **kwargs):
             self.controller = SimpleNamespace(execute_python_command=commands.append)
+
+        def reset(self, task_config):
+            return {}
+
+        def evaluate(self):
+            return 0
 
         def step(self, action, pause):
             steps.append(action)
             if action not in ("FAIL", "DONE", "WAIT"):
                 self.controller.execute_python_command(action)
             screenshots.append(len(commands))
-            return {}, 0, action in ("DONE", "FAIL"), {}
+            return {"screenshot": b"step"}, 0, action in ("DONE", "FAIL"), {}
 
         def close(self):
             pass
@@ -330,9 +338,12 @@ def test_episode_observes_only_the_final_action(monkeypatch, runner, actions, pa
     monkeypatch.setitem(sys.modules, "mm_agents.qwen", SimpleNamespace(QwenAgent=Agent))
     monkeypatch.setitem(sys.modules, "desktop_env.desktop_env", SimpleNamespace(DesktopEnv=Env))
     monkeypatch.setitem(sys.modules, "lib_run_single", SimpleNamespace(run_single_example=run_one))
-    args = _run_args(sleep_after_execution=pause)
+    args = _run_args(sleep_after_execution=pause, max_steps=1)
     if runner == "training":
-        rl_agent._run_episode({"instruction": "type"}, args, "http://local", {})
+        monkeypatch.setenv("CUA_RL_EVAL_SETTLE_SECONDS", "0")
+        result = rl_agent._run_episode({"instruction": "type"}, args, "http://local", {})
+        assert result["last_turn"]["response"] == "reply"
+        assert sleeps.pop() == 0
     else:
         import runpy
 
@@ -421,6 +432,13 @@ def test_synth_worker_with_upstream_evaluator(tmp_path, monkeypatch, action, ver
     sandbox = SimpleNamespace(ready=False)
 
     class SetupController:
+        def reset_cache_dir(self, cache_dir):
+            pass
+
+        def _sleep_setup(self, seconds):
+            assert seconds == 5
+            return True
+
         def setup(self, config, enable_proxy):
             for item in config:
                 assert getattr(self, f"_{item['type']}_setup")(**item["parameters"])
@@ -440,6 +458,10 @@ def test_synth_worker_with_upstream_evaluator(tmp_path, monkeypatch, action, ver
 
     class Env(desktop_env):
         def __init__(self, **kwargs):
+            self.cache_dir_base = str(tmp_path)
+            self.provider_name = kwargs["provider_name"]
+            self.is_environment_used = self.current_use_proxy = False
+            self.vm_ip = "guest"
             self.provider = SimpleNamespace(sandbox=sandbox)
             self.enable_proxy = False
             self.action_space = kwargs["action_space"]
@@ -449,21 +471,18 @@ def test_synth_worker_with_upstream_evaluator(tmp_path, monkeypatch, action, ver
             self._start_emulator()
 
         def _get_obs(self):
-            return {}
+            return {"screenshot": b"step"}
 
         def _start_emulator(self):
             self.setup_controller = SetupController()
 
+        def evaluate(self):
+            assert self._step_no == 1
+            observed.append(super().evaluate())
+            return observed[-1]
+
         def close(self):
             pass
-
-    def run_one(agent, env, example, limit, instruction, args, directory, scores):
-        env._set_evaluator_info(example)
-        env.setup_controller.setup(example["config"], False)
-        _, _, done, _ = env.step(action, pause=0)
-        assert done or env._step_no == limit
-        observed.append(env.evaluate())
-        scores.extend(observed)
 
     stub("desktop_env.desktop_env", DesktopEnv=Env)
     stub(
@@ -471,10 +490,12 @@ def test_synth_worker_with_upstream_evaluator(tmp_path, monkeypatch, action, ver
         Desktop=lambda sandbox, template: SimpleNamespace(sandbox=sandbox),
         load_script=lambda path, name: SimpleNamespace(**runpy.run_path(str(path / f"{name}.py"))),
     )
-    stub("mm_agents.qwen", QwenAgent=SimpleNamespace)
-    stub("lib_run_single", run_single_example=run_one)
+    agent = SimpleNamespace(reset=lambda **kw: None, predict=lambda *a: ("reply", [action]))
+    stub("mm_agents.qwen", QwenAgent=lambda **kw: agent)
+    monkeypatch.delenv("CUA_RL_RESET_SETTLE_SECONDS", raising=False)
+    monkeypatch.setenv("CUA_RL_EVAL_SETTLE_SECONDS", "0")
     monkeypatch.setattr(rl_agent, "_prepare_process", cua_synth_pools.install)
-    monkeypatch.setattr(rl_agent, "_upstream_run_args", lambda _: _run_args(max_steps=1))
+    monkeypatch.setattr(rl_agent, "_upstream_run_args", lambda _: _run_args(max_steps=1, sleep_after_execution=0))
 
     observed = []
     episode = rl_agent.run("http://session", metadata={"source": "cua_synth", "task_id": "task"})
@@ -486,3 +507,72 @@ def test_synth_worker_with_upstream_evaluator(tmp_path, monkeypatch, action, ver
         assert asyncio.run(episode)[rl_agent.REWARD_KEY] == expected
     assert sandbox.ready
     assert observed == [expected]
+
+
+@pytest.mark.parametrize("failure", [None, "grader", "screenshot"])
+def test_training_settles_before_one_reset_observation_and_before_grading(monkeypatch, failure):
+    import time
+    from types import SimpleNamespace
+
+    events = []
+    task = {"instruction": "test", "id": "task", "config": [{"type": "launch"}]}
+    monkeypatch.setenv("CUA_RL_RESET_SETTLE_SECONDS", "7")
+    monkeypatch.setenv("CUA_RL_EVAL_SETTLE_SECONDS", "2")
+    monkeypatch.setattr(time, "sleep", events.append)
+
+    class Env:
+        vm_ip = "guest"
+        controller = SimpleNamespace(start_recording=lambda: pytest.fail("training recorded video"))
+
+        def reset(self, task_config):
+            for item in task_config["config"]:
+                events.append(item)
+            return self._get_obs()
+
+        def _get_obs(self):
+            events.append("capture")
+            return {"screenshot": b"fresh"}
+
+        def step(self, action, pause):
+            events.append(action)
+            return {"screenshot": None if failure == "screenshot" else b"end"}, 0, True, {}
+
+        def evaluate(self):
+            events.append("grade")
+            if failure == "grader":
+                raise RuntimeError("grader unavailable")
+            return 0.75
+
+        def close(self):
+            events.append("close")
+
+    def predict(instruction, obs):
+        assert obs["screenshot"] == b"fresh"
+        return "reply", ["DONE"]
+
+    agent = SimpleNamespace(reset=lambda **kw: None, predict=predict)
+    monkeypatch.setitem(sys.modules, "mm_agents.qwen", SimpleNamespace(QwenAgent=lambda **kw: agent))
+    monkeypatch.setitem(sys.modules, "desktop_env.desktop_env", SimpleNamespace(DesktopEnv=lambda **kw: Env()))
+    args = _run_args(sleep_after_execution=0)
+    if failure == "screenshot":
+        with pytest.raises(InfraAbort, match="screenshot"):
+            rl_agent._run_episode(task, args, "http://local", {})
+        assert events[-2:] == ["DONE", "close"]
+        return
+    if failure == "grader":
+        with pytest.raises(RuntimeError, match="grader unavailable"):
+            rl_agent._run_episode(task, args, "http://local", {})
+    else:
+        result = rl_agent._run_episode(task, args, "http://local", {})
+        assert result["scores"] == [0.75] and result["steps"] == 1
+        assert result["last_turn"] == {"action": "DONE", "response": "reply", "done": True}
+    assert task["config"] == [{"type": "launch"}]
+    assert events == [
+        {"type": "launch"},
+        {"type": "sleep", "parameters": {"seconds": 7}},
+        "capture",
+        "DONE",
+        2,
+        "grade",
+        "close",
+    ]
