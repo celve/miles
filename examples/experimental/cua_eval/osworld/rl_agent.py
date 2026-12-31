@@ -8,7 +8,7 @@ training sample and a fold starts a new training root.
 **Training folds at 10/5, evaluation keeps upstream's 20/10** (Linyu, 2026-12-18). Every harness
 knob comes from upstream's own parser rather than a copy here -- ``_upstream_run_args`` runs
 ``run_multienv_qwen.py`` with a patched ``sys.argv`` and reads the ``args`` it builds at import,
-so training inherits eval's defaults and the two can only differ where ``HARNESS_ARGV`` says.
+so training inherits eval's defaults and the two can only differ where ``_harness_argv`` says.
 
 An episode whose grader produced no score raises ``InfraAbort`` rather than scoring 0 or -1: a
 broken grader is not the policy's doing, and ``cua_rl_reward``'s -1.0 sentinel fed in as a reward
@@ -20,7 +20,9 @@ Env vars, read wherever the rollout runs:
   CUA_RL_MODEL             served model name (default qwen3.8-27b)
   CUA_RL_IMAGE_MAX         screenshots kept before folding (default 10)
   CUA_RL_FOLD_SIZE         screenshots folded away at a time (default 5)
-  CUA_RL_MAX_STEPS         steps per episode (default 100, upstream's)
+  CUA_RL_MAX_STEPS         steps per episode (launcher default 50)
+  CUA_RL_MAX_TOKENS        response tokens per turn (launcher default 2048)
+  CUA_RL_STRUCTURED_TERMINATION  require an explicit terminal tool call (launcher sets 1, unset keeps raw scores)
   CUA_RL_MAX_DESKTOPS      episodes holding a desktop at once (default 16)
   CUA_RL_ENABLE_THINKING   whether to pass --enable_thinking (default 1; 0/false turns thinking off)
   E2B_API_URL, E2B_SANDBOX_URL, E2B_API_KEY_FILE, OSWORLD_AGENTENV_TEMPLATE, OSWORLD_AGENTENV_LOCK
@@ -32,6 +34,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -56,6 +59,8 @@ WORKER_ENV = (
     "CUA_RL_IMAGE_MAX",
     "CUA_RL_FOLD_SIZE",
     "CUA_RL_MAX_STEPS",
+    "CUA_RL_MAX_TOKENS",
+    "CUA_RL_STRUCTURED_TERMINATION",
     "CUA_RL_MAX_DESKTOPS",
     "CUA_RL_ENABLE_THINKING",
     "E2B_API_URL",
@@ -66,13 +71,15 @@ WORKER_ENV = (
 )
 
 
-def _enable_thinking() -> bool:
-    raw = os.environ.get("CUA_RL_ENABLE_THINKING", "").strip().lower()
-    if not raw or raw in {"1", "true", "yes", "on"}:
+def _env_flag(name: str, *, default: bool) -> bool:
+    raw = os.environ.get(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw in {"1", "true", "yes", "on"}:
         return True
     if raw in {"0", "false", "no", "off"}:
         return False
-    raise ValueError(f"invalid CUA_RL_ENABLE_THINKING={raw!r}; expected 1/0 or true/false")
+    raise ValueError(f"invalid {name}={raw!r}; expected 1/0 or true/false")
 
 
 def _harness_argv() -> list[str]:
@@ -90,7 +97,10 @@ def _harness_argv() -> list[str]:
         "--image_max", os.environ.get("CUA_RL_IMAGE_MAX", "10"),
         "--fold_size", os.environ.get("CUA_RL_FOLD_SIZE", "5"),
     ]
-    if _enable_thinking():
+    if max_tokens := os.environ.get("CUA_RL_MAX_TOKENS"):
+        argv.extend(["--max_tokens", max_tokens])
+    argv.extend(["--top_p", "1.0"])
+    if _env_flag("CUA_RL_ENABLE_THINKING", default=True):
         argv.append("--enable_thinking")
     return argv
 
@@ -129,10 +139,33 @@ def _prepare_process() -> Path:
     install()
     install_rl_pools()
     install_cua_synth_pools()
-    # The patches evaluation runs under, from the same place, so training and evaluation cannot drift.
+    # Share the evaluation patches before applying the training contract.
     allow_agentenv_choice()
     pin_thinking()
     replay_reasoning_separately()
+    if _env_flag("CUA_RL_STRUCTURED_TERMINATION", default=False):
+        from mm_agents.qwen import main as qwen_main
+        from mm_agents.qwen.prompts import build_internal_system_prompt
+
+        from .run_qwen import tighten_terminal_parser
+
+        tighten_terminal_parser()
+
+        def training_prompt(tools_def, collapse_text):
+            prompt = build_internal_system_prompt(tools_def, collapse_text)
+            prompt = re.sub(
+                r"For terminal steps,.*?(?=Rules:)",
+                "For terminal steps, use a single <tool_call> with computer_use action terminate. "
+                "Set status to success when complete or failure when infeasible.\n\n",
+                prompt,
+                flags=re.DOTALL,
+            )
+            return prompt.replace(
+                "Use call_user when you need user information or confirmation.",
+                "If missing credentials prevent completion, terminate with failure instead of using call_user.",
+            )
+
+        qwen_main.build_internal_system_prompt = training_prompt
     return osworld
 
 
@@ -207,6 +240,32 @@ def _load_example(metadata: dict[str, Any]) -> dict[str, Any]:
     return json.loads(path.read_text())
 
 
+def _structured_termination(turn: dict[str, Any]) -> bool:
+    from mm_agents.qwen.parser import iter_tool_call_params
+
+    if not turn.get("done") or turn["action"] not in ("DONE", "FAIL"):
+        return False
+    # The upstream parser accepts bare JSON, status aliases and calls outside the wrapper.
+    visible = re.sub(r"<think>.*?</think>", "", turn["response"], flags=re.DOTALL | re.IGNORECASE)
+    prefix, opening, tail = visible.partition("<tool_call>")
+    body, closing, suffix = tail.partition("</tool_call>")
+    if not opening or not closing or suffix.strip() or "<tool_call>" in body:
+        return False
+    if any(iter_tool_call_params(prefix)):
+        return False
+    body = body.strip()
+    if body.startswith("{"):
+        try:
+            json.loads(body)
+        except json.JSONDecodeError:
+            return False
+    elif not (body.startswith("<function=computer_use>") and body.endswith("</function>")):
+        return False
+    calls = list(iter_tool_call_params(body))
+    status = "success" if turn["action"] == "DONE" else "failure"
+    return len(calls) == 1 and calls[0].get("action") == "terminate" and calls[0].get("status") == status
+
+
 def _run_episode(example: dict[str, Any], run_args, session_url: str, sampling: dict[str, Any]) -> dict[str, Any]:
     import lib_run_single
     from desktop_env.desktop_env import DesktopEnv
@@ -217,6 +276,7 @@ def _run_episode(example: dict[str, Any], run_args, session_url: str, sampling: 
     env = DesktopEnv(**_env_kwargs(run_args))
     scores: list[float] = []
     steps = 0
+    last_turn = {}
     try:
         agent = QwenAgent(**_agent_kwargs(run_args, session_url, sampling))
         with tempfile.TemporaryDirectory(prefix="cua_rl_") as result_dir:
@@ -224,13 +284,16 @@ def _run_episode(example: dict[str, Any], run_args, session_url: str, sampling: 
             run(agent, env, example, run_args.max_steps, example["instruction"], run_args, result_dir, scores)
             traj = Path(result_dir) / "traj.jsonl"
             if traj.exists():
-                steps = len({json.loads(line).get("step_num") for line in traj.open()})
+                with traj.open() as rows:
+                    for line in rows:
+                        last_turn = json.loads(line)
+                        steps = last_turn["step_num"]
     finally:
         try:
             env.close()
         except Exception:
             logger.warning("desktop close failed for %s", example.get("id"), exc_info=True)
-    return {"scores": scores, "steps": steps}
+    return {"scores": scores, "steps": steps, "last_turn": last_turn}
 
 
 async def run(
@@ -262,8 +325,11 @@ async def run(
     if score == UNGRADED:
         raise InfraAbort("ungraded", f"{example.get('id')}: the task's grader did not report a reward")
 
-    logger.info("cua_rl episode %s: reward=%.3f steps=%d", example.get("id"), score, out["steps"])
-    return {REWARD_KEY: score, "cua_steps": out["steps"], "cua_task": example.get("id")}
+    reward = score
+    if _env_flag("CUA_RL_STRUCTURED_TERMINATION", default=False) and not _structured_termination(out["last_turn"]):
+        reward = 0.0
+    logger.info("cua_rl episode %s: score=%.3f reward=%.3f steps=%d", example.get("id"), score, reward, out["steps"])
+    return {REWARD_KEY: reward, "cua_raw_score": score, "cua_steps": out["steps"], "cua_task": example.get("id")}
 
 
 def _score(sample: Any) -> float:

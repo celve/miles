@@ -13,7 +13,9 @@
 5. Each turn executes the agent's commands in order, batching typed lines and recording only the final observation.
 
 For diagnostics only, pass ``--visible-only-parser`` to parse actions from visible content while preserving
-logged responses and replay history. By default upstream parses the full merged reply.
+logged responses and replay history. Independently, --tighten-terminal-parser avoids false FAILs from
+"no longer" summaries and treats credential requests via call_user as FAIL. By default upstream
+parses the full merged reply with its original heuristics.
 
 Everything else, from arguments to result files, is upstream's. Example, from an OSWorld checkout with the miles
 root on PYTHONPATH:
@@ -27,6 +29,7 @@ import json
 import logging
 import multiprocessing
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -203,6 +206,27 @@ def _install_visible_only_parser() -> None:
     qwen_main.parse_internal_response = parse_internal_response
 
 
+def tighten_terminal_parser() -> None:
+    from mm_agents.qwen import actions, parser
+
+    def looks_infeasible_response(response):
+        # Only edit the text inspected by the heuristic, never the actions, logs or replay.
+        summary = re.sub(r"\bno longer\b", "", response, flags=re.IGNORECASE)
+        if parser.looks_infeasible_response(summary):
+            return True
+        return any(
+            params.get("action") == "call_user"
+            and re.search(
+                r"\b(?:needs?|requires?|provide|enter|share|send|give)\b.{0,100}\b(?:password|credentials)\b",
+                str(params.get("text", "")),
+                re.IGNORECASE | re.DOTALL,
+            )
+            for params in parser.iter_tool_call_params(response)
+        )
+
+    actions.looks_infeasible_response = looks_infeasible_response
+
+
 def allow_agentenv_choice() -> None:
     import argparse
 
@@ -246,6 +270,9 @@ def main() -> None:
     if "--visible-only-parser" in sys.argv:
         sys.argv.remove("--visible-only-parser")
         _install_visible_only_parser()
+    if "--tighten-terminal-parser" in sys.argv:
+        sys.argv.remove("--tighten-terminal-parser")
+        tighten_terminal_parser()
     runpy.run_path(str(runner), run_name="__main__")
 
 

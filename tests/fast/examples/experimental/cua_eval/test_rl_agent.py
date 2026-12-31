@@ -223,7 +223,8 @@ def test_cua_rl_launcher_supports_multistep_scaled_overrides():
     default_args = launcher.ScriptArgs(arm="B", round_index=1)
     default_cli = launcher._build_train_args(default_args)
     assert "--save-interval 1 " in default_cli
-    assert "--over-sampling-batch-size" not in default_cli
+    assert "--over-sampling-batch-size 4 " in default_cli
+    assert "--rollout-batch-size 32 " in default_cli
     assert "--session-server-workers 32 " in default_cli
     assert "--prompt-data /root/rows/armB.round1.jsonl " in default_cli
 
@@ -248,6 +249,7 @@ def test_cua_rl_launcher_supports_multistep_scaled_overrides():
     assert "--num-rollout 25 " in scaled_cli
     assert "--rollout-batch-size 16 " in scaled_cli
     assert "--global-batch-size 64 " in scaled_cli
+    assert "--num-steps-per-rollout 1 " in scaled_cli
     assert "--save-interval 5 " in scaled_cli
     assert "--over-sampling-batch-size 4 " in scaled_cli
     assert "--session-server-workers 64 " in scaled_cli
