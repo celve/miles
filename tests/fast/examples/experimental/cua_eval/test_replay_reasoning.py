@@ -294,6 +294,11 @@ def test_parser_diagnostics_preserve_reply_and_replay(monkeypatch, tmp_path, fla
         ("Still working", "WAIT", 1, 0),
         ("[infeasible]", "FAIL", 1, 0),
         (_CREDENTIALS, "FAIL", 1, 0),
+        (_call(action="call_user", text="Your password is required"), "FAIL", 1, 0),
+        (_call(action="call_user", text="I don't have your password"), "FAIL", 1, 0),
+        (_call(action="call_user", text="Please sign in with your password"), "FAIL", 1, 0),
+        (_call(action="call_user", text="Provide your login credential"), "FAIL", 1, 0),
+        (_call(action="call_user", text="Should I save the password?"), "DONE", 1, 0),
         (_call(action="call_user", text="Which file?"), "DONE", 1, 0),
         ("Action: Finish\n" + _SUCCESS, "DONE", 1, 1),
         (_FAILURE, "FAIL", 1, 1),
@@ -303,7 +308,8 @@ def test_parser_diagnostics_preserve_reply_and_replay(monkeypatch, tmp_path, fla
         (_SUCCESS.removesuffix("</tool_call>"), "DONE", 1, 0),
         (_call(action="terminate"), "DONE", 1, 0),
         (_FAILURE.replace("</function>", ""), "FAIL", 1, 0),
-        ("<think>" + _FAILURE + " impossible", "FAIL", 1, 0),
+        (_FAILURE.replace("</tool_call>", "<function=other></function></tool_call>"), "FAIL", 1, 0),
+        ("<think>The task is impossible " + _FAILURE, "FAIL", 1, 0),
         ("<think>reasoning</think>" + _FAILURE, "FAIL", 1, 1),
         ("<tool_call>Example: " + _SUCCESS.split(">", 1)[1], "DONE", 1, 0),
         ("<think>" + _FAILURE + "</think>Impossible", "FAIL", 1, 0),
@@ -311,6 +317,14 @@ def test_parser_diagnostics_preserve_reply_and_replay(monkeypatch, tmp_path, fla
     ],
 )
 def test_training_terminal_reward(monkeypatch, tmp_path, reply, action, grade, reward):
+    _check_episode(monkeypatch, tmp_path, reply, action, grade, reward, structured=True)
+
+
+def test_training_opt_out_keeps_original_prompt_parser_and_reward(monkeypatch, tmp_path):
+    _check_episode(monkeypatch, tmp_path, _CREDENTIALS, "DONE", 1, 1, structured=False)
+
+
+def _check_episode(monkeypatch, tmp_path, reply, action, grade, reward, *, structured):
     from mm_agents.qwen import actions
 
     from examples.experimental.cua_eval.osworld import cua_synth_pools, provider, rl_agent, rl_pools
@@ -336,7 +350,9 @@ def test_training_terminal_reward(monkeypatch, tmp_path, reply, action, grade, r
     (tmp_path / "scripts").symlink_to(
         Path(qwen_main.__file__).resolve().parents[2] / "scripts", target_is_directory=True
     )
-    config = launcher.ScriptArgs(osworld_dir=str(tmp_path), max_steps=2, enable_thinking=False)
+    config = launcher.ScriptArgs(
+        osworld_dir=str(tmp_path), max_steps=2, enable_thinking=False, structured_termination=structured
+    )
     for key, value in launcher._extra_env_vars(config).items():
         if key in rl_agent.WORKER_ENV:
             monkeypatch.setenv(key, value)
@@ -368,7 +384,8 @@ def test_training_terminal_reward(monkeypatch, tmp_path, reply, action, grade, r
     assert result["cua_raw_score"] == grade
     assert (requests[0]["max_tokens"], requests[0]["top_p"]) == (2048, 1.0)
     prompt = requests[0]["messages"][0]["content"][0]["text"]
-    assert "final natural-language response" not in prompt and "terminate" in prompt
+    assert ("final natural-language response" not in prompt) == structured
+    assert "terminate" in prompt
 
 
 def test_training_harness_payload(monkeypatch):

@@ -209,18 +209,20 @@ def _install_visible_only_parser() -> None:
 def tighten_terminal_parser() -> None:
     from mm_agents.qwen import actions, parser
 
+    credential_request = re.compile(
+        r"\b(?:needs?|requires?|provide|enter|share|send|give|sign in|log in|don't have|do not have)\b"
+        r".{0,100}\b(?:password|credentials?)\b"
+        r"|\b(?:password|credentials?)\b\s+(?:is|are)\s+(?:required|needed|missing)\b",
+        re.IGNORECASE | re.DOTALL,
+    )
+
     def looks_infeasible_response(response):
         # Only edit the text inspected by the heuristic, never the actions, logs or replay.
         summary = re.sub(r"\bno longer\b", "", response, flags=re.IGNORECASE)
         if parser.looks_infeasible_response(summary):
             return True
         return any(
-            params.get("action") == "call_user"
-            and re.search(
-                r"\b(?:needs?|requires?|provide|enter|share|send|give)\b.{0,100}\b(?:password|credentials)\b",
-                str(params.get("text", "")),
-                re.IGNORECASE | re.DOTALL,
-            )
+            params.get("action") == "call_user" and credential_request.search(str(params.get("text", "")))
             for params in parser.iter_tool_call_params(response)
         )
 

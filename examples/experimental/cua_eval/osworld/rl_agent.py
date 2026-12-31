@@ -245,8 +245,8 @@ def _structured_termination(turn: dict[str, Any]) -> bool:
 
     if not turn.get("done") or turn["action"] not in ("DONE", "FAIL"):
         return False
-    # The upstream parser accepts bare JSON, status aliases and calls outside the wrapper.
-    visible = re.sub(r"<think>.*?</think>", "", turn["response"], flags=re.DOTALL | re.IGNORECASE)
+    # Upstream ignores everything after an unclosed think tag, even a complete tool call.
+    visible = re.sub(r"<think>.*?(?:</think>|\Z)", "", turn["response"], flags=re.DOTALL | re.IGNORECASE)
     prefix, opening, tail = visible.partition("<tool_call>")
     body, closing, suffix = tail.partition("</tool_call>")
     if not opening or not closing or suffix.strip() or "<tool_call>" in body:
@@ -259,7 +259,11 @@ def _structured_termination(turn: dict[str, Any]) -> bool:
             json.loads(body)
         except json.JSONDecodeError:
             return False
-    elif not (body.startswith("<function=computer_use>") and body.endswith("</function>")):
+    elif not (
+        body.startswith("<function=computer_use>")
+        and body.endswith("</function>")
+        and body.lower().count("<function=") == body.lower().count("</function>") == 1
+    ):
         return False
     calls = list(iter_tool_call_params(body))
     status = "success" if turn["action"] == "DONE" else "failure"
