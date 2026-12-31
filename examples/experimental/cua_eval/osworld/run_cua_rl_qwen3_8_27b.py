@@ -33,6 +33,9 @@ Args:
     --no-structured-termination: keep upstream terminal parsing and raw scores for training.
     --no-enable-thinking: run the thinking-off recipe. Pair with explicit --top_p 1.0 in run_qwen
         since upstream evaluation defaults to 0.9 and reference KL requires full sampling support.
+    --mm-preprocess-cache-dir: opt into a per-run disk cache under this absolute Ray node-local directory.
+        The default uses an 8192 MiB in-memory cache per engine. Disk needs room for a full rollout
+        on each node before cleanup and can exhaust /dev/shm shared with Ray.
     --max-desktops: concurrent desktops. Reduce on a shared agent host.
     --reset-settle-seconds: wait after desktop setup before taking the first screenshot.
     --eval-settle-seconds: wait after the last turn before grading.
@@ -52,6 +55,7 @@ Example:
 """
 
 import os
+import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -115,6 +119,7 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     structured_termination: bool = True
     enable_thinking: bool = True
     max_desktops: int = 64
+    mm_preprocess_cache_dir: str | None = None
     reset_settle_seconds: int = rl_agent.RESET_SETTLE_SECONDS
     eval_settle_seconds: int = rl_agent.EVAL_SETTLE_SECONDS
     # Every 10/5 sample is longer than 8,192 tokens, so a lower cap leaves one sample per micro-batch and an odd
@@ -144,8 +149,13 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
             raise ValueError("--global-batch-size times --num-steps-per-rollout must equal episodes per rollout")
         if self.reset_settle_seconds < 0 or self.eval_settle_seconds < 0:
             raise ValueError("Desktop settle times must be nonnegative")
-        if self.run_uuid is None:
-            self.run_uuid = generate_run_uuid()
+        if self.mm_preprocess_cache_dir is not None:
+            if self.cluster_backend != ClusterBackend.RAY:
+                raise ValueError("--mm-preprocess-cache-dir requires Ray for node-local cleanup")
+            if not Path(self.mm_preprocess_cache_dir).is_absolute():
+                raise ValueError("--mm-preprocess-cache-dir must be absolute")
+            if self.run_uuid is None:
+                self.run_uuid = generate_run_uuid()
         if not self.run_id:
             self.run_id = f"cua-rl-10-5-arm{self.arm}"
 
@@ -220,11 +230,12 @@ def _rollout_args(args: ScriptArgs) -> str:
 
 
 def _multimodal_args(args: ScriptArgs) -> str:
-    # Only Ray colocates the engines and trainers in the same /dev/shm namespace.
+    # A directory replaces SGLang's bounded in-memory cache with unbounded writes.
     disk_cache = ""
-    if args.cluster_backend == ClusterBackend.RAY:
+    if args.mm_preprocess_cache_dir is not None:
+        path = mm_cache.directory(args.mm_preprocess_cache_dir, args.run_uuid)
         disk_cache = (
-            f"--sglang-token-space-preprocess-cache-dir {mm_cache.directory(args.run_uuid)} "
+            f"--sglang-token-space-preprocess-cache-dir {shlex.quote(str(path))} "
             f"--custom-checkpointer-path {mm_cache.__name__}.create_checkpointer "
         )
     # No --multimodal-keys: the screenshots arrive from the desktop through the session server,

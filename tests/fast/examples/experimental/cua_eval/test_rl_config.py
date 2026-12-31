@@ -116,7 +116,8 @@ def test_cli_overrides_reach_worker_and_training(tmp_path, monkeypatch):
         typer.main.get_command(app)(
             args=["--model-dir", str(tmp_path)]
             + shlex.split(
-                "--skip-prepare --max-desktops 128 --reset-settle-seconds 9 --eval-settle-seconds 4 "
+                "--skip-prepare --max-desktops 128 --mm-preprocess-cache-dir /scratch/cache "
+                "--reset-settle-seconds 9 --eval-settle-seconds 4 "
                 "--no-enable-thinking --no-structured-termination --rollout-max-response-len 1024 --max-steps 25 "
                 "--rollout-batch-size 16 --num-steps-per-rollout 2 --global-batch-size 64 "
                 "--kl-loss-coef 0.02 --eps-clip 0.1 --eps-clip-high 0.15 --eps-clip-c 4 --tis-clip 1.5"
@@ -132,6 +133,9 @@ def test_cli_overrides_reach_worker_and_training(tmp_path, monkeypatch):
     assert env["CUA_RL_MAX_TOKENS"] == str(args.rollout_max_response_len) == "1024"
     assert env["CUA_RL_MAX_STEPS"] == "25"
     assert env["CUA_RL_MAX_DESKTOPS"] == "128"
+    assert args.sglang.actor_value("token_space_preprocess_cache_dir") == f"/scratch/cache/{args.run_uuid}_mm_cache"
+    assert args.custom_checkpointer_path is not None
+    assert args.run_uuid != launcher.ScriptArgs(mm_preprocess_cache_dir="/scratch/cache").run_uuid
     assert env["CUA_RL_RESET_SETTLE_SECONDS"] == "9"
     assert env["CUA_RL_EVAL_SETTLE_SECONDS"] == "4"
     assert (args.kl_loss_coef, args.eps_clip, args.eps_clip_high, args.eps_clip_c, args.tis_clip) == (
@@ -159,8 +163,9 @@ def test_training_preprocessing_and_log_probs(tmp_path, monkeypatch):
     assert args.sglang.actor_value("token_space_preprocess_cache_trust_url")
     assert args.sglang.actor_value("mm_preprocess_cache_size_mb") == 8192
     processor = RolloutEngineProcessorArgs.from_sglang_config(args.sglang, hf_checkpoint=args.hf_checkpoint)
-    assert processor.token_space_preprocess_cache_dir == f"/dev/shm/{config.run_uuid}_mm_cache"
-    assert config.run_uuid != launcher.ScriptArgs().run_uuid
+    assert processor.token_space_preprocess_cache_dir is None
+    assert args.custom_checkpointer_path is None
+    assert "--sglang-token-space-preprocess-cache-dir" not in sys.argv
     assert args.log_probs_backend == "fused_lm_head"
     assert sys.argv.count("--vocab-size") == 1
     assert sys.argv[sys.argv.index("--vocab-size") + 1] == "248320"
@@ -172,7 +177,8 @@ async def test_cleanup_on_each_node_even_between_saves(tmp_path, monkeypatch):
 
     from miles.ray.checkpointer import CheckpointerContext, create_checkpointer
 
-    args = _validated(tmp_path, monkeypatch, num_rollout=3, save_interval=2)
+    args = _validated(tmp_path, monkeypatch, num_rollout=3, save_interval=2, mm_preprocess_cache_dir="/scratch")
+    assert args.sglang.actor_value("token_space_preprocess_cache_dir") == f"/scratch/{args.run_uuid}_mm_cache"
     assert args.custom_checkpointer_path is not None
 
     saved = []
@@ -188,11 +194,9 @@ async def test_cleanup_on_each_node_even_between_saves(tmp_path, monkeypatch):
         def options(self, scheduling_strategy):
             assert not scheduling_strategy.soft
 
-            async def run(*args):
-                monkeypatch.setattr(
-                    "examples.experimental.cua_eval.osworld.mm_cache._SHM", tmp_path / scheduling_strategy.node_id
-                )
-                self.fn(*args)
+            async def run(path):
+                assert path == Path("/scratch") / f"{args.run_uuid}_mm_cache"
+                self.fn(tmp_path / scheduling_strategy.node_id / path.name)
 
             return SimpleNamespace(remote=run)
 
@@ -249,8 +253,19 @@ def test_fused_head_projection_matches_dense_log_probs_and_gradients(tmp_path, m
 def test_non_ray_uses_bounded_memory_without_a_disk_cache():
     from miles.utils.workers.types import ClusterBackend
 
-    argv = shlex.split(launcher._build_train_args(launcher.ScriptArgs(cluster_backend=ClusterBackend.KUBERNETES)))
+    config = launcher.ScriptArgs(cluster_backend=ClusterBackend.KUBERNETES)
+    assert config.run_uuid is None
+    argv = shlex.split(launcher._build_train_args(config))
     assert "--sglang-enable-token-space-preprocess-cache" in argv
     assert argv[argv.index("--sglang-mm-preprocess-cache-size-mb") + 1] == "8192"
     assert "--sglang-token-space-preprocess-cache-dir" not in argv
     assert "--custom-checkpointer-path" not in argv
+
+
+def test_disk_cache_requires_an_absolute_ray_root():
+    from miles.utils.workers.types import ClusterBackend
+
+    with pytest.raises(ValueError, match="absolute"):
+        launcher.ScriptArgs(mm_preprocess_cache_dir="relative")
+    with pytest.raises(ValueError, match="Ray"):
+        launcher.ScriptArgs(cluster_backend=ClusterBackend.KUBERNETES, mm_preprocess_cache_dir="/scratch")
