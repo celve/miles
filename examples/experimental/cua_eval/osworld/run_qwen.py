@@ -209,11 +209,17 @@ def _install_visible_only_parser() -> None:
 def tighten_terminal_parser() -> None:
     from mm_agents.qwen import actions, parser
 
+    credential = r"\b(?:password|credentials?)\b"
+    # Match requests addressed to the user separately from offers to manage a saved password.
+    target = r"(?:(?!\b(?:save|remember|reset|update|change)\b)[^.?!]){0,100}?" + credential
     credential_request = re.compile(
-        r"\b(?:needs?|requires?|provide|enter|share|send|give|sign in|log in|don't have|do not have)\b"
-        r".{0,100}\b(?:password|credentials?)\b"
-        r"|\b(?:password|credentials?)\b\s+(?:is|are)\s+(?:required|needed|missing)\b",
-        re.IGNORECASE | re.DOTALL,
+        rf"\bwhat(?: is| are|['’]s)\s+{target}(?=\s*(?:[?!.]|$|for\b|to\b))"
+        r"|(?:^|[.,?!:;]|\b(?:please|(?:can|could|would|will) you)\b)\s*"
+        r"(?:provide|type|enter|input|share|send|give|tell me|sign in|log in|need|require)\b"
+        rf"{target}"
+        rf"|\b(?:I need|we need|needs|requires|don't have|do not have)\b{target}"
+        rf"|{credential}\s+(?:is|are)\s+(?:required|needed|missing)\b",
+        re.IGNORECASE,
     )
 
     def looks_infeasible_response(response):
