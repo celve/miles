@@ -25,7 +25,14 @@ What must already exist:
 Args:
     --arm: which data mix this round trains, ``A`` (CUA-Gym only) or ``B`` (50:50).
     --round-index: 1, 2 or 3; picks the frozen prompt set and names nothing else.
-    --num-rollout: GRPO steps this invocation runs (default 1, one round).
+    --num-rollout: rollout batches this invocation runs (default 1, two optimizer steps).
+    --rollout-batch-size: prompts with nonconstant reward per rollout (32 by default, 16 for a smaller run).
+    --over-sampling-batch-size: refill granularity in prompt groups. Use --no-drop-zero-std-groups
+        for a frozen pool without enough reward variation.
+    --global-batch-size: episodes per optimizer step. Supplying this alone derives the step count.
+    --no-structured-termination: keep upstream terminal parsing and raw scores for training.
+    --no-enable-thinking: run the thinking-off recipe. Pair with explicit --top_p 1.0 in run_qwen
+        since upstream evaluation defaults to 0.9 and reference KL requires full sampling support.
     --agent-worker-url: run the agent function in a worker there instead of a subprocess,
         for when the trainer's node cannot reach the desktops.
     --train-saved-rollout: train on the rollout this round already dumped instead of running it again.
@@ -33,7 +40,7 @@ Args:
 Example:
     python examples/experimental/cua_eval/osworld/run_cua_rl_qwen3_8_27b.py \
         --skip-prepare \
-        --arm A --round-index 1 \
+        --arm A --round-index 1 --no-enable-thinking \
         --model-dir /scratch/lin4047/models \
         --output-dir /scratch/lin4047/rl \
         --rows-dir /scratch/lin4047/rows \
@@ -75,18 +82,31 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     run_id: str = ""
 
     num_rollout: int = 1
-    rollout_batch_size: int = 12
-    over_sampling_batch_size: int | None = None
-    n_samples_per_prompt: int = 4
-    global_batch_size: int = 48
+    rollout_batch_size: int = 32
+    over_sampling_batch_size: int | None = 4
+    n_samples_per_prompt: int = 8
+    num_steps_per_rollout: int | None = None
+    global_batch_size: int | None = None
+    rollout_shuffle: bool = True
+    drop_zero_std_groups: bool = True
+    use_tis: bool = True
+    tis_clip: float = 2.0
+    use_kl_loss: bool = True
+    kl_loss_coef: float = 0.01
+    kl_loss_type: str = "low_var_kl"
+    eps_clip: float = 0.2
+    eps_clip_high: float = 0.2
+    eps_clip_c: float = 3.0
     save_interval: int = 1
     # A 10/5 root measured p90 85,751 tokens; the next power of two leaves room for the tail.
     max_seq_len: int = 131072
-    rollout_max_response_len: int = 32768
+    rollout_max_response_len: int = 2048
+    session_fit_max_seq_len: bool = True
 
     image_max: int = 10
     fold_size: int = 5
-    max_steps: int = 100
+    max_steps: int = 50
+    structured_termination: bool = True
     enable_thinking: bool = True
     # AgentENV is shared with the other CUA rows, so a round queues rather than asking for 48 desktops.
     max_desktops: int = 16
@@ -105,6 +125,16 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     def __post_init__(self) -> None:
         if hasattr(super(), "__post_init__"):
             super().__post_init__()  # type: ignore[misc]
+        episodes = self.rollout_batch_size * self.n_samples_per_prompt
+        if self.num_steps_per_rollout is None:
+            # Older launch commands specify only the global batch, often one update per rollout.
+            self.num_steps_per_rollout = episodes // self.global_batch_size if self.global_batch_size else 2
+        if self.num_steps_per_rollout <= 0:
+            raise ValueError("--num-steps-per-rollout must be positive")
+        if self.global_batch_size is None:
+            self.global_batch_size = episodes // self.num_steps_per_rollout
+        if self.global_batch_size <= 0 or self.global_batch_size * self.num_steps_per_rollout != episodes:
+            raise ValueError("--global-batch-size times --num-steps-per-rollout must equal episodes per rollout")
         if not self.run_id:
             self.run_id = f"cua-rl-10-5-arm{self.arm}"
 
@@ -149,7 +179,12 @@ def _checkpoint_args(args: ScriptArgs) -> str:
 
 
 def _rollout_args(args: ScriptArgs) -> str:
-    # No --rollout-shuffle: the prompt set of a round is frozen and so is its order.
+    shuffle = "--rollout-shuffle " if args.rollout_shuffle else "--no-rollout-shuffle "
+    filtering = (
+        "--dynamic-sampling-filter-path miles.rollout.filter_hub.common_filters.apply_reward_nonzero_std_filter "
+        if args.drop_zero_std_groups
+        else ""
+    )
     # Miles counts --num-rollout from the start of the run, and a resumed round starts after the rounds before it.
     over_sampling = (
         f"--over-sampling-batch-size {args.over_sampling_batch_size} "
@@ -162,9 +197,10 @@ def _rollout_args(args: ScriptArgs) -> str:
         "--metadata-key metadata "
         f"--num-rollout {args.round_index * args.num_rollout} "
         f"--rollout-batch-size {args.rollout_batch_size} "
-        f"{over_sampling}"
+        f"{over_sampling}{shuffle}{filtering}"
         f"--n-samples-per-prompt {args.n_samples_per_prompt} "
-        "--rollout-temperature 1.0 "
+        f"--num-steps-per-rollout {args.num_steps_per_rollout} "
+        "--rollout-temperature 1.0 --rollout-top-p 1.0 --rollout-top-k -1 "
         f"--rollout-max-response-len {args.rollout_max_response_len} "
         f"--max-seq-len {args.max_seq_len} "
         f"--global-batch-size {args.global_batch_size} "
@@ -204,25 +240,29 @@ def _agent_args(args: ScriptArgs) -> str:
         "--custom-generate-function-path miles.rollout.generate_hub.agentic_tool_call.generate "
         f"--custom-agent-function-path {AGENT_FUNCTION}.run "
         f"--custom-rm-path {AGENT_FUNCTION}.reward_func "
-        "--dynamic-sampling-filter-path miles.rollout.filter_hub.dynamic_sampling_filters.check_no_aborted "
         "--tito-model qwen38small "
         f"{template_kwargs}"
         "--use-session-server v2 "
+        f"{'--session-fit-max-seq-len ' if args.session_fit_max_seq_len else ''}"
         f"{bind}{external}{worker}"
         f"--session-server-port {args.session_server_port} "
         f"--session-server-workers {args.session_server_workers} "
     )
 
 
-def _grpo_args() -> str:
+def _grpo_args(args: ScriptArgs) -> str:
+    tis = f"--use-tis --tis-clip {args.tis_clip} " if args.use_tis else ""
+    kl = (
+        f"--use-kl-loss --kl-loss-coef {args.kl_loss_coef} --kl-loss-type {args.kl_loss_type} "
+        if args.use_kl_loss
+        else "--kl-loss-coef 0.0 "
+    )
     return (
         "--advantage-estimator grpo "
-        "--kl-loss-coef 0.00 "
-        "--kl-loss-type low_var_kl "
+        f"{tis}{kl}"
         "--kl-coef 0.00 "
         "--entropy-coef 0.00 "
-        "--eps-clip 0.2 "
-        "--eps-clip-high 0.28 "
+        f"--eps-clip {args.eps_clip} --eps-clip-high {args.eps_clip_high} --eps-clip-c {args.eps_clip_c} "
     )
 
 
@@ -301,7 +341,7 @@ def _build_train_args(args: ScriptArgs) -> str:
             _checkpoint_args(args),
             _rollout_args(args),
             _multimodal_args(args),
-            _grpo_args(),
+            _grpo_args(args),
             _optimizer_args(),
             _observability_args(args),
             _performance_args(args),
@@ -322,6 +362,8 @@ def _extra_env_vars(args: ScriptArgs) -> dict[str, str]:
         "CUA_RL_IMAGE_MAX": str(args.image_max),
         "CUA_RL_FOLD_SIZE": str(args.fold_size),
         "CUA_RL_MAX_STEPS": str(args.max_steps),
+        "CUA_RL_MAX_TOKENS": str(args.rollout_max_response_len),
+        "CUA_RL_STRUCTURED_TERMINATION": "1" if args.structured_termination else "0",
         "CUA_RL_MAX_DESKTOPS": str(args.max_desktops),
         "CUA_RL_ENABLE_THINKING": "1" if args.enable_thinking else "0",
     }

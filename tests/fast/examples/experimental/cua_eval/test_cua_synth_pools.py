@@ -392,3 +392,74 @@ def test_rl_agent_prepare_process_installs_cua_synth_pools(tmp_path, monkeypatch
 
     rl_agent._prepare_process()
     assert "cua_synth_pools" in called
+
+
+_INFEASIBLE = {"feasible": False, "evaluator": {"func": "infeasible"}}
+
+
+@pytest.mark.parametrize("prefixed", [True, False])
+def test_materialize_preview_batch(tmp_path, prefixed):
+    from examples.experimental.cua_eval.osworld import cua_synth_pools
+
+    batch = tmp_path / "batch"
+    prefix = "cua_synth:" if prefixed else ""
+    rows = []
+    for tid in ("blocked", "solvable"):
+        pkg = _write_package(batch / "packages", tid)
+        verify = {"batch": str(batch), "package_ref": f"{prefix}packages/{tid}@sha256:abc"}
+        if tid == "blocked":
+            (pkg / "task.json").write_text(json.dumps({"instruction": tid, **_INFEASIBLE}))
+            verify.update(func="infeasible", evaluator={"func": "infeasible"}, call="verifier.grade_action(action)")
+        else:
+            verify["call"] = "verifier.grade(verifier.capture(env, dir))"
+        rows.append({"id": prefix + tid, "instruction": tid, "verify": verify})
+
+    preview = tmp_path / "preview.jsonl"
+    preview.write_text("\n".join(map(json.dumps, rows)))
+    meta = cua_synth_pools.materialize(preview, tmp_path)
+    assert json.loads(meta.read_text()) == {"cua_synth": ["blocked", "solvable"]}
+    examples = tmp_path / "examples/cua_synth"
+    assert json.loads((examples / "blocked.json").read_text())["evaluator"] == {"func": "infeasible"}
+    assert json.loads((examples / "solvable.json").read_text())["evaluator"]["func"] == "cua_synth_reward"
+
+
+@pytest.mark.parametrize(
+    "task, row",
+    [
+        (_INFEASIBLE, {"feasible": True}),
+        (_INFEASIBLE, {"evaluator": {"func": "cua_synth_reward"}}),
+        (_INFEASIBLE, {"verify": {"func": "cua_synth_reward"}}),
+        (_INFEASIBLE, {"verify": {"call": "verifier.grade(verifier.capture(env, dir))"}}),
+        ({}, {"verify": {"func": "infeasible"}}),
+        ({}, {"verify": {"call": "verifier.grade_action(action)"}}),
+        (_INFEASIBLE, {"verify": {"func": "infeasible", "evaluator": {"func": "other"}}}),
+        (_INFEASIBLE, {"feasible": 0}),
+        ({"feasible": False, "evaluator": {"func": "infeasible", "result": {}}}, {}),
+        ({}, {"verify": {"evaluator": {"func": "infeasible"}}}),
+        ({}, {"feasible": False}),
+        ({}, {"evaluator": {"func": "infeasible"}}),
+        ({"feasible": False}, {}),
+        ({"evaluator": {"func": "infeasible"}}, {}),
+        ({"feasible": True, "evaluator": {"func": "infeasible"}}, {}),
+        ({"feasible": False, "evaluator": {"func": "other"}}, {}),
+    ],
+)
+def test_materialize_rejects_conflicting_grading_metadata(tmp_path, task, row):
+    from examples.experimental.cua_eval.osworld import cua_synth_pools
+
+    pkg = _write_package(tmp_path, "conflict")
+    (pkg / "task.json").write_text(json.dumps(task))
+    manifest = tmp_path / "manifest.jsonl"
+    manifest.write_text(json.dumps({"task_id": pkg.name, "package_dir": str(pkg), "instruction": "override", **row}))
+    with pytest.raises(ValueError, match="conflict"):
+        cua_synth_pools.materialize(manifest, tmp_path)
+
+
+def test_to_osworld_native_infeasible_keeps_setup(tmp_path):
+    from examples.experimental.cua_eval.osworld import cua_synth_pools
+
+    pkg = _write_package(tmp_path, "blocked")
+    (pkg / "task.json").write_text(json.dumps({"instruction": "blocked", **_INFEASIBLE}))
+    task = cua_synth_pools.to_osworld(pkg)
+    assert task["evaluator"] == {"func": "infeasible"}
+    assert task["config"][0]["type"] == "cua_synth_package"

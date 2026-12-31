@@ -21,6 +21,7 @@ logger = logging.getLogger("desktopenv.cua_synth")
 
 DEFAULT_SOURCE = "cua_synth"
 DEFAULT_TEMPLATE = "osworld-verified-0df8233265"
+_INFEASIBLE = {"func": "infeasible"}
 
 
 def cua_synth_reward(result: dict[str, Any] | None) -> float:
@@ -129,6 +130,20 @@ def install() -> None:
         DesktopEnv._start_emulator = _start_emulator
 
 
+def _check_grading(metadata: dict[str, Any], *, infeasible: bool, origin: str) -> None:
+    """Reject any supplied grading signal that disagrees with the package."""
+    expected_feasible = not infeasible
+    if metadata.get("feasible", expected_feasible) is not expected_feasible:
+        raise ValueError(f"{origin}: conflicting feasible flag")
+    if "evaluator" in metadata:
+        evaluator = metadata["evaluator"]
+        if not isinstance(evaluator, dict) or not evaluator.get("func"):
+            raise ValueError(f"{origin}: invalid evaluator")
+        matches = evaluator == _INFEASIBLE if infeasible else evaluator["func"] != "infeasible"
+        if not matches:
+            raise ValueError(f"{origin}: conflicting evaluator")
+
+
 def to_osworld(
     package_dir: Path,
     *,
@@ -144,23 +159,25 @@ def to_osworld(
     for required in ("initial_setup.py", "verifier.py"):
         if not (pkg / required).exists():
             raise FileNotFoundError(f"{pkg.name}: missing {required}")
-    if instruction is None:
-        task_json = pkg / "task.json"
-        if not task_json.exists():
-            raise FileNotFoundError(f"{pkg.name}: missing task.json")
-        inst = json.loads(task_json.read_text())["instruction"]
-    else:
-        inst = instruction
+    task_json = pkg / "task.json"
+    # Legacy solvable packages sometimes supply the instruction only in the manifest.
+    metadata = json.loads(task_json.read_text()) if task_json.exists() or instruction is None else {}
+    infeasible = metadata.get("feasible") is False
+    _check_grading(metadata, infeasible=infeasible, origin=str(task_json))
+    if infeasible and "evaluator" not in metadata:
+        raise ValueError(f"{task_json}: missing infeasible evaluator")
+    inst = metadata["instruction"] if instruction is None else instruction
     if not isinstance(inst, str) or not inst.strip():
         raise ValueError(f"{pkg.name}: empty instruction")
 
     tid = task_id or pkg.name
     params: dict[str, Any] = {"package_dir": str(pkg), "template": template}
-    result_cfg: dict[str, Any] = {"type": "cua_synth_package", "package_dir": str(pkg), "template": template}
     if cua_synth_root:
-        cs_root = str(Path(cua_synth_root).resolve())
-        params["cua_synth_root"] = cs_root
-        result_cfg["cua_synth_root"] = cs_root
+        params["cua_synth_root"] = str(Path(cua_synth_root).resolve())
+    if infeasible:
+        evaluator = dict(_INFEASIBLE)
+    else:
+        evaluator = {"func": "cua_synth_reward", "result": {"type": "cua_synth_package", **params}}
     return {
         "id": tid,
         "snapshot": source,
@@ -169,7 +186,7 @@ def to_osworld(
         "related_apps": [category] if category else [],
         "config": [{"type": "cua_synth_package", "parameters": params}],
         "trajectory": "trajectories/",
-        "evaluator": {"func": "cua_synth_reward", "result": result_cfg},
+        "evaluator": evaluator,
     }
 
 
@@ -182,7 +199,7 @@ def materialize(
     template: str = DEFAULT_TEMPLATE,
     cua_synth_root: Path | None = None,
 ) -> Path:
-    """Write ``<out>/examples/<source>/<id>.json`` and ``<out>/test_<source>.json`` from envelopes or a manifest."""
+    """Write ``<out>/examples/<source>/<id>.json`` and ``<out>/test_<source>.json`` from envelopes, previews or a manifest."""
     envelopes_path = Path(envelopes_path)
     out = Path(out)
     (out / "examples" / source).mkdir(parents=True, exist_ok=True)
@@ -191,12 +208,17 @@ def materialize(
         if not line.strip():
             continue
         row = json.loads(line)
-        tid = row["task_id"]
+        tid = (row.get("task_id") or row["id"]).removeprefix("cua_synth:")
+        verify = row.get("verify", {})
+        if not isinstance(verify, dict):
+            raise ValueError(f"{tid}: invalid verify metadata")
         if row.get("package_dir"):
             pkg_dir = Path(row["package_dir"])
         else:
-            rel_ref = str(row["package_ref"]).split("@", 1)[0]
-            pkg_dir = Path(packages_root) / Path(rel_ref).name if packages_root else envelopes_path.parent / rel_ref
+            ref = row.get("package_ref") or verify["package_ref"]
+            rel_ref = ref.removeprefix("cua_synth:").split("@", 1)[0]
+            batch = Path(verify.get("batch", envelopes_path.parent))
+            pkg_dir = Path(packages_root) / Path(rel_ref).name if packages_root else batch / rel_ref
         row_cs_root = row.get("cua_synth_root") or cua_synth_root
         task = to_osworld(
             pkg_dir,
@@ -207,6 +229,13 @@ def materialize(
             template=template,
             cua_synth_root=row_cs_root,
         )
+        infeasible = task["evaluator"] == _INFEASIBLE
+        _check_grading(row, infeasible=infeasible, origin=tid)
+        _check_grading(verify, infeasible=infeasible, origin=f"{tid}.verify")
+        if "func" in verify and (verify["func"] == "infeasible") != infeasible:
+            raise ValueError(f"{tid}: conflicting verify.func")
+        if "call" in verify and (verify["call"] == "verifier.grade_action(action)") != infeasible:
+            raise ValueError(f"{tid}: conflicting verify.call")
         (out / "examples" / source / f"{tid}.json").write_text(json.dumps(task, indent=2) + "\n")
         ids.append(tid)
     meta = out / f"test_{source}.json"
@@ -218,7 +247,7 @@ def materialize(
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--envelopes", required=True, type=Path, help="cua-synth envelopes.jsonl or merged manifest jsonl")
+    ap.add_argument("--envelopes", required=True, type=Path, help="cua-synth envelopes.jsonl, preview.jsonl or merged manifest jsonl")
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--packages-root", type=Path, help="directory holding <task_id>/ packages on THIS machine")
     ap.add_argument("--cua-synth-root", type=Path, help="default cua-synth repo root when rows omit cua_synth_root")

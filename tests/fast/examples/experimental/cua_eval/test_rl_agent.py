@@ -223,7 +223,8 @@ def test_cua_rl_launcher_supports_multistep_scaled_overrides():
     default_args = launcher.ScriptArgs(arm="B", round_index=1)
     default_cli = launcher._build_train_args(default_args)
     assert "--save-interval 1 " in default_cli
-    assert "--over-sampling-batch-size" not in default_cli
+    assert "--over-sampling-batch-size 4 " in default_cli
+    assert "--rollout-batch-size 32 " in default_cli
     assert "--session-server-workers 32 " in default_cli
     assert "--prompt-data /root/rows/armB.round1.jsonl " in default_cli
 
@@ -248,6 +249,7 @@ def test_cua_rl_launcher_supports_multistep_scaled_overrides():
     assert "--num-rollout 25 " in scaled_cli
     assert "--rollout-batch-size 16 " in scaled_cli
     assert "--global-batch-size 64 " in scaled_cli
+    assert "--num-steps-per-rollout 1 " in scaled_cli
     assert "--save-interval 5 " in scaled_cli
     assert "--over-sampling-batch-size 4 " in scaled_cli
     assert "--session-server-workers 64 " in scaled_cli
@@ -380,3 +382,107 @@ def test_episode_observes_only_the_final_action(monkeypatch, runner, actions, pa
     assert actual == expected
     if pause:
         assert sleeps == [pause] * (len(expected) + 2 * actions.count("WAIT") - int(steps[0] not in ("DONE", "FAIL")))
+
+
+@pytest.mark.parametrize(
+    "action, verdict, expected",
+    [
+        ("FAIL", None, 1),
+        ("DONE", None, 0),
+        ("WAIT", None, 0),
+        ("DONE", "pass", 1),
+        ("DONE", "fail", 0),
+        ("DONE", "invalid", -1),
+    ],
+)
+def test_synth_worker_with_upstream_evaluator(tmp_path, monkeypatch, action, verdict, expected):
+    import os
+    import runpy
+    from types import SimpleNamespace
+
+    from examples.experimental.cua_eval.osworld import cua_synth_pools
+
+    if not os.getenv("OSWORLD_DIR"):
+        pytest.skip("set OSWORLD_DIR to the upstream OSWorld checkout")
+    pkg = tmp_path / "packages/task"
+    pkg.mkdir(parents=True)
+    task = {} if verdict else {"feasible": False, "evaluator": {"func": "infeasible"}}
+    (pkg / "task.json").write_text(json.dumps({"instruction": "test", **task}))
+    (pkg / "initial_setup.py").write_text("def setup(desktop): desktop.sandbox.ready = True\n")
+    (pkg / "verifier.py").write_text(
+        "from types import SimpleNamespace\n"
+        "def capture(desktop, archive_dir): return desktop.sandbox.ready\n"
+        f"def grade(facts): return SimpleNamespace(status={verdict or 'fail'!r}, reasons=[])\n"
+    )
+    envelopes = tmp_path / "envelopes.jsonl"
+    envelopes.write_text(json.dumps({"task_id": "task", "instruction": "test", "package_ref": "packages/task@sha256:a"}))
+    cua_synth_pools.materialize(envelopes, tmp_path)
+    monkeypatch.setenv("CUA_RL_TASKS_DIR", str(tmp_path))
+    sandbox = SimpleNamespace(ready=False)
+
+    class SetupController:
+        def setup(self, config, enable_proxy):
+            for item in config:
+                assert getattr(self, f"_{item['type']}_setup")(**item["parameters"])
+            return True
+
+    def stub(name, **kwargs):
+        monkeypatch.setitem(sys.modules, name, SimpleNamespace(**kwargs))
+
+    stub("gymnasium", Env=object)
+    stub("desktop_env.controllers.python", PythonController=None)
+    stub("desktop_env.controllers.setup", SetupController=SetupController)
+    stub("desktop_env.evaluators", getters=SimpleNamespace(), metrics=SimpleNamespace(infeasible=lambda: None))
+    stub("desktop_env.providers", create_vm_manager_and_provider=None)
+    stub("desktop_env.recording_update.host", ensure_recording_server=None)
+    upstream = Path(os.environ["OSWORLD_DIR"]) / "desktop_env/desktop_env.py"
+    desktop_env = runpy.run_path(str(upstream))["DesktopEnv"]
+
+    class Env(desktop_env):
+        def __init__(self, **kwargs):
+            self.provider = SimpleNamespace(sandbox=sandbox)
+            self.enable_proxy = False
+            self.action_space = kwargs["action_space"]
+            self.controller = SimpleNamespace(execute_action=lambda command: None)
+            self._step_no = self._traj_no = 0
+            self.action_history = []
+            self._start_emulator()
+
+        def _get_obs(self):
+            return {}
+
+        def _start_emulator(self):
+            self.setup_controller = SetupController()
+
+        def close(self):
+            pass
+
+    def run_one(agent, env, example, limit, instruction, args, directory, scores):
+        env._set_evaluator_info(example)
+        env.setup_controller.setup(example["config"], False)
+        _, _, done, _ = env.step(action, pause=0)
+        assert done or env._step_no == limit
+        observed.append(env.evaluate())
+        scores.extend(observed)
+
+    stub("desktop_env.desktop_env", DesktopEnv=Env)
+    stub(
+        "cua_synth.shared.sandbox",
+        Desktop=lambda sandbox, template: SimpleNamespace(sandbox=sandbox),
+        load_script=lambda path, name: SimpleNamespace(**runpy.run_path(str(path / f"{name}.py"))),
+    )
+    stub("mm_agents.qwen", QwenAgent=SimpleNamespace)
+    stub("lib_run_single", run_single_example=run_one)
+    monkeypatch.setattr(rl_agent, "_prepare_process", cua_synth_pools.install)
+    monkeypatch.setattr(rl_agent, "_upstream_run_args", lambda _: _run_args(max_steps=1))
+
+    observed = []
+    episode = rl_agent.run("http://session", metadata={"source": "cua_synth", "task_id": "task"})
+    if expected == -1:
+        with pytest.raises(InfraAbort) as exc:
+            asyncio.run(episode)
+        assert exc.value.exit_status == "ungraded"
+    else:
+        assert asyncio.run(episode)[rl_agent.REWARD_KEY] == expected
+    assert sandbox.ready
+    assert observed == [expected]
