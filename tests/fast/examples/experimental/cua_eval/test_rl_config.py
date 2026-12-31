@@ -31,7 +31,13 @@ def _parse(config, monkeypatch):
     monkeypatch.setattr("miles.utils.arguments.load_hf_config", lambda _: SimpleNamespace(model_type="qwen3_5"))
     Path(config.ref_load).mkdir()
     model = shlex.split(load_model_args(config.megatron_model_type))
-    argv = shlex.split(launcher._build_train_args(config))
+    backend = config.create_backend()
+    submitted = []
+    monkeypatch.setattr(config, "create_backend", lambda: backend)
+    monkeypatch.setattr(backend, "exec_command_cpu", lambda *a: None)
+    monkeypatch.setattr(backend, "_execute_train_inner", lambda request, **kw: submitted.append(request.train_args))
+    launcher.execute(config)
+    argv = shlex.split(submitted[0])
     monkeypatch.setattr(sys, "argv", ["train.py", *model, *argv])
     args, _ = parse_args_and_get_parser()
     return args
@@ -103,16 +109,20 @@ def test_cli_overrides_reach_worker_and_training(tmp_path, monkeypatch):
     import typer
 
     captured = []
-    monkeypatch.setattr(launcher, "execute", captured.append)
     app = typer.Typer()
     app.command()(launcher.main)
-    typer.main.get_command(app)(
-        args=["--model-dir", str(tmp_path)]
-        + shlex.split(
-            "--skip-prepare --no-enable-thinking --no-structured-termination --rollout-max-response-len 1024 --max-steps 25 --rollout-batch-size 16 --num-steps-per-rollout 2 --global-batch-size 64 --kl-loss-coef 0.02 --eps-clip 0.1 --eps-clip-high 0.15 --eps-clip-c 4 --tis-clip 1.5"
-        ),
-        standalone_mode=False,
-    )
+    with monkeypatch.context() as cli:
+        cli.setattr(launcher, "execute", captured.append)
+        typer.main.get_command(app)(
+            args=["--model-dir", str(tmp_path)]
+            + shlex.split(
+                "--skip-prepare --max-desktops 128 --reset-settle-seconds 9 --eval-settle-seconds 4 "
+                "--no-enable-thinking --no-structured-termination --rollout-max-response-len 1024 --max-steps 25 "
+                "--rollout-batch-size 16 --num-steps-per-rollout 2 --global-batch-size 64 "
+                "--kl-loss-coef 0.02 --eps-clip 0.1 --eps-clip-high 0.15 --eps-clip-c 4 --tis-clip 1.5"
+            ),
+            standalone_mode=False,
+        )
     (config,) = captured
     args = _parse(config, monkeypatch)
     for key, value in launcher._extra_env_vars(config).items():
@@ -121,6 +131,9 @@ def test_cli_overrides_reach_worker_and_training(tmp_path, monkeypatch):
     assert env["CUA_RL_STRUCTURED_TERMINATION"] == env["CUA_RL_ENABLE_THINKING"] == "0"
     assert env["CUA_RL_MAX_TOKENS"] == str(args.rollout_max_response_len) == "1024"
     assert env["CUA_RL_MAX_STEPS"] == "25"
+    assert env["CUA_RL_MAX_DESKTOPS"] == "128"
+    assert env["CUA_RL_RESET_SETTLE_SECONDS"] == "9"
+    assert env["CUA_RL_EVAL_SETTLE_SECONDS"] == "4"
     assert (args.kl_loss_coef, args.eps_clip, args.eps_clip_high, args.eps_clip_c, args.tis_clip) == (
         0.02,
         0.1,
@@ -133,3 +146,111 @@ def test_cli_overrides_reach_worker_and_training(tmp_path, monkeypatch):
 def test_inconsistent_batch_is_rejected():
     with pytest.raises(ValueError, match="global-batch-size"):
         launcher.ScriptArgs(rollout_batch_size=16, num_steps_per_rollout=2, global_batch_size=128)
+
+
+def test_training_preprocessing_and_log_probs(tmp_path, monkeypatch):
+    from miles.backends.training_utils.data.token_space_media_process import RolloutEngineProcessorArgs
+
+    config = launcher.ScriptArgs(model_dir=str(tmp_path))
+    args = _parse(config, monkeypatch)
+    assert launcher._extra_env_vars(config)["CUA_RL_MAX_DESKTOPS"] == "64"
+    assert args.trainer_mm_processor_worker_num == 4 and not args.trainer_mm_build_whole_round
+    assert args.sglang.actor_value("enable_token_space_preprocess_cache")
+    assert args.sglang.actor_value("token_space_preprocess_cache_trust_url")
+    assert args.sglang.actor_value("mm_preprocess_cache_size_mb") == 8192
+    processor = RolloutEngineProcessorArgs.from_sglang_config(args.sglang, hf_checkpoint=args.hf_checkpoint)
+    assert processor.token_space_preprocess_cache_dir == f"/dev/shm/{config.run_uuid}_mm_cache"
+    assert config.run_uuid != launcher.ScriptArgs().run_uuid
+    assert args.log_probs_backend == "fused_lm_head"
+    assert sys.argv.count("--vocab-size") == 1
+    assert sys.argv[sys.argv.index("--vocab-size") + 1] == "248320"
+
+
+@pytest.mark.asyncio
+async def test_cleanup_on_each_node_even_between_saves(tmp_path, monkeypatch):
+    import ray
+
+    from miles.ray.checkpointer import CheckpointerContext, create_checkpointer
+
+    args = _validated(tmp_path, monkeypatch, num_rollout=3, save_interval=2)
+    assert args.custom_checkpointer_path is not None
+
+    saved = []
+    nodes = ["a" * 56, "b" * 56]
+
+    async def save(rollout_id, force_sync, save_subdir):
+        saved.append(rollout_id)
+
+    class Task:
+        def __init__(self, fn):
+            self.fn = fn
+
+        def options(self, scheduling_strategy):
+            assert not scheduling_strategy.soft
+
+            async def run(*args):
+                monkeypatch.setattr(
+                    "examples.experimental.cua_eval.osworld.mm_cache._SHM", tmp_path / scheduling_strategy.node_id
+                )
+                self.fn(*args)
+
+            return SimpleNamespace(remote=run)
+
+    monkeypatch.setattr(ray, "nodes", lambda: [{"Alive": True, "NodeID": n} for n in nodes] + [{"Alive": False}])
+    monkeypatch.setattr(ray, "remote", lambda **kw: Task)
+    checkpointer = create_checkpointer(args, CheckpointerContext(save, None, [], None, True))
+    for rollout in range(3):
+        for node in nodes:
+            root = tmp_path / node
+            cache = root / f"{args.run_uuid}_mm_cache" / "ab"
+            cache.mkdir(parents=True)
+            (cache / "abc.pt").touch()
+            (root / "other_mm_cache").touch()
+        if rollout == 2:
+            await checkpointer.close(succeeded=False)
+        else:
+            await checkpointer.after_train(rollout)
+        for node in nodes:
+            assert [p.name for p in (tmp_path / node).iterdir()] == ["other_mm_cache"]
+    assert saved == [1]
+
+
+def test_fused_head_projection_matches_dense_log_probs_and_gradients(tmp_path, monkeypatch):
+    from miles.backends.megatron_utils.lm_head import lm_head_forward_kwargs
+
+    args = _validated(tmp_path, monkeypatch)
+    kwargs, head = lm_head_forward_kwargs(args, [SimpleNamespace(role="actor")])
+    vocab = args.raw_megatron.base_args["vocab_size"]
+    assert vocab == args.raw_megatron.base_args["padded_vocab_size"] == 248320
+    rng = torch.Generator().manual_seed(42)
+    hidden = torch.randn(5, 1, 4, generator=rng, requires_grad=True)
+    weights = torch.randn(vocab, 4, generator=rng, requires_grad=True)
+
+    class Layer:
+        sequence_parallel = False
+
+        def __call__(self, x, weight, runtime_gather_output):
+            assert not runtime_gather_output
+            return x @ weight.T, None
+
+    rows = torch.tensor([0, 2, 4])
+    targets = torch.tensor([0, 12345, vocab - 1])
+    states = kwargs["output_processor"](
+        hidden_states=hidden, output_layer=Layer(), output_weight=weights, context=head
+    )
+    selected = head.project(states[0, rows]).log_softmax(-1)[torch.arange(3), targets]
+    dense = (hidden[:, 0] @ weights.T).log_softmax(-1)[rows, targets]
+    torch.testing.assert_close(selected, dense)
+    actual = torch.autograd.grad(selected.sum(), (hidden, weights))
+    expected = torch.autograd.grad(dense.sum(), (hidden, weights))
+    torch.testing.assert_close(actual, expected)
+
+
+def test_non_ray_uses_bounded_memory_without_a_disk_cache():
+    from miles.utils.workers.types import ClusterBackend
+
+    argv = shlex.split(launcher._build_train_args(launcher.ScriptArgs(cluster_backend=ClusterBackend.KUBERNETES)))
+    assert "--sglang-enable-token-space-preprocess-cache" in argv
+    assert argv[argv.index("--sglang-mm-preprocess-cache-size-mb") + 1] == "8192"
+    assert "--sglang-token-space-preprocess-cache-dir" not in argv
+    assert "--custom-checkpointer-path" not in argv

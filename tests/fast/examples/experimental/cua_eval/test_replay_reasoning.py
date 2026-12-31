@@ -370,25 +370,35 @@ def _check_episode(monkeypatch, tmp_path, reply, action, grade, reward, *, struc
     seen = []
     requests = []
 
-    def run_one(agent, env, example, limit, instruction, args, directory, scores):
-        agent.reset()
-        with (Path(directory) / "traj.jsonl").open("w") as traj:
-            for step in range(1, limit + 1):
-                response, predicted = agent.predict(instruction, {"screenshot": _screenshot()})
-                seen.extend(predicted)
-                terminal = predicted[0] in ("DONE", "FAIL")
-                row = dict(step_num=step, action=predicted[0], response=response, done=terminal)
-                print(json.dumps(row), file=traj)
-                if terminal:
-                    break
-        scores.append(grade)
+    class Env:
+        vm_ip = "guest"
+
+        def __init__(self, **kwargs):
+            pass
+
+        def reset(self, task_config):
+            return {"screenshot": _screenshot()}
+
+        def step(self, action, pause):
+            seen.append(action)
+            return {"screenshot": _screenshot()}, 0, action in ("DONE", "FAIL"), {}
+
+        def evaluate(self):
+            return grade
+
+        def close(self):
+            pass
 
     monkeypatch.chdir(tmp_path)
     (tmp_path / "scripts").symlink_to(
         Path(qwen_main.__file__).resolve().parents[2] / "scripts", target_is_directory=True
     )
     config = launcher.ScriptArgs(
-        osworld_dir=str(tmp_path), max_steps=2, enable_thinking=False, structured_termination=structured
+        osworld_dir=str(tmp_path),
+        max_steps=2,
+        enable_thinking=False,
+        structured_termination=structured,
+        eval_settle_seconds=0,
     )
     for key, value in launcher._extra_env_vars(config).items():
         if key in rl_agent.WORKER_ENV:
@@ -397,12 +407,7 @@ def _check_episode(monkeypatch, tmp_path, reply, action, grade, reward, *, struc
     monkeypatch.setattr(logging.root, "handlers", [])
     monkeypatch.setattr(logging.root, "level", logging.root.level)
     monkeypatch.setattr(argparse.ArgumentParser, "add_argument", argparse.ArgumentParser.add_argument)
-    monkeypatch.setitem(sys.modules, "lib_run_single", SimpleNamespace(run_single_example=run_one))
-    monkeypatch.setitem(
-        sys.modules,
-        "desktop_env.desktop_env",
-        SimpleNamespace(DesktopEnv=lambda **kw: SimpleNamespace(close=lambda: None)),
-    )
+    monkeypatch.setitem(sys.modules, "desktop_env.desktop_env", SimpleNamespace(DesktopEnv=Env))
     for module in (provider, rl_pools, cua_synth_pools):
         monkeypatch.setattr(module, "install", lambda: None)
     monkeypatch.setattr(actions, "looks_infeasible_response", actions.looks_infeasible_response)

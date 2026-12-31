@@ -1,14 +1,13 @@
 """Upstream OSWorld's QwenAgent as a Miles agent function, for GRPO on CUA-Gym and HybridCUA.
 
-One call is one episode: it builds an AgentENV desktop for the task, runs upstream's own
-``lib_run_single.run_single_example`` against the session URL, and returns the task's score for
-``reward_func`` to read. The model calls go to the session server, so each is recorded as a
-training sample and a fold starts a new training root.
+One call is one episode: it builds an AgentENV desktop for the task, runs QwenAgent
+against the session URL, and returns the task's score for ``reward_func`` to read. The session
+server records each model call as a training sample and a fold starts a new training root.
 
 **Training folds at 10/5, evaluation keeps upstream's 20/10** (Linyu, 2026-12-18). Every harness
 knob comes from upstream's own parser rather than a copy here -- ``_upstream_run_args`` runs
 ``run_multienv_qwen.py`` with a patched ``sys.argv`` and reads the ``args`` it builds at import,
-so training inherits eval's defaults and the two can only differ where ``_harness_argv`` says.
+so training inherits evaluation's agent defaults. Training skips recording and grades in memory.
 
 An episode whose grader produced no score raises ``InfraAbort`` rather than scoring 0 or -1: a
 broken grader is not the policy's doing, and ``cua_rl_reward``'s -1.0 sentinel fed in as a reward
@@ -23,7 +22,9 @@ Env vars, read wherever the rollout runs:
   CUA_RL_MAX_STEPS         steps per episode (launcher default 50)
   CUA_RL_MAX_TOKENS        response tokens per turn (launcher default 2048)
   CUA_RL_STRUCTURED_TERMINATION  require an explicit terminal tool call (launcher sets 1, unset keeps raw scores)
-  CUA_RL_MAX_DESKTOPS      episodes holding a desktop at once (default 16)
+  CUA_RL_MAX_DESKTOPS      episodes holding a desktop at once (16 without a launcher)
+  CUA_RL_RESET_SETTLE_SECONDS  delay after task setup, before the reset screenshot
+  CUA_RL_EVAL_SETTLE_SECONDS   delay after the final turn, before grading
   CUA_RL_ENABLE_THINKING   whether to pass --enable_thinking (default 1; 0/false turns thinking off)
   E2B_API_URL, E2B_SANDBOX_URL, E2B_API_KEY_FILE, OSWORLD_AGENTENV_TEMPLATE, OSWORLD_AGENTENV_LOCK
 """
@@ -36,7 +37,7 @@ import logging
 import os
 import re
 import sys
-import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,8 @@ UNGRADED = -1.0
 _API_KEY = "EMPTY"
 _DESKTOP_SLOTS = "agentenv_desktops"
 _DEFAULT_MAX_DESKTOPS = 16
+RESET_SETTLE_SECONDS = 5
+EVAL_SETTLE_SECONDS = 3
 
 WORKER_ENV = (
     "OSWORLD_DIR",
@@ -62,6 +65,8 @@ WORKER_ENV = (
     "CUA_RL_MAX_TOKENS",
     "CUA_RL_STRUCTURED_TERMINATION",
     "CUA_RL_MAX_DESKTOPS",
+    "CUA_RL_RESET_SETTLE_SECONDS",
+    "CUA_RL_EVAL_SETTLE_SECONDS",
     "CUA_RL_ENABLE_THINKING",
     "E2B_API_URL",
     "E2B_SANDBOX_URL",
@@ -271,33 +276,44 @@ def _structured_termination(turn: dict[str, Any]) -> bool:
 
 
 def _run_episode(example: dict[str, Any], run_args, session_url: str, sampling: dict[str, Any]) -> dict[str, Any]:
-    import lib_run_single
     from desktop_env.desktop_env import DesktopEnv
     from mm_agents.qwen import QwenAgent
 
-    from .run_qwen import batch_turns
+    from .run_qwen import _finish_turn
+
+    reset_delay = int(os.environ.get("CUA_RL_RESET_SETTLE_SECONDS", RESET_SETTLE_SECONDS))
+    eval_delay = int(os.environ.get("CUA_RL_EVAL_SETTLE_SECONDS", EVAL_SETTLE_SECONDS))
+    # Setup runs after the provider's readiness poll and before reset captures its observation.
+    settle = {"type": "sleep", "parameters": {"seconds": reset_delay}}
+    task = {**example, "config": [*example.get("config", []), settle]}
 
     env = DesktopEnv(**_env_kwargs(run_args))
-    scores: list[float] = []
     steps = 0
     last_turn = {}
     try:
         agent = QwenAgent(**_agent_kwargs(run_args, session_url, sampling))
-        with tempfile.TemporaryDirectory(prefix="cua_rl_") as result_dir:
-            run = batch_turns(lib_run_single.run_single_example)
-            run(agent, env, example, run_args.max_steps, example["instruction"], run_args, result_dir, scores)
-            traj = Path(result_dir) / "traj.jsonl"
-            if traj.exists():
-                with traj.open() as rows:
-                    for line in rows:
-                        last_turn = json.loads(line)
-                        steps = last_turn["step_num"]
+        obs = env.reset(task_config=task)
+        agent.reset(vm_ip=env.vm_ip)
+        for step in range(1, run_args.max_steps + 1):
+            response, actions = agent.predict(example["instruction"], obs)
+            commands = _finish_turn(env, actions, run_args.sleep_after_execution)
+            if not commands:
+                continue
+            (action,) = commands
+            obs, _, done, _ = env.step(action, run_args.sleep_after_execution)
+            if obs["screenshot"] is None:
+                raise InfraAbort("episode_failed", f"Missing screenshot after step {step}")
+            steps = step
+            last_turn = {"action": action, "response": response, "done": done}
+            if done:
+                break
+        time.sleep(eval_delay)
+        return {"scores": [env.evaluate()], "steps": steps, "last_turn": last_turn}
     finally:
         try:
             env.close()
         except Exception:
             logger.warning("desktop close failed for %s", example.get("id"), exc_info=True)
-    return {"scores": scores, "steps": steps, "last_turn": last_turn}
 
 
 async def run(
