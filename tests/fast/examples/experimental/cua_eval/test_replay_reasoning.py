@@ -412,6 +412,7 @@ def _check_episode(monkeypatch, tmp_path, reply, action, grade, reward, *, struc
         monkeypatch.setattr(module, "install", lambda: None)
     monkeypatch.setattr(actions, "looks_infeasible_response", actions.looks_infeasible_response)
     monkeypatch.setattr(qwen_main, "build_internal_system_prompt", qwen_main.build_internal_system_prompt)
+    monkeypatch.setattr(qwen_main, "parse_internal_response", qwen_main.parse_internal_response)
 
     def call_llm(self, payload, model):
         requests.append(payload)
@@ -440,6 +441,197 @@ def test_training_harness_payload(monkeypatch):
         if key in rl_agent.WORKER_ENV:
             monkeypatch.setenv(key, value)
     argv = rl_agent._harness_argv()
-    assert argv[argv.index("--max_steps") + 1] == "50"
+    assert argv[argv.index("--max_steps") + 1] == "100"
     assert argv[argv.index("--max_tokens") + 1] == "2048"
     assert argv[argv.index("--top_p") + 1] == "1.0"
+
+
+def test_eval_structured_termination_prompt_opt_in_matches_training(monkeypatch, tmp_path):
+    import runpy
+
+    from mm_agents.qwen import actions as qwen_actions
+    from mm_agents.qwen.prompts import build_internal_system_prompt as upstream_prompt
+
+    from examples.experimental.cua_eval.osworld import cua_synth_pools, provider, rl_agent, rl_pools
+
+    tools_def = {"type": "function", "function": {"name": "computer_use"}}
+
+    def run_eval_with_flags(flags):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("OSWORLD_DIR", str(tmp_path))
+        monkeypatch.setenv("OSWORLD_RECORDING_UPDATE", "off")
+        monkeypatch.setattr(sys, "path", sys.path.copy())
+        monkeypatch.setattr(sys, "argv", ["run_qwen", *flags, "--model", "qwen"])
+        monkeypatch.setitem(sys.modules, "lib_run_single", SimpleNamespace(run_single_example=None))
+        monkeypatch.setattr(run_qwen.multiprocessing, "set_start_method", lambda *a, **kw: None)
+        for module in (provider, rl_pools):
+            monkeypatch.setattr(module, "install", lambda: None)
+        for name in ("record_usage", "pin_thinking", "allow_agentenv_choice"):
+            monkeypatch.setattr(run_qwen, name, lambda *a: None)
+        monkeypatch.setattr(runpy, "run_path", lambda *a, **kw: None)
+        monkeypatch.setattr(qwen_main, "build_internal_system_prompt", upstream_prompt)
+        monkeypatch.setattr(qwen_main, "parse_internal_response", qwen_main.parse_internal_response)
+        monkeypatch.setattr(qwen_actions, "looks_infeasible_response", qwen_actions.looks_infeasible_response)
+        run_qwen.main()
+        agent = qwen_main.QwenAgent(model="qwen3.8-27b", base_url="http://fake/v1", api_key="EMPTY")
+        return agent._build_system_prompt(tools_def), list(sys.argv[1:])
+
+    default_prompt, default_argv = run_eval_with_flags([])
+    assert default_prompt == upstream_prompt(tools_def, qwen_main.QwenAgent.COLLAPSED_SCREENSHOT_TEXT)
+    assert default_argv == ["--model", "qwen"]
+
+    aligned_prompt, aligned_argv = run_eval_with_flags(["--structured-termination-prompt", "--tighten-terminal-parser"])
+    assert aligned_argv == ["--model", "qwen"]
+    assert "final natural-language response" not in aligned_prompt
+    assert "terminate with failure instead of using call_user" in aligned_prompt
+
+    # Calling the shared installer twice must not double-wrap.
+    wrapped = qwen_main.build_internal_system_prompt
+    run_qwen.use_structured_termination_prompt()
+    assert qwen_main.build_internal_system_prompt is wrapped
+
+    # Verify byte-for-byte parity with training's _prepare_process prompt.
+    (tmp_path / "scripts/python").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "scripts/python/run_multienv_qwen.py").touch()
+    monkeypatch.setenv("OSWORLD_DIR", str(tmp_path))
+    monkeypatch.setenv("CUA_RL_STRUCTURED_TERMINATION", "1")
+    monkeypatch.setattr(qwen_main, "build_internal_system_prompt", upstream_prompt)
+    for module in (provider, rl_pools, cua_synth_pools):
+        monkeypatch.setattr(module, "install", lambda: None)
+    rl_agent._prepare_process()
+    train_prompt = qwen_main.QwenAgent(model="qwen3.8-27b", base_url="http://fake/v1", api_key="EMPTY")._build_system_prompt(
+        tools_def
+    )
+    assert aligned_prompt == train_prompt
+
+
+def test_non_ascii_typewrite_uses_clipboard_paste_and_keeps_ascii_unchanged(monkeypatch, tmp_path):
+    import ast
+    import runpy
+
+    from desktop_env.controllers.python import PYAUTOGUI_PKGS_PREFIX
+
+    from examples.experimental.cua_eval.osworld import provider, rl_pools
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OSWORLD_DIR", str(tmp_path))
+    monkeypatch.setenv("OSWORLD_RECORDING_UPDATE", "off")
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setattr(sys, "argv", ["run_qwen", "--model", "qwen"])
+    monkeypatch.setitem(sys.modules, "lib_run_single", SimpleNamespace(run_single_example=None))
+    monkeypatch.setattr(run_qwen.multiprocessing, "set_start_method", lambda *a, **kw: None)
+    for module in (provider, rl_pools):
+        monkeypatch.setattr(module, "install", lambda: None)
+    for name in ("record_usage", "pin_thinking", "allow_agentenv_choice"):
+        monkeypatch.setattr(run_qwen, name, lambda *a: None)
+    monkeypatch.setattr(runpy, "run_path", lambda *a, **kw: None)
+    monkeypatch.setattr(qwen_main, "parse_internal_response", qwen_main.parse_internal_response)
+    run_qwen.main()
+
+    wrapped = qwen_main.parse_internal_response
+    run_qwen.support_non_ascii_typing()
+    assert qwen_main.parse_internal_response is wrapped
+
+    agent = qwen_main.QwenAgent(model="qwen3.8-27b", base_url="http://fake/v1", api_key="EMPTY")
+
+    _, ascii_actions = agent.parse_response(_call(action="type", text="Let's start"))
+    assert ascii_actions == ['pyautogui.typewrite("Let\'s start")']
+
+    instruction, curly_actions = agent.parse_response(_call(action="type", text="Let\u2019s start"))
+    assert instruction == "Performing typewrite action"
+    assert len(curly_actions) == 1
+    paste_cmd = curly_actions[0]
+    assert not paste_cmd.startswith("pyautogui.typewrite(")
+    ast.parse(PYAUTOGUI_PKGS_PREFIX.format(command=paste_cmd))
+
+    _, multiline_actions = agent.parse_response(_call(action="type", text="Title\nLet\u2019s start\nEnd"))
+    assert multiline_actions[0] == 'pyautogui.typewrite("Title")'
+    assert multiline_actions[1] == 'pyautogui.press("enter")'
+    assert multiline_actions[2] == paste_cmd
+    assert multiline_actions[3] == 'pyautogui.press("enter")'
+    assert multiline_actions[4] == 'pyautogui.typewrite("End")'
+    batched = list(run_qwen._batch_typing(multiline_actions, 0.25))
+    assert len(batched) == 3 and batched[1] == paste_cmd
+
+    # Execute generated snippet against fake GTK 3.0 to verify clipboard set/store/paste/pump.
+    events = []
+    clock = iter([0.0, 0.1, 0.5])
+
+    class FakeClipboard:
+        def set_text(self, text, length):
+            events.append(("set_text", text, length))
+
+        def store(self):
+            events.append(("store",))
+
+    pending = iter([True, False, True, False])
+
+    class FakeGtk:
+        @staticmethod
+        def Clipboard_get(selection):
+            events.append(("get", selection))
+            return FakeClipboard()
+
+        Clipboard = SimpleNamespace(get=Clipboard_get)
+
+        @staticmethod
+        def events_pending():
+            return next(pending, False)
+
+        @staticmethod
+        def main_iteration_do(blocking):
+            events.append(("iter", blocking))
+
+    fake_gi = SimpleNamespace(
+        require_version=lambda ns, ver: events.append(("require", ns, ver)),
+    )
+    fake_repo = SimpleNamespace(Gdk=SimpleNamespace(SELECTION_CLIPBOARD="CLIP"), Gtk=FakeGtk)
+    monkeypatch.setitem(sys.modules, "gi", fake_gi)
+    monkeypatch.setitem(sys.modules, "gi.repository", fake_repo)
+    fake_pyautogui = SimpleNamespace(hotkey=lambda *keys: events.append(("hotkey", keys)))
+    fake_time = SimpleNamespace(monotonic=lambda: next(clock, 1.0), sleep=lambda s: events.append(("sleep", s)))
+    exec(paste_cmd, {"pyautogui": fake_pyautogui, "time": fake_time})
+    assert ("require", "Gdk", "3.0") in events
+    assert ("require", "Gtk", "3.0") in events
+    assert ("set_text", "Let\u2019s start", -1) in events
+    assert ("store",) in events
+    assert ("hotkey", ("ctrl", "v")) in events
+    assert ("iter", False) in events
+
+    for tool, expected_cmd in (
+        ("xclip", ["xclip", "-selection", "clipboard"]),
+        ("xsel", ["xsel", "--clipboard", "--input"]),
+    ):
+        fallback_events = []
+        import shutil
+        import subprocess
+
+        monkeypatch.setitem(sys.modules, "gi", None)
+        monkeypatch.setattr(shutil, "which", lambda name, t=tool: f"/usr/bin/{name}" if name == t else None)
+        monkeypatch.setattr(
+            subprocess,
+            "run",
+            lambda cmd, ev=fallback_events, **kw: ev.append(
+                ("run", cmd, kw["input"], kw["stdout"], kw["stderr"], kw["check"])
+            ),
+        )
+        fake_pg = SimpleNamespace(hotkey=lambda *keys, ev=fallback_events: ev.append(("hotkey", keys)))
+        exec(paste_cmd, {"pyautogui": fake_pg, "time": fake_time})
+        assert fallback_events == [
+            ("run", expected_cmd, "Let\u2019s start".encode("utf-8"), subprocess.DEVNULL, subprocess.DEVNULL, True),
+            ("hotkey", ("ctrl", "v")),
+        ]
+
+    from mm_agents.qwen.actions import parse_internal_response as upstream_parse
+
+    from examples.experimental.cua_eval.osworld import cua_synth_pools, rl_agent
+
+    (tmp_path / "scripts/python").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "scripts/python/run_multienv_qwen.py").touch()
+    monkeypatch.setenv("OSWORLD_DIR", str(tmp_path))
+    monkeypatch.setenv("CUA_RL_STRUCTURED_TERMINATION", "0")
+    monkeypatch.setattr(qwen_main, "parse_internal_response", upstream_parse)
+    monkeypatch.setattr(cua_synth_pools, "install", lambda: None)
+    rl_agent._prepare_process()
+    _, train_actions = agent.parse_response(_call(action="type", text="Let\u2019s start"))
+    assert train_actions == [paste_cmd]

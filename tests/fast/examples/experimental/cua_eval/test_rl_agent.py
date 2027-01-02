@@ -368,7 +368,7 @@ def test_episode_observes_only_the_final_action(monkeypatch, runner, actions, pa
         monkeypatch.setattr(run_qwen.multiprocessing, "set_start_method", lambda *a, **kw: None)
         for module, name in [(provider, "install"), (rl_pools, "install"), (run_qwen, "record_usage")]:
             monkeypatch.setattr(module, name, lambda *a: None)
-        for name in ("pin_thinking", "replay_reasoning_separately", "allow_agentenv_choice"):
+        for name in ("pin_thinking", "replay_reasoning_separately", "support_non_ascii_typing", "allow_agentenv_choice"):
             monkeypatch.setattr(run_qwen, name, lambda: None)
         monkeypatch.setattr(runpy, "run_path", run_worker)
         run_qwen.main()
