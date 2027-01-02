@@ -30,6 +30,7 @@ Args:
     --over-sampling-batch-size: refill granularity in prompt groups. Use --no-drop-zero-std-groups
         for a frozen pool without enough reward variation.
     --global-batch-size: episodes per optimizer step. Supplying this alone derives the step count.
+    --no-calculate-per-token-loss: revert to per-episode mean loss normalization.
     --no-structured-termination: keep upstream terminal parsing and raw scores for training.
     --no-enable-thinking: run the thinking-off recipe. Pair with explicit --top_p 1.0 in run_qwen
         since upstream evaluation defaults to 0.9 and reference KL requires full sampling support.
@@ -107,6 +108,7 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     eps_clip: float = 0.2
     eps_clip_high: float = 0.2
     eps_clip_c: float = 3.0
+    calculate_per_token_loss: bool = True
     save_interval: int = 1
     # A 10/5 root measured p90 85,751 tokens; the next power of two leaves room for the tail.
     max_seq_len: int = 131072
@@ -115,7 +117,7 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
 
     image_max: int = 10
     fold_size: int = 5
-    max_steps: int = 50
+    max_steps: int = 100
     structured_termination: bool = True
     enable_thinking: bool = True
     max_desktops: int = 64
@@ -285,6 +287,7 @@ def _agent_args(args: ScriptArgs) -> str:
 
 
 def _grpo_args(args: ScriptArgs) -> str:
+    per_token_loss = "--calculate-per-token-loss " if args.calculate_per_token_loss else ""
     tis = f"--use-tis --tis-clip {args.tis_clip} " if args.use_tis else ""
     kl = (
         f"--use-kl-loss --kl-loss-coef {args.kl_loss_coef} --kl-loss-type {args.kl_loss_type} "
@@ -293,7 +296,7 @@ def _grpo_args(args: ScriptArgs) -> str:
     )
     return (
         "--advantage-estimator grpo "
-        f"{tis}{kl}"
+        f"{per_token_loss}{tis}{kl}"
         "--kl-coef 0.00 "
         "--entropy-coef 0.00 "
         f"--eps-clip {args.eps_clip} --eps-clip-high {args.eps_clip_high} --eps-clip-c {args.eps_clip_c} "

@@ -19,7 +19,7 @@ Env vars, read wherever the rollout runs:
   CUA_RL_MODEL             served model name (default qwen3.8-27b)
   CUA_RL_IMAGE_MAX         screenshots kept before folding (default 10)
   CUA_RL_FOLD_SIZE         screenshots folded away at a time (default 5)
-  CUA_RL_MAX_STEPS         steps per episode (launcher default 50)
+  CUA_RL_MAX_STEPS         steps per episode (launcher default 100)
   CUA_RL_MAX_TOKENS        response tokens per turn (launcher default 2048)
   CUA_RL_STRUCTURED_TERMINATION  require an explicit terminal tool call (launcher sets 1, unset keeps raw scores)
   CUA_RL_MAX_DESKTOPS      episodes holding a desktop at once (16 without a launcher)
@@ -139,7 +139,14 @@ def _prepare_process() -> Path:
     from .cua_synth_pools import install as install_cua_synth_pools
     from .provider import install
     from .rl_pools import install as install_rl_pools
-    from .run_qwen import allow_agentenv_choice, pin_thinking, replay_reasoning_separately
+    from .run_qwen import (
+        allow_agentenv_choice,
+        pin_thinking,
+        replay_reasoning_separately,
+        support_non_ascii_typing,
+        tighten_terminal_parser,
+        use_structured_termination_prompt,
+    )
 
     install()
     install_rl_pools()
@@ -148,29 +155,10 @@ def _prepare_process() -> Path:
     allow_agentenv_choice()
     pin_thinking()
     replay_reasoning_separately()
+    support_non_ascii_typing()
     if _env_flag("CUA_RL_STRUCTURED_TERMINATION", default=False):
-        from mm_agents.qwen import main as qwen_main
-        from mm_agents.qwen.prompts import build_internal_system_prompt
-
-        from .run_qwen import tighten_terminal_parser
-
         tighten_terminal_parser()
-
-        def training_prompt(tools_def, collapse_text):
-            prompt = build_internal_system_prompt(tools_def, collapse_text)
-            prompt = re.sub(
-                r"For terminal steps,.*?(?=Rules:)",
-                "For terminal steps, use a single <tool_call> with computer_use action terminate. "
-                "Set status to success when complete or failure when infeasible.\n\n",
-                prompt,
-                flags=re.DOTALL,
-            )
-            return prompt.replace(
-                "Use call_user when you need user information or confirmation.",
-                "If missing credentials prevent completion, terminate with failure instead of using call_user.",
-            )
-
-        qwen_main.build_internal_system_prompt = training_prompt
+        use_structured_termination_prompt()
     return osworld
 
 

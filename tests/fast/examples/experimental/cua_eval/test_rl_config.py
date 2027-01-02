@@ -95,6 +95,7 @@ def test_legacy_batch_and_optional_training_flags(tmp_path, monkeypatch):
         drop_zero_std_groups=False,
         use_kl_loss=False,
         use_tis=False,
+        calculate_per_token_loss=False,
         eps_clip_high=0.28,
         session_fit_max_seq_len=False,
     )
@@ -102,6 +103,7 @@ def test_legacy_batch_and_optional_training_flags(tmp_path, monkeypatch):
     assert not args.rollout_shuffle and not args.dynamic_sampling_filter_path
     assert not args.use_kl_loss and args.kl_loss_coef == 0
     assert not args.use_tis and args.eps_clip_high == 0.28
+    assert args.raw_megatron.base_args["calculate_per_token_loss"] is False
     assert not args.session_fit_max_seq_len
 
 
@@ -118,7 +120,8 @@ def test_cli_overrides_reach_worker_and_training(tmp_path, monkeypatch):
             + shlex.split(
                 "--skip-prepare --max-desktops 128 --mm-preprocess-cache-dir /scratch/cache "
                 "--reset-settle-seconds 9 --eval-settle-seconds 4 "
-                "--no-enable-thinking --no-structured-termination --rollout-max-response-len 1024 --max-steps 25 "
+                "--no-enable-thinking --no-structured-termination --no-calculate-per-token-loss "
+                "--rollout-max-response-len 1024 --max-steps 25 "
                 "--rollout-batch-size 16 --num-steps-per-rollout 2 --global-batch-size 64 "
                 "--kl-loss-coef 0.02 --eps-clip 0.1 --eps-clip-high 0.15 --eps-clip-c 4 --tis-clip 1.5"
             ),
@@ -138,6 +141,7 @@ def test_cli_overrides_reach_worker_and_training(tmp_path, monkeypatch):
     assert args.run_uuid != launcher.ScriptArgs(mm_preprocess_cache_dir="/scratch/cache").run_uuid
     assert env["CUA_RL_RESET_SETTLE_SECONDS"] == "9"
     assert env["CUA_RL_EVAL_SETTLE_SECONDS"] == "4"
+    assert args.raw_megatron.base_args["calculate_per_token_loss"] is False
     assert (args.kl_loss_coef, args.eps_clip, args.eps_clip_high, args.eps_clip_c, args.tis_clip) == (
         0.02,
         0.1,
@@ -269,3 +273,76 @@ def test_disk_cache_requires_an_absolute_ray_root():
         launcher.ScriptArgs(mm_preprocess_cache_dir="relative")
     with pytest.raises(ValueError, match="Ray"):
         launcher.ScriptArgs(cluster_backend=ClusterBackend.KUBERNETES, mm_preprocess_cache_dir="/scratch")
+
+
+def test_default_horizon_and_per_token_loss_gradient_parity(tmp_path, monkeypatch):
+    from tests.fast.backends.training_utils.loss.loss_test_utils import make_parallel_state
+
+    from miles.backends.training_utils import parallel
+    from miles.backends.training_utils.loss.objective import loss_function
+    from miles.utils.args.trainer_utils import compute_trainer_config
+    from miles.utils.timer import Timer
+
+    (tmp_path / "pt").mkdir()
+    (tmp_path / "sm").mkdir()
+    config = launcher.ScriptArgs(
+        model_dir=str(tmp_path / "pt"), output_dir=str(tmp_path / "pt"), enable_thinking=False
+    )
+    assert launcher._extra_env_vars(config)["CUA_RL_MAX_STEPS"] == "100"
+
+    per_token_all = _parse(config, monkeypatch)
+    sample_mean_all = _validated(
+        tmp_path / "sm", monkeypatch, output_dir=str(tmp_path / "sm"), calculate_per_token_loss=False
+    )
+    per_token_args = compute_trainer_config(per_token_all, per_token_all.raw_megatron.trainers[0])
+    sample_mean_args = compute_trainer_config(sample_mean_all, sample_mean_all.raw_megatron.trainers[0])
+    assert per_token_args.backend.calculate_per_token_loss is True
+    assert sample_mean_args.backend.calculate_per_token_loss is False
+
+    monkeypatch.setattr(parallel, "_parallel_state", None)
+    make_parallel_state()
+    monkeypatch.setattr(Timer(), "seq_lens", [], raising=False)
+
+    response_lengths = [2, 6]
+    batch = {
+        "advantages": [torch.ones(length) for length in response_lengths],
+        "log_probs": [torch.log(torch.full((length,), 0.5)) for length in response_lengths],
+        "rollout_log_probs": [torch.log(torch.full((length,), 0.5)) for length in response_lengths],
+        "ref_log_probs": [torch.log(torch.full((length,), 0.4)) for length in response_lengths],
+        "unconcat_tokens": [torch.zeros(length + 1, dtype=torch.long) for length in response_lengths],
+        "response_lengths": response_lengths,
+        "total_lengths": [length + 1 for length in response_lengths],
+        "loss_masks": [torch.ones(length) for length in response_lengths],
+    }
+
+    def run_loss(args, *, megatron_scaling):
+        cpu_backend = SimpleNamespace(**{**vars(args.backend), "vocab_size": None, "bf16": False})
+        cpu_args = args.model_copy(
+            update={"log_probs_backend": "torch", "true_on_policy_mode": True, "backend": cpu_backend}
+        )
+        logits = torch.zeros((1, sum(batch["total_lengths"]), 2), requires_grad=True)
+        loss, normalizer, metrics = loss_function(
+            args=cpu_args,
+            batch=batch,
+            num_microbatches=1,
+            logits=logits,
+            apply_megatron_loss_scaling=megatron_scaling,
+            num_step_tokens=sum(response_lengths),
+            num_rollouts=len(response_lengths),
+        )
+        (grad,) = torch.autograd.grad(loss, (logits,))
+        return loss, normalizer, metrics, grad[0]
+
+    loss_pt_meg, norm_pt, metrics_pt, grad_pt = run_loss(per_token_args, megatron_scaling=True)
+    loss_pt_direct, _, _, grad_pt_direct = run_loss(per_token_args, megatron_scaling=False)
+    assert norm_pt.item() == sum(response_lengths)
+    assert metrics_pt["values"][0].item() == sum(response_lengths)
+    torch.testing.assert_close(loss_pt_meg / norm_pt, loss_pt_direct)
+    torch.testing.assert_close(grad_pt / norm_pt, grad_pt_direct)
+    # Short episode response logits are rows 0..1; long episode response logits are rows 3..8.
+    torch.testing.assert_close(grad_pt[0], grad_pt[3])
+    torch.testing.assert_close(grad_pt[0:2], grad_pt[3:5])
+
+    _, norm_sm, _, grad_sm = run_loss(sample_mean_args, megatron_scaling=False)
+    assert norm_sm.item() == 1
+    torch.testing.assert_close(grad_sm[0], grad_sm[3] * (response_lengths[1] / response_lengths[0]))

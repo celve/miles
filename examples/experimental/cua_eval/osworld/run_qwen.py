@@ -11,11 +11,13 @@
    empty think block of its own. Each past turn is sent back with the server's own ``content`` and
    ``reasoning_content`` instead, so the history is the tokens the model produced (Linyu, NYU-923, 2026-12-19).
 5. Each turn executes the agent's commands in order, batching typed lines and recording only the final observation.
+6. Non-ASCII ``type`` actions paste via the guest clipboard instead of being silently dropped by ``pyautogui.typewrite``.
 
 For diagnostics only, pass ``--visible-only-parser`` to parse actions from visible content while preserving
-logged responses and replay history. Independently, --tighten-terminal-parser avoids false FAILs from
-"no longer" summaries and treats credential requests via call_user as FAIL. By default upstream
-parses the full merged reply with its original heuristics.
+logged responses and replay history. Independently, ``--structured-termination-prompt`` aligns the system
+prompt with ``rl_agent``'s structured-termination training contract, and ``--tighten-terminal-parser`` avoids
+false FAILs from "no longer" summaries and treats credential requests via call_user as FAIL. By default
+upstream uses its original prompt and parses the full merged reply with its original heuristics.
 
 Everything else, from arguments to result files, is upstream's. Example, from an OSWorld checkout with the miles
 root on PYTHONPATH:
@@ -206,6 +208,92 @@ def _install_visible_only_parser() -> None:
     qwen_main.parse_internal_response = parse_internal_response
 
 
+def _non_ascii_typewrite_text(action: str) -> str | None:
+    if not (action.startswith("pyautogui.typewrite(") and action.endswith(")")):
+        return None
+    try:
+        value = json.loads(action[len("pyautogui.typewrite(") : -1])
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(value, str) or value.isascii():
+        return None
+    return value
+
+
+def _clipboard_paste_command(text: str) -> str:
+    literal = json.dumps(text, ensure_ascii=False)
+    # The OSWorld guest ships PyGObject GTK 3.0 without xclip/xsel; draining GTK events serves X11 SelectionRequest.
+    return (
+        f"_text = {literal}\n"
+        "try:\n"
+        "    import gi\n"
+        '    gi.require_version("Gdk", "3.0")\n'
+        '    gi.require_version("Gtk", "3.0")\n'
+        "    from gi.repository import Gdk, Gtk\n"
+        "except (ImportError, ValueError):\n"
+        "    import shutil, subprocess\n"
+        '    _cmd = ["xclip", "-selection", "clipboard"] if shutil.which("xclip") else ["xsel", "--clipboard", "--input"]\n'
+        '    subprocess.run(_cmd, input=_text.encode("utf-8"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)\n'
+        '    pyautogui.hotkey("ctrl", "v")\n'
+        "else:\n"
+        "    _cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)\n"
+        "    _cb.set_text(_text, -1)\n"
+        "    _cb.store()\n"
+        "    while Gtk.events_pending():\n"
+        "        Gtk.main_iteration_do(False)\n"
+        '    pyautogui.hotkey("ctrl", "v")\n'
+        "    _end = time.monotonic() + 0.3\n"
+        "    while time.monotonic() < _end:\n"
+        "        while Gtk.events_pending():\n"
+        "            Gtk.main_iteration_do(False)\n"
+        "        time.sleep(0.01)"
+    )
+
+
+def support_non_ascii_typing() -> None:
+    from mm_agents.qwen import main as qwen_main
+
+    if getattr(qwen_main.parse_internal_response, "_handles_non_ascii", False):
+        return
+    original = qwen_main.parse_internal_response
+
+    def parse_internal_response(response, **kwargs):
+        instruction, actions = original(response, **kwargs)
+        rewritten = [
+            _clipboard_paste_command(text) if (text := _non_ascii_typewrite_text(action)) is not None else action
+            for action in actions
+        ]
+        return instruction, rewritten
+
+    parse_internal_response._handles_non_ascii = True
+    qwen_main.parse_internal_response = parse_internal_response
+
+
+def use_structured_termination_prompt() -> None:
+    from mm_agents.qwen import main as qwen_main
+
+    if getattr(qwen_main.build_internal_system_prompt, "_structured_termination", False):
+        return
+    original = qwen_main.build_internal_system_prompt
+
+    def build_internal_system_prompt(tools_def, collapse_text):
+        prompt = original(tools_def, collapse_text)
+        prompt = re.sub(
+            r"For terminal steps,.*?(?=Rules:)",
+            "For terminal steps, use a single <tool_call> with computer_use action terminate. "
+            "Set status to success when complete or failure when infeasible.\n\n",
+            prompt,
+            flags=re.DOTALL,
+        )
+        return prompt.replace(
+            "Use call_user when you need user information or confirmation.",
+            "If missing credentials prevent completion, terminate with failure instead of using call_user.",
+        )
+
+    build_internal_system_prompt._structured_termination = True
+    qwen_main.build_internal_system_prompt = build_internal_system_prompt
+
+
 def tighten_terminal_parser() -> None:
     from mm_agents.qwen import actions, parser
 
@@ -273,6 +361,7 @@ def main() -> None:
     install_rl_pools()
     pin_thinking()
     replay_reasoning_separately()
+    support_non_ascii_typing()
     lib_run_single.run_single_example = batch_turns(lib_run_single.run_single_example)
     record_usage(lib_run_single)
     allow_agentenv_choice()
@@ -280,6 +369,9 @@ def main() -> None:
     if "--visible-only-parser" in sys.argv:
         sys.argv.remove("--visible-only-parser")
         _install_visible_only_parser()
+    if "--structured-termination-prompt" in sys.argv:
+        sys.argv.remove("--structured-termination-prompt")
+        use_structured_termination_prompt()
     if "--tighten-terminal-parser" in sys.argv:
         sys.argv.remove("--tighten-terminal-parser")
         tighten_terminal_parser()
